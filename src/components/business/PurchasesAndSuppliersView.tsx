@@ -389,7 +389,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
         </div>
       )}
 
-      <div className="flex gap-2 border-b border-slate-200 pb-3">
+      <div className="flex gap-2 border-b border-slate-200 pb-3 overflow-x-auto">
         {[
           { id: 'POS' as const, label: `Purchase Orders (${bizPos.length})`, icon: ClipboardList },
           { id: 'SUPPLIERS' as const, label: `Suppliers (${bizSuppliers.length})`, icon: Building },
@@ -401,7 +401,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
-              className={`min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+              className={`min-h-[44px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer ${
                 tab === t.id
                   ? 'bg-royal-900 text-white'
                   : 'bg-white border border-slate-200 text-slate-700'

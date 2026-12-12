@@ -415,155 +415,165 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
 
       {reportTab === 'BY_PRODUCT' && (
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
-                <th className="py-3 px-4">Product</th>
-                <th className="py-3 px-4 text-right">Units Sold</th>
-                <th className="py-3 px-4 text-right">Net Revenue</th>
-                {canViewCost && <th className="py-3 px-4 text-right">Gross Profit</th>}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {byProductRows.map((r) => (
-                <tr key={r.sku}>
-                  <td className="py-3 px-4">
-                    <div className="font-semibold text-royal-950">{r.name}</div>
-                    <div className="text-[11px] font-mono text-slate-500">{r.sku}</div>
-                  </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums">{r.qty}</td>
-                  <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
-                    {formatTzs(r.netRevenue)}
-                  </td>
-                  {canViewCost && (
-                    <td className="py-3 px-4 text-right font-mono font-bold text-emerald-700 tabular-nums">
-                      {formatTzs(r.netRevenue - r.cogs)}
-                    </td>
-                  )}
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
+                  <th className="py-3 px-4">Product</th>
+                  <th className="py-3 px-4 text-right">Units Sold</th>
+                  <th className="py-3 px-4 text-right">Net Revenue</th>
+                  {canViewCost && <th className="py-3 px-4 text-right">Gross Profit</th>}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {byProductRows.map((r) => (
+                  <tr key={r.sku}>
+                    <td className="py-3 px-4">
+                      <div className="font-semibold text-royal-950">{r.name}</div>
+                      <div className="text-[11px] font-mono text-slate-500">{r.sku}</div>
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums">{r.qty}</td>
+                    <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
+                      {formatTzs(r.netRevenue)}
+                    </td>
+                    {canViewCost && (
+                      <td className="py-3 px-4 text-right font-mono font-bold text-emerald-700 tabular-nums">
+                        {formatTzs(r.netRevenue - r.cogs)}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
       {reportTab === 'BY_CATEGORY' && (
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
-                <th className="py-3 px-4">Category</th>
-                <th className="py-3 px-4 text-right">Units</th>
-                <th className="py-3 px-4 text-right">Net Revenue</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {byCategoryRows.map((r) => (
-                <tr key={r.category}>
-                  <td className="py-3 px-4 font-semibold text-royal-950">{r.category}</td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums">{r.units}</td>
-                  <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
-                    {formatTzs(r.netRevenue)}
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
+                  <th className="py-3 px-4">Category</th>
+                  <th className="py-3 px-4 text-right">Units</th>
+                  <th className="py-3 px-4 text-right">Net Revenue</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {byCategoryRows.map((r) => (
+                  <tr key={r.category}>
+                    <td className="py-3 px-4 font-semibold text-royal-950">{r.category}</td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums">{r.units}</td>
+                    <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
+                      {formatTzs(r.netRevenue)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
       {reportTab === 'BY_EMPLOYEE' && (
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
-                <th className="py-3 px-4">Employee</th>
-                <th className="py-3 px-4 text-right">Receipts</th>
-                <th className="py-3 px-4 text-right">Refunds</th>
-                <th className="py-3 px-4 text-right">Net Sales</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {byEmployeeRows.map((r) => (
-                <tr key={r.name}>
-                  <td className="py-3 px-4 font-semibold text-royal-950">{r.name}</td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums">{r.receipts}</td>
-                  <td className="py-3 px-4 text-right font-mono text-red-700 tabular-nums">
-                    {formatTzs(r.refunds)}
-                  </td>
-                  <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
-                    {formatTzs(r.netSales)}
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
+                  <th className="py-3 px-4">Employee</th>
+                  <th className="py-3 px-4 text-right">Receipts</th>
+                  <th className="py-3 px-4 text-right">Refunds</th>
+                  <th className="py-3 px-4 text-right">Net Sales</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {byEmployeeRows.map((r) => (
+                  <tr key={r.name}>
+                    <td className="py-3 px-4 font-semibold text-royal-950">{r.name}</td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums">{r.receipts}</td>
+                    <td className="py-3 px-4 text-right font-mono text-red-700 tabular-nums">
+                      {formatTzs(r.refunds)}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
+                      {formatTzs(r.netSales)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
       {reportTab === 'BY_STORE' && (
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
-                <th className="py-3 px-4">Store</th>
-                <th className="py-3 px-4 text-right">Receipts</th>
-                <th className="py-3 px-4 text-right">Net Sales</th>
-                {canViewCost && <th className="py-3 px-4 text-right">Gross Profit</th>}
-                {canViewCost && <th className="py-3 px-4 text-right">Expenses</th>}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {byStoreRows.map((r) => (
-                <tr key={r.branch.id}>
-                  <td className="py-3 px-4 font-semibold text-royal-950">
-                    {r.branch.name} ({r.branch.code})
-                  </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums">
-                    {r.metrics.receiptCount}
-                  </td>
-                  <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
-                    {formatTzs(r.metrics.netSalesTzs)}
-                  </td>
-                  {canViewCost && (
-                    <td className="py-3 px-4 text-right font-mono text-emerald-700 tabular-nums">
-                      {formatTzs(r.metrics.grossProfitTzs)}
-                    </td>
-                  )}
-                  {canViewCost && (
-                    <td className="py-3 px-4 text-right font-mono text-red-700 tabular-nums">
-                      {formatTzs(r.metrics.expensesTotalTzs)}
-                    </td>
-                  )}
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
+                  <th className="py-3 px-4">Store</th>
+                  <th className="py-3 px-4 text-right">Receipts</th>
+                  <th className="py-3 px-4 text-right">Net Sales</th>
+                  {canViewCost && <th className="py-3 px-4 text-right">Gross Profit</th>}
+                  {canViewCost && <th className="py-3 px-4 text-right">Expenses</th>}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {byStoreRows.map((r) => (
+                  <tr key={r.branch.id}>
+                    <td className="py-3 px-4 font-semibold text-royal-950">
+                      {r.branch.name} ({r.branch.code})
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums">
+                      {r.metrics.receiptCount}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
+                      {formatTzs(r.metrics.netSalesTzs)}
+                    </td>
+                    {canViewCost && (
+                      <td className="py-3 px-4 text-right font-mono text-emerald-700 tabular-nums">
+                        {formatTzs(r.metrics.grossProfitTzs)}
+                      </td>
+                    )}
+                    {canViewCost && (
+                      <td className="py-3 px-4 text-right font-mono text-red-700 tabular-nums">
+                        {formatTzs(r.metrics.expensesTotalTzs)}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
       {reportTab === 'BY_PAYMENT' && (
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
-                <th className="py-3 px-4">Payment Method</th>
-                <th className="py-3 px-4 text-right">Payment Splits</th>
-                <th className="py-3 px-4 text-right">Total Tendered</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {byPaymentRows.map((r) => (
-                <tr key={r.method}>
-                  <td className="py-3 px-4 font-semibold text-royal-950">{r.method}</td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums">{r.count}</td>
-                  <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
-                    {formatTzs(r.totalTzs)}
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
+                  <th className="py-3 px-4">Payment Method</th>
+                  <th className="py-3 px-4 text-right">Payment Splits</th>
+                  <th className="py-3 px-4 text-right">Total Tendered</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {byPaymentRows.map((r) => (
+                  <tr key={r.method}>
+                    <td className="py-3 px-4 font-semibold text-royal-950">{r.method}</td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums">{r.count}</td>
+                    <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
+                      {formatTzs(r.totalTzs)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 

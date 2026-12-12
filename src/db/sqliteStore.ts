@@ -41,6 +41,21 @@ export interface StoredUserAuthRecord {
   codeHash: string;
   isDemoAccount: boolean;
   tokensValidAfterMs: number;
+  createdBy?: string | null;
+  createdAt?: string | null;
+}
+
+export interface AuthSessionRecord {
+  sid: string;
+  userId: string;
+  deviceId: string;
+  deviceLabel: string;
+  ipAddress: string;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: number;
+  revokedAt: string | null;
+  revokedReason: string | null;
 }
 
 export interface UserMfaRecord {
@@ -684,6 +699,79 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied004 = db
+    .prepare(`SELECT version FROM schema_migrations WHERE version = ?`)
+    .get('004_device_sessions_and_staff_lifecycle') as { version?: string } | undefined;
+
+  if (!applied004) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+
+      if (!hasColumn(db, 'app_users', 'active')) {
+        db.exec(`ALTER TABLE app_users ADD COLUMN active INTEGER NOT NULL DEFAULT 1;`);
+      }
+      if (!hasColumn(db, 'app_users', 'created_by')) {
+        db.exec(`ALTER TABLE app_users ADD COLUMN created_by TEXT;`);
+      }
+      if (!hasColumn(db, 'app_users', 'created_at')) {
+        db.exec(`ALTER TABLE app_users ADD COLUMN created_at TEXT;`);
+      }
+
+      // Backfill active status and created_at cleanly without altering existing passwords/profiles
+      const existingUsers = db
+        .prepare(`SELECT id, profile_json, updated_at, created_at FROM app_users`)
+        .all() as Array<{
+        id: string;
+        profile_json: string;
+        updated_at: string | null;
+        created_at: string | null;
+      }>;
+      const syncUserStmt = db.prepare(
+        `UPDATE app_users SET active = ?, created_at = ? WHERE id = ?`
+      );
+      for (const u of existingUsers) {
+        let isActive = 1;
+        try {
+          const parsed = JSON.parse(u.profile_json) as { active?: boolean };
+          if (parsed.active === false) isActive = 0;
+        } catch {
+          isActive = 1;
+        }
+        syncUserStmt.run(isActive, u.created_at || u.updated_at || nowIso, u.id);
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS auth_sessions (
+          sid TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          device_id TEXT NOT NULL,
+          device_label TEXT NOT NULL,
+          ip_address TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          last_seen_at TEXT NOT NULL,
+          expires_at INTEGER NOT NULL,
+          revoked_at TEXT,
+          revoked_reason TEXT,
+          FOREIGN KEY(user_id) REFERENCES app_users(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_auth_sessions_user_active
+          ON auth_sessions(user_id, revoked_at, expires_at);
+        CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires
+          ON auth_sessions(expires_at);
+      `);
+
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('004_device_sessions_and_staff_lifecycle', nowIso);
+
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -719,15 +807,6 @@ export function sanitizeUserProfile(u: UserAccount): UserAccount {
 }
 
 function seedUsers(db: DatabaseSync): void {
-  db.exec('DELETE FROM app_users;');
-  const insert = db.prepare(`
-    INSERT INTO app_users (
-      id, email, role, business_id, salt, code_hash, profile_json,
-      is_demo_account, tokens_valid_after, updated_at
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
   const nowIso = new Date().toISOString();
   const allSeeded: UserAccount[] = [
     ...DEMO_USERS.map((u) => ({
@@ -741,10 +820,36 @@ function seedUsers(db: DatabaseSync): void {
     ...BUSINESS_DEMO_USERS,
   ];
 
+  const seededIds = allSeeded.map((u) => u.id);
+  const placeholders = seededIds.map(() => '?').join(', ');
+  // Remove non-seeded accounts before upserting so seeded rows keep their primary key intact
+  // and ON DELETE CASCADE on auth_sessions does not wipe active sessions across /api/demo/reset.
+  db.prepare(`DELETE FROM app_users WHERE id NOT IN (${placeholders})`).run(...seededIds);
+
+  const upsert = db.prepare(`
+    INSERT INTO app_users (
+      id, email, role, business_id, salt, code_hash, profile_json,
+      is_demo_account, tokens_valid_after, updated_at, active, created_by, created_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      email = excluded.email,
+      role = excluded.role,
+      business_id = excluded.business_id,
+      salt = excluded.salt,
+      code_hash = excluded.code_hash,
+      profile_json = excluded.profile_json,
+      is_demo_account = excluded.is_demo_account,
+      tokens_valid_after = excluded.tokens_valid_after,
+      updated_at = excluded.updated_at,
+      active = excluded.active,
+      created_by = excluded.created_by
+  `);
+
   for (const u of allSeeded) {
     const { salt, codeHash } = hashAccessCode(u.demoAccessCode || 'AVALON-DEMO');
     const clean = sanitizeUserProfile(u);
-    insert.run(
+    upsert.run(
       clean.id,
       clean.email.toLowerCase(),
       clean.role,
@@ -754,6 +859,9 @@ function seedUsers(db: DatabaseSync): void {
       JSON.stringify(clean),
       1,
       0,
+      nowIso,
+      clean.active === false ? 0 : 1,
+      'SYSTEM_SEED',
       nowIso
     );
   }
@@ -1476,7 +1584,7 @@ export function getStoredUsers(): StoredUserAuthRecord[] {
   const db = ensureDb();
   const rows = db
     .prepare(
-      `SELECT salt, code_hash, profile_json, is_demo_account, tokens_valid_after FROM app_users`
+      `SELECT salt, code_hash, profile_json, is_demo_account, tokens_valid_after, active, created_by, created_at FROM app_users`
     )
     .all() as Array<{
     salt: string;
@@ -1484,21 +1592,32 @@ export function getStoredUsers(): StoredUserAuthRecord[] {
     profile_json: string;
     is_demo_account: number;
     tokens_valid_after: number;
+    active: number;
+    created_by: string | null;
+    created_at: string | null;
   }>;
-  return rows.map((r) => ({
-    profile: JSON.parse(r.profile_json) as UserAccount,
-    salt: r.salt,
-    codeHash: r.code_hash,
-    isDemoAccount: Boolean(r.is_demo_account),
-    tokensValidAfterMs: Number(r.tokens_valid_after || 0),
-  }));
+  return rows.map((r) => {
+    const profile = JSON.parse(r.profile_json) as UserAccount;
+    if (r.active === 0 && profile.active !== false) {
+      profile.active = false;
+    }
+    return {
+      profile,
+      salt: r.salt,
+      codeHash: r.code_hash,
+      isDemoAccount: Boolean(r.is_demo_account),
+      tokensValidAfterMs: Number(r.tokens_valid_after || 0),
+      createdBy: r.created_by ?? null,
+      createdAt: r.created_at ?? null,
+    };
+  });
 }
 
 export function findStoredUserById(id: string): StoredUserAuthRecord | null {
   const db = ensureDb();
   const row = db
     .prepare(
-      `SELECT salt, code_hash, profile_json, is_demo_account, tokens_valid_after FROM app_users WHERE id = ?`
+      `SELECT salt, code_hash, profile_json, is_demo_account, tokens_valid_after, active, created_by, created_at FROM app_users WHERE id = ?`
     )
     .get(id) as
     | {
@@ -1507,28 +1626,47 @@ export function findStoredUserById(id: string): StoredUserAuthRecord | null {
         profile_json: string;
         is_demo_account: number;
         tokens_valid_after: number;
+        active: number;
+        created_by: string | null;
+        created_at: string | null;
       }
     | undefined;
   if (!row) return null;
+  const profile = JSON.parse(row.profile_json) as UserAccount;
+  if (row.active === 0 && profile.active !== false) {
+    profile.active = false;
+  }
   return {
-    profile: JSON.parse(row.profile_json) as UserAccount,
+    profile,
     salt: row.salt,
     codeHash: row.code_hash,
     isDemoAccount: Boolean(row.is_demo_account),
     tokensValidAfterMs: Number(row.tokens_valid_after || 0),
+    createdBy: row.created_by ?? null,
+    createdAt: row.created_at ?? null,
   };
+}
+
+export function countNonDemoOwners(): number {
+  const db = ensureDb();
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM app_users WHERE role = 'OWNER' AND is_demo_account = 0 AND active = 1`
+    )
+    .get() as { cnt: number };
+  return Number(row?.cnt || 0);
 }
 
 export function upsertStoredUser(
   profile: UserAccount,
   accessCode?: string,
-  options: { isDemoAccount?: boolean } = {}
+  options: { isDemoAccount?: boolean; createdBy?: string | null } = {}
 ): UserAccount {
   const db = ensureDb();
   const clean = sanitizeUserProfile(profile);
   const existing = db
     .prepare(
-      `SELECT salt, code_hash, is_demo_account, tokens_valid_after FROM app_users WHERE id = ?`
+      `SELECT salt, code_hash, is_demo_account, tokens_valid_after, created_by, created_at FROM app_users WHERE id = ?`
     )
     .get(clean.id) as
     | {
@@ -1536,6 +1674,8 @@ export function upsertStoredUser(
         code_hash: string;
         is_demo_account: number;
         tokens_valid_after: number;
+        created_by: string | null;
+        created_at: string | null;
       }
     | undefined;
 
@@ -1564,14 +1704,17 @@ export function upsertStoredUser(
 
   const nowIso = new Date().toISOString();
   const validAfter = existing?.tokens_valid_after ?? 0;
+  const activeInt = clean.active === false ? 0 : 1;
+  const createdBy = existing ? existing.created_by : (options.createdBy ?? null);
+  const createdAt = existing?.created_at || nowIso;
 
-  // Use ON CONFLICT DO UPDATE (never INSERT OR REPLACE) so MFA/revocation FKs stay intact
+  // Use ON CONFLICT DO UPDATE (never INSERT OR REPLACE) so MFA/session/revocation FKs stay intact
   db.prepare(`
     INSERT INTO app_users (
       id, email, role, business_id, salt, code_hash, profile_json,
-      is_demo_account, tokens_valid_after, updated_at
+      is_demo_account, tokens_valid_after, updated_at, active, created_by, created_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       email = excluded.email,
       role = excluded.role,
@@ -1581,7 +1724,8 @@ export function upsertStoredUser(
       profile_json = excluded.profile_json,
       is_demo_account = excluded.is_demo_account,
       tokens_valid_after = excluded.tokens_valid_after,
-      updated_at = excluded.updated_at
+      updated_at = excluded.updated_at,
+      active = excluded.active
   `).run(
     clean.id,
     clean.email.toLowerCase(),
@@ -1592,7 +1736,10 @@ export function upsertStoredUser(
     JSON.stringify(clean),
     isDemoAccount,
     validAfter,
-    nowIso
+    nowIso,
+    activeInt,
+    createdBy,
+    createdAt
   );
   return clean;
 }
@@ -1631,6 +1778,231 @@ export function revokeTokenJti(params: {
     new Date().toISOString(),
     params.reason
   );
+}
+
+function mapAuthSessionRow(r: {
+  sid: string;
+  user_id: string;
+  device_id: string;
+  device_label: string;
+  ip_address: string;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: number;
+  revoked_at: string | null;
+  revoked_reason: string | null;
+}): AuthSessionRecord {
+  return {
+    sid: r.sid,
+    userId: r.user_id,
+    deviceId: r.device_id,
+    deviceLabel: r.device_label,
+    ipAddress: r.ip_address,
+    createdAt: r.created_at,
+    lastSeenAt: r.last_seen_at,
+    expiresAt: Number(r.expires_at),
+    revokedAt: r.revoked_at ?? null,
+    revokedReason: r.revoked_reason ?? null,
+  };
+}
+
+export function sanitizeDeviceIdForStorage(raw: unknown, fallback = 'DEV-UNKNOWN'): string {
+  const candidate = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  if (/^DEV-[A-Z0-9-]{4,36}$/.test(candidate)) {
+    return candidate;
+  }
+  const cleanFallback = fallback.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+  if (cleanFallback.length >= 4 && cleanFallback.length <= 40) {
+    return cleanFallback;
+  }
+  return 'DEV-UNKNOWN';
+}
+
+export function sanitizeDeviceLabelForStorage(raw: unknown): string {
+  const clean = (typeof raw === 'string' ? raw : '')
+    .replace(/[\r\n\t\x00-\x1f\x7f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return clean ? clean.slice(0, 120) : 'Unknown Device';
+}
+
+export function createAuthSession(params: {
+  sid?: string;
+  userId: string;
+  deviceId: string;
+  deviceLabel: string;
+  ipAddress: string;
+  expiresAtMs: number;
+  createdAt?: string;
+}): AuthSessionRecord {
+  const db = ensureDb();
+  const nowMs = Date.now();
+  // Clean up clearly expired historical sessions beyond 24h grace
+  db.prepare(`DELETE FROM auth_sessions WHERE expires_at < ?`).run(
+    nowMs - 24 * 60 * 60 * 1000
+  );
+
+  const sid = (params.sid || crypto.randomUUID()).trim();
+  const createdAt = params.createdAt || new Date(nowMs).toISOString();
+  const deviceId = sanitizeDeviceIdForStorage(params.deviceId);
+  const deviceLabel = sanitizeDeviceLabelForStorage(params.deviceLabel);
+  const ipAddress = sanitizeDeviceLabelForStorage(params.ipAddress || 'unknown').slice(0, 64);
+
+  db.prepare(`
+    INSERT INTO auth_sessions (
+      sid, user_id, device_id, device_label, ip_address,
+      created_at, last_seen_at, expires_at, revoked_at, revoked_reason
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+  `).run(
+    sid,
+    params.userId,
+    deviceId,
+    deviceLabel,
+    ipAddress,
+    createdAt,
+    createdAt,
+    params.expiresAtMs
+  );
+
+  return {
+    sid,
+    userId: params.userId,
+    deviceId,
+    deviceLabel,
+    ipAddress,
+    createdAt,
+    lastSeenAt: createdAt,
+    expiresAt: params.expiresAtMs,
+    revokedAt: null,
+    revokedReason: null,
+  };
+}
+
+export function findAuthSessionBySid(sid: string): AuthSessionRecord | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(
+      `SELECT sid, user_id, device_id, device_label, ip_address, created_at, last_seen_at, expires_at, revoked_at, revoked_reason FROM auth_sessions WHERE sid = ?`
+    )
+    .get(sid) as
+    | {
+        sid: string;
+        user_id: string;
+        device_id: string;
+        device_label: string;
+        ip_address: string;
+        created_at: string;
+        last_seen_at: string;
+        expires_at: number;
+        revoked_at: string | null;
+        revoked_reason: string | null;
+      }
+    | undefined;
+  return row ? mapAuthSessionRow(row) : null;
+}
+
+export function listUserAuthSessions(
+  userId: string,
+  options: { includeRevoked?: boolean; nowMs?: number } = {}
+): AuthSessionRecord[] {
+  const db = ensureDb();
+  const nowMs = options.nowMs ?? Date.now();
+  const sql = options.includeRevoked
+    ? `SELECT sid, user_id, device_id, device_label, ip_address, created_at, last_seen_at, expires_at, revoked_at, revoked_reason FROM auth_sessions WHERE user_id = ? ORDER BY last_seen_at DESC`
+    : `SELECT sid, user_id, device_id, device_label, ip_address, created_at, last_seen_at, expires_at, revoked_at, revoked_reason FROM auth_sessions WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY last_seen_at DESC`;
+  const rows = (
+    options.includeRevoked
+      ? db.prepare(sql).all(userId)
+      : db.prepare(sql).all(userId, nowMs)
+  ) as Array<{
+    sid: string;
+    user_id: string;
+    device_id: string;
+    device_label: string;
+    ip_address: string;
+    created_at: string;
+    last_seen_at: string;
+    expires_at: number;
+    revoked_at: string | null;
+    revoked_reason: string | null;
+  }>;
+  return rows.map(mapAuthSessionRow);
+}
+
+export function touchAuthSessionLastSeen(
+  sid: string,
+  options: { minIntervalMs?: number; nowMs?: number; ipAddress?: string } = {}
+): boolean {
+  const db = ensureDb();
+  const nowMs = options.nowMs ?? Date.now();
+  const minIntervalMs = options.minIntervalMs ?? 60_000;
+  const existing = db
+    .prepare(
+      `SELECT last_seen_at, revoked_at FROM auth_sessions WHERE sid = ?`
+    )
+    .get(sid) as { last_seen_at: string; revoked_at: string | null } | undefined;
+  if (!existing || existing.revoked_at !== null) {
+    return false;
+  }
+  const lastMs = Date.parse(existing.last_seen_at);
+  if (minIntervalMs > 0 && Number.isFinite(lastMs) && nowMs - lastMs < minIntervalMs) {
+    return false;
+  }
+  const nowIso = new Date(nowMs).toISOString();
+  if (options.ipAddress) {
+    const cleanIp = sanitizeDeviceLabelForStorage(options.ipAddress).slice(0, 64);
+    db.prepare(
+      `UPDATE auth_sessions SET last_seen_at = ?, ip_address = ? WHERE sid = ? AND revoked_at IS NULL`
+    ).run(nowIso, cleanIp, sid);
+  } else {
+    db.prepare(
+      `UPDATE auth_sessions SET last_seen_at = ? WHERE sid = ? AND revoked_at IS NULL`
+    ).run(nowIso, sid);
+  }
+  return true;
+}
+
+export function revokeAuthSessionBySid(sid: string, reason: string): boolean {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  const cleanReason = sanitizeDeviceLabelForStorage(reason || 'REVOKED').slice(0, 64);
+  const res = db
+    .prepare(
+      `UPDATE auth_sessions SET revoked_at = ?, revoked_reason = ? WHERE sid = ? AND revoked_at IS NULL`
+    )
+    .run(nowIso, cleanReason, sid);
+  return Number(res.changes || 0) > 0;
+}
+
+export function revokeAllUserAuthSessions(
+  userId: string,
+  reason: string,
+  options: { exceptSid?: string } = {}
+): number {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  const cleanReason = sanitizeDeviceLabelForStorage(reason || 'REVOKE_ALL').slice(0, 64);
+  const res = options.exceptSid
+    ? db
+        .prepare(
+          `UPDATE auth_sessions SET revoked_at = ?, revoked_reason = ? WHERE user_id = ? AND revoked_at IS NULL AND sid <> ?`
+        )
+        .run(nowIso, cleanReason, userId, options.exceptSid)
+    : db
+        .prepare(
+          `UPDATE auth_sessions SET revoked_at = ?, revoked_reason = ? WHERE user_id = ? AND revoked_at IS NULL`
+        )
+        .run(nowIso, cleanReason, userId);
+  return Number(res.changes || 0);
+}
+
+export function purgeExpiredAuthSessions(nowMs = Date.now()): number {
+  const db = ensureDb();
+  const res = db
+    .prepare(`DELETE FROM auth_sessions WHERE expires_at < ?`)
+    .run(nowMs);
+  return Number(res.changes || 0);
 }
 
 export function getLoginAttemptRecord(attemptKey: string): LoginAttemptRecord | null {
@@ -1682,6 +2054,16 @@ export function saveLoginAttemptRecord(rec: LoginAttemptRecord): void {
 export function deleteLoginAttemptRecord(attemptKey: string): void {
   const db = ensureDb();
   db.prepare(`DELETE FROM auth_login_attempts WHERE attempt_key = ?`).run(attemptKey);
+}
+
+export function deleteLoginAttemptsForEmail(email: string): void {
+  const clean = email.trim().toLowerCase();
+  if (!clean) return;
+  const db = ensureDb();
+  const escaped = clean.replace(/[\\%_]/g, '\\$&');
+  db.prepare(
+    `DELETE FROM auth_login_attempts WHERE attempt_key = ? OR attempt_key LIKE ? ESCAPE '\\'`
+  ).run(`acct:${clean}`, `ip_acct:%:${escaped}`);
 }
 
 export function getUserMfaRecord(userId: string): UserMfaRecord | null {

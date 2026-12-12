@@ -19,6 +19,8 @@ import {
   withDbTransaction,
 } from './src/db/sqliteStore.ts';
 import {
+  buildClearSessionCookieHeader,
+  buildSessionCookieHeader,
   checkLoginAllowed,
   clearAccountLockout,
   decodeAndVerifySessionToken,
@@ -26,12 +28,20 @@ import {
   enableUserMfa,
   getUserMfaStatus,
   isDemoLoginAllowed,
+  isHttpsRequest,
   isProductionRuntime,
+  parseCookieHeader,
+  parseDeviceLabelFromUserAgent,
   recordFailedLoginAttempt,
+  resolveClientIp,
+  resolveSanitizedDeviceContext,
+  resolveTrustProxySetting,
   revokeAllUserSessions,
   revokeSessionToken,
+  SESSION_COOKIE_NAME,
   setupUserMfa,
   signSessionToken,
+  validateCsrfRequest,
   validateStartupSecurityConfig,
   verifyUserAccessCode,
   verifyUserMfaChallenge,
@@ -206,23 +216,87 @@ function filterStateForUser(
 interface AuthedRequest extends express.Request {
   authUser?: UserAccount;
   authToken?: string;
+  authSessionId?: string;
+  authDeviceId?: string;
+  authDeviceLabel?: string;
+  authTransport?: 'bearer' | 'cookie';
 }
 
-function requireAuth(
-  req: AuthedRequest,
-  res: express.Response,
-  next: express.NextFunction
-): void {
-  const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  const verified = token ? decodeAndVerifySessionToken(token) : null;
-  if (!verified) {
-    res.status(401).json({ error: 'Authentication required.' });
-    return;
-  }
-  req.authUser = verified.user;
-  req.authToken = token;
-  next();
+function createRequireAuth(trustProxy: number | false) {
+  return function requireAuth(
+    req: AuthedRequest,
+    res: express.Response,
+    next: express.NextFunction
+  ): void {
+    const header = req.headers.authorization || '';
+    const hasBearerHeader = header.startsWith('Bearer ');
+    const bearerToken = hasBearerHeader ? header.slice(7).trim() : '';
+
+    let token = '';
+    let transport: 'bearer' | 'cookie' | null = null;
+    if (hasBearerHeader) {
+      if (!bearerToken) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      token = bearerToken;
+      transport = 'bearer';
+    } else {
+      const cookies = parseCookieHeader(req.headers.cookie);
+      const cookieToken = cookies[SESSION_COOKIE_NAME] || '';
+      if (cookieToken) {
+        token = cookieToken;
+        transport = 'cookie';
+      }
+    }
+
+    if (!token || !transport) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const method = req.method.toUpperCase();
+    if (
+      transport === 'cookie' &&
+      (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE')
+    ) {
+      const csrf = validateCsrfRequest({
+        method,
+        originHeader: req.headers.origin,
+        refererHeader: req.headers.referer,
+        hostHeader: req.headers.host,
+        forwardedHostHeader: req.headers['x-forwarded-host'],
+        trustProxy,
+        isHttps: isHttpsRequest(req),
+        customClientHeader: req.headers['x-avalon-client'],
+        requestedWithHeader: req.headers['x-requested-with'],
+        requireOriginForBrowser: true,
+        requireCustomHeader: true,
+      });
+      if (!csrf.valid) {
+        res.status(403).json({
+          error: csrf.reason || 'CSRF validation failed.',
+        });
+        return;
+      }
+    }
+
+    const clientIp = resolveClientIp(req);
+    const verified = decodeAndVerifySessionToken(token, { ipAddress: clientIp });
+    if (!verified) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    req.authUser = verified.user;
+    req.authToken = token;
+    req.authSessionId = verified.payload.sid;
+    req.authDeviceId = verified.payload.deviceId || verified.user.deviceId;
+    req.authDeviceLabel =
+      verified.session?.deviceLabel ||
+      parseDeviceLabelFromUserAgent(req.headers['user-agent']);
+    req.authTransport = transport;
+    next();
+  };
 }
 
 function logPermissionDenied(
@@ -252,11 +326,36 @@ async function startServer() {
   startScheduledBackupRunner();
 
   const app = express();
+  const trustProxy = resolveTrustProxySetting();
+  const requireAuth = createRequireAuth(trustProxy);
+  app.set('trust proxy', trustProxy);
   app.disable('x-powered-by');
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    if (isProductionRuntime() && isHttpsRequest(req)) {
+      res.setHeader(
+        'Strict-Transport-Security',
+        'max-age=31536000; includeSubDomains'
+      );
+    }
+    if (
+      isProductionRuntime() &&
+      process.env.AVALON_FORCE_HTTPS === 'true' &&
+      !isHttpsRequest(req) &&
+      req.path !== '/api/health'
+    ) {
+      const targetHost =
+        (trustProxy !== false &&
+          typeof req.headers['x-forwarded-host'] === 'string' &&
+          req.headers['x-forwarded-host'].split(',')[0].trim()) ||
+        req.headers.host;
+      if (targetHost && /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(targetHost)) {
+        res.redirect(301, `https://${targetHost}${req.originalUrl}`);
+        return;
+      }
+    }
     next();
   });
   app.use(express.json({ limit: '2mb' }));
@@ -296,6 +395,25 @@ async function startServer() {
 
   // Auth: Login with employee email, access code, and optional MFA TOTP code
   app.post('/api/auth/login', (req, res) => {
+    // Reject cross-site login requests if Origin/Referer is supplied from an untrusted origin
+    const loginCsrf = validateCsrfRequest({
+      method: 'POST',
+      originHeader: req.headers.origin,
+      refererHeader: req.headers.referer,
+      hostHeader: req.headers.host,
+      forwardedHostHeader: req.headers['x-forwarded-host'],
+      trustProxy,
+      isHttps: isHttpsRequest(req),
+      requireOriginForBrowser: false,
+      requireCustomHeader: false,
+    });
+    if (!loginCsrf.valid) {
+      res.status(403).json({
+        error: loginCsrf.reason || 'Invalid request origin.',
+      });
+      return;
+    }
+
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
       email?: unknown;
       accessCode?: unknown;
@@ -304,12 +422,14 @@ async function startServer() {
     const email = asStr(body.email).trim().toLowerCase();
     const accessCode = asStr(body.accessCode);
     const mfaCode = asStr(body.mfaCode);
-    const clientIp =
-      asStr(req.headers['x-forwarded-for']).split(',')[0].trim() ||
-      req.socket.remoteAddress ||
-      'unknown';
+    const clientIp = resolveClientIp(req);
+    const devCtx = resolveSanitizedDeviceContext(
+      req.headers as Record<string, unknown>,
+      'DEV-UNKNOWN'
+    );
+    const rateDeviceId = devCtx.hasClientDeviceId ? devCtx.deviceId : undefined;
 
-    const gate = checkLoginAllowed(email, clientIp);
+    const gate = checkLoginAllowed(email, clientIp, rateDeviceId);
     if (!gate.allowed) {
       if (gate.retryAfterSeconds) {
         res.setHeader('Retry-After', String(gate.retryAfterSeconds));
@@ -339,7 +459,7 @@ async function startServer() {
       found.profile.active === false ||
       !verifyUserAccessCode(found, accessCode)
     ) {
-      const failState = recordFailedLoginAttempt(email, clientIp);
+      const failState = recordFailedLoginAttempt(email, clientIp, rateDeviceId);
       if (failState.accountLocked && found && hasMoneyModuleAccess(found.profile)) {
         withDbTransaction(() => {
           const state = getMoneyState();
@@ -348,7 +468,7 @@ async function startServer() {
             userName: found.profile.name,
             userRole: found.profile.role,
             branchId: found.profile.branchId || 'ALL',
-            deviceId: found.profile.deviceId,
+            deviceId: devCtx.hasClientDeviceId ? devCtx.deviceId : found.profile.deviceId,
             action: 'PERMISSION_DENIED',
             summary: `Account locked after ${failState.failedCount} consecutive failed sign-in attempts`,
             severity: 'CRITICAL',
@@ -367,7 +487,7 @@ async function startServer() {
     const mfaStatus = getUserMfaStatus(found.profile.id);
     if (mfaStatus.mfaEnabled && !verifyUserMfaChallenge(found.profile.id, mfaCode)) {
       if (mfaCode.trim()) {
-        recordFailedLoginAttempt(email, clientIp);
+        recordFailedLoginAttempt(email, clientIp, rateDeviceId);
       }
       res.status(401).json({
         mfaRequired: true,
@@ -378,8 +498,16 @@ async function startServer() {
       return;
     }
 
-    clearAccountLockout(email);
-    const { token, expiresAtMs } = signSessionToken(found.profile);
+    clearAccountLockout(email, clientIp, rateDeviceId);
+    const sessionDeviceId = devCtx.hasClientDeviceId
+      ? devCtx.deviceId
+      : found.profile.deviceId;
+    const { token, sid, deviceId, expiresAtMs } = signSessionToken(found.profile, {
+      deviceId: sessionDeviceId,
+      deviceLabel: devCtx.deviceLabel,
+      ipAddress: clientIp,
+    });
+
     const dataSourceMode = withDbTransaction(() => {
       const state = getMoneyState();
       if (hasMoneyModuleAccess(found.profile)) {
@@ -388,9 +516,9 @@ async function startServer() {
           userName: found.profile.name,
           userRole: found.profile.role,
           branchId: found.profile.branchId || 'ALL',
-          deviceId: found.profile.deviceId,
+          deviceId,
           action: 'LOGIN',
-          summary: `Authenticated into ${found.profile.role} workspace (${found.profile.branchName})`,
+          summary: `Authenticated into ${found.profile.role} workspace (${found.profile.branchName}) on ${devCtx.deviceLabel}`,
           severity: 'INFO',
         });
         saveMoneyState(state);
@@ -398,8 +526,16 @@ async function startServer() {
       return state.dataSourceMode;
     });
 
+    res.setHeader(
+      'Set-Cookie',
+      buildSessionCookieHeader(token, expiresAtMs, {
+        secure: isHttpsRequest(req),
+      })
+    );
     res.json({
       token,
+      sessionId: sid,
+      deviceId,
       expiresAt: new Date(expiresAtMs).toISOString(),
       user: found.profile,
       mfaEnabled: mfaStatus.mfaEnabled,
@@ -411,6 +547,8 @@ async function startServer() {
     const state = getMoneyState();
     res.json({
       user: req.authUser,
+      sessionId: req.authSessionId,
+      deviceId: req.authDeviceId,
       mfa: getUserMfaStatus(req.authUser!.id),
       dataSourceMode: state.dataSourceMode,
     });
@@ -418,6 +556,7 @@ async function startServer() {
 
   app.post('/api/auth/logout', requireAuth, (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    const deviceId = req.authDeviceId || user.deviceId;
     if (req.authToken) {
       revokeSessionToken(req.authToken, 'USER_LOGOUT');
     }
@@ -429,14 +568,18 @@ async function startServer() {
           userName: user.name,
           userRole: user.role,
           branchId: user.branchId || 'ALL',
-          deviceId: user.deviceId,
+          deviceId,
           action: 'LOGOUT',
-          summary: `Signed out and revoked session token on ${user.deviceId}`,
+          summary: `Signed out and revoked session token on ${deviceId}`,
           severity: 'INFO',
         });
         saveMoneyState(state);
       });
     }
+    res.setHeader(
+      'Set-Cookie',
+      buildClearSessionCookieHeader({ secure: isHttpsRequest(req) })
+    );
     res.json({ ok: true });
   });
 
@@ -452,7 +595,8 @@ async function startServer() {
       res.status(404).json({ error: 'User account not found.' });
       return;
     }
-    const validAfterMs = revokeAllUserSessions(targetUserId);
+    const reason = targetUserId === actor.id ? 'USER_REVOKE_ALL' : 'ADMIN_REVOKE';
+    const validAfterMs = revokeAllUserSessions(targetUserId, reason);
     if (hasMoneyModuleAccess(actor)) {
       withDbTransaction(() => {
         const state = getMoneyState();
@@ -461,13 +605,19 @@ async function startServer() {
           userName: actor.name,
           userRole: actor.role,
           branchId: actor.branchId || 'ALL',
-          deviceId: actor.deviceId,
+          deviceId: req.authDeviceId || actor.deviceId,
           action: 'LOGOUT',
           summary: `Revoked all active sessions for ${target.profile.name}`,
           severity: 'WARNING',
         });
         saveMoneyState(state);
       });
+    }
+    if (targetUserId === actor.id) {
+      res.setHeader(
+        'Set-Cookie',
+        buildClearSessionCookieHeader({ secure: isHttpsRequest(req) })
+      );
     }
     res.json({ ok: true, userId: targetUserId, validAfterMs });
   });
@@ -505,11 +655,28 @@ async function startServer() {
       return;
     }
     upsertStoredUser(found.profile, newCode, { isDemoAccount: false });
-    revokeAllUserSessions(actor.id);
-    const { token, expiresAtMs } = signSessionToken(found.profile);
+    revokeAllUserSessions(actor.id, 'ACCESS_CODE_ROTATED');
+    const clientIp = resolveClientIp(req);
+    const devCtx = resolveSanitizedDeviceContext(
+      req.headers as Record<string, unknown>,
+      req.authDeviceId || found.profile.deviceId
+    );
+    const { token, sid, deviceId, expiresAtMs } = signSessionToken(found.profile, {
+      deviceId: devCtx.deviceId,
+      deviceLabel: devCtx.deviceLabel,
+      ipAddress: clientIp,
+    });
+    res.setHeader(
+      'Set-Cookie',
+      buildSessionCookieHeader(token, expiresAtMs, {
+        secure: isHttpsRequest(req),
+      })
+    );
     res.json({
       ok: true,
       token,
+      sessionId: sid,
+      deviceId,
       expiresAt: new Date(expiresAtMs).toISOString(),
       isDemoAccount: false,
     });

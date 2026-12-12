@@ -918,10 +918,20 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
             </div>
           </div>
 
-          {/* Right: Desktop Cart & Checkout Drawer */}
+          {/* Mobile backdrop when ticket is open */}
+          {mobileCartOpen && (
+            <div
+              className="lg:hidden fixed inset-0 z-28 bg-slate-950/50 backdrop-blur-xs"
+              onClick={() => setMobileCartOpen(false)}
+            />
+          )}
+
+          {/* Right: Desktop Cart & Mobile Checkout Drawer */}
           <aside
             className={`lg:col-span-5 xl:col-span-4 bg-white border border-slate-200 rounded-2xl p-4 space-y-4 ${
-              mobileCartOpen ? 'block' : 'hidden lg:block'
+              mobileCartOpen
+                ? 'fixed inset-x-3 bottom-20 top-16 z-30 shadow-2xl overflow-y-auto lg:static lg:inset-auto lg:top-auto lg:bottom-auto lg:z-auto lg:overflow-visible lg:shadow-none'
+                : 'hidden lg:block'
             }`}
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -934,15 +944,25 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                   {activeBranch?.name} · {cart.reduce((s, l) => s + l.quantity, 0)} items
                 </p>
               </div>
-              {cart.length > 0 && (
+              <div className="flex items-center gap-2">
+                {cart.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearCart}
+                    className="text-xs font-semibold text-red-600 hover:underline cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={clearCart}
-                  className="text-xs font-semibold text-red-600 hover:underline cursor-pointer"
+                  onClick={() => setMobileCartOpen(false)}
+                  aria-label="Close ticket drawer"
+                  className="lg:hidden min-h-[36px] min-w-[36px] rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
                 >
-                  Clear
+                  <X className="w-4 h-4" />
                 </button>
-              )}
+              </div>
             </div>
 
             {/* Customer & Ticket Label */}
@@ -1229,16 +1249,21 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
 
           {/* Mobile Sticky Cart Summary Button */}
           {cart.length > 0 && (
-            <div className="lg:hidden fixed bottom-16 left-0 right-0 z-25 px-4 py-2 bg-white/95 border-t border-slate-200 flex items-center justify-between gap-3">
+            <div className="lg:hidden fixed bottom-16 left-0 right-0 z-25 px-4 py-2 bg-white/95 backdrop-blur-md shadow-lg border-t border-slate-200 flex items-center justify-between gap-3">
               <button
                 type="button"
                 onClick={() => setMobileCartOpen((p) => !p)}
-                className="flex-1 min-h-[44px] px-4 rounded-xl bg-royal-900 text-white text-xs font-bold flex items-center justify-between cursor-pointer"
+                className="flex-1 min-h-[46px] px-4 rounded-xl bg-royal-900 text-white text-xs font-bold flex items-center justify-between cursor-pointer"
               >
-                <span>
-                  {mobileCartOpen ? 'Hide Cart' : `View Ticket (${cart.reduce((s, l) => s + l.quantity, 0)})`}
+                <span className="flex items-center gap-2">
+                  <ShoppingCart className="w-4 h-4 text-amber-400" />
+                  <span>
+                    {mobileCartOpen
+                      ? 'Hide Ticket'
+                      : `View Ticket (${cart.reduce((s, l) => s + l.quantity, 0)})`}
+                  </span>
                 </span>
-                <span className="font-mono text-amber-300">
+                <span className="font-mono text-amber-300 font-bold">
                   {formatTzs(cartTotals.totalTzs)}
                 </span>
               </button>

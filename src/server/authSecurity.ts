@@ -1,14 +1,23 @@
 import crypto from 'node:crypto';
 import {
+  type AuthSessionRecord,
+  createAuthSession,
   deleteLoginAttemptRecord,
+  deleteLoginAttemptsForEmail,
+  findAuthSessionBySid,
   findStoredUserById,
   getLoginAttemptRecord,
   getUserMfaRecord,
   isTokenJtiRevoked,
+  revokeAllUserAuthSessions,
+  revokeAuthSessionBySid,
   revokeTokenJti,
+  sanitizeDeviceIdForStorage,
+  sanitizeDeviceLabelForStorage,
   saveLoginAttemptRecord,
   saveUserMfaRecord,
   setUserTokensValidAfter,
+  touchAuthSessionLastSeen,
   type StoredUserAuthRecord,
 } from '../db/sqliteStore.ts';
 import type { UserAccount } from '../types.ts';
@@ -116,13 +125,25 @@ export function decryptSensitiveValue(packed: string): string {
   return plain.toString('utf8');
 }
 
+export const SESSION_COOKIE_NAME = 'avalon_session';
+
 export interface SessionTokenPayload {
   sub: string;
   role: string;
   branchId: string | null;
   jti: string;
+  sid: string;
+  deviceId: string;
   iat: number;
   exp: number;
+}
+
+export interface SessionIssueContext {
+  sid?: string;
+  deviceId?: string;
+  deviceLabel?: string;
+  ipAddress?: string;
+  persistSession?: boolean;
 }
 
 function getSessionTtlMs(): number {
@@ -131,20 +152,305 @@ function getSessionTtlMs(): number {
   return 1000 * 60 * 60 * 8; // 8h default production-grade TTL
 }
 
-export function signSessionToken(user: UserAccount): {
+export function resolveTrustProxySetting(): number | false {
+  const raw = (process.env.AVALON_TRUST_PROXY ?? '').trim().toLowerCase();
+  if (raw === 'false' || raw === '0' || raw === 'off' || raw === 'no') {
+    return false;
+  }
+  if (raw === 'true' || raw === 'on' || raw === 'yes') {
+    return 1; // Never trust unlimited proxy hops
+  }
+  if (raw) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 10) {
+      return Math.floor(parsed);
+    }
+  }
+  if (isProductionRuntime() || process.env.RENDER || process.env.K_SERVICE) {
+    return 1;
+  }
+  return false;
+}
+
+export function resolveClientIp(req: {
+  ip?: string;
+  socket?: { remoteAddress?: string };
+}): string {
+  const candidate = (req.ip || req.socket?.remoteAddress || 'unknown').trim();
+  if (candidate.startsWith('::ffff:')) {
+    return candidate.slice(7) || 'unknown';
+  }
+  return candidate || 'unknown';
+}
+
+export function isHttpsRequest(req: {
+  secure?: boolean;
+  protocol?: string;
+}): boolean {
+  return Boolean(req.secure || req.protocol === 'https');
+}
+
+export function parseDeviceLabelFromUserAgent(uaRaw: unknown): string {
+  const ua = typeof uaRaw === 'string' ? uaRaw : '';
+  if (!ua.trim()) return 'API / Unknown Client';
+  let osLabel = 'Unknown OS';
+  if (/android/i.test(ua)) osLabel = 'Android';
+  else if (/iphone|ipad|ipod/i.test(ua)) osLabel = 'iOS';
+  else if (/windows/i.test(ua)) osLabel = 'Windows';
+  else if (/macintosh|mac os x/i.test(ua)) osLabel = 'macOS';
+  else if (/linux/i.test(ua)) osLabel = 'Linux';
+
+  let browserLabel = 'Browser';
+  if (/edg\//i.test(ua)) browserLabel = 'Edge';
+  else if (/opr\/|opera/i.test(ua)) browserLabel = 'Opera';
+  else if (/firefox|fxios/i.test(ua)) browserLabel = 'Firefox';
+  else if (/chrome|crios/i.test(ua)) browserLabel = 'Chrome';
+  else if (/safari/i.test(ua)) browserLabel = 'Safari';
+  else if (/node|undici|curl|tsx/i.test(ua)) browserLabel = 'API Client';
+
+  return sanitizeDeviceLabelForStorage(`${osLabel} · ${browserLabel}`);
+}
+
+export function resolveSanitizedDeviceContext(
+  headers: Record<string, unknown>,
+  fallbackDeviceId = 'DEV-UNKNOWN'
+): {
+  deviceId: string;
+  deviceLabel: string;
+  hasClientDeviceId: boolean;
+} {
+  const rawHeader = headers['x-avalon-device-id'];
+  const headerStr = typeof rawHeader === 'string' ? rawHeader.trim().toUpperCase() : '';
+  const hasClientDeviceId = /^DEV-[A-Z0-9-]{4,36}$/.test(headerStr);
+  const deviceId = hasClientDeviceId
+    ? headerStr
+    : sanitizeDeviceIdForStorage(fallbackDeviceId);
+  const deviceLabel = parseDeviceLabelFromUserAgent(headers['user-agent']);
+  return { deviceId, deviceLabel, hasClientDeviceId };
+}
+
+export function parseCookieHeader(rawCookieHeader: unknown): Record<string, string> {
+  const cookies: Record<string, string> = {};
+  if (typeof rawCookieHeader !== 'string' || !rawCookieHeader.trim()) {
+    return cookies;
+  }
+  for (const part of rawCookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      cookies[key] = decodeURIComponent(val);
+    } catch {
+      cookies[key] = val;
+    }
+  }
+  return cookies;
+}
+
+export function getCookieSameSitePolicy(secure: boolean): 'none' | 'lax' {
+  if (!secure) return 'lax';
+  const configured = (process.env.AVALON_COOKIE_SAMESITE || '').trim().toLowerCase();
+  if (configured === 'lax') return 'lax';
+  return 'none';
+}
+
+export function buildSessionCookieHeader(
+  token: string,
+  expiresAtMs: number,
+  options: { secure: boolean; sameSite?: 'none' | 'lax' }
+): string {
+  const secure = isProductionRuntime() || options.secure;
+  const sameSite = options.sameSite || getCookieSameSitePolicy(secure);
+  const maxAgeSec = Math.max(0, Math.floor((expiresAtMs - Date.now()) / 1000));
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${maxAgeSec}`,
+  ];
+  if (secure) {
+    attrs.push('Secure');
+    if (sameSite === 'none') {
+      attrs.push('SameSite=None', 'Partitioned');
+    } else {
+      attrs.push('SameSite=Lax');
+    }
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  return attrs.join('; ');
+}
+
+export function buildClearSessionCookieHeader(options: {
+  secure: boolean;
+  sameSite?: 'none' | 'lax';
+}): string {
+  const secure = isProductionRuntime() || options.secure;
+  const sameSite = options.sameSite || getCookieSameSitePolicy(secure);
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+  ];
+  if (secure) {
+    attrs.push('Secure');
+    if (sameSite === 'none') {
+      attrs.push('SameSite=None', 'Partitioned');
+    } else {
+      attrs.push('SameSite=Lax');
+    }
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  return attrs.join('; ');
+}
+
+function normalizeOriginCandidate(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === 'null') return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function validateCsrfRequest(params: {
+  method: string;
+  originHeader?: unknown;
+  refererHeader?: unknown;
+  hostHeader?: unknown;
+  forwardedHostHeader?: unknown;
+  trustProxy: boolean | number;
+  isHttps: boolean;
+  customClientHeader?: unknown;
+  requestedWithHeader?: unknown;
+  requireOriginForBrowser?: boolean;
+  requireCustomHeader?: boolean;
+}): { valid: boolean; reason?: string } {
+  if (params.requireCustomHeader) {
+    const custom =
+      typeof params.customClientHeader === 'string'
+        ? params.customClientHeader.trim().toLowerCase()
+        : '';
+    const reqWith =
+      typeof params.requestedWithHeader === 'string'
+        ? params.requestedWithHeader.trim().toLowerCase()
+        : '';
+    if (custom !== '1' && custom !== 'true' && reqWith !== 'xmlhttprequest') {
+      return {
+        valid: false,
+        reason: 'Missing required X-Avalon-Client CSRF protection header.',
+      };
+    }
+  }
+
+  const expectedOrigins = new Set<string>();
+  const trustProxyActive = params.trustProxy !== false && params.trustProxy !== 0;
+  const rawForwardedHost =
+    trustProxyActive && typeof params.forwardedHostHeader === 'string'
+      ? params.forwardedHostHeader.split(',')[0].trim()
+      : '';
+  const rawHost =
+    rawForwardedHost ||
+    (typeof params.hostHeader === 'string' ? params.hostHeader.trim() : '');
+
+  if (rawHost && /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(rawHost)) {
+    const proto = params.isHttps ? 'https' : 'http';
+    const hostOrigin = normalizeOriginCandidate(`${proto}://${rawHost}`);
+    if (hostOrigin) expectedOrigins.add(hostOrigin);
+  }
+
+  const appUrlOrigin = normalizeOriginCandidate(process.env.APP_URL);
+  if (appUrlOrigin) expectedOrigins.add(appUrlOrigin);
+
+  const extraOrigins = (process.env.AVALON_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => normalizeOriginCandidate(s))
+    .filter((v): v is string => Boolean(v));
+  for (const o of extraOrigins) expectedOrigins.add(o);
+
+  const hasOrigin =
+    typeof params.originHeader === 'string' && params.originHeader.trim().length > 0;
+  const hasReferer =
+    typeof params.refererHeader === 'string' && params.refererHeader.trim().length > 0;
+
+  if (!hasOrigin && !hasReferer) {
+    if (params.requireOriginForBrowser) {
+      return {
+        valid: false,
+        reason: 'Missing Origin or Referer header on cookie-authenticated mutation.',
+      };
+    }
+    return { valid: true };
+  }
+
+  const suppliedOrigin = hasOrigin
+    ? normalizeOriginCandidate(params.originHeader)
+    : normalizeOriginCandidate(params.refererHeader);
+
+  if (!suppliedOrigin || !expectedOrigins.has(suppliedOrigin)) {
+    return {
+      valid: false,
+      reason: 'Request Origin does not match allowed application origin.',
+    };
+  }
+
+  return { valid: true };
+}
+
+export function signSessionToken(
+  user: UserAccount,
+  context: SessionIssueContext = {}
+): {
   token: string;
   jti: string;
+  sid: string;
+  deviceId: string;
   expiresAtMs: number;
 } {
   const secret = getSessionSecret();
   const nowMs = Date.now();
   const expiresAtMs = nowMs + getSessionTtlMs();
   const jti = crypto.randomUUID();
+  const sid = (context.sid || crypto.randomUUID()).trim();
+  const deviceId = sanitizeDeviceIdForStorage(context.deviceId, user.deviceId);
+  const deviceLabel = sanitizeDeviceLabelForStorage(
+    context.deviceLabel || 'API / Direct Client'
+  );
+  const ipAddress = sanitizeDeviceLabelForStorage(context.ipAddress || 'unknown').slice(
+    0,
+    64
+  );
+
+  if (context.persistSession !== false) {
+    createAuthSession({
+      sid,
+      userId: user.id,
+      deviceId,
+      deviceLabel,
+      ipAddress,
+      expiresAtMs,
+      createdAt: new Date(nowMs).toISOString(),
+    });
+  }
+
   const payloadObj: SessionTokenPayload = {
     sub: user.id,
     role: user.role,
     branchId: user.branchId,
     jti,
+    sid,
+    deviceId,
     iat: nowMs,
     exp: expiresAtMs,
   };
@@ -153,12 +459,16 @@ export function signSessionToken(user: UserAccount): {
     .createHmac('sha256', secret)
     .update(payload)
     .digest('base64url');
-  return { token: `${payload}.${sig}`, jti, expiresAtMs };
+  return { token: `${payload}.${sig}`, jti, sid, deviceId, expiresAtMs };
 }
 
-export function decodeAndVerifySessionToken(token: string): {
+export function decodeAndVerifySessionToken(
+  token: string,
+  requestContext: { ipAddress?: string } = {}
+): {
   user: UserAccount;
   payload: SessionTokenPayload;
+  session: AuthSessionRecord | null;
 } | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
@@ -196,9 +506,22 @@ export function decodeAndVerifySessionToken(token: string): {
     if (found.tokensValidAfterMs > 0 && parsed.iat < found.tokensValidAfterMs) {
       return null;
     }
+
+    let session: AuthSessionRecord | null = null;
+    if (parsed.sid) {
+      session = findAuthSessionBySid(parsed.sid);
+      if (!session || session.revokedAt !== null || session.expiresAt < Date.now()) {
+        return null;
+      }
+      touchAuthSessionLastSeen(parsed.sid, {
+        ipAddress: requestContext.ipAddress,
+      });
+    }
+
     return {
       user: found.profile,
       payload: parsed as SessionTokenPayload,
+      session,
     };
   } catch {
     return null;
@@ -214,11 +537,21 @@ export function revokeSessionToken(token: string, reason: string): void {
     expiresAtMs: verified.payload.exp,
     reason,
   });
+  if (verified.payload.sid) {
+    revokeAuthSessionBySid(verified.payload.sid, reason);
+  }
 }
 
-export function revokeAllUserSessions(userId: string): number {
+export function revokeAllUserSessions(
+  userId: string,
+  reason = 'REVOKE_ALL',
+  options: { exceptSid?: string } = {}
+): number {
   const nowMs = Date.now();
-  setUserTokensValidAfter(userId, nowMs);
+  if (!options.exceptSid) {
+    setUserTokensValidAfter(userId, nowMs);
+  }
+  revokeAllUserAuthSessions(userId, reason, options);
   return nowMs;
 }
 
@@ -248,12 +581,80 @@ function getLockoutDurationMs(): number {
   return Number.isFinite(n) && n >= 1000 ? Math.floor(n) : 15 * 60 * 1000;
 }
 
-function getIpWindowMaxAttempts(): number {
-  const n = Number(process.env.AVALON_LOGIN_IP_MAX_ATTEMPTS || 30);
-  return Number.isFinite(n) && n >= 5 ? Math.floor(n) : 30;
+function getIpAccountMaxAttempts(): number {
+  const n = Number(process.env.AVALON_LOGIN_IP_ACCT_MAX_ATTEMPTS || 8);
+  return Number.isFinite(n) && n >= 3 ? Math.floor(n) : 8;
 }
 
-export function checkLoginAllowed(email: string, clientIp: string): {
+function getDeviceMaxAttempts(): number {
+  const n = Number(process.env.AVALON_LOGIN_DEVICE_MAX_ATTEMPTS || 12);
+  return Number.isFinite(n) && n >= 3 ? Math.floor(n) : 12;
+}
+
+function getIpWindowMaxAttempts(): number {
+  // Raised CGNAT-safe high-watermark anti-spray threshold (default 120 instead of 30)
+  const n = Number(process.env.AVALON_LOGIN_IP_MAX_ATTEMPTS || 120);
+  return Number.isFinite(n) && n >= 10 ? Math.floor(n) : 120;
+}
+
+function checkAttemptBucket(
+  attemptKey: string,
+  lockMs: number,
+  nowMs: number,
+  statusCode: number,
+  errorBuilder: (retrySec: number) => string
+): {
+  allowed: boolean;
+  statusCode?: number;
+  retryAfterSeconds?: number;
+  error?: string;
+} {
+  const rec = getLoginAttemptRecord(attemptKey);
+  if (!rec) return { allowed: true };
+  if (rec.lockedUntil > nowMs) {
+    const retrySec = Math.max(1, Math.ceil((rec.lockedUntil - nowMs) / 1000));
+    return {
+      allowed: false,
+      statusCode,
+      retryAfterSeconds: retrySec,
+      error: errorBuilder(retrySec),
+    };
+  }
+  if (nowMs - rec.firstFailedAt > lockMs) {
+    deleteLoginAttemptRecord(attemptKey);
+  }
+  return { allowed: true };
+}
+
+function incrementAttemptBucket(
+  attemptKey: string,
+  threshold: number,
+  lockMs: number,
+  nowMs: number
+): { locked: boolean; lockedUntil: number | null; count: number } {
+  const prev = getLoginAttemptRecord(attemptKey);
+  const windowExpired = !prev || nowMs - prev.firstFailedAt > lockMs;
+  const nextCount = windowExpired ? 1 : prev.failedCount + 1;
+  const nextLockedUntil = nextCount >= threshold ? nowMs + lockMs : 0;
+  saveLoginAttemptRecord({
+    attemptKey,
+    failedCount: nextCount,
+    firstFailedAt: windowExpired ? nowMs : prev.firstFailedAt,
+    lastAttemptAt: nowMs,
+    lockedUntil: nextLockedUntil,
+  });
+  return {
+    locked: nextLockedUntil > 0,
+    lockedUntil: nextLockedUntil > 0 ? nextLockedUntil : null,
+    count: nextCount,
+  };
+}
+
+export function checkLoginAllowed(
+  email: string,
+  clientIp: string,
+  deviceId?: string
+): {
   allowed: boolean;
   statusCode?: number;
   retryAfterSeconds?: number;
@@ -261,101 +662,132 @@ export function checkLoginAllowed(email: string, clientIp: string): {
 } {
   const nowMs = Date.now();
   const lockMs = getLockoutDurationMs();
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanIp = clientIp.trim();
+  const cleanDevice =
+    deviceId && /^DEV-[A-Z0-9-]{4,36}$/i.test(deviceId.trim())
+      ? deviceId.trim().toUpperCase()
+      : '';
 
-  if (clientIp) {
-    const ipRec = getLoginAttemptRecord(`ip:${clientIp}`);
-    if (ipRec) {
-      if (ipRec.lockedUntil > nowMs) {
-        const retrySec = Math.max(1, Math.ceil((ipRec.lockedUntil - nowMs) / 1000));
-        return {
-          allowed: false,
-          statusCode: 429,
-          retryAfterSeconds: retrySec,
-          error: `Too many failed sign-in attempts from this network. Retry in ${retrySec} seconds.`,
-        };
-      }
-      if (nowMs - ipRec.firstFailedAt > lockMs) {
-        deleteLoginAttemptRecord(`ip:${clientIp}`);
-      }
-    }
+  // 1. CGNAT high-watermark anti-spray guard
+  if (cleanIp && cleanIp !== 'unknown') {
+    const ipGate = checkAttemptBucket(
+      `ip:${cleanIp}`,
+      lockMs,
+      nowMs,
+      429,
+      (sec) => `Too many failed sign-in attempts from this network. Retry in ${sec} seconds.`
+    );
+    if (!ipGate.allowed) return ipGate;
   }
 
-  if (email) {
-    const acctRec = getLoginAttemptRecord(`acct:${email}`);
-    if (acctRec) {
-      if (acctRec.lockedUntil > nowMs) {
-        const retrySec = Math.max(1, Math.ceil((acctRec.lockedUntil - nowMs) / 1000));
-        return {
-          allowed: false,
-          statusCode: 423,
-          retryAfterSeconds: retrySec,
-          error: `Account temporarily locked due to repeated failed attempts. Retry in ${retrySec} seconds or contact Owner.`,
-        };
-      }
-      if (nowMs - acctRec.firstFailedAt > lockMs) {
-        deleteLoginAttemptRecord(`acct:${email}`);
-      }
-    }
+  // 2. Per-device bucket (only when a valid client device identifier is supplied)
+  if (cleanDevice && cleanDevice !== 'DEV-UNKNOWN') {
+    const devGate = checkAttemptBucket(
+      `device:${cleanDevice}`,
+      lockMs,
+      nowMs,
+      429,
+      (sec) => `Too many failed sign-in attempts from this device. Retry in ${sec} seconds.`
+    );
+    if (!devGate.allowed) return devGate;
+  }
+
+  // 3. CGNAT-safe (IP + account) pair bucket
+  if (cleanIp && cleanIp !== 'unknown' && cleanEmail) {
+    const ipAcctGate = checkAttemptBucket(
+      `ip_acct:${cleanIp}:${cleanEmail}`,
+      lockMs,
+      nowMs,
+      429,
+      (sec) => `Too many failed attempts for this account from your network. Retry in ${sec} seconds.`
+    );
+    if (!ipAcctGate.allowed) return ipAcctGate;
+  }
+
+  // 4. Per-account lockout bucket
+  if (cleanEmail) {
+    const acctGate = checkAttemptBucket(
+      `acct:${cleanEmail}`,
+      lockMs,
+      nowMs,
+      423,
+      (sec) => `Account temporarily locked due to repeated failed attempts. Retry in ${sec} seconds or contact Owner.`
+    );
+    if (!acctGate.allowed) return acctGate;
   }
 
   return { allowed: true };
 }
 
-export function recordFailedLoginAttempt(email: string, clientIp: string): {
+export function recordFailedLoginAttempt(
+  email: string,
+  clientIp: string,
+  deviceId?: string
+): {
   accountLocked: boolean;
   lockedUntil: number | null;
   failedCount: number;
 } {
   const nowMs = Date.now();
   const maxAcct = getMaxAccountAttempts();
+  const maxIpAcct = getIpAccountMaxAttempts();
+  const maxDevice = getDeviceMaxAttempts();
   const maxIp = getIpWindowMaxAttempts();
   const lockMs = getLockoutDurationMs();
+
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanIp = clientIp.trim();
+  const cleanDevice =
+    deviceId && /^DEV-[A-Z0-9-]{4,36}$/i.test(deviceId.trim())
+      ? deviceId.trim().toUpperCase()
+      : '';
 
   let accountLocked = false;
   let lockedUntil: number | null = null;
   let failedCount = 1;
 
-  if (email) {
-    const key = `acct:${email}`;
-    const prev = getLoginAttemptRecord(key);
-    const windowExpired = !prev || nowMs - prev.firstFailedAt > lockMs;
-    const nextCount = windowExpired ? 1 : prev.failedCount + 1;
-    const nextLockedUntil = nextCount >= maxAcct ? nowMs + lockMs : 0;
-    saveLoginAttemptRecord({
-      attemptKey: key,
-      failedCount: nextCount,
-      firstFailedAt: windowExpired ? nowMs : prev.firstFailedAt,
-      lastAttemptAt: nowMs,
-      lockedUntil: nextLockedUntil,
-    });
-    failedCount = nextCount;
-    if (nextLockedUntil > 0) {
-      accountLocked = true;
-      lockedUntil = nextLockedUntil;
-    }
+  if (cleanEmail) {
+    const acctRes = incrementAttemptBucket(`acct:${cleanEmail}`, maxAcct, lockMs, nowMs);
+    accountLocked = acctRes.locked;
+    lockedUntil = acctRes.lockedUntil;
+    failedCount = acctRes.count;
   }
 
-  if (clientIp) {
-    const ipKey = `ip:${clientIp}`;
-    const prevIp = getLoginAttemptRecord(ipKey);
-    const windowExpired = !prevIp || nowMs - prevIp.firstFailedAt > lockMs;
-    const nextCount = windowExpired ? 1 : prevIp.failedCount + 1;
-    const nextLockedUntil = nextCount >= maxIp ? nowMs + lockMs : 0;
-    saveLoginAttemptRecord({
-      attemptKey: ipKey,
-      failedCount: nextCount,
-      firstFailedAt: windowExpired ? nowMs : prevIp.firstFailedAt,
-      lastAttemptAt: nowMs,
-      lockedUntil: nextLockedUntil,
-    });
+  if (cleanIp && cleanIp !== 'unknown' && cleanEmail) {
+    incrementAttemptBucket(`ip_acct:${cleanIp}:${cleanEmail}`, maxIpAcct, lockMs, nowMs);
+  }
+
+  if (cleanDevice && cleanDevice !== 'DEV-UNKNOWN') {
+    incrementAttemptBucket(`device:${cleanDevice}`, maxDevice, lockMs, nowMs);
+  }
+
+  if (cleanIp && cleanIp !== 'unknown') {
+    incrementAttemptBucket(`ip:${cleanIp}`, maxIp, lockMs, nowMs);
   }
 
   return { accountLocked, lockedUntil, failedCount };
 }
 
-export function clearAccountLockout(email: string): void {
-  if (email) {
-    deleteLoginAttemptRecord(`acct:${email.trim().toLowerCase()}`);
+export function clearAccountLockout(
+  email: string,
+  clientIp?: string,
+  deviceId?: string
+): void {
+  const cleanEmail = email.trim().toLowerCase();
+  if (cleanEmail) {
+    deleteLoginAttemptsForEmail(cleanEmail);
+  }
+  const cleanIp = (clientIp || '').trim();
+  if (cleanIp && cleanIp !== 'unknown' && cleanEmail) {
+    deleteLoginAttemptRecord(`ip_acct:${cleanIp}:${cleanEmail}`);
+  }
+  const cleanDevice =
+    deviceId && /^DEV-[A-Z0-9-]{4,36}$/i.test(deviceId.trim())
+      ? deviceId.trim().toUpperCase()
+      : '';
+  if (cleanDevice && cleanDevice !== 'DEV-UNKNOWN') {
+    deleteLoginAttemptRecord(`device:${cleanDevice}`);
   }
 }
 

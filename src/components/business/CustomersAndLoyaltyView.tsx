@@ -243,7 +243,7 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
               <button
                 type="button"
                 onClick={() => setInspectCustomer(c)}
-                className="min-h-[36px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-royal-900 inline-flex items-center gap-1 cursor-pointer"
+                className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-xs font-semibold text-royal-900 inline-flex items-center gap-1 cursor-pointer"
               >
                 <Receipt className="w-3.5 h-3.5" />
                 <span>Purchase History</span>
@@ -256,7 +256,7 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                     setRepayTarget(c);
                     setRepayAmount(String(c.creditBalanceTzs));
                   }}
-                  className="min-h-[36px] px-3 rounded-lg bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                  className="min-h-[44px] px-3.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
                 >
                   Record Credit Repayment
                 </button>

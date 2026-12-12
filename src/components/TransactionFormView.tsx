@@ -571,7 +571,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                     type="button"
                     disabled={disabled}
                     onClick={() => setStatus(opt.id)}
-                    className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
+                    className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
                       disabled
                         ? 'opacity-40 cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400'
                         : active
@@ -615,7 +615,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                   key={amt}
                   type="button"
                   onClick={() => setAmountInput(String(amt))}
-                  className="min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-amber-100 text-slate-800 font-mono text-xs font-semibold transition-colors cursor-pointer"
+                  className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-amber-100 text-slate-800 font-mono text-xs font-semibold transition-colors cursor-pointer inline-flex items-center"
                 >
                   {formatTzs(amt, true)}
                 </button>

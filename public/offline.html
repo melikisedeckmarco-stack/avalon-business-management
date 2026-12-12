@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AVALON INVESTMENT — Offline</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      background: #071942;
+      color: #ffffff;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      text-align: center;
+      box-sizing: border-box;
+    }
+    .card {
+      max-width: 420px;
+      padding: 32px 24px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(250, 204, 21, 0.25);
+      border-radius: 20px;
+      backdrop-filter: blur(10px);
+      margin: 16px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 6px 14px;
+      background: #facc15;
+      color: #071942;
+      font-weight: 700;
+      font-size: 11px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      border-radius: 9999px;
+      margin-bottom: 16px;
+    }
+    h1 {
+      font-size: 22px;
+      margin: 0 0 10px 0;
+      color: #ffffff;
+    }
+    p {
+      font-size: 14px;
+      color: #cbd5e1;
+      line-height: 1.5;
+      margin: 0 0 20px 0;
+    }
+    .btn {
+      display: inline-block;
+      background: #facc15;
+      color: #071942;
+      font-weight: 600;
+      font-size: 13px;
+      padding: 12px 24px;
+      border-radius: 12px;
+      text-decoration: none;
+      cursor: pointer;
+      border: none;
+    }
+    .btn:active {
+      transform: scale(0.98);
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">Offline Storage Active</div>
+    <h1>AVALON INVESTMENT</h1>
+    <p>You are currently offline. Cached interface and local offline queues remain accessible on your device.</p>
+    <button class="btn" onclick="window.location.reload()">Retry Connection</button>
+  </div>
+</body>
+</html>

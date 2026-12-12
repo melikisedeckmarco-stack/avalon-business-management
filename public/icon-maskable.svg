@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGradMask" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b2259" />
+      <stop offset="60%" stop-color="#071942" />
+      <stop offset="100%" stop-color="#030b20" />
+    </linearGradient>
+    <linearGradient id="goldGradMask" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fef08a" />
+      <stop offset="40%" stop-color="#facc15" />
+      <stop offset="100%" stop-color="#ca8a04" />
+    </linearGradient>
+    <linearGradient id="shieldGradMask" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1e3a8a" stop-opacity="0.6" />
+      <stop offset="100%" stop-color="#0f172a" stop-opacity="0.9" />
+    </linearGradient>
+    <filter id="glowMask" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="12" flood-color="#000000" flood-opacity="0.5" />
+    </filter>
+  </defs>
+
+  <!-- Full-bleed background with zero rounded corners (maskable requires edge-to-edge) -->
+  <rect width="512" height="512" fill="url(#bgGradMask)" />
+
+  <!-- Logo scaled down 0.78 and centered at (256, 256) to ensure 15% safe padding -->
+  <g transform="translate(56.32, 56.32) scale(0.78)">
+    <!-- Outer Shield Badge -->
+    <g filter="url(#glowMask)">
+      <path
+        d="M 256 72 
+           C 340 72, 396 96, 412 144
+           C 412 280, 348 376, 256 428
+           C 164 376, 100 280, 100 144
+           C 116 96, 172 72, 256 72 Z"
+        fill="url(#shieldGradMask)"
+        stroke="url(#goldGradMask)"
+        stroke-width="12"
+        stroke-linejoin="round"
+      />
+    </g>
+
+    <!-- Stylized Geometric Avalon "A" & Chevron -->
+    <path
+      d="M 256 138 L 174 332 L 210 332 L 234 274 L 278 274 L 302 332 L 338 332 Z
+         M 256 218 L 270 252 L 242 252 Z"
+      fill="url(#goldGradMask)"
+    />
+
+    <!-- Upward Investment Crest / Chevron -->
+    <path
+      d="M 256 160 L 290 240 L 274 240 L 256 198 L 238 240 L 222 240 Z"
+      fill="#ffffff"
+      opacity="0.95"
+    />
+
+    <!-- Crossbar Diamond -->
+    <polygon
+      points="256,268 266,280 256,292 246,280"
+      fill="#ffffff"
+    />
+
+    <!-- Base Pillar Bar -->
+    <rect x="180" y="356" width="152" height="10" rx="5" fill="url(#goldGradMask)" opacity="0.9" />
+    <circle cx="256" cy="386" r="6" fill="#facc15" />
+  </g>
+</svg>
