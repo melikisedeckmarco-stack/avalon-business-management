@@ -1,0 +1,2201 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+import express from 'express';
+import { createServer as createViteServer } from 'vite';
+import {
+  archiveOperationalLogsBefore,
+  findStoredUserById,
+  getDbIntegrityReport,
+  getMoneyState,
+  getStoredUsers,
+  pingDatabase,
+  resetAllDemoStates,
+  resolveDbPath,
+  saveMoneyState,
+  upsertStoredUser,
+  withDbTransaction,
+} from './src/db/sqliteStore.ts';
+import {
+  checkLoginAllowed,
+  clearAccountLockout,
+  decodeAndVerifySessionToken,
+  disableUserMfa,
+  enableUserMfa,
+  getUserMfaStatus,
+  isDemoLoginAllowed,
+  isProductionRuntime,
+  recordFailedLoginAttempt,
+  revokeAllUserSessions,
+  revokeSessionToken,
+  setupUserMfa,
+  signSessionToken,
+  validateStartupSecurityConfig,
+  verifyUserAccessCode,
+  verifyUserMfaChallenge,
+} from './src/server/authSecurity.ts';
+import {
+  createDatabaseBackup,
+  getBackupScheduleSummary,
+  resolveBackupDir,
+  startScheduledBackupRunner,
+  verifyDatabaseBackup,
+} from './src/server/backupManager.ts';
+import { registerBusinessRoutes } from './src/server/businessRoutes.ts';
+import type {
+  AuditLogEntry,
+  AvalonAppState,
+  Branch,
+  ProviderId,
+  ReconciliationChannelLine,
+  ReconciliationRecord,
+  Transaction,
+  TransactionType,
+  UserAccount,
+} from './src/types.ts';
+import { computeBranchBalances } from './src/utils/balanceEngine.ts';
+import {
+  ALL_PROVIDER_IDS,
+  BANK_AGENCY_PROVIDERS,
+  containsSensitiveSecretPattern,
+  formatTzs,
+  getCashImpact,
+  getTransactionProviderDeltas,
+  isProviderAllowedForType,
+  MOBILE_MONEY_PROVIDERS,
+  PROVIDER_NAMES,
+  TRANSACTION_TYPE_LABELS,
+} from './src/utils/formatters.ts';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+
+function asStr(val: unknown): string {
+  return typeof val === 'string' ? val : '';
+}
+
+function makeId(prefix: string): string {
+  return `${prefix}-${crypto.randomUUID()}`;
+}
+
+function appendMoneyAudit(
+  state: AvalonAppState,
+  entry: Omit<AuditLogEntry, 'id' | 'timestamp'>
+): void {
+  const next: AuditLogEntry = {
+    ...entry,
+    id: makeId('aud'),
+    timestamp: new Date().toISOString(),
+  };
+  state.auditLogs = [next, ...state.auditLogs];
+}
+
+function normalizeRef(ref: string): string {
+  return ref.trim().toUpperCase().replace(/\s+/g, '');
+}
+
+function makeIdempotencyKey(
+  branchId: string,
+  provider: string,
+  reference: string
+): string {
+  return `idem-${branchId}-${provider}-${normalizeRef(reference)}`;
+}
+
+function hasDuplicateRef(
+  state: AvalonAppState,
+  reference: string,
+  provider: string,
+  branchId: string,
+  explicitIdempotencyKey?: string
+): boolean {
+  const norm = normalizeRef(reference);
+  const key = makeIdempotencyKey(branchId, provider, norm);
+  return state.transactions.some(
+    (tx) =>
+      tx.idempotencyKey === key ||
+      (explicitIdempotencyKey ? tx.idempotencyKey === explicitIdempotencyKey : false) ||
+      (normalizeRef(tx.reference) === norm && tx.provider === provider)
+  );
+}
+
+function isValidProviderId(val: unknown): val is ProviderId {
+  return typeof val === 'string' && ALL_PROVIDER_IDS.includes(val as ProviderId);
+}
+
+const RECORDABLE_TX_TYPES: TransactionType[] = [
+  'CASH_IN',
+  'CASH_OUT',
+  'MONEY_TRANSFER',
+  'BANK_DEPOSIT',
+  'BANK_WITHDRAWAL',
+  'FLOAT_TRANSFER',
+];
+
+function isRecordableTxType(val: unknown): val is TransactionType {
+  return typeof val === 'string' && RECORDABLE_TX_TYPES.includes(val as TransactionType);
+}
+
+function hasSensitiveInput(values: Array<string | undefined>): boolean {
+  return values.some((v) => (v ? containsSensitiveSecretPattern(v) : false));
+}
+
+function hasMoneyModuleAccess(user: UserAccount): boolean {
+  if (user.role === 'OWNER' || user.role === 'AUDITOR') return true;
+  if (user.role === 'BUSINESS_MANAGER') return false;
+  return user.moduleAccess !== 'BUSINESS';
+}
+
+function filterStateForUser(
+  user: UserAccount,
+  fullState: AvalonAppState
+): AvalonAppState {
+  if (!hasMoneyModuleAccess(user)) {
+    return {
+      branches: [],
+      transactions: [],
+      floatAdjustments: [],
+      reconciliations: [],
+      auditLogs: [],
+      lastSimulatedSyncAt: null,
+      dataSourceMode: fullState.dataSourceMode,
+    };
+  }
+  if (user.role === 'OWNER' || user.role === 'AUDITOR') {
+    return fullState;
+  }
+  if (user.role === 'MANAGER') {
+    return {
+      ...fullState,
+      branches: fullState.branches.filter((b) => b.id === user.branchId),
+      transactions: fullState.transactions.filter(
+        (t) => t.branchId === user.branchId
+      ),
+      floatAdjustments: fullState.floatAdjustments.filter(
+        (a) => a.branchId === user.branchId
+      ),
+      reconciliations: fullState.reconciliations.filter(
+        (r) => r.branchId === user.branchId
+      ),
+      auditLogs: fullState.auditLogs.filter(
+        (l) => l.branchId === user.branchId || l.branchId === 'ALL'
+      ),
+    };
+  }
+  // CASHIER: strictly assigned branch floats + only their own shift transactions
+  return {
+    ...fullState,
+    branches: fullState.branches.filter((b) => b.id === user.branchId),
+    transactions: fullState.transactions.filter(
+      (t) => t.branchId === user.branchId && t.userId === user.id
+    ),
+    floatAdjustments: fullState.floatAdjustments.filter(
+      (a) => a.branchId === user.branchId
+    ),
+    reconciliations: [],
+    auditLogs: [],
+  };
+}
+
+interface AuthedRequest extends express.Request {
+  authUser?: UserAccount;
+  authToken?: string;
+}
+
+function requireAuth(
+  req: AuthedRequest,
+  res: express.Response,
+  next: express.NextFunction
+): void {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  const verified = token ? decodeAndVerifySessionToken(token) : null;
+  if (!verified) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  req.authUser = verified.user;
+  req.authToken = token;
+  next();
+}
+
+function logPermissionDenied(
+  state: AvalonAppState,
+  user: UserAccount,
+  branchId: string,
+  actionDesc: string
+): void {
+  appendMoneyAudit(state, {
+    userId: user.id,
+    userName: user.name,
+    userRole: user.role,
+    branchId: branchId || 'ALL',
+    deviceId: user.deviceId,
+    action: 'PERMISSION_DENIED',
+    summary: `Backend blocked unauthorized action (${user.role}): ${actionDesc}`,
+    severity: 'WARNING',
+  });
+}
+
+async function startServer() {
+  validateStartupSecurityConfig();
+  resolveDbPath();
+  resolveBackupDir();
+  // Initialize SQLite schema & migrations immediately on server boot
+  getMoneyState();
+  startScheduledBackupRunner();
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    next();
+  });
+  app.use(express.json({ limit: '2mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    try {
+      const dbOk = pingDatabase();
+      if (!dbOk) {
+        res.status(503).json({
+          ok: false,
+          status: 'unavailable',
+          database: 'unavailable',
+        });
+        return;
+      }
+      res.status(200).json({
+        ok: true,
+        status: 'healthy',
+        database: 'connected',
+        timestamp: new Date().toISOString(),
+      });
+    } catch {
+      res.status(503).json({
+        ok: false,
+        status: 'unavailable',
+        database: 'unavailable',
+      });
+    }
+  });
+
+  app.get('/api/auth/runtime-mode', (_req, res) => {
+    res.json({
+      productionMode: isProductionRuntime(),
+      demoModeAllowed: isDemoLoginAllowed(),
+    });
+  });
+
+  // Auth: Login with employee email, access code, and optional MFA TOTP code
+  app.post('/api/auth/login', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      email?: unknown;
+      accessCode?: unknown;
+      mfaCode?: unknown;
+    };
+    const email = asStr(body.email).trim().toLowerCase();
+    const accessCode = asStr(body.accessCode);
+    const mfaCode = asStr(body.mfaCode);
+    const clientIp =
+      asStr(req.headers['x-forwarded-for']).split(',')[0].trim() ||
+      req.socket.remoteAddress ||
+      'unknown';
+
+    const gate = checkLoginAllowed(email, clientIp);
+    if (!gate.allowed) {
+      if (gate.retryAfterSeconds) {
+        res.setHeader('Retry-After', String(gate.retryAfterSeconds));
+      }
+      res.status(gate.statusCode || 429).json({
+        error: gate.error || 'Too many failed sign-in attempts.',
+        retryAfterSeconds: gate.retryAfterSeconds,
+      });
+      return;
+    }
+
+    const storedUsers = getStoredUsers();
+    const found = storedUsers.find(
+      (u) => u.profile.email.toLowerCase() === email
+    );
+
+    if (found && found.isDemoAccount && !isDemoLoginAllowed()) {
+      res.status(403).json({
+        error:
+          'Demo credentials are disabled in production. Sign in with a provisioned production employee account.',
+      });
+      return;
+    }
+
+    if (
+      !found ||
+      found.profile.active === false ||
+      !verifyUserAccessCode(found, accessCode)
+    ) {
+      const failState = recordFailedLoginAttempt(email, clientIp);
+      if (failState.accountLocked && found && hasMoneyModuleAccess(found.profile)) {
+        withDbTransaction(() => {
+          const state = getMoneyState();
+          appendMoneyAudit(state, {
+            userId: found.profile.id,
+            userName: found.profile.name,
+            userRole: found.profile.role,
+            branchId: found.profile.branchId || 'ALL',
+            deviceId: found.profile.deviceId,
+            action: 'PERMISSION_DENIED',
+            summary: `Account locked after ${failState.failedCount} consecutive failed sign-in attempts`,
+            severity: 'CRITICAL',
+          });
+          saveMoneyState(state);
+        });
+      }
+      res.status(failState.accountLocked ? 423 : 401).json({
+        error: failState.accountLocked
+          ? 'Account temporarily locked due to repeated failed attempts.'
+          : 'Invalid employee credentials.',
+      });
+      return;
+    }
+
+    const mfaStatus = getUserMfaStatus(found.profile.id);
+    if (mfaStatus.mfaEnabled && !verifyUserMfaChallenge(found.profile.id, mfaCode)) {
+      if (mfaCode.trim()) {
+        recordFailedLoginAttempt(email, clientIp);
+      }
+      res.status(401).json({
+        mfaRequired: true,
+        error: mfaCode.trim()
+          ? 'Invalid multi-factor authentication code.'
+          : 'Multi-factor authentication code required.',
+      });
+      return;
+    }
+
+    clearAccountLockout(email);
+    const { token, expiresAtMs } = signSessionToken(found.profile);
+    const dataSourceMode = withDbTransaction(() => {
+      const state = getMoneyState();
+      if (hasMoneyModuleAccess(found.profile)) {
+        appendMoneyAudit(state, {
+          userId: found.profile.id,
+          userName: found.profile.name,
+          userRole: found.profile.role,
+          branchId: found.profile.branchId || 'ALL',
+          deviceId: found.profile.deviceId,
+          action: 'LOGIN',
+          summary: `Authenticated into ${found.profile.role} workspace (${found.profile.branchName})`,
+          severity: 'INFO',
+        });
+        saveMoneyState(state);
+      }
+      return state.dataSourceMode;
+    });
+
+    res.json({
+      token,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      user: found.profile,
+      mfaEnabled: mfaStatus.mfaEnabled,
+      dataSourceMode,
+    });
+  });
+
+  app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
+    const state = getMoneyState();
+    res.json({
+      user: req.authUser,
+      mfa: getUserMfaStatus(req.authUser!.id),
+      dataSourceMode: state.dataSourceMode,
+    });
+  });
+
+  app.post('/api/auth/logout', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (req.authToken) {
+      revokeSessionToken(req.authToken, 'USER_LOGOUT');
+    }
+    if (hasMoneyModuleAccess(user)) {
+      withDbTransaction(() => {
+        const state = getMoneyState();
+        appendMoneyAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          branchId: user.branchId || 'ALL',
+          deviceId: user.deviceId,
+          action: 'LOGOUT',
+          summary: `Signed out and revoked session token on ${user.deviceId}`,
+          severity: 'INFO',
+        });
+        saveMoneyState(state);
+      });
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/revoke-sessions', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    const targetUserId = asStr((req.body as { userId?: unknown })?.userId).trim() || actor.id;
+    if (targetUserId !== actor.id && actor.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can revoke sessions for another employee.' });
+      return;
+    }
+    const target = findStoredUserById(targetUserId);
+    if (!target) {
+      res.status(404).json({ error: 'User account not found.' });
+      return;
+    }
+    const validAfterMs = revokeAllUserSessions(targetUserId);
+    if (hasMoneyModuleAccess(actor)) {
+      withDbTransaction(() => {
+        const state = getMoneyState();
+        appendMoneyAudit(state, {
+          userId: actor.id,
+          userName: actor.name,
+          userRole: actor.role,
+          branchId: actor.branchId || 'ALL',
+          deviceId: actor.deviceId,
+          action: 'LOGOUT',
+          summary: `Revoked all active sessions for ${target.profile.name}`,
+          severity: 'WARNING',
+        });
+        saveMoneyState(state);
+      });
+    }
+    res.json({ ok: true, userId: targetUserId, validAfterMs });
+  });
+
+  app.post('/api/auth/unlock-account', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can unlock locked employee accounts.' });
+      return;
+    }
+    const email = asStr((req.body as { email?: unknown })?.email).trim().toLowerCase();
+    if (!email) {
+      res.status(400).json({ error: 'Employee email is required.' });
+      return;
+    }
+    clearAccountLockout(email);
+    res.json({ ok: true, unlockedEmail: email });
+  });
+
+  app.post('/api/auth/change-access-code', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      currentAccessCode?: unknown;
+      newAccessCode?: unknown;
+    };
+    const currentCode = asStr(body.currentAccessCode);
+    const newCode = asStr(body.newAccessCode).trim();
+    if (newCode.length < 8) {
+      res.status(400).json({ error: 'New access code must be at least 8 characters.' });
+      return;
+    }
+    const found = findStoredUserById(actor.id);
+    if (!found || !verifyUserAccessCode(found, currentCode)) {
+      res.status(401).json({ error: 'Current access code is incorrect.' });
+      return;
+    }
+    upsertStoredUser(found.profile, newCode, { isDemoAccount: false });
+    revokeAllUserSessions(actor.id);
+    const { token, expiresAtMs } = signSessionToken(found.profile);
+    res.json({
+      ok: true,
+      token,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      isDemoAccount: false,
+    });
+  });
+
+  // MFA Readiness Endpoints (TOTP + hashed recovery codes)
+  app.get('/api/auth/mfa/status', requireAuth, (req: AuthedRequest, res) => {
+    res.json(getUserMfaStatus(req.authUser!.id));
+  });
+
+  app.post('/api/auth/mfa/setup', requireAuth, (req: AuthedRequest, res) => {
+    const setup = setupUserMfa(req.authUser!);
+    res.json(setup);
+  });
+
+  app.post('/api/auth/mfa/enable', requireAuth, (req: AuthedRequest, res) => {
+    const code = asStr((req.body as { code?: unknown })?.code);
+    const result = enableUserMfa(req.authUser!.id, code);
+    if (!result.enabled) {
+      res.status(400).json({ error: result.error || 'Could not enable MFA.' });
+      return;
+    }
+    res.json({ ok: true, recoveryCodes: result.recoveryCodes });
+  });
+
+  app.post('/api/auth/mfa/disable', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      accessCode?: unknown;
+      code?: unknown;
+    };
+    const found = findStoredUserById(req.authUser!.id);
+    if (!found || !verifyUserAccessCode(found, body.accessCode)) {
+      res.status(401).json({ error: 'Valid access code required to disable MFA.' });
+      return;
+    }
+    const disabled = disableUserMfa(req.authUser!.id, asStr(body.code));
+    if (!disabled) {
+      res.status(400).json({ error: 'Invalid MFA or recovery code.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // Get role-scoped Money Services state
+  app.get('/api/state', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (!hasMoneyModuleAccess(user)) {
+      res.status(403).json({
+        error: 'This employee account is assigned to Business Management / POS only.',
+      });
+      return;
+    }
+    res.json(filterStateForUser(user, getMoneyState()));
+  });
+
+  // Record a new Money Services transaction (validated & permission-checked on backend)
+  app.post('/api/transactions', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (!hasMoneyModuleAccess(user)) {
+      res.status(403).json({
+        error: 'Business POS accounts cannot record Money Services transactions.',
+      });
+      return;
+    }
+    if (user.role === 'AUDITOR') {
+      withDbTransaction(() => {
+        const state = getMoneyState();
+        logPermissionDenied(state, user, 'ALL', 'Attempted to create transaction');
+        saveMoneyState(state);
+      });
+      res.status(403).json({
+        error: 'Auditor accounts are strictly read-only.',
+      });
+      return;
+    }
+
+    const body = req.body as {
+      branchId?: string;
+      type?: TransactionType;
+      provider?: ProviderId;
+      destinationProvider?: ProviderId;
+      amountTzs?: number;
+      estimatedCommissionTzs?: number;
+      status?: 'CONFIRMED' | 'PENDING' | 'FAILED';
+      reference?: string;
+      customerIdentifier?: string;
+      notes?: string;
+      idempotencyKey?: string;
+    };
+
+    const requestedBranchId = body.branchId || user.branchId || '';
+    const enforcedBranchId =
+      user.role === 'OWNER' ? requestedBranchId : user.branchId || '';
+
+    if (user.role !== 'OWNER' && requestedBranchId !== user.branchId) {
+      withDbTransaction(() => {
+        const state = getMoneyState();
+        logPermissionDenied(
+          state,
+          user,
+          requestedBranchId,
+          `Attempted transaction on unassigned branch ${requestedBranchId}`
+        );
+        saveMoneyState(state);
+      });
+      res.status(403).json({
+        error: 'Access denied: cannot post transactions for another branch.',
+      });
+      return;
+    }
+
+    const type = body.type;
+    const provider = body.provider;
+    const rawAmount = Number(body.amountTzs);
+    const amountTzs = Number.isFinite(rawAmount) ? Math.round(rawAmount) : NaN;
+    const rawEstComm =
+      body.estimatedCommissionTzs === undefined
+        ? 0
+        : Number(body.estimatedCommissionTzs);
+    if (!Number.isFinite(rawEstComm) || rawEstComm < 0) {
+      res.status(400).json({ error: 'Estimated commission must be a valid non-negative number.' });
+      return;
+    }
+    const reference = normalizeRef(typeof body.reference === 'string' ? body.reference : '');
+    const status = body.status ?? 'CONFIRMED';
+
+    if (status !== 'CONFIRMED' && status !== 'PENDING' && status !== 'FAILED') {
+      res.status(400).json({ error: 'Invalid transaction status. Must be CONFIRMED, PENDING, or FAILED.' });
+      return;
+    }
+
+    if (!isRecordableTxType(type) || !isValidProviderId(provider)) {
+      res.status(400).json({ error: 'Invalid transaction type or channel.' });
+      return;
+    }
+
+    if (!Number.isFinite(amountTzs) || amountTzs <= 0) {
+      res.status(400).json({ error: 'Amount must be greater than TZS 0.' });
+      return;
+    }
+
+    if (reference.length < 4) {
+      res
+        .status(400)
+        .json({ error: 'Transaction reference must be at least 4 characters.' });
+      return;
+    }
+
+    if (hasSensitiveInput([reference, body.customerIdentifier, body.notes])) {
+      res.status(400).json({
+        error:
+          'Security policy violation: never submit mobile money PINs, bank passwords, or OTPs.',
+      });
+      return;
+    }
+
+    if (!isProviderAllowedForType(provider, type)) {
+      res.status(400).json({
+        error: 'Selected channel is incompatible with transaction type.',
+      });
+      return;
+    }
+
+    if (type === 'FLOAT_TRANSFER') {
+      if (
+        !isValidProviderId(body.destinationProvider) ||
+        body.destinationProvider === provider
+      ) {
+        res.status(400).json({
+          error:
+            'Provider/Bank Transfer requires a valid and different destination provider or bank account.',
+        });
+        return;
+      }
+    }
+
+    const estimatedCommissionTzs =
+      type === 'FLOAT_TRANSFER' ? 0 : Math.round(rawEstComm);
+
+    const canonicalIdempotencyKey = makeIdempotencyKey(
+      enforcedBranchId,
+      provider,
+      reference
+    );
+    const suppliedIdempotencyKey =
+      typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()
+        ? body.idempotencyKey.trim()
+        : canonicalIdempotencyKey;
+
+    try {
+      const outcome = withDbTransaction(():
+        | { ok: true; tx: Transaction }
+        | { ok: false; status: number; message: string } => {
+        const state = getMoneyState();
+        const branch = state.branches.find((b) => b.id === enforcedBranchId);
+        if (!branch) throw { status: 404, message: 'Branch not found.' };
+
+        if (
+          hasDuplicateRef(
+            state,
+            reference,
+            provider,
+            enforcedBranchId,
+            suppliedIdempotencyKey
+          )
+        ) {
+          appendMoneyAudit(state, {
+            userId: user.id,
+            userName: user.name,
+            userRole: user.role,
+            branchId: enforcedBranchId,
+            deviceId: user.deviceId,
+            action: 'DUPLICATE_PREVENTED',
+            summary: `Backend blocked duplicate reference ${reference} (${PROVIDER_NAMES[provider]})`,
+            severity: 'WARNING',
+          });
+          saveMoneyState(state);
+          return {
+            ok: false,
+            status: 409,
+            message: `Duplicate transaction blocked: Reference ${reference} already exists for ${PROVIDER_NAMES[provider]}.`,
+          };
+        }
+
+        if (status === 'CONFIRMED') {
+          const bal = computeBranchBalances(
+            branch,
+            state.transactions,
+            state.floatAdjustments
+          );
+          const cashDelta = getCashImpact(type, amountTzs);
+          if (bal.currentCashTzs + cashDelta < 0) {
+            throw {
+              status: 400,
+              message: `Insufficient physical cash at ${branch.name}. Available: ${formatTzs(
+                bal.currentCashTzs
+              )}.`,
+            };
+          }
+
+          const deltas = getTransactionProviderDeltas({
+            type,
+            provider,
+            destinationProvider: body.destinationProvider,
+            amountTzs,
+          });
+          for (const d of deltas) {
+            if (bal.providers[d.provider].currentBalanceTzs + d.delta < 0) {
+              throw {
+                status: 400,
+                message: `Insufficient ${PROVIDER_NAMES[d.provider]} balance at ${branch.name}. Available: ${formatTzs(
+                  bal.providers[d.provider].currentBalanceTzs
+                )}.`,
+              };
+            }
+          }
+        }
+
+        const now = new Date().toISOString();
+        const txRecord: Transaction = {
+          id: makeId('tx'),
+          idempotencyKey: suppliedIdempotencyKey,
+          reference,
+          branchId: enforcedBranchId,
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          deviceId: user.deviceId,
+          type,
+          provider,
+          destinationProvider:
+            type === 'FLOAT_TRANSFER' ? body.destinationProvider : undefined,
+          amountTzs,
+          estimatedCommissionTzs,
+          confirmedProfitTzs: null,
+          status,
+          customerIdentifier:
+            (typeof body.customerIdentifier === 'string'
+              ? body.customerIdentifier.trim()
+              : '') || 'Walk-in Customer',
+          notes: typeof body.notes === 'string' ? body.notes.trim() : '',
+          createdAt: now,
+          confirmedAt: status === 'CONFIRMED' ? now : undefined,
+          confirmedBy: status === 'CONFIRMED' ? user.name : undefined,
+          syncStatus: 'SYNCED',
+          syncedAt: now,
+        };
+
+        state.transactions = [txRecord, ...state.transactions];
+        appendMoneyAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          branchId: enforcedBranchId,
+          deviceId: user.deviceId,
+          action:
+            status === 'FAILED' ? 'TRANSACTION_FAILED' : 'TRANSACTION_RECORDED',
+          summary:
+            status === 'CONFIRMED'
+              ? `Confirmed ${PROVIDER_NAMES[provider]}${
+                  txRecord.destinationProvider
+                    ? ` → ${PROVIDER_NAMES[txRecord.destinationProvider]}`
+                    : ''
+                } ${TRANSACTION_TYPE_LABELS[type]} of ${formatTzs(amountTzs)} (Ref: ${reference})`
+              : `Recorded ${status} ${PROVIDER_NAMES[provider]} ${TRANSACTION_TYPE_LABELS[type]} of ${formatTzs(
+                  amountTzs
+                )} (Ref: ${reference}) — balances unchanged`,
+          severity: status === 'CONFIRMED' ? 'INFO' : 'WARNING',
+        });
+
+        saveMoneyState(state);
+        return { ok: true, tx: txRecord };
+      });
+      if (!outcome.ok) {
+        res.status(outcome.status).json({ error: outcome.message });
+        return;
+      }
+      res.status(201).json({ transaction: outcome.tx });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Transaction rejected.' });
+    }
+  });
+
+  // Sync offline queue (deduplicates, validates permissions & balances, never silently drops)
+  app.post('/api/sync', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (!hasMoneyModuleAccess(user)) {
+      res.status(403).json({ error: 'Business POS accounts cannot sync Money Services queue.' });
+      return;
+    }
+    if (user.role === 'AUDITOR') {
+      withDbTransaction(() => {
+        const state = getMoneyState();
+        logPermissionDenied(state, user, 'ALL', 'Attempted offline queue sync');
+        saveMoneyState(state);
+      });
+      res.status(403).json({ error: 'Auditor accounts are read-only.' });
+      return;
+    }
+
+    const body = req.body as { queue?: Transaction[] };
+    const queue = Array.isArray(body.queue) ? body.queue : [];
+
+    const payload = withDbTransaction(() => {
+      const state = getMoneyState();
+      const storedUsers = getStoredUsers();
+      const results: Array<{
+        id: string;
+        idempotencyKey: string;
+        outcome: 'SYNCED' | 'ALREADY_SYNCED' | 'SYNC_FAILED';
+        error?: string;
+        transaction?: Transaction;
+      }> = [];
+
+      const now = new Date().toISOString();
+
+      for (const item of queue) {
+        if (!item || typeof item !== 'object') {
+          continue;
+        }
+        const itemId = typeof item.id === 'string' && item.id ? item.id : makeId('sync');
+        const targetBranchId =
+          user.role === 'OWNER'
+            ? item.branchId || ''
+            : user.branchId || item.branchId || '';
+
+        if (user.role !== 'OWNER' && item.branchId !== user.branchId) {
+          results.push({
+            id: itemId,
+            idempotencyKey: item.idempotencyKey || '',
+            outcome: 'SYNC_FAILED',
+            error: 'Branch permission mismatch during sync.',
+          });
+          continue;
+        }
+
+        if (user.role === 'CASHIER' && item.userId !== user.id) {
+          results.push({
+            id: itemId,
+            idempotencyKey: item.idempotencyKey || '',
+            outcome: 'SYNC_FAILED',
+            error: 'Cashier can only sync entries created by their own account.',
+          });
+          continue;
+        }
+
+        if (!isRecordableTxType(item.type) || !isValidProviderId(item.provider)) {
+          results.push({
+            id: itemId,
+            idempotencyKey: item.idempotencyKey || '',
+            outcome: 'SYNC_FAILED',
+            error: 'Invalid transaction type or channel in offline queue item.',
+          });
+          continue;
+        }
+
+        if (!isProviderAllowedForType(item.provider, item.type)) {
+          results.push({
+            id: itemId,
+            idempotencyKey: item.idempotencyKey || '',
+            outcome: 'SYNC_FAILED',
+            error: 'Selected channel is incompatible with transaction type.',
+          });
+          continue;
+        }
+
+        if (
+          item.type === 'FLOAT_TRANSFER' &&
+          (!isValidProviderId(item.destinationProvider) ||
+            item.destinationProvider === item.provider)
+        ) {
+          results.push({
+            id: itemId,
+            idempotencyKey: item.idempotencyKey || '',
+            outcome: 'SYNC_FAILED',
+            error: 'Float transfer requires a valid and distinct destination channel.',
+          });
+          continue;
+        }
+
+        const normRef = normalizeRef(
+          typeof item.reference === 'string' ? item.reference : ''
+        );
+        if (normRef.length < 4) {
+          results.push({
+            id: itemId,
+            idempotencyKey: item.idempotencyKey || '',
+            outcome: 'SYNC_FAILED',
+            error: 'Transaction reference must be at least 4 characters.',
+          });
+          continue;
+        }
+
+        const syncAmount = Number(item.amountTzs);
+        if (!Number.isFinite(syncAmount) || syncAmount <= 0) {
+          results.push({
+            id: itemId,
+            idempotencyKey: item.idempotencyKey || '',
+            outcome: 'SYNC_FAILED',
+            error: 'Amount must be greater than TZS 0.',
+          });
+          continue;
+        }
+        const roundedAmount = Math.round(syncAmount);
+
+        const rawComm =
+          item.estimatedCommissionTzs === undefined
+            ? 0
+            : Number(item.estimatedCommissionTzs);
+        if (!Number.isFinite(rawComm) || rawComm < 0) {
+          results.push({
+            id: itemId,
+            idempotencyKey: item.idempotencyKey || '',
+            outcome: 'SYNC_FAILED',
+            error: 'Estimated commission must be a valid non-negative number.',
+          });
+          continue;
+        }
+        const syncCommission =
+          item.type === 'FLOAT_TRANSFER' ? 0 : Math.round(rawComm);
+
+        const canonicalKey = makeIdempotencyKey(
+          targetBranchId,
+          item.provider,
+          normRef
+        );
+        const itemIdemKey =
+          typeof item.idempotencyKey === 'string' && item.idempotencyKey.trim()
+            ? item.idempotencyKey.trim()
+            : canonicalKey;
+
+        const existing = state.transactions.find(
+          (t) => t.idempotencyKey === itemIdemKey
+        );
+        if (existing) {
+          results.push({
+            id: itemId,
+            idempotencyKey: itemIdemKey,
+            outcome: 'ALREADY_SYNCED',
+            transaction: existing,
+          });
+          continue;
+        }
+
+        if (hasDuplicateRef(state, normRef, item.provider, targetBranchId, itemIdemKey)) {
+          results.push({
+            id: itemId,
+            idempotencyKey: itemIdemKey,
+            outcome: 'SYNC_FAILED',
+            error: `Duplicate reference ${normRef} already exists on server.`,
+          });
+          appendMoneyAudit(state, {
+            userId: user.id,
+            userName: user.name,
+            userRole: user.role,
+            branchId: targetBranchId,
+            deviceId: user.deviceId,
+            action: 'DUPLICATE_PREVENTED',
+            summary: `Sync rejected duplicate reference ${normRef} (${PROVIDER_NAMES[item.provider]})`,
+            severity: 'WARNING',
+          });
+          continue;
+        }
+
+        if (
+          hasSensitiveInput([
+            normRef,
+            item.customerIdentifier,
+            item.notes,
+          ])
+        ) {
+          results.push({
+            id: itemId,
+            idempotencyKey: itemIdemKey,
+            outcome: 'SYNC_FAILED',
+            error: 'Security policy violation: sensitive credential keyword detected.',
+          });
+          continue;
+        }
+
+        const branch = state.branches.find((b) => b.id === targetBranchId);
+        if (!branch) {
+          results.push({
+            id: itemId,
+            idempotencyKey: itemIdemKey,
+            outcome: 'SYNC_FAILED',
+            error: 'Branch not found.',
+          });
+          continue;
+        }
+
+        const targetStatus: 'CONFIRMED' | 'FAILED' =
+          item.status === 'FAILED' ? 'FAILED' : 'CONFIRMED';
+
+        if (targetStatus === 'CONFIRMED') {
+          const bal = computeBranchBalances(
+            branch,
+            state.transactions,
+            state.floatAdjustments
+          );
+          const cashDelta = getCashImpact(item.type, roundedAmount);
+          if (bal.currentCashTzs + cashDelta < 0) {
+            results.push({
+              id: itemId,
+              idempotencyKey: itemIdemKey,
+              outcome: 'SYNC_FAILED',
+              error: `Insufficient cash (${formatTzs(bal.currentCashTzs)}) at ${branch.name} during sync.`,
+            });
+            appendMoneyAudit(state, {
+              userId: user.id,
+              userName: user.name,
+              userRole: user.role,
+              branchId: targetBranchId,
+              deviceId: user.deviceId,
+              action: 'SYNC_FAILED',
+              summary: `Sync failed for offline Ref ${normRef}: insufficient physical cash`,
+              severity: 'WARNING',
+            });
+            continue;
+          }
+
+          const deltas = getTransactionProviderDeltas({
+            type: item.type,
+            provider: item.provider,
+            destinationProvider: item.destinationProvider,
+            amountTzs: roundedAmount,
+          });
+          const lowChannel = deltas.find(
+            (d) => bal.providers[d.provider].currentBalanceTzs + d.delta < 0
+          );
+          if (lowChannel) {
+            results.push({
+              id: itemId,
+              idempotencyKey: itemIdemKey,
+              outcome: 'SYNC_FAILED',
+              error: `Insufficient ${PROVIDER_NAMES[lowChannel.provider]} balance during sync.`,
+            });
+            appendMoneyAudit(state, {
+              userId: user.id,
+              userName: user.name,
+              userRole: user.role,
+              branchId: targetBranchId,
+              deviceId: user.deviceId,
+              action: 'SYNC_FAILED',
+              summary: `Sync failed for offline Ref ${normRef}: insufficient ${PROVIDER_NAMES[lowChannel.provider]} balance`,
+              severity: 'WARNING',
+            });
+            continue;
+          }
+        }
+
+        const creatorRecord =
+          storedUsers.find((u) => u.profile.id === item.userId)?.profile || user;
+
+        const syncedTx: Transaction = {
+          id: itemId,
+          idempotencyKey: itemIdemKey,
+          reference: normRef,
+          branchId: targetBranchId,
+          userId: creatorRecord.id,
+          userName: creatorRecord.name,
+          userRole: creatorRecord.role,
+          deviceId: creatorRecord.deviceId,
+          type: item.type,
+          provider: item.provider,
+          destinationProvider:
+            item.type === 'FLOAT_TRANSFER' ? item.destinationProvider : undefined,
+          amountTzs: roundedAmount,
+          estimatedCommissionTzs: syncCommission,
+          confirmedProfitTzs: null,
+          status: targetStatus,
+          customerIdentifier:
+            (typeof item.customerIdentifier === 'string'
+              ? item.customerIdentifier.trim()
+              : '') || 'Walk-in Customer',
+          notes: typeof item.notes === 'string' ? item.notes.trim() : '',
+          createdAt:
+            typeof item.createdAt === 'string' && !Number.isNaN(Date.parse(item.createdAt))
+              ? item.createdAt
+              : now,
+          confirmedAt: targetStatus === 'FAILED' ? undefined : now,
+          confirmedBy: targetStatus === 'FAILED' ? undefined : user.name,
+          syncStatus: 'SYNCED',
+          syncedAt: now,
+          syncError: undefined,
+        };
+        state.transactions = [syncedTx, ...state.transactions];
+        results.push({
+          id: itemId,
+          idempotencyKey: itemIdemKey,
+          outcome: 'SYNCED',
+          transaction: syncedTx,
+        });
+      }
+
+      const syncedCount = results.filter((r) => r.outcome === 'SYNCED').length;
+      const failedCount = results.filter((r) => r.outcome === 'SYNC_FAILED').length;
+      state.lastSimulatedSyncAt = now;
+
+      if (queue.length > 0) {
+        appendMoneyAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          branchId: user.branchId || 'ALL',
+          deviceId: user.deviceId,
+          action: 'OFFLINE_SYNC',
+          summary: `Offline sync processed ${queue.length} item(s): ${syncedCount} synced, ${failedCount} sync failed`,
+          severity: failedCount > 0 ? 'WARNING' : 'INFO',
+        });
+      }
+
+      saveMoneyState(state);
+      return {
+        results,
+        state: filterStateForUser(user, state),
+      };
+    });
+
+    res.json(payload);
+  });
+
+  // Confirm or fail a PENDING transaction (Owner & Manager only)
+  app.post(
+    '/api/transactions/:id/status',
+    requireAuth,
+    (req: AuthedRequest, res) => {
+      const user = req.authUser!;
+      if (!hasMoneyModuleAccess(user) || (user.role !== 'OWNER' && user.role !== 'MANAGER')) {
+        withDbTransaction(() => {
+          const state = getMoneyState();
+          logPermissionDenied(
+            state,
+            user,
+            user.branchId || 'ALL',
+            `Attempted status change on tx ${req.params.id}`
+          );
+          saveMoneyState(state);
+        });
+        res.status(403).json({
+          error: 'Only Owner or Branch Manager can confirm or fail pending transactions.',
+        });
+        return;
+      }
+
+      const nextStatus = (req.body as { status?: 'CONFIRMED' | 'FAILED' }).status;
+      if (nextStatus !== 'CONFIRMED' && nextStatus !== 'FAILED') {
+        res.status(400).json({ error: 'Invalid target status.' });
+        return;
+      }
+
+      try {
+        const outcome = withDbTransaction(():
+          | { ok: true }
+          | { ok: false; status: number; message: string } => {
+          const state = getMoneyState();
+          const tx = state.transactions.find((t) => t.id === req.params.id);
+          if (!tx) throw { status: 404, message: 'Transaction not found.' };
+          if (user.role === 'MANAGER' && tx.branchId !== user.branchId) {
+            logPermissionDenied(state, user, tx.branchId, `Cross-branch status change on ${tx.reference}`);
+            saveMoneyState(state);
+            return { ok: false, status: 403, message: 'Cannot modify another branch.' };
+          }
+          if (tx.status !== 'PENDING') {
+            throw {
+              status: 400,
+              message: `Transaction ${tx.reference} is ${tx.status}. Only PENDING entries can be transitioned.`,
+            };
+          }
+
+          if (nextStatus === 'CONFIRMED') {
+            const branch = state.branches.find((b) => b.id === tx.branchId);
+            if (!branch) throw { status: 404, message: 'Branch not found.' };
+            const bal = computeBranchBalances(
+              branch,
+              state.transactions,
+              state.floatAdjustments
+            );
+            if (bal.currentCashTzs + getCashImpact(tx.type, tx.amountTzs) < 0) {
+              throw {
+                status: 400,
+                message: `Cannot confirm ${tx.reference}: insufficient physical cash.`,
+              };
+            }
+            const deltas = getTransactionProviderDeltas(tx);
+            for (const d of deltas) {
+              if (bal.providers[d.provider].currentBalanceTzs + d.delta < 0) {
+                throw {
+                  status: 400,
+                  message: `Cannot confirm ${tx.reference}: insufficient ${PROVIDER_NAMES[d.provider]} balance.`,
+                };
+              }
+            }
+          }
+
+          const now = new Date().toISOString();
+          state.transactions = state.transactions.map((item) =>
+            item.id === tx.id
+              ? {
+                  ...item,
+                  status: nextStatus,
+                  confirmedAt: nextStatus === 'CONFIRMED' ? now : undefined,
+                  confirmedBy: nextStatus === 'CONFIRMED' ? user.name : undefined,
+                }
+              : item
+          );
+
+          appendMoneyAudit(state, {
+            userId: user.id,
+            userName: user.name,
+            userRole: user.role,
+            branchId: tx.branchId,
+            deviceId: user.deviceId,
+            action:
+              nextStatus === 'CONFIRMED'
+                ? 'TRANSACTION_CONFIRMED'
+                : 'TRANSACTION_FAILED',
+            summary:
+              nextStatus === 'CONFIRMED'
+                ? `Confirmed pending ${tx.reference} (${PROVIDER_NAMES[tx.provider]})`
+                : `Marked pending ${tx.reference} FAILED — balances unchanged`,
+            severity: nextStatus === 'CONFIRMED' ? 'INFO' : 'WARNING',
+          });
+
+          saveMoneyState(state);
+          return { ok: true };
+        });
+        if (!outcome.ok) {
+          res.status(outcome.status).json({ error: outcome.message });
+          return;
+        }
+        res.json({ ok: true });
+      } catch (err: unknown) {
+        const e = err as { status?: number; message?: string };
+        res.status(e.status || 400).json({ error: e.message || 'Status update failed.' });
+      }
+    }
+  );
+
+  // Edit non-financial note only (never alters amounts or deletes)
+  app.patch(
+    '/api/transactions/:id/note',
+    requireAuth,
+    (req: AuthedRequest, res) => {
+      const user = req.authUser!;
+      if (!hasMoneyModuleAccess(user) || user.role === 'AUDITOR') {
+        withDbTransaction(() => {
+          const state = getMoneyState();
+          logPermissionDenied(state, user, 'ALL', `Attempted note edit on ${req.params.id}`);
+          saveMoneyState(state);
+        });
+        res.status(403).json({ error: 'Auditor accounts are read-only.' });
+        return;
+      }
+
+      const note = asStr((req.body as { notes?: unknown })?.notes).trim();
+      if (hasSensitiveInput([note])) {
+        res.status(400).json({
+          error: 'Security policy violation: never store PINs, passwords, or OTPs.',
+        });
+        return;
+      }
+
+      try {
+        withDbTransaction(() => {
+          const state = getMoneyState();
+          const tx = state.transactions.find((t) => t.id === req.params.id);
+          if (!tx) throw { status: 404, message: 'Transaction not found.' };
+          if (user.role === 'MANAGER' && tx.branchId !== user.branchId) {
+            throw { status: 403, message: 'Cannot edit another branch.' };
+          }
+          if (
+            user.role === 'CASHIER' &&
+            (tx.userId !== user.id || tx.status !== 'PENDING')
+          ) {
+            throw {
+              status: 403,
+              message: 'Cashiers can only edit notes on their own pending transactions.',
+            };
+          }
+
+          const now = new Date().toISOString();
+          state.transactions = state.transactions.map((item) =>
+            item.id === tx.id
+              ? { ...item, notes: note, editedAt: now, editedBy: user.name }
+              : item
+          );
+
+          appendMoneyAudit(state, {
+            userId: user.id,
+            userName: user.name,
+            userRole: user.role,
+            branchId: tx.branchId,
+            deviceId: user.deviceId,
+            action: 'TRANSACTION_EDITED',
+            summary: `Updated note on ${tx.reference}: "${note || 'Cleared'}"`,
+            severity: 'INFO',
+          });
+
+          saveMoneyState(state);
+        });
+        res.json({ ok: true });
+      } catch (err: unknown) {
+        const e = err as { status?: number; message?: string };
+        res.status(e.status || 400).json({ error: e.message || 'Note update failed.' });
+      }
+    }
+  );
+
+  // Reverse a CONFIRMED transaction via immutable Reversal Entry (never deletes)
+  app.post(
+    '/api/transactions/:id/reverse',
+    requireAuth,
+    (req: AuthedRequest, res) => {
+      const user = req.authUser!;
+      if (!hasMoneyModuleAccess(user) || (user.role !== 'OWNER' && user.role !== 'MANAGER')) {
+        withDbTransaction(() => {
+          const state = getMoneyState();
+          logPermissionDenied(
+            state,
+            user,
+            user.branchId || 'ALL',
+            `Attempted reversal on ${req.params.id}`
+          );
+          saveMoneyState(state);
+        });
+        res.status(403).json({
+          error: 'Only Owner or Branch Manager can issue transaction reversals.',
+        });
+        return;
+      }
+
+      const reason = (typeof (req.body as { reason?: string }).reason === 'string'
+        ? (req.body as { reason?: string }).reason!
+        : ''
+      ).trim();
+      if (reason.length < 5) {
+        res.status(400).json({
+          error: 'A reversal explanation (at least 5 characters) is required.',
+        });
+        return;
+      }
+      if (hasSensitiveInput([reason])) {
+        res.status(400).json({
+          error: 'Security policy violation: never store PINs, passwords, or OTPs.',
+        });
+        return;
+      }
+
+      try {
+        const outcome = withDbTransaction(():
+          | { ok: true; rev: Transaction }
+          | { ok: false; status: number; message: string } => {
+          const state = getMoneyState();
+          const tx = state.transactions.find((t) => t.id === req.params.id);
+          if (!tx) throw { status: 404, message: 'Transaction not found.' };
+          if (user.role === 'MANAGER' && tx.branchId !== user.branchId) {
+            logPermissionDenied(state, user, tx.branchId, `Cross-branch reversal on ${tx.reference}`);
+            saveMoneyState(state);
+            return { ok: false, status: 403, message: 'Cannot reverse another branch transaction.' };
+          }
+          if (tx.status !== 'CONFIRMED' || tx.type === 'REVERSAL') {
+            throw {
+              status: 400,
+              message: 'Only active CONFIRMED non-reversal transactions can be reversed.',
+            };
+          }
+          if (state.transactions.some((t) => t.reversesTxId === tx.id)) {
+            throw {
+              status: 409,
+              message: `Transaction ${tx.reference} already has a reversal entry.`,
+            };
+          }
+          const branch = state.branches.find((b) => b.id === tx.branchId);
+          if (!branch) throw { status: 404, message: 'Branch not found.' };
+
+          const now = new Date().toISOString();
+          const reversalRef = `REV-${tx.reference}`;
+          const rev: Transaction = {
+            id: makeId('tx-rev'),
+            idempotencyKey: makeIdempotencyKey(tx.branchId, tx.provider, reversalRef),
+            reference: reversalRef,
+            branchId: tx.branchId,
+            userId: user.id,
+            userName: user.name,
+            userRole: user.role,
+            deviceId: user.deviceId,
+            type: 'REVERSAL',
+            provider: tx.provider,
+            destinationProvider: tx.destinationProvider,
+            reversedOriginalType: tx.type,
+            reversesTxId: tx.id,
+            reversesReference: tx.reference,
+            reversalReason: reason,
+            amountTzs: tx.amountTzs,
+            estimatedCommissionTzs: 0,
+            confirmedProfitTzs: null,
+            status: 'CONFIRMED',
+            customerIdentifier: tx.customerIdentifier,
+            notes: `Reversal of ${tx.reference}: ${reason}`,
+            createdAt: now,
+            confirmedAt: now,
+            confirmedBy: user.name,
+            syncStatus: 'SYNCED',
+            syncedAt: now,
+          };
+
+          const bal = computeBranchBalances(
+            branch,
+            state.transactions,
+            state.floatAdjustments
+          );
+          const revCashDelta = getCashImpact('REVERSAL', rev.amountTzs, tx.type);
+          if (bal.currentCashTzs + revCashDelta < 0) {
+            throw {
+              status: 400,
+              message: `Cannot reverse ${tx.reference}: physical cash drawer would drop below TZS 0.`,
+            };
+          }
+          for (const d of getTransactionProviderDeltas(rev)) {
+            if (bal.providers[d.provider].currentBalanceTzs + d.delta < 0) {
+              throw {
+                status: 400,
+                message: `Cannot reverse ${tx.reference}: ${PROVIDER_NAMES[d.provider]} balance would drop below TZS 0.`,
+              };
+            }
+          }
+
+          state.transactions = [
+            rev,
+            ...state.transactions.map((item) =>
+              item.id === tx.id
+                ? {
+                    ...item,
+                    status: 'REVERSED' as const,
+                    reversedAt: now,
+                    reversedBy: user.name,
+                    reversalReason: reason,
+                    confirmedProfitTzs: null,
+                  }
+                : item
+            ),
+          ];
+
+          appendMoneyAudit(state, {
+            userId: user.id,
+            userName: user.name,
+            userRole: user.role,
+            branchId: tx.branchId,
+            deviceId: user.deviceId,
+            action: 'TRANSACTION_REVERSED',
+            summary: `Reversed ${tx.reference} via ${reversalRef} (${formatTzs(
+              tx.amountTzs
+            )}) · Reason: ${reason}`,
+            severity: 'WARNING',
+          });
+
+          saveMoneyState(state);
+          return { ok: true, rev };
+        });
+        if (!outcome.ok) {
+          res.status(outcome.status).json({ error: outcome.message });
+          return;
+        }
+        res.status(201).json({ reversal: outcome.rev });
+      } catch (err: unknown) {
+        const e = err as { status?: number; message?: string };
+        res.status(e.status || 400).json({ error: e.message || 'Reversal failed.' });
+      }
+    }
+  );
+
+  // Explicit guard: confirmed financial transactions cannot be deleted
+  app.delete('/api/transactions/:id', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    withDbTransaction(() => {
+      const state = getMoneyState();
+      logPermissionDenied(
+        state,
+        user,
+        user.branchId || 'ALL',
+        `Attempted permanent deletion of transaction ${req.params.id}`
+      );
+      saveMoneyState(state);
+    });
+    res.status(405).json({
+      error:
+        'Confirmed financial transactions cannot be permanently deleted. Issue a reversal entry instead.',
+    });
+  });
+
+  // Float / Vault adjustments (Owner & Manager only)
+  app.post('/api/floats/adjust', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (!hasMoneyModuleAccess(user) || (user.role !== 'OWNER' && user.role !== 'MANAGER')) {
+      withDbTransaction(() => {
+        const state = getMoneyState();
+        logPermissionDenied(state, user, user.branchId || 'ALL', 'Attempted float adjustment');
+        saveMoneyState(state);
+      });
+      res.status(403).json({
+        error: 'Only Owner or Branch Manager can post float adjustments.',
+      });
+      return;
+    }
+
+    const body = req.body as {
+      branchId?: string;
+      target?: ProviderId | 'CASH_VAULT';
+      direction?: 'TOP_UP' | 'REDUCE';
+      amountTzs?: number;
+      reference?: string;
+      notes?: string;
+    };
+
+    const targetBranchId =
+      user.role === 'OWNER' ? body.branchId || '' : user.branchId || '';
+    if (user.role === 'MANAGER' && body.branchId && body.branchId !== user.branchId) {
+      res.status(403).json({ error: 'Cannot adjust another branch.' });
+      return;
+    }
+
+    const rawAmount = Number(body.amountTzs);
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+      res.status(400).json({ error: 'Adjustment amount must be a valid number exceeding TZS 0.' });
+      return;
+    }
+    const amountTzs = Math.round(rawAmount);
+
+    const target = body.target ?? 'CASH_VAULT';
+    if (target !== 'CASH_VAULT' && !isValidProviderId(target)) {
+      res.status(400).json({ error: 'Invalid float adjustment channel target.' });
+      return;
+    }
+    const direction = body.direction ?? 'TOP_UP';
+    if (direction !== 'TOP_UP' && direction !== 'REDUCE') {
+      res.status(400).json({ error: 'Invalid adjustment direction. Must be TOP_UP or REDUCE.' });
+      return;
+    }
+    if (hasSensitiveInput([body.reference, body.notes])) {
+      res.status(400).json({
+        error: 'Security policy violation: never store PINs, passwords, or OTPs.',
+      });
+      return;
+    }
+
+    const signed = direction === 'TOP_UP' ? amountTzs : -amountTzs;
+
+    try {
+      withDbTransaction(() => {
+        const state = getMoneyState();
+        const branch = state.branches.find((b) => b.id === targetBranchId);
+        if (!branch) throw { status: 404, message: 'Branch not found.' };
+
+        const bal = computeBranchBalances(
+          branch,
+          state.transactions,
+          state.floatAdjustments
+        );
+        if (target === 'CASH_VAULT' && bal.currentCashTzs + signed < 0) {
+          throw { status: 400, message: 'Cannot reduce physical cash below TZS 0.' };
+        }
+        if (
+          target !== 'CASH_VAULT' &&
+          bal.providers[target].currentBalanceTzs + signed < 0
+        ) {
+          throw {
+            status: 400,
+            message: `Cannot reduce ${PROVIDER_NAMES[target]} balance below TZS 0.`,
+          };
+        }
+
+        const ref =
+          normalizeRef(typeof body.reference === 'string' ? body.reference : '') ||
+          `ADJ-${Math.floor(1000 + Math.random() * 8999)}`;
+        const now = new Date().toISOString();
+
+        state.floatAdjustments = [
+          {
+            id: makeId('adj'),
+            branchId: targetBranchId,
+            target,
+            direction,
+            amountTzs,
+            reference: ref,
+            recordedBy: user.name,
+            deviceId: user.deviceId,
+            createdAt: now,
+            notes:
+              (typeof body.notes === 'string' ? body.notes.trim() : '') ||
+              'Super-agent rebalance',
+          },
+          ...state.floatAdjustments,
+        ];
+
+        appendMoneyAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          branchId: targetBranchId,
+          deviceId: user.deviceId,
+          action: 'FLOAT_ADJUSTMENT',
+          summary: `${direction === 'TOP_UP' ? 'Topped up' : 'Swept'} ${
+            target === 'CASH_VAULT' ? 'Physical Cash' : PROVIDER_NAMES[target]
+          } by ${formatTzs(amountTzs)} (Ref: ${ref})`,
+          severity: 'INFO',
+        });
+
+        saveMoneyState(state);
+      });
+      res.status(201).json({ ok: true });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Adjustment failed.' });
+    }
+  });
+
+  // Save full multi-channel reconciliation record (requires explanation if difference != 0)
+  app.post('/api/reconciliations', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (!hasMoneyModuleAccess(user) || (user.role !== 'OWNER' && user.role !== 'MANAGER')) {
+      withDbTransaction(() => {
+        const state = getMoneyState();
+        logPermissionDenied(state, user, user.branchId || 'ALL', 'Attempted reconciliation submission');
+        saveMoneyState(state);
+      });
+      res.status(403).json({
+        error: 'Only Owner or Branch Manager can submit reconciliations.',
+      });
+      return;
+    }
+
+    const body = req.body as {
+      branchId?: string;
+      actualCashTzs?: number;
+      actualChannels?: Record<ProviderId, number>;
+      explanation?: string;
+    };
+
+    const branchId =
+      user.role === 'OWNER' ? body.branchId || '' : user.branchId || '';
+    if (user.role === 'MANAGER' && body.branchId && body.branchId !== user.branchId) {
+      withDbTransaction(() => {
+        const state = getMoneyState();
+        logPermissionDenied(state, user, body.branchId!, `Cross-branch reconciliation attempt on ${body.branchId}`);
+        saveMoneyState(state);
+      });
+      res.status(403).json({ error: 'Cannot reconcile another branch.' });
+      return;
+    }
+
+    const explanation = (typeof body.explanation === 'string' ? body.explanation : '').trim();
+    if (hasSensitiveInput([explanation])) {
+      res.status(400).json({
+        error: 'Security policy violation: never store PINs, passwords, or OTPs.',
+      });
+      return;
+    }
+
+    try {
+      const record = withDbTransaction(() => {
+        const state = getMoneyState();
+        const branch = state.branches.find((b) => b.id === branchId);
+        if (!branch) throw { status: 404, message: 'Branch not found.' };
+
+        const bal = computeBranchBalances(
+          branch,
+          state.transactions,
+          state.floatAdjustments
+        );
+
+        const rawActualCash =
+          body.actualCashTzs === undefined ? bal.currentCashTzs : Number(body.actualCashTzs);
+        if (!Number.isFinite(rawActualCash) || rawActualCash < 0) {
+          throw { status: 400, message: 'Actual cash amount must be a valid non-negative number.' };
+        }
+        const actualCashTzs = Math.round(rawActualCash);
+        const cashDifferenceTzs = actualCashTzs - bal.currentCashTzs;
+
+        const channelBreakdown = {} as Record<ProviderId, ReconciliationChannelLine>;
+        let actualMobileFloatTzs = 0;
+        let actualBankBalanceTzs = 0;
+
+        for (const pid of ALL_PROVIDER_IDS) {
+          const expected = bal.providers[pid].currentBalanceTzs;
+          const supplied = body.actualChannels?.[pid];
+          const rawActual = supplied === undefined ? expected : Number(supplied);
+          if (!Number.isFinite(rawActual) || rawActual < 0) {
+            throw {
+              status: 400,
+              message: `Actual balance for ${PROVIDER_NAMES[pid]} must be a valid non-negative number.`,
+            };
+          }
+          const actual = Math.round(rawActual);
+          channelBreakdown[pid] = {
+            expectedTzs: expected,
+            actualTzs: actual,
+            differenceTzs: actual - expected,
+          };
+          if (MOBILE_MONEY_PROVIDERS.includes(pid)) {
+            actualMobileFloatTzs += actual;
+          }
+          if (BANK_AGENCY_PROVIDERS.includes(pid)) {
+            actualBankBalanceTzs += actual;
+          }
+        }
+
+        const mobileFloatDifferenceTzs =
+          actualMobileFloatTzs - bal.totalMobileFloatTzs;
+        const bankDifferenceTzs = actualBankBalanceTzs - bal.totalBankBalanceTzs;
+        const totalDifferenceTzs =
+          cashDifferenceTzs + mobileFloatDifferenceTzs + bankDifferenceTzs;
+
+        if (totalDifferenceTzs !== 0 && explanation.length < 6) {
+          throw {
+            status: 400,
+            message:
+              'An explanation (at least 6 characters) is required whenever there is a cash, mobile float, or bank difference.',
+          };
+        }
+
+        const status: ReconciliationRecord['status'] =
+          totalDifferenceTzs === 0
+            ? 'BALANCED'
+            : totalDifferenceTzs < 0
+            ? 'SHORTAGE'
+            : 'EXCESS';
+
+        const rec: ReconciliationRecord = {
+          id: makeId('rec'),
+          branchId,
+          createdAt: new Date().toISOString(),
+          recordedBy: user.name,
+          userRole: user.role,
+          deviceId: user.deviceId,
+          openingCashTzs: bal.openingCashTzs,
+          expectedClosingCashTzs: bal.currentCashTzs,
+          actualCashTzs,
+          cashDifferenceTzs,
+          expectedMobileFloatTzs: bal.totalMobileFloatTzs,
+          actualMobileFloatTzs,
+          mobileFloatDifferenceTzs,
+          expectedBankBalanceTzs: bal.totalBankBalanceTzs,
+          actualBankBalanceTzs,
+          bankDifferenceTzs,
+          totalDifferenceTzs,
+          status,
+          explanation: explanation || 'Balanced without variance.',
+          channelBreakdown,
+        };
+
+        state.reconciliations = [rec, ...state.reconciliations];
+        appendMoneyAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          branchId,
+          deviceId: user.deviceId,
+          action: 'RECONCILIATION_RECORDED',
+          summary: `Reconciliation saved for ${branch.name}: ${status} (${formatTzs(
+            totalDifferenceTzs
+          )}) · ${rec.explanation}`,
+          severity: status === 'BALANCED' ? 'INFO' : 'WARNING',
+        });
+
+        saveMoneyState(state);
+        return rec;
+      });
+      res.status(201).json({ reconciliation: record });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Reconciliation failed.' });
+    }
+  });
+
+  // Confirm settled commission profit (Owner & Manager only)
+  app.post(
+    '/api/commissions/reconcile',
+    requireAuth,
+    (req: AuthedRequest, res) => {
+      const user = req.authUser!;
+      if (!hasMoneyModuleAccess(user) || (user.role !== 'OWNER' && user.role !== 'MANAGER')) {
+        withDbTransaction(() => {
+          const state = getMoneyState();
+          logPermissionDenied(state, user, user.branchId || 'ALL', 'Attempted commission settlement');
+          saveMoneyState(state);
+        });
+        res.status(403).json({
+          error: 'Only Owner or Branch Manager can confirm settled commissions.',
+        });
+        return;
+      }
+
+      const requestedScope = (req.body as { branchId?: string }).branchId || 'ALL';
+      if (
+        user.role === 'MANAGER' &&
+        requestedScope !== 'ALL' &&
+        requestedScope !== user.branchId
+      ) {
+        withDbTransaction(() => {
+          const state = getMoneyState();
+          logPermissionDenied(state, user, requestedScope, `Cross-branch commission settlement on ${requestedScope}`);
+          saveMoneyState(state);
+        });
+        res.status(403).json({ error: 'Cannot settle commissions for another branch.' });
+        return;
+      }
+
+      const scope = user.role === 'OWNER' ? requestedScope : user.branchId || '';
+
+      try {
+        const result = withDbTransaction(() => {
+          const state = getMoneyState();
+          if (scope !== 'ALL' && !state.branches.some((b) => b.id === scope)) {
+            throw { status: 404, message: 'Branch not found.' };
+          }
+
+          let count = 0;
+          let total = 0;
+          state.transactions = state.transactions.map((tx) => {
+            const inScope = scope === 'ALL' ? true : tx.branchId === scope;
+            if (
+              inScope &&
+              tx.status === 'CONFIRMED' &&
+              tx.type !== 'REVERSAL' &&
+              tx.confirmedProfitTzs === null
+            ) {
+              count += 1;
+              total += tx.estimatedCommissionTzs;
+              return { ...tx, confirmedProfitTzs: tx.estimatedCommissionTzs };
+            }
+            return tx;
+          });
+
+          if (count > 0) {
+            appendMoneyAudit(state, {
+              userId: user.id,
+              userName: user.name,
+              userRole: user.role,
+              branchId: scope,
+              deviceId: user.deviceId,
+              action: 'COMMISSION_RECONCILED',
+              summary: `Confirmed statement commission profit for ${count} transaction(s): ${formatTzs(
+                total
+              )}`,
+              severity: 'INFO',
+            });
+            saveMoneyState(state);
+          }
+
+          return { settledCount: count, settledTotalTzs: total };
+        });
+        res.json(result);
+      } catch (err: unknown) {
+        const e = err as { status?: number; message?: string };
+        res.status(e.status || 400).json({ error: e.message || 'Settlement failed.' });
+      }
+    }
+  );
+
+  // Add branch (Owner only)
+  app.post('/api/branches', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      withDbTransaction(() => {
+        const state = getMoneyState();
+        logPermissionDenied(state, user, user.branchId || 'ALL', 'Attempted branch creation');
+        saveMoneyState(state);
+      });
+      res.status(403).json({ error: 'Only Owner can create new branches.' });
+      return;
+    }
+
+    const body = req.body as {
+      name?: string;
+      code?: string;
+      region?: string;
+      address?: string;
+      managerName?: string;
+      openingCashTzs?: number;
+    };
+    const name = (typeof body.name === 'string' ? body.name : '').trim();
+    const code = normalizeRef(typeof body.code === 'string' ? body.code : '');
+    if (!name || !code) {
+      res.status(400).json({ error: 'Branch name and code are required.' });
+      return;
+    }
+    if (hasSensitiveInput([name, code, body.region, body.address, body.managerName])) {
+      res.status(400).json({
+        error: 'Security policy violation: never store PINs, passwords, or OTPs.',
+      });
+      return;
+    }
+
+    const rawOpeningCash =
+      body.openingCashTzs === undefined ? 5_000_000 : Number(body.openingCashTzs);
+    if (!Number.isFinite(rawOpeningCash) || rawOpeningCash < 0) {
+      res.status(400).json({ error: 'Opening cash must be a valid non-negative number.' });
+      return;
+    }
+
+    try {
+      const newBranch = withDbTransaction(() => {
+        const state = getMoneyState();
+        if (state.branches.some((b) => normalizeRef(b.code) === code)) {
+          throw { status: 409, message: `Branch code ${code} already exists.` };
+        }
+        const created: Branch = {
+          id: makeId('br'),
+          code,
+          name,
+          region: (typeof body.region === 'string' ? body.region : 'Tanzania').trim(),
+          address: (typeof body.address === 'string' ? body.address : '').trim() || 'Town Center',
+          managerName:
+            (typeof body.managerName === 'string' ? body.managerName : '').trim() ||
+            'Assigned Manager',
+          openingCashTzs: Math.round(rawOpeningCash),
+          dailyTargetTzs: 20_000_000,
+          activeStaffCount: 2,
+          openingFloats: {
+            M_PESA: 5_000_000,
+            AIRTEL_MONEY: 3_000_000,
+            YAS_TIGO_PESA: 2_500_000,
+            HALOPESA: 1_500_000,
+            CRDB: 5_000_000,
+            NMB: 4_000_000,
+          },
+        };
+        state.branches = [...state.branches, created];
+        appendMoneyAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          branchId: created.id,
+          deviceId: user.deviceId,
+          action: 'BRANCH_CREATED',
+          summary: `Created demo branch ${created.name} (${created.code})`,
+          severity: 'INFO',
+        });
+        saveMoneyState(state);
+        return created;
+      });
+      res.status(201).json({ branch: newBranch });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Branch creation failed.' });
+    }
+  });
+
+  // Record CSV export audit event
+  app.post('/api/audit/export', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (!hasMoneyModuleAccess(user)) {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+    const rawCount = Number((req.body as { count?: number }).count ?? 0);
+    const count = Number.isFinite(rawCount) && rawCount >= 0 ? Math.round(rawCount) : 0;
+    const reportType =
+      (typeof (req.body as { reportType?: string }).reportType === 'string'
+        ? (req.body as { reportType?: string }).reportType!
+        : 'CSV'
+      ).slice(0, 40);
+    withDbTransaction(() => {
+      const state = getMoneyState();
+      appendMoneyAudit(state, {
+        userId: user.id,
+        userName: user.name,
+        userRole: user.role,
+        branchId: user.branchId || 'ALL',
+        deviceId: user.deviceId,
+        action: 'REPORT_EXPORTED',
+        summary: `Exported ${reportType} report (${count} rows)`,
+        severity: 'INFO',
+      });
+      saveMoneyState(state);
+    });
+    res.json({ ok: true });
+  });
+
+  // Reset demo data (Blocked in production; Owner & Money Services Manager in non-prod only)
+  app.post('/api/demo/reset', requireAuth, (req: AuthedRequest, res) => {
+    if (!isDemoLoginAllowed()) {
+      res.status(403).json({
+        error: 'Demo data reset is disabled in production mode.',
+      });
+      return;
+    }
+    const user = req.authUser!;
+    if (user.role !== 'OWNER' && !(user.role === 'MANAGER' && hasMoneyModuleAccess(user))) {
+      withDbTransaction(() => {
+        const state = getMoneyState();
+        logPermissionDenied(state, user, user.branchId || 'ALL', 'Attempted demo reset');
+        saveMoneyState(state);
+      });
+      res.status(403).json({ error: 'Only Owner or Manager can reset demo data.' });
+      return;
+    }
+    const { money } = resetAllDemoStates();
+    res.json(filterStateForUser(user, money));
+  });
+
+  // Admin: Database Integrity, Encrypted Backups & Log Archival (Owner / Auditor)
+  app.get('/api/admin/db-health', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER' && user.role !== 'AUDITOR') {
+      res.status(403).json({ error: 'Owner or Auditor role required.' });
+      return;
+    }
+    const report = getDbIntegrityReport();
+    res.json({
+      journalMode: report.journalMode,
+      integrityCheck: report.integrityCheck,
+      foreignKeyViolations: report.foreignKeyViolations,
+      appliedMigrations: report.appliedMigrations,
+      tableCounts: report.tableCounts,
+    });
+  });
+
+  app.get('/api/admin/backups', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can view database backup history.' });
+      return;
+    }
+    res.json(getBackupScheduleSummary());
+  });
+
+  app.post('/api/admin/backups/run', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can trigger database backups.' });
+      return;
+    }
+    try {
+      const result = createDatabaseBackup({ backupType: 'MANUAL' });
+      withDbTransaction(() => {
+        const state = getMoneyState();
+        appendMoneyAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          branchId: 'ALL',
+          deviceId: user.deviceId,
+          action: 'REPORT_EXPORTED',
+          summary: `Created verified ${result.record.encrypted ? 'encrypted ' : ''}DB backup (${result.record.fileName})`,
+          severity: 'INFO',
+        });
+        saveMoneyState(state);
+      });
+      res.status(201).json({ backup: result.record });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Backup creation failed.',
+      });
+    }
+  });
+
+  app.post('/api/admin/backups/verify', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can verify database backups.' });
+      return;
+    }
+    const backupId = asStr((req.body as { backupId?: unknown })?.backupId).trim();
+    if (!backupId) {
+      res.status(400).json({ error: 'backupId is required.' });
+      return;
+    }
+    try {
+      const verification = verifyDatabaseBackup({ backupId });
+      res.json({ verification });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Backup verification failed.',
+      });
+    }
+  });
+
+  app.post('/api/admin/logs/archive', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can archive historical logs.' });
+      return;
+    }
+    const retentionDays = Number((req.body as { retentionDays?: unknown })?.retentionDays ?? 90);
+    if (!Number.isFinite(retentionDays) || retentionDays < 30) {
+      res.status(400).json({ error: 'retentionDays must be at least 30 days.' });
+      return;
+    }
+    const cutoffIso = new Date(
+      Date.now() - Math.floor(retentionDays) * 86_400_000
+    ).toISOString();
+    const summary = archiveOperationalLogsBefore(cutoffIso);
+    res.json({ cutoffIso, ...summary });
+  });
+
+  // Mount MODULE 2: BUSINESS MANAGEMENT & POS routes
+  registerBusinessRoutes(app, requireAuth);
+
+  // Explicit API 404 handler before SPA fallback
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // Global error handler (e.g. malformed JSON request bodies)
+  app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.parse.failed') {
+      res.status(400).json({ error: 'Malformed JSON request body.' });
+      return;
+    }
+    if (err instanceof SyntaxError) {
+      res.status(400).json({ error: 'Malformed JSON request body.' });
+      return;
+    }
+    if (req.path.startsWith('/api')) {
+      res.status(500).json({ error: 'Internal server error.' });
+      return;
+    }
+    next(err);
+  });
+
+  // Vite dev middleware or static dist serving
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    if (fs.existsSync(distDir)) {
+      app.use(express.static(distDir));
+      app.get('*', (_req, res) => {
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    }
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`AVALON BUSINESS MANAGEMENT SYSTEM listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start AVALON server:', err);
+  process.exit(1);
+});

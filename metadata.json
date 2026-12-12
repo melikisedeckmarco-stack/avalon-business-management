@@ -1,0 +1,6 @@
+{
+  "name": "AVALON MONEY",
+  "description": "Mobile-first financial transaction, float, cash, and agency operations platform for AVALON INVESTMENT in Tanzania (Demo Prototype).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

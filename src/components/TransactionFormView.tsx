@@ -1,0 +1,864 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  ShieldAlert,
+  Sparkles,
+  WifiOff,
+} from 'lucide-react';
+import { PROVIDERS } from '../data/demoData';
+import type {
+  Branch,
+  BranchCalculatedBalances,
+  ProviderId,
+  Transaction,
+  TransactionStatus,
+  TransactionType,
+  UserAccount,
+} from '../types';
+import {
+  ALL_PROVIDER_IDS,
+  containsSensitiveSecretPattern,
+  estimateCommissionTzs,
+  formatTzs,
+  getCashImpact,
+  getFloatImpact,
+  isBankTransactionType,
+  isProviderAllowedForType,
+  PROVIDER_NAMES,
+  TRANSACTION_TYPE_LABELS,
+} from '../utils/formatters';
+import { isDuplicateTransaction } from '../utils/storage';
+
+interface TransactionFormViewProps {
+  user: UserAccount;
+  branches: Branch[];
+  balancesByBranch: Record<string, BranchCalculatedBalances>;
+  existingTransactions: Transaction[];
+  initialType?: TransactionType;
+  isOffline: boolean;
+  onRecordTransaction: (payload: {
+    branchId: string;
+    type: TransactionType;
+    provider: ProviderId;
+    destinationProvider?: ProviderId;
+    amountTzs: number;
+    estimatedCommissionTzs: number;
+    status: 'CONFIRMED' | 'PENDING' | 'FAILED';
+    reference: string;
+    customerIdentifier: string;
+    notes: string;
+  }) => Promise<{ ok: boolean; error?: string; tx?: Transaction }>;
+  onDone: () => void;
+}
+
+const QUICK_AMOUNTS = [50_000, 100_000, 250_000, 500_000, 1_000_000];
+
+const RECORDABLE_TYPES: TransactionType[] = [
+  'CASH_IN',
+  'CASH_OUT',
+  'MONEY_TRANSFER',
+  'BANK_DEPOSIT',
+  'BANK_WITHDRAWAL',
+  'FLOAT_TRANSFER',
+];
+
+export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
+  user,
+  branches,
+  balancesByBranch,
+  existingTransactions,
+  initialType = 'CASH_IN',
+  isOffline,
+  onRecordTransaction,
+  onDone,
+}) => {
+  const defaultBranchId = user.branchId || branches[0]?.id || 'br-kariakoo';
+  const safeInitialType = RECORDABLE_TYPES.includes(initialType)
+    ? initialType
+    : 'CASH_IN';
+
+  const [branchId, setBranchId] = useState(defaultBranchId);
+  const [txType, setTxType] = useState<TransactionType>(safeInitialType);
+  const [provider, setProvider] = useState<ProviderId>(
+    isBankTransactionType(safeInitialType) ? 'CRDB' : 'M_PESA'
+  );
+  const [destinationProvider, setDestinationProvider] =
+    useState<ProviderId>('CRDB');
+  const [status, setStatus] = useState<'CONFIRMED' | 'PENDING' | 'FAILED'>(
+    isOffline ? 'PENDING' : 'CONFIRMED'
+  );
+  const [amountInput, setAmountInput] = useState<string>('250000');
+  const [commissionOverride, setCommissionOverride] = useState<string>('');
+  const [reference, setReference] = useState<string>('');
+  const [customerIdentifier, setCustomerIdentifier] = useState<string>('');
+  const [notes, setNotes] = useState<string>('');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [successTx, setSuccessTx] = useState<Transaction | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const selectedBranch = useMemo(
+    () => branches.find((b) => b.id === branchId) || branches[0],
+    [branches, branchId]
+  );
+  const branchBal = balancesByBranch[selectedBranch.id];
+  const isFloatTransfer = txType === 'FLOAT_TRANSFER';
+
+  const effectiveStatus: 'CONFIRMED' | 'PENDING' | 'FAILED' = isOffline
+    ? 'PENDING'
+    : status;
+
+  const parsedAmount = Math.max(0, Number(amountInput.replace(/,/g, '')) || 0);
+  const suggestedCommission = estimateCommissionTzs(
+    txType,
+    provider,
+    parsedAmount
+  );
+  const finalEstimatedCommission =
+    isFloatTransfer
+      ? 0
+      : commissionOverride.trim() !== ''
+      ? Math.max(0, Number(commissionOverride) || 0)
+      : suggestedCommission;
+
+  const currentCash = branchBal?.currentCashTzs ?? 0;
+  const currentSourceBal = branchBal?.providers[provider]?.currentBalanceTzs ?? 0;
+  const currentDestBal =
+    branchBal?.providers[destinationProvider]?.currentBalanceTzs ?? 0;
+
+  const altersBalances = effectiveStatus === 'CONFIRMED';
+  const projectedCash = altersBalances
+    ? currentCash + getCashImpact(txType, parsedAmount)
+    : currentCash;
+  const projectedSourceBal = altersBalances
+    ? currentSourceBal + getFloatImpact(txType, parsedAmount)
+    : currentSourceBal;
+  const projectedDestBal =
+    altersBalances && isFloatTransfer
+      ? currentDestBal + parsedAmount
+      : currentDestBal;
+
+  const duplicateDetected =
+    reference.trim().length >= 3 &&
+    isDuplicateTransaction(existingTransactions, reference, provider, branchId);
+
+  const handleTypeChange = (nextType: TransactionType) => {
+    setTxType(nextType);
+    setFormError(null);
+    if (!isProviderAllowedForType(provider, nextType)) {
+      setProvider(isBankTransactionType(nextType) ? 'CRDB' : 'M_PESA');
+    }
+    if (nextType === 'FLOAT_TRANSFER' && destinationProvider === provider) {
+      setDestinationProvider(provider === 'CRDB' ? 'M_PESA' : 'CRDB');
+    }
+  };
+
+  const handleSourceProviderChange = (nextPid: ProviderId) => {
+    setProvider(nextPid);
+    setFormError(null);
+    if (isFloatTransfer && destinationProvider === nextPid) {
+      const alt = ALL_PROVIDER_IDS.find((id) => id !== nextPid) || 'CRDB';
+      setDestinationProvider(alt);
+    }
+  };
+
+  const handleGenerateDemoRef = () => {
+    const prefixMap: Record<ProviderId, string> = {
+      M_PESA: 'MP',
+      AIRTEL_MONEY: 'AIR',
+      YAS_TIGO_PESA: 'YAS',
+      HALOPESA: 'HLP',
+      CRDB: 'CRDB',
+      NMB: 'NMB',
+    };
+    const prefix = isFloatTransfer ? 'FTX' : prefixMap[provider];
+    const num = Math.floor(100000 + Math.random() * 899999);
+    setReference(`${prefix}${num}`);
+    setFormError(null);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    setSuccessTx(null);
+
+    if (user.role === 'AUDITOR') {
+      setFormError('Auditor accounts are strictly read-only.');
+      return;
+    }
+
+    if (parsedAmount <= 0) {
+      setFormError('Enter a valid transaction amount in TZS greater than 0.');
+      return;
+    }
+
+    if (!isProviderAllowedForType(provider, txType)) {
+      setFormError(
+        `${TRANSACTION_TYPE_LABELS[txType]} must use a ${
+          isBankTransactionType(txType)
+            ? 'bank agency channel (CRDB or NMB)'
+            : 'mobile money provider'
+        }.`
+      );
+      return;
+    }
+
+    if (isFloatTransfer && destinationProvider === provider) {
+      setFormError(
+        'Source and destination channels must be different for a Provider/Bank transfer.'
+      );
+      return;
+    }
+
+    if (reference.trim().length < 4) {
+      setFormError(
+        'Transaction reference is required (at least 4 characters, e.g., MP904128).'
+      );
+      return;
+    }
+
+    if (
+      containsSensitiveSecretPattern(reference) ||
+      containsSensitiveSecretPattern(customerIdentifier) ||
+      containsSensitiveSecretPattern(notes)
+    ) {
+      setFormError(
+        'Security policy violation: Never enter mobile money PINs, bank passwords, or OTPs into any field.'
+      );
+      return;
+    }
+
+    if (altersBalances && projectedCash < 0) {
+      setFormError(
+        `Insufficient physical cash at ${selectedBranch.name}. Available: ${formatTzs(
+          currentCash
+        )}.`
+      );
+      return;
+    }
+
+    if (altersBalances && projectedSourceBal < 0) {
+      setFormError(
+        `Insufficient ${PROVIDER_NAMES[provider]} balance at ${selectedBranch.name}. Available: ${formatTzs(
+          currentSourceBal
+        )}.`
+      );
+      return;
+    }
+
+    setIsSubmitting(true);
+    const res = await onRecordTransaction({
+      branchId,
+      type: txType,
+      provider,
+      destinationProvider: isFloatTransfer ? destinationProvider : undefined,
+      amountTzs: parsedAmount,
+      estimatedCommissionTzs: finalEstimatedCommission,
+      status: effectiveStatus,
+      reference: reference.trim().toUpperCase(),
+      customerIdentifier:
+        customerIdentifier.trim() ||
+        (isFloatTransfer ? 'Internal Liquidity Transfer' : 'Walk-in Customer'),
+      notes: notes.trim(),
+    });
+    setIsSubmitting(false);
+
+    if (!res.ok) {
+      setFormError(res.error || 'Could not save transaction.');
+      return;
+    }
+
+    if (res.tx) {
+      setSuccessTx(res.tx);
+      setReference('');
+      setCustomerIdentifier('');
+      setNotes('');
+      setCommissionOverride('');
+    }
+  };
+
+  if (user.role === 'AUDITOR') {
+    return (
+      <div className="max-w-2xl mx-auto bg-white border border-slate-200 rounded-2xl p-6 text-center space-y-3">
+        <ShieldAlert className="w-8 h-8 text-royal-800 mx-auto" />
+        <h1 className="font-display text-lg font-bold text-royal-950">
+          Read-Only Auditor Access
+        </h1>
+        <p className="text-sm text-slate-600">
+          Auditor accounts cannot create, edit, confirm, or reverse financial
+          transactions.
+        </p>
+        <button
+          type="button"
+          onClick={onDone}
+          className="min-h-[42px] px-4 py-2 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+        >
+          Return to Dashboard
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="max-w-4xl mx-auto space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-royal-950">
+            Record Agency Transaction
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+            Device {user.deviceId} · {user.name} ·{' '}
+            {isOffline
+              ? 'Offline Mode (stored locally as Pending Sync)'
+              : 'Online Demo Backend'}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={onDone}
+          className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+        >
+          Back to Dashboard
+        </button>
+      </div>
+
+      <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3 flex items-start gap-3 text-xs text-royal-950">
+        <ShieldAlert className="w-4 h-4 text-royal-800 shrink-0 mt-0.5" />
+        <div>
+          <strong>Zero-PIN Security Policy:</strong> Never record customer or
+          agent mobile money PINs, CRDB/NMB passwords, or OTPs. Backend rules
+          enforce branch permissions and reject sensitive credential strings.
+        </div>
+      </div>
+
+      {successTx && (
+        <div
+          role="status"
+          className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-3">
+            <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+            <div className="text-sm text-emerald-950">
+              <div className="font-bold">
+                Transaction Saved ({successTx.reference}) · {successTx.status}
+              </div>
+              <div className="text-xs text-emerald-800 mt-0.5">
+                {PROVIDER_NAMES[successTx.provider]}
+                {successTx.destinationProvider
+                  ? ` → ${PROVIDER_NAMES[successTx.destinationProvider]}`
+                  : ''}{' '}
+                · {TRANSACTION_TYPE_LABELS[successTx.type]} ·{' '}
+                <span className="font-mono font-semibold">
+                  {formatTzs(successTx.amountTzs)}
+                </span>{' '}
+                ·{' '}
+                {successTx.syncStatus === 'PENDING_SYNC'
+                  ? 'Stored safely on device (Pending Sync)'
+                  : successTx.status === 'CONFIRMED'
+                  ? 'Synced & applied to ledger once'
+                  : 'Synced (No balance impact)'}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onDone}
+            className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer shrink-0"
+          >
+            View Dashboard
+          </button>
+        </div>
+      )}
+
+      <form
+        onSubmit={handleSubmit}
+        className="grid grid-cols-1 lg:grid-cols-12 gap-6"
+      >
+        <div className="lg:col-span-8 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-6">
+          {/* 1. Branch */}
+          <div>
+            <label
+              htmlFor="tx-branch"
+              className="block text-xs font-semibold text-slate-700 mb-1.5"
+            >
+              Operating Branch
+            </label>
+            {user.role === 'OWNER' ? (
+              <select
+                id="tx-branch"
+                value={branchId}
+                onChange={(e) => setBranchId(e.target.value)}
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-royal-700"
+              >
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} ({b.code}) — Cash:{' '}
+                    {formatTzs(balancesByBranch[b.id]?.currentCashTzs ?? 0)}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <div className="h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between text-sm font-medium text-slate-800">
+                <span>{selectedBranch?.name}</span>
+                <span className="text-xs font-mono text-slate-500">
+                  {selectedBranch?.code} (Assigned)
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* 2. Transaction Type (including Provider / Bank Float Transfer) */}
+          <div>
+            <div className="text-xs font-semibold text-slate-700 mb-2">
+              Transaction Type
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {RECORDABLE_TYPES.map((typeKey) => {
+                const active = txType === typeKey;
+                return (
+                  <button
+                    key={typeKey}
+                    type="button"
+                    onClick={() => handleTypeChange(typeKey)}
+                    className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-royal-900 border-royal-900 text-white'
+                        : 'bg-white border-slate-200 text-slate-700 hover:border-royal-700'
+                    }`}
+                  >
+                    {TRANSACTION_TYPE_LABELS[typeKey]}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3. Source Channel Selector */}
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-xs font-semibold text-slate-700">
+                {isFloatTransfer
+                  ? 'Source Channel (Debit Float / Bank)'
+                  : isBankTransactionType(txType)
+                  ? 'Bank Agency Channel (CRDB / NMB)'
+                  : 'Mobile Money Provider'}
+              </span>
+              <span className="text-[11px] text-slate-500">
+                Current available balance
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              {PROVIDERS.map((p) => {
+                const allowed = isProviderAllowedForType(p.id, txType);
+                const active = provider === p.id;
+                const avail =
+                  branchBal?.providers[p.id]?.currentBalanceTzs ?? 0;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    disabled={!allowed}
+                    onClick={() => handleSourceProviderChange(p.id)}
+                    className={`min-h-[60px] p-3 rounded-xl border text-left transition-colors ${
+                      !allowed
+                        ? 'opacity-40 cursor-not-allowed border-slate-200 bg-slate-50'
+                        : active
+                        ? 'border-royal-800 bg-blue-50/70 ring-1 ring-royal-800 cursor-pointer'
+                        : 'border-slate-200 bg-white hover:border-slate-300 cursor-pointer'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-bold text-royal-950">
+                        {p.name}
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        {p.category === 'BANK_AGENCY' ? 'Bank' : 'Mobile'}
+                      </span>
+                    </div>
+                    <div className="mt-1 font-mono text-[11px] font-semibold text-slate-700 tabular-nums">
+                      {formatTzs(avail, true)}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3b. Destination Channel Selector for Provider / Bank Transfer */}
+          {isFloatTransfer && (
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-semibold text-slate-700">
+                  Destination Channel (Credit Float / Bank)
+                </span>
+                <span className="text-[11px] text-royal-800 font-medium inline-flex items-center gap-1">
+                  <span>{PROVIDER_NAMES[provider]}</span>
+                  <ArrowRight className="w-3 h-3" />
+                  <span>{PROVIDER_NAMES[destinationProvider]}</span>
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                {PROVIDERS.map((p) => {
+                  const isSameAsSource = p.id === provider;
+                  const active = destinationProvider === p.id;
+                  const avail =
+                    branchBal?.providers[p.id]?.currentBalanceTzs ?? 0;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      disabled={isSameAsSource}
+                      onClick={() => {
+                        setDestinationProvider(p.id);
+                        setFormError(null);
+                      }}
+                      className={`min-h-[60px] p-3 rounded-xl border text-left transition-colors ${
+                        isSameAsSource
+                          ? 'opacity-40 cursor-not-allowed border-slate-200 bg-slate-50'
+                          : active
+                          ? 'border-amber-500 bg-amber-50/70 ring-1 ring-amber-500 cursor-pointer'
+                          : 'border-slate-200 bg-white hover:border-slate-300 cursor-pointer'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-bold text-royal-950">
+                          {p.name}
+                        </span>
+                        <span className="text-[10px] text-slate-500">
+                          {p.category === 'BANK_AGENCY' ? 'Bank' : 'Mobile'}
+                        </span>
+                      </div>
+                      <div className="mt-1 font-mono text-[11px] font-semibold text-slate-700 tabular-nums">
+                        {formatTzs(avail, true)}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 4. Transaction Status */}
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-xs font-semibold text-slate-700">
+                Settlement / Verification Status
+              </span>
+              {isOffline && (
+                <span className="text-[11px] font-semibold text-amber-800">
+                  Offline mode saves as Pending Sync
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: 'CONFIRMED', label: 'Confirmed' },
+                  { id: 'PENDING', label: 'Pending' },
+                  { id: 'FAILED', label: 'Failed' },
+                ] as Array<{
+                  id: 'CONFIRMED' | 'PENDING' | 'FAILED';
+                  label: string;
+                }>
+              ).map((opt) => {
+                const disabled = isOffline && opt.id === 'CONFIRMED';
+                const active = effectiveStatus === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => setStatus(opt.id)}
+                    className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
+                      disabled
+                        ? 'opacity-40 cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400'
+                        : active
+                        ? opt.id === 'CONFIRMED'
+                          ? 'bg-emerald-700 border-emerald-700 text-white cursor-pointer'
+                          : opt.id === 'PENDING'
+                          ? 'bg-amber-500 border-amber-500 text-royal-950 cursor-pointer'
+                          : 'bg-red-700 border-red-700 text-white cursor-pointer'
+                        : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300 cursor-pointer'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 5. Amount */}
+          <div>
+            <label
+              htmlFor="tx-amount"
+              className="block text-xs font-semibold text-slate-700 mb-1.5"
+            >
+              Amount (TZS)
+            </label>
+            <input
+              id="tx-amount"
+              type="number"
+              min="100"
+              step="100"
+              inputMode="numeric"
+              value={amountInput}
+              onChange={(e) => setAmountInput(e.target.value)}
+              className="w-full h-12 px-4 rounded-xl border border-slate-300 bg-white font-mono text-lg font-bold text-royal-950 tabular-nums focus:outline-none focus:ring-2 focus:ring-royal-700"
+              placeholder="e.g. 250000"
+            />
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {QUICK_AMOUNTS.map((amt) => (
+                <button
+                  key={amt}
+                  type="button"
+                  onClick={() => setAmountInput(String(amt))}
+                  className="min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-amber-100 text-slate-800 font-mono text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  {formatTzs(amt, true)}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 6. Reference & Estimated Commission */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label
+                  htmlFor="tx-reference"
+                  className="text-xs font-semibold text-slate-700"
+                >
+                  Transaction Reference *
+                </label>
+                <button
+                  type="button"
+                  onClick={handleGenerateDemoRef}
+                  className="text-[11px] font-semibold text-royal-800 hover:underline flex items-center gap-1 cursor-pointer"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>Demo Ref</span>
+                </button>
+              </div>
+              <input
+                id="tx-reference"
+                type="text"
+                required
+                value={reference}
+                onChange={(e) => setReference(e.target.value)}
+                className={`w-full h-11 px-3.5 rounded-xl border font-mono text-sm uppercase focus:outline-none focus:ring-2 ${
+                  duplicateDetected
+                    ? 'border-red-400 bg-red-50 focus:ring-red-500 text-red-900'
+                    : 'border-slate-300 bg-white focus:ring-royal-700 text-slate-900'
+                }`}
+                placeholder="e.g. MP904128 or FTX44102"
+              />
+              {duplicateDetected && (
+                <p className="mt-1 text-xs text-red-700 font-medium">
+                  Duplicate reference detected for {PROVIDER_NAMES[provider]}.
+                  Backend rejects duplicate references.
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="tx-commission"
+                className="block text-xs font-semibold text-slate-700 mb-1.5"
+              >
+                Estimated Commission (Unconfirmed · TZS)
+              </label>
+              <input
+                id="tx-commission"
+                type="number"
+                min="0"
+                inputMode="numeric"
+                disabled={isFloatTransfer}
+                value={isFloatTransfer ? '0' : commissionOverride}
+                onChange={(e) => setCommissionOverride(e.target.value)}
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white disabled:bg-slate-50 font-mono text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-royal-700"
+                placeholder={`Auto est: ${suggestedCommission.toLocaleString(
+                  'en-US'
+                )}`}
+              />
+              <p className="mt-1 text-[11px] text-slate-500">
+                {isFloatTransfer
+                  ? 'Internal float/bank transfers earn TZS 0 commission'
+                  : 'Estimate only — excluded from balances & confirmed profit'}
+              </p>
+            </div>
+          </div>
+
+          {/* 7. Customer & Notes */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label
+                htmlFor="tx-customer"
+                className="block text-xs font-semibold text-slate-700 mb-1.5"
+              >
+                {isFloatTransfer
+                  ? 'Settlement Account / Memo'
+                  : 'Customer Phone or Masked Account'}
+              </label>
+              <input
+                id="tx-customer"
+                type="text"
+                value={customerIdentifier}
+                onChange={(e) => setCustomerIdentifier(e.target.value)}
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-royal-700"
+                placeholder={
+                  isFloatTransfer
+                    ? 'Internal Agency Liquidity Sweep'
+                    : '+255 7XX ••• XXX or Acct •••• 1234'
+                }
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="tx-notes"
+                className="block text-xs font-semibold text-slate-700 mb-1.5"
+              >
+                Teller Notes (Optional)
+              </label>
+              <input
+                id="tx-notes"
+                type="text"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-royal-700"
+                placeholder="Merchant deposit, ID verified, etc."
+              />
+            </div>
+          </div>
+
+          {formError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 flex items-start gap-2.5"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{formError}</span>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={duplicateDetected || isSubmitting}
+            className="w-full min-h-[50px] rounded-xl bg-royal-900 hover:bg-royal-800 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            {isOffline && <WifiOff className="w-4 h-4 text-amber-300" />}
+            <span>
+              {isSubmitting
+                ? 'Validating & Posting...'
+                : isOffline
+                ? 'Save Locally (Pending Sync)'
+                : effectiveStatus === 'CONFIRMED'
+                ? 'Confirm & Update Ledger Balances'
+                : effectiveStatus === 'PENDING'
+                ? 'Record as Pending (No Balance Change)'
+                : 'Log Failed Attempt (No Balance Change)'}
+            </span>
+          </button>
+        </div>
+
+        {/* Live Balance Impact Preview */}
+        <aside className="lg:col-span-4 space-y-4">
+          <div className="bg-royal-950 text-white rounded-2xl p-5 space-y-4">
+            <div className="text-xs font-semibold text-amber-300 uppercase tracking-wider">
+              Live Drawer &amp; Channel Impact
+            </div>
+
+            {!altersBalances && (
+              <div className="rounded-xl bg-amber-400/15 border border-amber-300/30 px-3 py-2 text-xs text-amber-200">
+                {effectiveStatus} transactions do not alter available cash or
+                provider/bank balances.
+              </div>
+            )}
+
+            <div className="space-y-3 text-sm">
+              <div className="pb-3 border-b border-white/10">
+                <div className="text-xs text-blue-200/80">
+                  {selectedBranch?.name} Physical Cash
+                </div>
+                <div className="mt-1 flex items-baseline justify-between gap-2">
+                  <span className="font-mono text-xs text-blue-200/70 tabular-nums">
+                    Now: {formatTzs(currentCash, true)}
+                  </span>
+                  <span
+                    className={`font-mono font-bold tabular-nums ${
+                      projectedCash < 0 ? 'text-red-300' : 'text-white'
+                    }`}
+                  >
+                    After: {formatTzs(projectedCash)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="pb-3 border-b border-white/10">
+                <div className="text-xs text-blue-200/80">
+                  {isFloatTransfer
+                    ? `Source: ${PROVIDER_NAMES[provider]} (Debit)`
+                    : `${PROVIDER_NAMES[provider]} Balance`}
+                </div>
+                <div className="mt-1 flex items-baseline justify-between gap-2">
+                  <span className="font-mono text-xs text-blue-200/70 tabular-nums">
+                    Now: {formatTzs(currentSourceBal, true)}
+                  </span>
+                  <span
+                    className={`font-mono font-bold tabular-nums ${
+                      projectedSourceBal < 0 ? 'text-red-300' : 'text-amber-300'
+                    }`}
+                  >
+                    After: {formatTzs(projectedSourceBal)}
+                  </span>
+                </div>
+              </div>
+
+              {isFloatTransfer && (
+                <div className="pb-3 border-b border-white/10">
+                  <div className="text-xs text-blue-200/80">
+                    Destination: {PROVIDER_NAMES[destinationProvider]} (Credit)
+                  </div>
+                  <div className="mt-1 flex items-baseline justify-between gap-2">
+                    <span className="font-mono text-xs text-blue-200/70 tabular-nums">
+                      Now: {formatTzs(currentDestBal, true)}
+                    </span>
+                    <span className="font-mono font-bold text-emerald-300 tabular-nums">
+                      After: {formatTzs(projectedDestBal)}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <div className="text-xs text-blue-200/80">
+                  Estimated Commission (Unconfirmed)
+                </div>
+                <div className="mt-1 font-mono font-bold text-base text-amber-300 tabular-nums">
+                  {formatTzs(finalEstimatedCommission)}
+                </div>
+                <div className="text-[11px] text-blue-200/70 mt-0.5">
+                  Not counted as confirmed profit or spendable float
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 text-xs text-slate-600 space-y-2">
+            <div className="font-semibold text-royal-950">
+              Immutable Audit &amp; Reversal Policy
+            </div>
+            <p className="leading-relaxed">
+              Confirmed transactions are protected against permanent deletion.
+              If a correction is ever required, authorized Managers or the Owner
+              issue a linked Reversal Entry preserving the full audit history.
+            </p>
+          </div>
+        </aside>
+      </form>
+    </div>
+  );
+};

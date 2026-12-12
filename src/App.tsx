@@ -1,0 +1,1416 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AppShell } from './components/AppShell';
+import { AuditLogsView, BranchesView } from './components/BranchesAndAuditView';
+import { DashboardView } from './components/DashboardView';
+import { FloatManagementView } from './components/FloatManagementView';
+import { LedgerView } from './components/LedgerView';
+import { LoginScreen } from './components/LoginScreen';
+import { ReportsView } from './components/ReportsView';
+import { TransactionFormView } from './components/TransactionFormView';
+import { BusinessDashboardView } from './components/business/BusinessDashboardView';
+import { BusinessReportsView } from './components/business/BusinessReportsView';
+import { BusinessSettingsView } from './components/business/BusinessSettingsView';
+import { CustomersAndLoyaltyView } from './components/business/CustomersAndLoyaltyView';
+import { InventoryControlView } from './components/business/InventoryControlView';
+import { OwnerConsolidatedView } from './components/business/OwnerConsolidatedView';
+import { PosTerminalView } from './components/business/PosTerminalView';
+import { ProductsCatalogView } from './components/business/ProductsCatalogView';
+import { PurchasesAndSuppliersView } from './components/business/PurchasesAndSuppliersView';
+import { StaffAndShiftsView } from './components/business/StaffAndShiftsView';
+import { INITIAL_BUSINESS_STATE } from './data/businessDemoData';
+import { INITIAL_DEMO_STATE } from './data/demoData';
+import type {
+  Business,
+  BusinessAppState,
+  BusinessRoute,
+  PosSale,
+  QueuedPosSalePayload,
+  StockTransfer,
+} from './businessTypes';
+import type {
+  AppModule,
+  AppRoute,
+  AvalonAppState,
+  BranchCalculatedBalances,
+  ProviderId,
+  Transaction,
+  TransactionType,
+  UserAccount,
+} from './types';
+import { computeBranchBalances } from './utils/balanceEngine';
+import {
+  loadPosOfflineQueue,
+  savePosOfflineQueue,
+} from './utils/posStorage';
+import {
+  buildIdempotencyKey,
+  isDuplicateTransaction,
+  loadOfflineQueue,
+  saveOfflineQueue,
+} from './utils/storage';
+
+export default function App() {
+  // Keep auth Bearer token & user profile strictly in React memory (never localStorage)
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [user, setUser] = useState<UserAccount | null>(null);
+
+  // Active Module
+  const [activeModule, setActiveModule] = useState<AppModule>('MONEY_SERVICES');
+
+  // Module 1: Money Services state
+  const [serverState, setServerState] =
+    useState<AvalonAppState>(INITIAL_DEMO_STATE);
+  const [offlineQueue, setOfflineQueue] = useState<Transaction[]>(() =>
+    loadOfflineQueue()
+  );
+  const [activeRoute, setActiveRoute] = useState<AppRoute>('DASHBOARD');
+  const [selectedBranchId, setSelectedBranchId] = useState<string>('ALL');
+  const [quickTxType, setQuickTxType] = useState<TransactionType>('CASH_IN');
+
+  // Module 2: Business Management state
+  const [businessState, setBusinessState] = useState<BusinessAppState>(
+    INITIAL_BUSINESS_STATE
+  );
+  const [offlinePosQueue, setOfflinePosQueue] = useState<QueuedPosSalePayload[]>(
+    () => loadPosOfflineQueue()
+  );
+  const [activeBizRoute, setActiveBizRoute] =
+    useState<BusinessRoute>('BIZ_DASHBOARD');
+  const [selectedBusinessId, setSelectedBusinessId] = useState<string>(
+    INITIAL_BUSINESS_STATE.businesses[0]?.id || 'biz-dldm'
+  );
+  const [selectedBizBranchId, setSelectedBizBranchId] = useState<string>('ALL');
+
+  // Connectivity & Sync flags
+  const [isOffline, setIsOffline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
+
+  // Persist offline queues safely on device
+  useEffect(() => {
+    saveOfflineQueue(offlineQueue);
+  }, [offlineQueue]);
+
+  useEffect(() => {
+    savePosOfflineQueue(offlinePosQueue);
+  }, [offlinePosQueue]);
+
+  // Browser online/offline event listeners
+  useEffect(() => {
+    const goOnline = () => setIsOffline(false);
+    const goOffline = () => setIsOffline(true);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
+  const authFetch = useCallback(
+    async (url: string, options: RequestInit = {}) => {
+      const headers = new Headers(options.headers || {});
+      if (authToken) {
+        headers.set('Authorization', `Bearer ${authToken}`);
+      }
+      if (options.body && !headers.has('Content-Type')) {
+        headers.set('Content-Type', 'application/json');
+      }
+      return fetch(url, { ...options, headers });
+    },
+    [authToken]
+  );
+
+  const hasMoneyAccess = useMemo(
+    () =>
+      Boolean(
+        user && user.moduleAccess !== 'BUSINESS' && user.role !== 'BUSINESS_MANAGER'
+      ),
+    [user]
+  );
+
+  const hasBizAccess = useMemo(
+    () =>
+      Boolean(
+        user &&
+          (user.moduleAccess === 'BOTH' ||
+            user.moduleAccess === 'BUSINESS' ||
+            user.role === 'OWNER' ||
+            user.role === 'BUSINESS_MANAGER')
+      ),
+    [user]
+  );
+
+  const refreshServerState = useCallback(async () => {
+    if (!authToken || isOffline || !hasMoneyAccess) return;
+    try {
+      const res = await authFetch('/api/state');
+      if (res.status === 401) {
+        setAuthToken(null);
+        setUser(null);
+        return;
+      }
+      if (res.ok) {
+        const data = (await res.json()) as AvalonAppState;
+        setServerState(data);
+      }
+    } catch {
+      // Keep cached state
+    }
+  }, [authToken, authFetch, isOffline, hasMoneyAccess]);
+
+  const refreshBusinessState = useCallback(async () => {
+    if (!authToken || isOffline || !hasBizAccess) return;
+    try {
+      const res = await authFetch('/api/business/state');
+      if (res.status === 401) {
+        setAuthToken(null);
+        setUser(null);
+        return;
+      }
+      if (res.ok) {
+        const data = (await res.json()) as BusinessAppState;
+        setBusinessState(data);
+      }
+    } catch {
+      // Keep cached state
+    }
+  }, [authToken, authFetch, isOffline, hasBizAccess]);
+
+  useEffect(() => {
+    if (authToken && !isOffline) {
+      if (hasMoneyAccess) void refreshServerState();
+      if (hasBizAccess) void refreshBusinessState();
+    }
+  }, [
+    authToken,
+    isOffline,
+    hasMoneyAccess,
+    hasBizAccess,
+    refreshServerState,
+    refreshBusinessState,
+  ]);
+
+  // Combine Money Services ledger with local offline queue (scoped by role)
+  const visibleOfflineQueue = useMemo(() => {
+    if (!user || !hasMoneyAccess) return [];
+    if (user.role === 'OWNER' || user.role === 'AUDITOR') return offlineQueue;
+    if (user.role === 'MANAGER') {
+      return offlineQueue.filter((t) => t.branchId === user.branchId);
+    }
+    return offlineQueue.filter(
+      (t) => t.branchId === user.branchId && t.userId === user.id
+    );
+  }, [offlineQueue, user, hasMoneyAccess]);
+
+  const visiblePosOfflineQueue = useMemo(() => {
+    if (!user || !hasBizAccess) return [];
+    if (user.role === 'OWNER' || user.role === 'AUDITOR') return offlinePosQueue;
+    if (user.role === 'BUSINESS_MANAGER') {
+      return offlinePosQueue.filter((q) => q.businessId === user.businessId);
+    }
+    return offlinePosQueue.filter(
+      (q) => q.businessId === user.businessId && q.branchId === user.branchId
+    );
+  }, [offlinePosQueue, user, hasBizAccess]);
+
+  const combinedTransactions = useMemo(() => {
+    const serverIds = new Set(
+      serverState.transactions.map((t) => t.idempotencyKey)
+    );
+    const localOnly = visibleOfflineQueue.filter(
+      (t) => !serverIds.has(t.idempotencyKey)
+    );
+    return [...localOnly, ...serverState.transactions];
+  }, [visibleOfflineQueue, serverState.transactions]);
+
+  // Calculate all Money Services branch balances automatically
+  const balancesByBranch = useMemo<
+    Record<string, BranchCalculatedBalances>
+  >(() => {
+    const map: Record<string, BranchCalculatedBalances> = {};
+    for (const branch of serverState.branches) {
+      map[branch.id] = computeBranchBalances(
+        branch,
+        combinedTransactions,
+        serverState.floatAdjustments
+      );
+    }
+    return map;
+  }, [
+    serverState.branches,
+    combinedTransactions,
+    serverState.floatAdjustments,
+  ]);
+
+  const handleLoginSuccess = (payload: {
+    token: string;
+    user: UserAccount;
+  }) => {
+    const u = payload.user;
+    setAuthToken(payload.token);
+    setUser(u);
+    setActiveRoute('DASHBOARD');
+    setActiveBizRoute(u.role === 'CASHIER' ? 'POS' : 'BIZ_DASHBOARD');
+
+    if (
+      u.role === 'OWNER' ||
+      (u.role === 'AUDITOR' && u.moduleAccess === 'BOTH')
+    ) {
+      setActiveModule('OWNER_CONSOLIDATED');
+    } else if (u.moduleAccess === 'BUSINESS' || u.role === 'BUSINESS_MANAGER') {
+      setActiveModule('BUSINESS_MANAGEMENT');
+    } else {
+      setActiveModule('MONEY_SERVICES');
+    }
+
+    setSelectedBranchId(
+      u.role === 'OWNER' || u.role === 'AUDITOR'
+        ? 'ALL'
+        : u.branchId || 'br-kariakoo'
+    );
+
+    if (u.businessId) {
+      setSelectedBusinessId(u.businessId);
+    }
+    setSelectedBizBranchId(
+      u.role === 'OWNER' || u.role === 'BUSINESS_MANAGER' || u.role === 'AUDITOR'
+        ? 'ALL'
+        : u.branchId || 'ALL'
+    );
+  };
+
+  const handleLogout = async () => {
+    if (authToken && !isOffline) {
+      try {
+        await authFetch('/api/auth/logout', { method: 'POST' });
+      } catch {
+        // Ignore network errors on logout
+      }
+    }
+    setAuthToken(null);
+    setUser(null);
+    setActiveRoute('DASHBOARD');
+  };
+
+  // Unified Sync (Money Services + POS Sales)
+  const handleTriggerMoneySync = useCallback(async () => {
+    if (!user || !authToken || isOffline || !hasMoneyAccess) return;
+    if (user.role === 'AUDITOR') return;
+
+    const toSync = visibleOfflineQueue.filter(
+      (t) => t.syncStatus === 'PENDING_SYNC'
+    );
+    if (toSync.length === 0) return;
+
+    try {
+      const res = await authFetch('/api/sync', {
+        method: 'POST',
+        body: JSON.stringify({ queue: toSync }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        results: Array<{
+          id: string;
+          idempotencyKey: string;
+          outcome: 'SYNCED' | 'ALREADY_SYNCED' | 'SYNC_FAILED';
+          error?: string;
+        }>;
+        state: AvalonAppState;
+      };
+      const resultMap = new Map(data.results.map((r) => [r.id, r]));
+
+      setOfflineQueue((prev) =>
+        prev.flatMap((item) => {
+          const outcome = resultMap.get(item.id);
+          if (!outcome) return [item];
+          if (
+            outcome.outcome === 'SYNCED' ||
+            outcome.outcome === 'ALREADY_SYNCED'
+          ) {
+            return [];
+          }
+          return [
+            {
+              ...item,
+              syncStatus: 'SYNC_FAILED' as const,
+              syncError: outcome.error || 'Synchronization failed on server.',
+            },
+          ];
+        })
+      );
+      setServerState(data.state);
+    } catch {
+      // Keep items safely in PENDING_SYNC
+    }
+  }, [user, authToken, isOffline, hasMoneyAccess, visibleOfflineQueue, authFetch]);
+
+  const handleTriggerPosSync = useCallback(async () => {
+    if (!user || !authToken || isOffline || !hasBizAccess) return;
+    if (user.role === 'AUDITOR') return;
+
+    const toSync = visiblePosOfflineQueue.filter(
+      (q) => q.syncStatus === 'PENDING_SYNC'
+    );
+    if (toSync.length === 0) return;
+
+    try {
+      const res = await authFetch('/api/business/sync', {
+        method: 'POST',
+        body: JSON.stringify({ queue: toSync }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        results: Array<{
+          id: string;
+          idempotencyKey: string;
+          outcome: 'SYNCED' | 'ALREADY_SYNCED' | 'SYNC_FAILED';
+          error?: string;
+        }>;
+        state: BusinessAppState;
+      };
+      const resultMap = new Map(data.results.map((r) => [r.id, r]));
+
+      setOfflinePosQueue((prev) =>
+        prev.flatMap((item) => {
+          const outcome = resultMap.get(item.id);
+          if (!outcome) return [item];
+          if (
+            outcome.outcome === 'SYNCED' ||
+            outcome.outcome === 'ALREADY_SYNCED'
+          ) {
+            return [];
+          }
+          return [
+            {
+              ...item,
+              syncStatus: 'SYNC_FAILED' as const,
+              syncError: outcome.error || 'POS offline sync rejected by server.',
+            },
+          ];
+        })
+      );
+      setBusinessState(data.state);
+    } catch {
+      // Keep queued safely
+    }
+  }, [user, authToken, isOffline, hasBizAccess, visiblePosOfflineQueue, authFetch]);
+
+  const handleTriggerSyncAll = useCallback(async () => {
+    if (isSyncing || isOffline || !authToken || !user) return;
+    setIsSyncing(true);
+    try {
+      await Promise.all([handleTriggerMoneySync(), handleTriggerPosSync()]);
+    } finally {
+      setIsSyncing(false);
+    }
+  }, [isSyncing, isOffline, authToken, user, handleTriggerMoneySync, handleTriggerPosSync]);
+
+  // Auto-sync both queues when returning online
+  useEffect(() => {
+    if (!isOffline && authToken && user && user.role !== 'AUDITOR') {
+      const hasPendingMoney = visibleOfflineQueue.some(
+        (t) => t.syncStatus === 'PENDING_SYNC'
+      );
+      const hasPendingPos = visiblePosOfflineQueue.some(
+        (q) => q.syncStatus === 'PENDING_SYNC'
+      );
+      if ((hasPendingMoney || hasPendingPos) && !isSyncing) {
+        const timer = window.setTimeout(() => {
+          void handleTriggerSyncAll();
+        }, 650);
+        return () => window.clearTimeout(timer);
+      }
+    }
+    return undefined;
+  }, [
+    isOffline,
+    authToken,
+    user,
+    visibleOfflineQueue,
+    visiblePosOfflineQueue,
+    isSyncing,
+    handleTriggerSyncAll,
+  ]);
+
+  // =========================================================================
+  // MODULE 1 HANDLERS (Preserved 100% intact)
+  // =========================================================================
+  const handleRecordTransaction = async (payload: {
+    branchId: string;
+    type: TransactionType;
+    provider: ProviderId;
+    destinationProvider?: ProviderId;
+    amountTzs: number;
+    estimatedCommissionTzs: number;
+    status: 'CONFIRMED' | 'PENDING' | 'FAILED';
+    reference: string;
+    customerIdentifier: string;
+    notes: string;
+  }): Promise<{ ok: boolean; error?: string; tx?: Transaction }> => {
+    if (!user) return { ok: false, error: 'Not signed in.' };
+    if (user.role === 'AUDITOR') {
+      return { ok: false, error: 'Auditor accounts are strictly read-only.' };
+    }
+
+    const enforcedBranchId =
+      user.role === 'OWNER'
+        ? payload.branchId
+        : user.branchId || payload.branchId;
+    const cleanRef = payload.reference.trim().toUpperCase().replace(/\s+/g, '');
+
+    if (
+      isDuplicateTransaction(
+        combinedTransactions,
+        cleanRef,
+        payload.provider,
+        enforcedBranchId
+      )
+    ) {
+      return {
+        ok: false,
+        error: `Duplicate transaction blocked: Reference ${cleanRef} already exists for this channel.`,
+      };
+    }
+
+    const entryId = `tx-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    const entryIdemKey = buildIdempotencyKey(
+      enforcedBranchId,
+      payload.provider,
+      cleanRef,
+      entryId
+    );
+
+    if (isOffline) {
+      const offlineTx: Transaction = {
+        id: `tx-off-${entryId}`,
+        idempotencyKey: entryIdemKey,
+        reference: cleanRef,
+        branchId: enforcedBranchId,
+        userId: user.id,
+        userName: user.name,
+        userRole: user.role,
+        deviceId: user.deviceId,
+        type: payload.type,
+        provider: payload.provider,
+        destinationProvider: payload.destinationProvider,
+        amountTzs: payload.amountTzs,
+        estimatedCommissionTzs:
+          payload.type === 'FLOAT_TRANSFER' ? 0 : payload.estimatedCommissionTzs,
+        confirmedProfitTzs: null,
+        status: 'PENDING',
+        customerIdentifier: payload.customerIdentifier,
+        notes: payload.notes,
+        createdAt: new Date().toISOString(),
+        syncStatus: 'PENDING_SYNC',
+      };
+      setOfflineQueue((prev) => [offlineTx, ...prev]);
+      return { ok: true, tx: offlineTx };
+    }
+
+    try {
+      const res = await authFetch('/api/transactions', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...payload,
+          reference: cleanRef,
+          branchId: enforcedBranchId,
+          idempotencyKey: entryIdemKey,
+        }),
+      });
+      const data = (await res.json()) as {
+        transaction?: Transaction;
+        error?: string;
+      };
+      if (!res.ok || !data.transaction) {
+        return {
+          ok: false,
+          error: data.error || 'Backend rejected transaction.',
+        };
+      }
+      await refreshServerState();
+      return { ok: true, tx: data.transaction };
+    } catch {
+      return {
+        ok: false,
+        error:
+          'Network error reaching backend. Switch to Offline mode to queue locally.',
+      };
+    }
+  };
+
+  const handleRetrySyncFailed = async (
+    txId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (isOffline) {
+      return { ok: false, error: 'Cannot retry sync while offline.' };
+    }
+    const target = offlineQueue.find((t) => t.id === txId);
+    if (!target) return { ok: false, error: 'Offline entry not found.' };
+
+    const retried: Transaction = {
+      ...target,
+      syncStatus: 'PENDING_SYNC',
+      syncError: undefined,
+    };
+
+    try {
+      const res = await authFetch('/api/sync', {
+        method: 'POST',
+        body: JSON.stringify({ queue: [retried] }),
+      });
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        const err = errBody.error || `Sync failed with HTTP ${res.status}.`;
+        setOfflineQueue((prev) =>
+          prev.map((item) =>
+            item.id === txId
+              ? { ...item, syncStatus: 'SYNC_FAILED', syncError: err }
+              : item
+          )
+        );
+        return { ok: false, error: err };
+      }
+
+      const data = (await res.json()) as {
+        results: Array<{
+          id: string;
+          outcome: 'SYNCED' | 'ALREADY_SYNCED' | 'SYNC_FAILED';
+          error?: string;
+        }>;
+        state: AvalonAppState;
+      };
+      const outcome = data.results?.[0];
+      if (!outcome || outcome.outcome === 'SYNC_FAILED') {
+        const err = outcome?.error || 'Sync retry failed on backend.';
+        setOfflineQueue((prev) =>
+          prev.map((item) =>
+            item.id === txId
+              ? { ...item, syncStatus: 'SYNC_FAILED', syncError: err }
+              : item
+          )
+        );
+        return { ok: false, error: err };
+      }
+
+      setOfflineQueue((prev) => prev.filter((item) => item.id !== txId));
+      setServerState(data.state);
+      return { ok: true };
+    } catch {
+      const err = 'Network error retrying sync.';
+      setOfflineQueue((prev) =>
+        prev.map((item) =>
+          item.id === txId
+            ? { ...item, syncStatus: 'SYNC_FAILED', syncError: err }
+            : item
+        )
+      );
+      return { ok: false, error: err };
+    }
+  };
+
+  const handleUpdateTransactionStatus = async (
+    txId: string,
+    nextStatus: 'CONFIRMED' | 'FAILED'
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (isOffline) {
+      return {
+        ok: false,
+        error: 'Status changes require online backend verification.',
+      };
+    }
+    try {
+      const res = await authFetch(`/api/transactions/${txId}/status`, {
+        method: 'POST',
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok)
+        return { ok: false, error: data.error || 'Failed to update status.' };
+      await refreshServerState();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error updating transaction status.' };
+    }
+  };
+
+  const handleEditNote = async (
+    txId: string,
+    notes: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (isOffline) {
+      return {
+        ok: false,
+        error: 'Editing notes requires online backend connection.',
+      };
+    }
+    try {
+      const res = await authFetch(`/api/transactions/${txId}/note`, {
+        method: 'PATCH',
+        body: JSON.stringify({ notes }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok)
+        return { ok: false, error: data.error || 'Failed to update note.' };
+      await refreshServerState();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error updating transaction note.' };
+    }
+  };
+
+  const handleReverseTransaction = async (
+    txId: string,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (isOffline) {
+      return { ok: false, error: 'Reversals require online backend validation.' };
+    }
+    try {
+      const res = await authFetch(`/api/transactions/${txId}/reverse`, {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok)
+        return { ok: false, error: data.error || 'Reversal rejected.' };
+      await refreshServerState();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error issuing reversal.' };
+    }
+  };
+
+  const handleAdjustFloat = async (payload: {
+    branchId: string;
+    target: ProviderId | 'CASH_VAULT';
+    direction: 'TOP_UP' | 'REDUCE';
+    amountTzs: number;
+    reference: string;
+    notes: string;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    if (isOffline) {
+      return { ok: false, error: 'Float adjustments require online backend.' };
+    }
+    try {
+      const res = await authFetch('/api/floats/adjust', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok)
+        return { ok: false, error: data.error || 'Adjustment failed.' };
+      await refreshServerState();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error applying balance adjustment.' };
+    }
+  };
+
+  const handleSubmitReconciliation = async (payload: {
+    branchId: string;
+    actualCashTzs: number;
+    actualChannels: Record<ProviderId, number>;
+    explanation: string;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    if (isOffline) {
+      return {
+        ok: false,
+        error: 'Reconciliation submission requires online backend.',
+      };
+    }
+    try {
+      const res = await authFetch('/api/reconciliations', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok)
+        return { ok: false, error: data.error || 'Reconciliation failed.' };
+      await refreshServerState();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error saving reconciliation.' };
+    }
+  };
+
+  const handleReconcileCommissions = async (
+    branchScope: string
+  ): Promise<{
+    ok: boolean;
+    settledCount?: number;
+    settledTotalTzs?: number;
+    error?: string;
+  }> => {
+    if (isOffline) {
+      return {
+        ok: false,
+        error: 'Commission settlement requires online backend.',
+      };
+    }
+    try {
+      const res = await authFetch('/api/commissions/reconcile', {
+        method: 'POST',
+        body: JSON.stringify({ branchId: branchScope }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        settledCount?: number;
+        settledTotalTzs?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: data.error || 'Commission settlement failed.',
+        };
+      }
+      await refreshServerState();
+      return {
+        ok: true,
+        settledCount: data.settledCount ?? 0,
+        settledTotalTzs: data.settledTotalTzs ?? 0,
+      };
+    } catch {
+      return { ok: false, error: 'Network error settling commissions.' };
+    }
+  };
+
+  const handleAddBranch = async (payload: {
+    name: string;
+    code: string;
+    region: string;
+    address: string;
+    managerName: string;
+    openingCashTzs: number;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    if (isOffline)
+      return {
+        ok: false,
+        error: 'Creating branches requires online backend.',
+      };
+    try {
+      const res = await authFetch('/api/branches', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok)
+        return { ok: false, error: data.error || 'Failed to add branch.' };
+      await refreshServerState();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error creating branch.' };
+    }
+  };
+
+  const handleExportAudit = (count: number, reportType = 'CSV') => {
+    if (!isOffline && authToken) {
+      void authFetch('/api/audit/export', {
+        method: 'POST',
+        body: JSON.stringify({ count, reportType }),
+      }).then(() => refreshServerState());
+    }
+  };
+
+  const handleResetDemo = async () => {
+    if (isOffline) return;
+    const res = await authFetch('/api/demo/reset', { method: 'POST' });
+    if (res.ok) {
+      const data = (await res.json()) as AvalonAppState;
+      setServerState(data);
+      setOfflineQueue([]);
+      setOfflinePosQueue([]);
+      if (hasBizAccess) await refreshBusinessState();
+    }
+  };
+
+  // =========================================================================
+  // MODULE 2 HANDLERS (Business Management & POS)
+  // =========================================================================
+  const bizRequest = useCallback(
+    async <T,>(
+      url: string,
+      method: 'POST' | 'PATCH',
+      body: unknown
+    ): Promise<{ ok: boolean; data?: T; error?: string }> => {
+      if (isOffline) {
+        return { ok: false, error: 'This operation requires an online backend connection.' };
+      }
+      try {
+        const res = await authFetch(url, {
+          method,
+          body: JSON.stringify(body),
+        });
+        const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+        if (!res.ok) {
+          return { ok: false, error: data.error || `Request failed (${res.status}).` };
+        }
+        await refreshBusinessState();
+        return { ok: true, data };
+      } catch {
+        return { ok: false, error: 'Network error reaching backend.' };
+      }
+    },
+    [isOffline, authFetch, refreshBusinessState]
+  );
+
+  const handleCompleteOrHoldPosSale = async (payload: {
+    mode: 'COMPLETE' | 'HOLD';
+    heldSaleId?: string;
+    businessId: string;
+    branchId: string;
+    shiftId: string | null;
+    customerId: string | null;
+    ticketName: string;
+    items: Array<{
+      productId: string;
+      variantId: string | null;
+      quantity: number;
+      modifiers: Array<{ id: string; name: string; priceDeltaTzs: number }>;
+      discountType: 'NONE' | 'PERCENT' | 'FIXED';
+      discountValue: number;
+    }>;
+    receiptDiscountType: 'NONE' | 'PERCENT' | 'FIXED';
+    receiptDiscountValue: number;
+    payments: Array<{
+      method: 'CASH' | 'BANK' | 'MOBILE_MONEY' | 'LOYALTY' | 'CREDIT';
+      amountTzs: number;
+      reference?: string;
+      pointsUsed?: number;
+    }>;
+    notes: string;
+  }): Promise<{ ok: boolean; error?: string; sale?: PosSale; queued?: boolean }> => {
+    if (!user) return { ok: false, error: 'Not signed in.' };
+
+    const idemKey = `pos-${payload.branchId}-${Date.now()}-${Math.floor(
+      Math.random() * 100000
+    )}`;
+
+    if (isOffline) {
+      if (payload.mode === 'HOLD') {
+        return {
+          ok: false,
+          error: 'Holding shared tickets requires online connection; complete offline checkout instead.',
+        };
+      }
+      const queued: QueuedPosSalePayload = {
+        id: `qpos-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+        idempotencyKey: idemKey,
+        businessId: payload.businessId,
+        branchId: payload.branchId,
+        shiftId: payload.shiftId,
+        customerId: payload.customerId,
+        ticketName: payload.ticketName || 'Offline Sale',
+        items: payload.items,
+        receiptDiscountType: payload.receiptDiscountType,
+        receiptDiscountValue: payload.receiptDiscountValue,
+        payments: payload.payments,
+        notes: payload.notes,
+        createdAt: new Date().toISOString(),
+        cashierUserId: user.id,
+        cashierName: user.name,
+        syncStatus: 'PENDING_SYNC',
+      };
+      setOfflinePosQueue((prev) => [queued, ...prev]);
+      return { ok: true, queued: true };
+    }
+
+    const res = await bizRequest<{ sale: PosSale }>('/api/business/sales', 'POST', {
+      ...payload,
+      idempotencyKey: idemKey,
+    });
+    if (!res.ok) return { ok: false, error: res.error };
+    return { ok: true, sale: res.data?.sale };
+  };
+
+  const handleRetryFailedPosSale = async (
+    queueId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (isOffline) return { ok: false, error: 'Go online before retrying sync.' };
+    const target = offlinePosQueue.find((q) => q.id === queueId);
+    if (!target) return { ok: false, error: 'Offline POS sale not found.' };
+
+    const retried: QueuedPosSalePayload = {
+      ...target,
+      syncStatus: 'PENDING_SYNC',
+      syncError: undefined,
+    };
+
+    try {
+      const res = await authFetch('/api/business/sync', {
+        method: 'POST',
+        body: JSON.stringify({ queue: [retried] }),
+      });
+      if (!res.ok) {
+        return { ok: false, error: `Sync retry failed (${res.status}).` };
+      }
+      const data = (await res.json()) as {
+        results: Array<{
+          id: string;
+          outcome: 'SYNCED' | 'ALREADY_SYNCED' | 'SYNC_FAILED';
+          error?: string;
+        }>;
+        state: BusinessAppState;
+      };
+      const outcome = data.results?.[0];
+      if (!outcome || outcome.outcome === 'SYNC_FAILED') {
+        const err = outcome?.error || 'POS sync retry failed.';
+        setOfflinePosQueue((prev) =>
+          prev.map((q) =>
+            q.id === queueId ? { ...q, syncStatus: 'SYNC_FAILED', syncError: err } : q
+          )
+        );
+        return { ok: false, error: err };
+      }
+      setOfflinePosQueue((prev) => prev.filter((q) => q.id !== queueId));
+      setBusinessState(data.state);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error retrying POS sync.' };
+    }
+  };
+
+  if (!user || !authToken) {
+    return <LoginScreen onLoginSuccess={handleLoginSuccess} />;
+  }
+
+  // Enforce safe module & route boundaries
+  const safeModule: AppModule =
+    activeModule === 'OWNER_CONSOLIDATED' &&
+    user.role !== 'OWNER' &&
+    !(user.role === 'AUDITOR' && user.moduleAccess === 'BOTH')
+      ? hasBizAccess
+        ? 'BUSINESS_MANAGEMENT'
+        : 'MONEY_SERVICES'
+      : activeModule === 'MONEY_SERVICES' && !hasMoneyAccess
+      ? 'BUSINESS_MANAGEMENT'
+      : activeModule === 'BUSINESS_MANAGEMENT' && !hasBizAccess
+      ? 'MONEY_SERVICES'
+      : activeModule;
+
+  const safeMoneyRoute: AppRoute =
+    user.role === 'CASHIER' &&
+    (activeRoute === 'BRANCHES' || activeRoute === 'AUDIT')
+      ? 'DASHBOARD'
+      : user.role === 'AUDITOR' && activeRoute === 'RECORD'
+      ? 'DASHBOARD'
+      : activeRoute;
+
+  const safeBizRoute: BusinessRoute =
+    user.role === 'AUDITOR' && activeBizRoute === 'POS'
+      ? 'BIZ_DASHBOARD'
+      : activeBizRoute;
+
+  // Active Business & Store resolution
+  const activeBusiness: Business =
+    businessState.businesses.find((b) => b.id === selectedBusinessId) ||
+    businessState.businesses[0] ||
+    INITIAL_BUSINESS_STATE.businesses[0];
+
+  const activeBizBranches = businessState.branches.filter(
+    (br) => br.businessId === activeBusiness.id
+  );
+
+  const safeBizBranchId =
+    user.role === 'CASHIER' || user.role === 'MANAGER'
+      ? user.branchId || activeBizBranches[0]?.id || 'ALL'
+      : selectedBizBranchId !== 'ALL' &&
+        activeBizBranches.some((b) => b.id === selectedBizBranchId)
+      ? selectedBizBranchId
+      : 'ALL';
+
+  // Pending & Failed sync counters
+  const pendingMoneyCount = combinedTransactions.filter(
+    (t) => t.syncStatus === 'PENDING_SYNC'
+  ).length;
+  const failedMoneyCount = combinedTransactions.filter(
+    (t) => t.syncStatus === 'SYNC_FAILED'
+  ).length;
+
+  const pendingPosCount = visiblePosOfflineQueue.filter(
+    (q) => q.syncStatus === 'PENDING_SYNC'
+  ).length;
+  const failedPosCount = visiblePosOfflineQueue.filter(
+    (q) => q.syncStatus === 'SYNC_FAILED'
+  ).length;
+
+  const totalPendingSync = pendingMoneyCount + pendingPosCount;
+  const totalFailedSync = failedMoneyCount + failedPosCount;
+
+  return (
+    <AppShell
+      user={user}
+      activeModule={safeModule}
+      onSelectModule={setActiveModule}
+      branches={serverState.branches}
+      selectedBranchId={selectedBranchId}
+      onSelectBranch={setSelectedBranchId}
+      activeRoute={safeMoneyRoute}
+      onNavigate={(route) => setActiveRoute(route)}
+      businesses={businessState.businesses}
+      selectedBusinessId={activeBusiness.id}
+      onSelectBusiness={(bizId) => {
+        setSelectedBusinessId(bizId);
+        setSelectedBizBranchId('ALL');
+      }}
+      businessBranches={businessState.branches}
+      selectedBizBranchId={safeBizBranchId}
+      onSelectBizBranch={setSelectedBizBranchId}
+      activeBizRoute={safeBizRoute}
+      onNavigateBiz={(route) => setActiveBizRoute(route)}
+      isOffline={isOffline}
+      onToggleOffline={() => setIsOffline((prev) => !prev)}
+      pendingSyncCount={totalPendingSync}
+      failedSyncCount={totalFailedSync}
+      isSyncing={isSyncing}
+      onTriggerSync={() => void handleTriggerSyncAll()}
+      onLogout={() => void handleLogout()}
+    >
+      {/* EXECUTIVE CONSOLIDATED OVERVIEW */}
+      {safeModule === 'OWNER_CONSOLIDATED' && (
+        <OwnerConsolidatedView
+          moneyState={serverState}
+          businessState={businessState}
+          onSwitchToMoney={(route) => {
+            setActiveModule('MONEY_SERVICES');
+            if (route) setActiveRoute(route);
+          }}
+          onSwitchToBusiness={(bizId, route) => {
+            setSelectedBusinessId(bizId);
+            setSelectedBizBranchId('ALL');
+            setActiveModule('BUSINESS_MANAGEMENT');
+            if (route) setActiveBizRoute(route);
+          }}
+          onSetModule={setActiveModule}
+        />
+      )}
+
+      {/* MODULE 1: MONEY SERVICES (Unchanged behavior) */}
+      {safeModule === 'MONEY_SERVICES' && (
+        <>
+          {safeMoneyRoute === 'DASHBOARD' && (
+            <DashboardView
+              user={user}
+              branches={serverState.branches}
+              balancesByBranch={balancesByBranch}
+              selectedBranchId={selectedBranchId}
+              onSelectBranch={setSelectedBranchId}
+              transactions={combinedTransactions}
+              onNavigate={setActiveRoute}
+              onQuickStartTx={(txType) => {
+                setQuickTxType(txType);
+                setActiveRoute('RECORD');
+              }}
+            />
+          )}
+
+          {safeMoneyRoute === 'RECORD' && (
+            <TransactionFormView
+              user={user}
+              branches={serverState.branches}
+              balancesByBranch={balancesByBranch}
+              existingTransactions={combinedTransactions}
+              initialType={quickTxType}
+              isOffline={isOffline}
+              onRecordTransaction={handleRecordTransaction}
+              onDone={() => setActiveRoute('DASHBOARD')}
+            />
+          )}
+
+          {safeMoneyRoute === 'LEDGER' && (
+            <LedgerView
+              user={user}
+              branches={serverState.branches}
+              selectedBranchId={selectedBranchId}
+              transactions={combinedTransactions}
+              isOffline={isOffline}
+              onUpdateStatus={handleUpdateTransactionStatus}
+              onEditNote={handleEditNote}
+              onReverseTransaction={handleReverseTransaction}
+              onRetrySyncFailed={handleRetrySyncFailed}
+              onExportAudit={(count) => handleExportAudit(count, 'Ledger')}
+            />
+          )}
+
+          {safeMoneyRoute === 'FLOATS' && (
+            <FloatManagementView
+              user={user}
+              branches={serverState.branches}
+              balancesByBranch={balancesByBranch}
+              selectedBranchId={selectedBranchId}
+              transactions={combinedTransactions}
+              adjustments={serverState.floatAdjustments}
+              onAdjustFloat={handleAdjustFloat}
+            />
+          )}
+
+          {safeMoneyRoute === 'REPORTS' && (
+            <ReportsView
+              user={user}
+              branches={serverState.branches}
+              balancesByBranch={balancesByBranch}
+              selectedBranchId={selectedBranchId}
+              transactions={combinedTransactions}
+              adjustments={serverState.floatAdjustments}
+              reconciliations={serverState.reconciliations}
+              onSubmitReconciliation={handleSubmitReconciliation}
+              onReconcileCommissions={handleReconcileCommissions}
+              onExportAudit={handleExportAudit}
+            />
+          )}
+
+          {safeMoneyRoute === 'BRANCHES' && (
+            <BranchesView
+              user={user}
+              branches={serverState.branches}
+              balancesByBranch={balancesByBranch}
+              onAddBranch={handleAddBranch}
+            />
+          )}
+
+          {safeMoneyRoute === 'AUDIT' && (
+            <AuditLogsView
+              user={user}
+              branches={serverState.branches}
+              logs={serverState.auditLogs}
+              onResetDemo={handleResetDemo}
+            />
+          )}
+        </>
+      )}
+
+      {/* MODULE 2: BUSINESS MANAGEMENT & POS */}
+      {safeModule === 'BUSINESS_MANAGEMENT' && (
+        <>
+          {safeBizRoute === 'BIZ_DASHBOARD' && (
+            <BusinessDashboardView
+              user={user}
+              business={activeBusiness}
+              state={businessState}
+              selectedBranchId={safeBizBranchId}
+              onSelectBranch={setSelectedBizBranchId}
+              onNavigate={setActiveBizRoute}
+            />
+          )}
+
+          {safeBizRoute === 'POS' && (
+            <PosTerminalView
+              user={user}
+              business={activeBusiness}
+              branches={activeBizBranches}
+              activeBranchId={safeBizBranchId}
+              onSelectBranch={setSelectedBizBranchId}
+              state={businessState}
+              offlinePosSales={visiblePosOfflineQueue}
+              isOffline={isOffline}
+              onCompleteOrHoldSale={handleCompleteOrHoldPosSale}
+              onCancelHeldTicket={(saleId, reason) =>
+                bizRequest(`/api/business/sales/${saleId}/cancel`, 'POST', {
+                  reason,
+                })
+              }
+              onRefundSale={async (saleId, payload) => {
+                const res = await bizRequest<{ sale: PosSale }>(
+                  `/api/business/sales/${saleId}/refund`,
+                  'POST',
+                  payload
+                );
+                return { ok: res.ok, error: res.error, sale: res.data?.sale };
+              }}
+              onRetryOfflineSale={handleRetryFailedPosSale}
+            />
+          )}
+
+          {safeBizRoute === 'PRODUCTS' && (
+            <ProductsCatalogView
+              user={user}
+              business={activeBusiness}
+              branches={activeBizBranches}
+              selectedBranchId={safeBizBranchId}
+              state={businessState}
+              onCreateCategory={(p) =>
+                bizRequest('/api/business/categories', 'POST', p)
+              }
+              onCreateProduct={(p) =>
+                bizRequest('/api/business/products', 'POST', p)
+              }
+              onUpdateProduct={(id, p) =>
+                bizRequest(`/api/business/products/${id}`, 'PATCH', p)
+              }
+              onBulkUpdateProducts={async (p) => {
+                const res = await bizRequest<{ updatedCount: number }>(
+                  '/api/business/products/bulk',
+                  'POST',
+                  p
+                );
+                return {
+                  ok: res.ok,
+                  updatedCount: res.data?.updatedCount,
+                  error: res.error,
+                };
+              }}
+              onImportCsvProducts={async (p) => {
+                const res = await bizRequest<{ importedCount: number }>(
+                  '/api/business/products/import-csv',
+                  'POST',
+                  p
+                );
+                return {
+                  ok: res.ok,
+                  importedCount: res.data?.importedCount,
+                  error: res.error,
+                };
+              }}
+            />
+          )}
+
+          {safeBizRoute === 'INVENTORY' && (
+            <InventoryControlView
+              user={user}
+              business={activeBusiness}
+              branches={activeBizBranches}
+              selectedBranchId={safeBizBranchId}
+              onSelectBranch={setSelectedBizBranchId}
+              state={businessState}
+              onAdjustStock={(p) =>
+                bizRequest('/api/business/inventory/adjust', 'POST', p)
+              }
+              onSubmitStockCount={(p) =>
+                bizRequest('/api/business/stock-counts', 'POST', p)
+              }
+              onCreateTransfer={(p) =>
+                bizRequest('/api/business/transfers', 'POST', p)
+              }
+              onTransitionTransfer={(id, status: StockTransfer['status']) =>
+                bizRequest(`/api/business/transfers/${id}/status`, 'POST', {
+                  status,
+                })
+              }
+            />
+          )}
+
+          {safeBizRoute === 'PURCHASES' && (
+            <PurchasesAndSuppliersView
+              user={user}
+              business={activeBusiness}
+              branches={activeBizBranches}
+              selectedBranchId={safeBizBranchId}
+              state={businessState}
+              onCreateSupplier={(p) =>
+                bizRequest('/api/business/suppliers', 'POST', p)
+              }
+              onCreatePurchaseOrder={(p) =>
+                bizRequest('/api/business/purchase-orders', 'POST', p)
+              }
+              onReceivePurchaseOrder={(poId, p) =>
+                bizRequest(`/api/business/purchase-orders/${poId}/receive`, 'POST', p)
+              }
+              onRecordSupplierPayment={(p) =>
+                bizRequest('/api/business/supplier-payments', 'POST', p)
+              }
+            />
+          )}
+
+          {safeBizRoute === 'CUSTOMERS' && (
+            <CustomersAndLoyaltyView
+              user={user}
+              business={activeBusiness}
+              state={businessState}
+              onCreateCustomer={(p) =>
+                bizRequest('/api/business/customers', 'POST', p)
+              }
+              onRepayCredit={(id, amountTzs) =>
+                bizRequest(`/api/business/customers/${id}/credit-repay`, 'POST', {
+                  amountTzs,
+                })
+              }
+            />
+          )}
+
+          {safeBizRoute === 'STAFF_SHIFTS' && (
+            <StaffAndShiftsView
+              user={user}
+              business={activeBusiness}
+              branches={activeBizBranches}
+              selectedBranchId={safeBizBranchId}
+              onSelectBranch={setSelectedBizBranchId}
+              state={businessState}
+              onOpenShift={(p) =>
+                bizRequest('/api/business/shifts/open', 'POST', p)
+              }
+              onShiftMovement={(id, p) =>
+                bizRequest(`/api/business/shifts/${id}/movement`, 'POST', p)
+              }
+              onCloseShift={(id, p) =>
+                bizRequest(`/api/business/shifts/${id}/close`, 'POST', p)
+              }
+              onClockEvent={(p) =>
+                bizRequest('/api/business/attendance/clock', 'POST', p)
+              }
+              onCreateEmployee={(p) =>
+                bizRequest('/api/business/employees', 'POST', p)
+              }
+              onUpdateEmployeePermissions={(id, p) =>
+                bizRequest(`/api/business/employees/${id}/permissions`, 'PATCH', p)
+              }
+              onRecordExpense={(p) =>
+                bizRequest('/api/business/expenses', 'POST', p)
+              }
+            />
+          )}
+
+          {safeBizRoute === 'BIZ_REPORTS' && (
+            <BusinessReportsView
+              user={user}
+              business={activeBusiness}
+              branches={activeBizBranches}
+              selectedBranchId={safeBizBranchId}
+              onSelectBranch={setSelectedBizBranchId}
+              state={businessState}
+              onExportAudit={(businessId, reportType, count) => {
+                if (!isOffline && authToken) {
+                  void authFetch('/api/business/audit/export', {
+                    method: 'POST',
+                    body: JSON.stringify({ businessId, reportType, count }),
+                  }).then(() => refreshBusinessState());
+                }
+              }}
+            />
+          )}
+
+          {safeBizRoute === 'BIZ_SETTINGS' && (
+            <BusinessSettingsView
+              user={user}
+              business={activeBusiness}
+              branches={activeBizBranches}
+              state={businessState}
+              onCreateBusiness={async (p) => {
+                const res = await bizRequest<{ business: Business }>(
+                  '/api/business/businesses',
+                  'POST',
+                  p
+                );
+                return {
+                  ok: res.ok,
+                  business: res.data?.business,
+                  error: res.error,
+                };
+              }}
+              onUpdateBusinessSettings={(bizId, p) =>
+                bizRequest(`/api/business/businesses/${bizId}/settings`, 'PATCH', p)
+              }
+              onCreateBranch={(p) =>
+                bizRequest('/api/business/branches', 'POST', p)
+              }
+              onSelectBusiness={(bizId) => {
+                setSelectedBusinessId(bizId);
+                setSelectedBizBranchId('ALL');
+              }}
+            />
+          )}
+        </>
+      )}
+    </AppShell>
+  );
+}

@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: avalon-business-management-system
+    runtime: node
+    region: frankfurt
+    plan: starter
+    numInstances: 1
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm run start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: AVALON_DB_PATH
+        value: /var/data/avalon.sqlite
+      - key: AVALON_BACKUP_DIR
+        value: /var/data/backups
+      - key: AVALON_SESSION_SECRET
+        generateValue: true
+      - key: AVALON_BACKUP_ENCRYPTION_KEY
+        generateValue: true
+    disk:
+      name: avalon-data
+      mountPath: /var/data
+      sizeGB: 1

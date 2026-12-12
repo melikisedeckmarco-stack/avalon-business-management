@@ -1,0 +1,420 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowUpRight,
+  Building2,
+  Coins,
+  Landmark,
+  Layers,
+  ShieldCheck,
+  Store,
+  TrendingUp,
+  Users,
+  Wallet,
+} from 'lucide-react';
+import type { BusinessAppState, BusinessRoute } from '../../businessTypes.ts';
+import type { AppModule, AppRoute, AvalonAppState } from '../../types.ts';
+import { formatTzs } from '../../utils/formatters.ts';
+import {
+  computeConsolidatedOverview,
+  getDateRangeBounds,
+  getSaleRefundedTotal,
+  isPostedPosSale,
+} from '../../utils/posStorage.ts';
+
+interface OwnerConsolidatedViewProps {
+  moneyState: AvalonAppState;
+  businessState: BusinessAppState;
+  onSwitchToMoney: (route?: AppRoute) => void;
+  onSwitchToBusiness: (businessId: string, route?: BusinessRoute) => void;
+  onSetModule: (mod: AppModule) => void;
+}
+
+export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
+  moneyState,
+  businessState,
+  onSwitchToMoney,
+  onSwitchToBusiness,
+}) => {
+  const [datePreset, setDatePreset] = useState<'TODAY' | '7D' | '30D' | 'ALL'>('30D');
+
+  const bounds = useMemo(() => getDateRangeBounds(datePreset), [datePreset]);
+  const overview = useMemo(
+    () => computeConsolidatedOverview(moneyState, businessState, bounds),
+    [moneyState, businessState, bounds]
+  );
+
+  // Employee performance across all businesses
+  const employeeLeaderboard = useMemo(() => {
+    const map = new Map<
+      string,
+      { name: string; businessName: string; receipts: number; netSalesTzs: number }
+    >();
+    for (const s of businessState.sales) {
+      if (!isPostedPosSale(s)) continue;
+      const ts = Date.parse(s.completedAt || s.createdAt);
+      if (ts < bounds.startMs || ts > bounds.endMs) continue;
+      const bizName =
+        businessState.businesses.find((b) => b.id === s.businessId)?.name || s.businessId;
+      const net = s.totalTzs - getSaleRefundedTotal(s);
+      const prev = map.get(s.cashierUserId);
+      if (prev) {
+        prev.receipts += 1;
+        prev.netSalesTzs += net;
+      } else {
+        map.set(s.cashierUserId, {
+          name: s.cashierName,
+          businessName: bizName,
+          receipts: 1,
+          netSalesTzs: net,
+        });
+      }
+    }
+    return [...map.values()].sort((a, b) => b.netSalesTzs - a.netSalesTzs).slice(0, 6);
+  }, [businessState, bounds]);
+
+  return (
+    <div className="space-y-6">
+      {/* Executive Header + Date Filter */}
+      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wider text-amber-700">
+            AVALON INVESTMENT · Group Consolidated Executive Overview (DEMO)
+          </p>
+          <h1 className="font-display text-2xl font-bold text-royal-950 mt-1">
+            Money Services + Multi-Business Command Center
+          </h1>
+          <p className="text-sm text-slate-600 mt-1">
+            Unified oversight across agency float operations and every independent retail/service business.
+          </p>
+        </div>
+
+        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 self-start">
+          {(['TODAY', '7D', '30D', 'ALL'] as const).map((p) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => setDatePreset(p)}
+              className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                datePreset === p
+                  ? 'bg-royal-900 text-white'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              {p === 'TODAY'
+                ? 'Today'
+                : p === '7D'
+                ? '7 Days'
+                : p === '30D'
+                ? '30 Days'
+                : 'All Time'}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Financial Isolation Notice */}
+      <div className="rounded-2xl bg-royal-950 text-white p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <ShieldCheck className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+          <div className="text-xs sm:text-sm text-blue-100 leading-relaxed">
+            <strong className="text-white">Strict Ledger Separation Enforced:</strong>{' '}
+            Money Services agent cash &amp; mobile floats are isolated from POS store cash drawers, retail sales, and inventory valuations. Unconfirmed agent commission estimates are never mixed into POS gross profit.
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => onSwitchToMoney('DASHBOARD')}
+            className="min-h-[42px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+          >
+            Open Money Services
+          </button>
+        </div>
+      </div>
+
+      {/* Group Top Metrics */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        {/* Module 1: Money Services Summary Card */}
+        <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-10 h-10 rounded-xl bg-royal-900 text-amber-400 flex items-center justify-center shrink-0">
+                <Landmark className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="font-display font-bold text-base text-royal-950">
+                  Module 1 · Money Services Network
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {moneyState.branches.length} agency branches ·{' '}
+                  {overview.moneyServices.confirmedTxCount} confirmed tx
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onSwitchToMoney('DASHBOARD')}
+              className="text-xs font-semibold text-royal-800 hover:text-royal-950 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <span>Manage</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-1">
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <div className="text-[11px] font-medium text-slate-500">Agency Cash Vault</div>
+              <div className="mt-1 font-mono font-bold text-sm text-royal-950 tabular-nums">
+                {formatTzs(overview.moneyServices.totalCashTzs, true)}
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <div className="text-[11px] font-medium text-slate-500">Mobile Money Float</div>
+              <div className="mt-1 font-mono font-bold text-sm text-royal-950 tabular-nums">
+                {formatTzs(overview.moneyServices.totalMobileFloatTzs, true)}
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <div className="text-[11px] font-medium text-slate-500">Bank Agency Float</div>
+              <div className="mt-1 font-mono font-bold text-sm text-royal-950 tabular-nums">
+                {formatTzs(overview.moneyServices.totalBankBalanceTzs, true)}
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div>
+              <span className="text-slate-500">Confirmed Commissions: </span>
+              <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                {formatTzs(overview.moneyServices.confirmedCommissionTzs)}
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-500">Est. Pending Settlement: </span>
+              <span className="font-mono font-semibold text-amber-700 tabular-nums">
+                {formatTzs(overview.moneyServices.unconfirmedEstimatedCommissionTzs)}
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* Module 2: All Independent Businesses Summary Card */}
+        <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-10 h-10 rounded-xl bg-amber-400 text-royal-950 flex items-center justify-center shrink-0">
+                <Store className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="font-display font-bold text-base text-royal-950">
+                  Module 2 · Business Management Group
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {businessState.businesses.length} independent businesses ·{' '}
+                  {businessState.branches.length} stores
+                </p>
+              </div>
+            </div>
+            {businessState.businesses[0] && (
+              <button
+                type="button"
+                onClick={() =>
+                  onSwitchToBusiness(businessState.businesses[0].id, 'BIZ_DASHBOARD')
+                }
+                className="text-xs font-semibold text-royal-800 hover:text-royal-950 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <span>Open POS</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-1">
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <div className="text-[11px] font-medium text-slate-500">Total POS Net Sales</div>
+              <div className="mt-1 font-mono font-bold text-sm text-royal-950 tabular-nums">
+                {formatTzs(overview.totals.posNetSalesTzs)}
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <div className="text-[11px] font-medium text-slate-500">Gross Profit (Ex-Tax)</div>
+              <div className="mt-1 font-mono font-bold text-sm text-emerald-700 tabular-nums">
+                {formatTzs(overview.totals.posGrossProfitTzs)}
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <div className="text-[11px] font-medium text-slate-500">Inventory Valuation</div>
+              <div className="mt-1 font-mono font-bold text-sm text-royal-950 tabular-nums">
+                {formatTzs(overview.totals.posStockValuationTzs, true)}
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div>
+              <span className="text-slate-500">Store Expenses: </span>
+              <span className="font-mono font-semibold text-rose-700 tabular-nums">
+                {formatTzs(overview.totals.posExpensesTzs)}
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-500">Open POS Drawer Cash: </span>
+              <span className="font-mono font-bold text-royal-900 tabular-nums">
+                {formatTzs(overview.totals.posOpenCashTzs)}
+              </span>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* Per-Business Breakdown Cards */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="font-display text-lg font-bold text-royal-950 flex items-center gap-2">
+            <Layers className="w-4 h-4 text-amber-600" />
+            <span>Independent Business Performance</span>
+          </h2>
+          <span className="text-xs text-slate-500">
+            Each business maintains isolated inventory, pricing, shifts, and ledgers
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {overview.businesses.map(({ business, metrics, branchCount, supplierOwedTzs }) => (
+            <div
+              key={business.id}
+              className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col justify-between gap-4 hover:border-royal-700 transition-colors"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="text-[11px] font-mono font-semibold text-amber-700 uppercase">
+                    {business.code} · {business.industry.replace('_', ' ')} · {branchCount} store{branchCount === 1 ? '' : 's'}
+                  </div>
+                  <h3 className="font-display font-bold text-lg text-royal-950 mt-0.5">
+                    {business.name}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">{business.description}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onSwitchToBusiness(business.id, 'POS')}
+                  className="min-h-[40px] px-3 rounded-xl bg-royal-900 hover:bg-royal-800 text-white text-xs font-semibold whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <span>Open POS</span>
+                  <ArrowUpRight className="w-3.5 h-3.5 text-amber-400" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div>
+                  <div className="text-slate-500">Net Sales</div>
+                  <div className="font-mono font-bold text-royal-950 tabular-nums mt-0.5">
+                    {formatTzs(metrics.netSalesTzs)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Gross Profit</div>
+                  <div className="font-mono font-bold text-emerald-700 tabular-nums mt-0.5">
+                    {formatTzs(metrics.grossProfitTzs)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Stock Value</div>
+                  <div className="font-mono font-semibold text-slate-800 tabular-nums mt-0.5">
+                    {formatTzs(metrics.stockValuationCostTzs, true)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Alerts</div>
+                  <div className="font-mono font-semibold tabular-nums mt-0.5">
+                    <span className={metrics.outOfStockCount > 0 ? 'text-red-600' : 'text-slate-700'}>
+                      {metrics.outOfStockCount} OOS
+                    </span>
+                    {' · '}
+                    <span className={metrics.lowStockCount > 0 ? 'text-amber-700' : 'text-slate-700'}>
+                      {metrics.lowStockCount} Low
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-4 text-slate-600 tabular-nums">
+                  <span>Receipts: <strong>{metrics.receiptCount}</strong></span>
+                  <span>Expenses: <strong>{formatTzs(metrics.expensesTotalTzs)}</strong></span>
+                  <span>Supplier Owed: <strong>{formatTzs(supplierOwedTzs)}</strong></span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onSwitchToBusiness(business.id, 'BIZ_DASHBOARD')}
+                  className="font-semibold text-royal-800 hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  Back Office Dashboard →
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Branch & Employee Performance */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <section className="bg-white border border-slate-200 rounded-2xl p-5">
+          <h3 className="font-display font-bold text-base text-royal-950 flex items-center gap-2 mb-3">
+            <Building2 className="w-4 h-4 text-royal-800" />
+            <span>Top Money Services Branches</span>
+          </h3>
+          <div className="divide-y divide-slate-100 text-xs">
+            {moneyState.branches.map((br) => {
+              const brTxs = moneyState.transactions.filter(
+                (t) => t.branchId === br.id && t.status === 'CONFIRMED' && t.type !== 'REVERSAL'
+              );
+              const vol = brTxs.reduce((acc, t) => acc + t.amountTzs, 0);
+              return (
+                <div key={br.id} className="py-2.5 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-slate-900">{br.name}</div>
+                    <div className="text-slate-500">
+                      {br.code} · {br.region} · {brTxs.length} tx
+                    </div>
+                  </div>
+                  <div className="font-mono font-bold text-royal-950 tabular-nums">
+                    {formatTzs(vol)}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        <section className="bg-white border border-slate-200 rounded-2xl p-5">
+          <h3 className="font-display font-bold text-base text-royal-950 flex items-center gap-2 mb-3">
+            <Users className="w-4 h-4 text-amber-600" />
+            <span>Top Business POS Staff</span>
+          </h3>
+          {employeeLeaderboard.length === 0 ? (
+            <p className="text-xs text-slate-500 py-4">
+              No completed POS receipts in the selected period.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100 text-xs">
+              {employeeLeaderboard.map((emp) => (
+                <div key={emp.name} className="py-2.5 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-slate-900">{emp.name}</div>
+                    <div className="text-slate-500">
+                      {emp.businessName} · {emp.receipts} receipt{emp.receipts === 1 ? '' : 's'}
+                    </div>
+                  </div>
+                  <div className="font-mono font-bold text-emerald-700 tabular-nums">
+                    {formatTzs(emp.netSalesTzs)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+};

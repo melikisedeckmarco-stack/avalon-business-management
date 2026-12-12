@@ -1,0 +1,598 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Building2,
+  Plus,
+  Settings2,
+  ShieldAlert,
+  Store,
+  X,
+} from 'lucide-react';
+import type {
+  Business,
+  BusinessAppState,
+  BusinessBranch,
+  BusinessIndustry,
+} from '../../businessTypes.ts';
+import type { UserAccount } from '../../types.ts';
+import { formatDateTime, formatTzs } from '../../utils/formatters.ts';
+
+interface BusinessSettingsViewProps {
+  user: UserAccount;
+  business: Business;
+  branches: BusinessBranch[];
+  state: BusinessAppState;
+  onCreateBusiness: (payload: {
+    name: string;
+    code: string;
+    industry: BusinessIndustry;
+    description: string;
+    allowNegativeStock: boolean;
+    defaultTaxRatePct: number;
+    initialBranchName: string;
+    initialBranchCode: string;
+    initialBranchRegion: string;
+  }) => Promise<{ ok: boolean; business?: Business; error?: string }>;
+  onUpdateBusinessSettings: (
+    businessId: string,
+    payload: Partial<Business>
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onCreateBranch: (payload: {
+    businessId: string;
+    name: string;
+    code: string;
+    region: string;
+    address: string;
+    phone: string;
+    managerName: string;
+    openingPosCashTzs: number;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onSelectBusiness: (businessId: string) => void;
+}
+
+export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
+  user,
+  business,
+  branches,
+  state,
+  onCreateBusiness,
+  onUpdateBusinessSettings,
+  onCreateBranch,
+  onSelectBusiness,
+}) => {
+  const canEditSettings =
+    user.role === 'OWNER' ||
+    (user.role === 'BUSINESS_MANAGER' && user.businessId === business.id);
+  const canCreateBusiness = user.role === 'OWNER';
+
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Settings form
+  const [allowNegativeStock, setAllowNegativeStock] = useState(business.allowNegativeStock);
+  const [defaultTaxRatePct, setDefaultTaxRatePct] = useState(String(business.defaultTaxRatePct));
+  const [loyaltyEnabled, setLoyaltyEnabled] = useState(business.loyaltyEnabled);
+  const [earnTzs, setEarnTzs] = useState(String(business.loyaltyEarnTzsPerPoint));
+  const [redeemTzs, setRedeemTzs] = useState(String(business.loyaltyRedeemTzsPerPoint));
+
+  // New Store Modal
+  const [showStoreModal, setShowStoreModal] = useState(false);
+  const [stName, setStName] = useState('');
+  const [stCode, setStCode] = useState('');
+  const [stRegion, setStRegion] = useState('Dar es Salaam');
+  const [stAddress, setStAddress] = useState('');
+  const [stPhone, setStPhone] = useState('+255 700 000 000');
+  const [stManager, setStManager] = useState(user.name);
+  const [stOpeningCash, setStOpeningCash] = useState('250000');
+
+  // New Business Modal (Owner only)
+  const [showBizModal, setShowBizModal] = useState(false);
+  const [bzName, setBzName] = useState('');
+  const [bzCode, setBzCode] = useState('');
+  const [bzIndustry, setBzIndustry] = useState<BusinessIndustry>('RETAIL');
+  const [bzDesc, setBzDesc] = useState('');
+  const [bzTax, setBzTax] = useState('18');
+  const [bzBranchName, setBzBranchName] = useState('');
+  const [bzBranchCode, setBzBranchCode] = useState('');
+  const [bzRegion, setBzRegion] = useState('Dar es Salaam');
+
+  const bizAuditLogs = useMemo(
+    () => state.auditLogs.filter((l) => l.businessId === business.id || l.businessId === 'ALL').slice(0, 40),
+    [state.auditLogs, business.id]
+  );
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await onUpdateBusinessSettings(business.id, {
+      allowNegativeStock,
+      defaultTaxRatePct: Number(defaultTaxRatePct || 0),
+      loyaltyEnabled,
+      loyaltyEarnTzsPerPoint: Number(earnTzs || 1000),
+      loyaltyRedeemTzsPerPoint: Number(redeemTzs || 20),
+    });
+    if (!res.ok) {
+      setFeedback({ type: 'err', text: res.error || 'Could not update settings.' });
+      return;
+    }
+    setFeedback({ type: 'ok', text: `Saved settings for ${business.name}.` });
+  };
+
+  const handleCreateStore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await onCreateBranch({
+      businessId: business.id,
+      name: stName.trim(),
+      code: stCode.trim(),
+      region: stRegion.trim(),
+      address: stAddress.trim(),
+      phone: stPhone.trim(),
+      managerName: stManager.trim(),
+      openingPosCashTzs: Number(stOpeningCash || 0),
+    });
+    if (!res.ok) {
+      setFeedback({ type: 'err', text: res.error || 'Could not create store.' });
+      return;
+    }
+    setShowStoreModal(false);
+    setStName('');
+    setStCode('');
+    setStAddress('');
+    setFeedback({ type: 'ok', text: `Created new store under ${business.name}.` });
+  };
+
+  const handleCreateBusiness = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await onCreateBusiness({
+      name: bzName.trim(),
+      code: bzCode.trim(),
+      industry: bzIndustry,
+      description: bzDesc.trim(),
+      allowNegativeStock: false,
+      defaultTaxRatePct: Number(bzTax || 18),
+      initialBranchName: bzBranchName.trim(),
+      initialBranchCode: bzBranchCode.trim(),
+      initialBranchRegion: bzRegion.trim(),
+    });
+    if (!res.ok) {
+      setFeedback({ type: 'err', text: res.error || 'Could not create business.' });
+      return;
+    }
+    setShowBizModal(false);
+    setBzName('');
+    setBzCode('');
+    setBzDesc('');
+    setBzBranchName('');
+    setBzBranchCode('');
+    if (res.business) {
+      onSelectBusiness(res.business.id);
+    }
+    setFeedback({ type: 'ok', text: 'Created new independent business.' });
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-royal-950">
+            Stores &amp; Business Settings · {business.name}
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-600">
+            Configure stores, inventory safety rules, VAT/tax defaults, loyalty rates, and new businesses.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {canEditSettings && (
+            <button
+              type="button"
+              onClick={() => setShowStoreModal(true)}
+              className="min-h-[44px] px-4 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-royal-950 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Store className="w-4 h-4 text-royal-800" />
+              <span>Add Store / Branch</span>
+            </button>
+          )}
+          {canCreateBusiness && (
+            <button
+              type="button"
+              onClick={() => setShowBizModal(true)}
+              className="min-h-[44px] px-4 rounded-xl bg-royal-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4 text-amber-400" />
+              <span>Create New Business</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {feedback && (
+        <div
+          className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between ${
+            feedback.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-red-50 border-red-200 text-red-800'
+          }`}
+        >
+          <span>{feedback.text}</span>
+          <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Stores List */}
+        <div className="lg:col-span-6 bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+          <h2 className="font-display text-base font-bold text-royal-950 flex items-center gap-2">
+            <Building2 className="w-4 h-4 text-royal-800" />
+            Stores Under {business.name} ({branches.length})
+          </h2>
+          <div className="space-y-2.5">
+            {branches.map((br) => (
+              <div
+                key={br.id}
+                className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 flex items-start justify-between gap-2 text-xs"
+              >
+                <div>
+                  <div className="font-bold text-royal-950">
+                    {br.name}{' '}
+                    <span className="font-mono text-[11px] text-royal-800">({br.code})</span>
+                  </div>
+                  <div className="text-slate-600 mt-0.5">
+                    {br.address}, {br.region}
+                  </div>
+                  <div className="text-slate-500 mt-0.5">
+                    Manager: {br.managerName} · {br.phone}
+                  </div>
+                </div>
+                <div className="text-right font-mono tabular-nums">
+                  <div className="text-[10px] text-slate-500">Opening POS Cash</div>
+                  <div className="font-bold text-royal-950">
+                    {formatTzs(br.openingPosCashTzs)}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Business Policy Settings */}
+        <form
+          onSubmit={handleSaveSettings}
+          className="lg:col-span-6 bg-white border border-slate-200 rounded-2xl p-5 space-y-4"
+        >
+          <h2 className="font-display text-base font-bold text-royal-950 flex items-center gap-2">
+            <Settings2 className="w-4 h-4 text-royal-800" />
+            Business POS &amp; Inventory Rules
+          </h2>
+
+          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              disabled={!canEditSettings}
+              checked={allowNegativeStock}
+              onChange={(e) => setAllowNegativeStock(e.target.checked)}
+              className="w-4 h-4 mt-0.5 accent-royal-900"
+            />
+            <div>
+              <div className="font-bold text-royal-950">Allow Selling When Stock Reaches Zero</div>
+              <div className="text-slate-600">
+                When unchecked (recommended), POS blocks checkout if requested units exceed available branch stock.
+              </div>
+            </div>
+          </label>
+
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Default VAT / Tax Rate (%)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={30}
+                disabled={!canEditSettings}
+                value={defaultTaxRatePct}
+                onChange={(e) => setDefaultTaxRatePct(e.target.value)}
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 font-mono"
+              />
+            </div>
+            <div className="flex items-end pb-2">
+              <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!canEditSettings}
+                  checked={loyaltyEnabled}
+                  onChange={(e) => setLoyaltyEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-royal-900"
+                />
+                <span>Enable Customer Loyalty</span>
+              </label>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Earn 1 Pt Per (TZS)
+              </label>
+              <input
+                type="number"
+                min={100}
+                disabled={!canEditSettings || !loyaltyEnabled}
+                value={earnTzs}
+                onChange={(e) => setEarnTzs(e.target.value)}
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Redeem Value / Pt (TZS)
+              </label>
+              <input
+                type="number"
+                min={1}
+                disabled={!canEditSettings || !loyaltyEnabled}
+                value={redeemTzs}
+                onChange={(e) => setRedeemTzs(e.target.value)}
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 font-mono"
+              />
+            </div>
+          </div>
+
+          {canEditSettings && (
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+              >
+                Save Business Settings
+              </button>
+            </div>
+          )}
+        </form>
+      </div>
+
+      {/* Business Audit Log */}
+      <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-100 flex items-center gap-2">
+          <ShieldAlert className="w-4 h-4 text-royal-800" />
+          <h2 className="font-display font-bold text-sm text-royal-950">
+            Business Audit Trail ({bizAuditLogs.length})
+          </h2>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                <th className="py-2.5 px-4">Timestamp</th>
+                <th className="py-2.5 px-4">Actor &amp; Device</th>
+                <th className="py-2.5 px-4">Action</th>
+                <th className="py-2.5 px-4">Summary</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {bizAuditLogs.map((log) => (
+                <tr key={log.id} className={log.severity === 'WARNING' ? 'bg-amber-50/40' : ''}>
+                  <td className="py-2.5 px-4 text-slate-500 whitespace-nowrap">
+                    {formatDateTime(log.timestamp)}
+                  </td>
+                  <td className="py-2.5 px-4">
+                    <div className="font-semibold text-royal-950">
+                      {log.userName} ({log.userRole})
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-400">{log.deviceId}</div>
+                  </td>
+                  <td className="py-2.5 px-4 font-mono text-[11px] text-royal-800">
+                    {log.action}
+                  </td>
+                  <td className="py-2.5 px-4 text-slate-700">{log.summary}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Create Store Modal */}
+      {showStoreModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreateStore}
+            className="bg-white rounded-2xl border border-slate-200 w-full max-w-md p-6 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold text-royal-950">
+                Add Store · {business.name}
+              </h2>
+              <button type="button" onClick={() => setShowStoreModal(false)} className="cursor-pointer">
+                <X className="w-5 h-5 text-slate-400" />
+              </button>
+            </div>
+            <input
+              type="text"
+              required
+              placeholder="Store Name *"
+              value={stName}
+              onChange={(e) => setStName(e.target.value)}
+              className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
+            />
+            <div className="grid grid-cols-2 gap-2.5">
+              <input
+                type="text"
+                required
+                placeholder="Store Code (e.g. DLDM-03) *"
+                value={stCode}
+                onChange={(e) => setStCode(e.target.value)}
+                className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono"
+              />
+              <input
+                type="text"
+                placeholder="Region"
+                value={stRegion}
+                onChange={(e) => setStRegion(e.target.value)}
+                className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
+              />
+            </div>
+            <input
+              type="text"
+              placeholder="Street Address"
+              value={stAddress}
+              onChange={(e) => setStAddress(e.target.value)}
+              className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
+            />
+            <div className="grid grid-cols-2 gap-2.5">
+              <input
+                type="text"
+                placeholder="Phone"
+                value={stPhone}
+                onChange={(e) => setStPhone(e.target.value)}
+                className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
+              />
+              <input
+                type="text"
+                placeholder="Store Manager"
+                value={stManager}
+                onChange={(e) => setStManager(e.target.value)}
+                className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                Opening POS Cash Drawer (TZS)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={stOpeningCash}
+                onChange={(e) => setStOpeningCash(e.target.value)}
+                className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowStoreModal(false)}
+                className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+              >
+                Create Store
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Create New Independent Business Modal (Owner) */}
+      {showBizModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreateBusiness}
+            className="bg-white rounded-2xl border border-slate-200 w-full max-w-lg p-6 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold text-royal-950">
+                Create New Independent Business
+              </h2>
+              <button type="button" onClick={() => setShowBizModal(false)} className="cursor-pointer">
+                <X className="w-5 h-5 text-slate-400" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <input
+                type="text"
+                required
+                placeholder="Business Name (e.g. Avalon MiniMart) *"
+                value={bzName}
+                onChange={(e) => setBzName(e.target.value)}
+                className="sm:col-span-2 h-11 px-3 rounded-xl border border-slate-200 text-xs"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Business Code (e.g. BIZ-MINI) *"
+                value={bzCode}
+                onChange={(e) => setBzCode(e.target.value)}
+                className="h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono"
+              />
+              <select
+                value={bzIndustry}
+                onChange={(e) => setBzIndustry(e.target.value as BusinessIndustry)}
+                className="h-11 px-3 rounded-xl border border-slate-200 text-xs bg-white"
+              >
+                <option value="PHARMACY_DLDM">Pharmacy / DLDM</option>
+                <option value="STATIONERY">Stationery &amp; Print</option>
+                <option value="HARDWARE">Hardware &amp; Building</option>
+                <option value="SALON">Salon &amp; Grooming</option>
+                <option value="RETAIL">General Retail / Mart</option>
+                <option value="OTHER">Other Business</option>
+              </select>
+              <input
+                type="text"
+                placeholder="Description"
+                value={bzDesc}
+                onChange={(e) => setBzDesc(e.target.value)}
+                className="sm:col-span-2 h-11 px-3 rounded-xl border border-slate-200 text-xs"
+              />
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Default Tax %
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={30}
+                  value={bzTax}
+                  onChange={(e) => setBzTax(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Initial Store Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. MiniMart Masaki"
+                  value={bzBranchName}
+                  onChange={(e) => setBzBranchName(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs"
+                />
+              </div>
+              <input
+                type="text"
+                placeholder="Initial Store Code (e.g. MINI-01)"
+                value={bzBranchCode}
+                onChange={(e) => setBzBranchCode(e.target.value)}
+                className="h-10 px-3 rounded-xl border border-slate-200 text-xs font-mono"
+              />
+              <input
+                type="text"
+                placeholder="Region (Dar es Salaam)"
+                value={bzRegion}
+                onChange={(e) => setBzRegion(e.target.value)}
+                className="h-10 px-3 rounded-xl border border-slate-200 text-xs"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowBizModal(false)}
+                className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+              >
+                Create Business
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

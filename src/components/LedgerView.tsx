@@ -1,0 +1,753 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Check,
+  Download,
+  Pencil,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  X,
+} from 'lucide-react';
+import { PROVIDERS } from '../data/demoData';
+import type {
+  Branch,
+  ProviderId,
+  SyncStatus,
+  Transaction,
+  TransactionStatus,
+  TransactionType,
+  UserAccount,
+} from '../types';
+import {
+  formatDateTime,
+  formatTzs,
+  PROVIDER_NAMES,
+  SYNC_STATUS_LABELS,
+  TRANSACTION_STATUS_LABELS,
+  TRANSACTION_TYPE_LABELS,
+} from '../utils/formatters';
+import { exportTransactionsCsv } from '../utils/storage';
+
+interface LedgerViewProps {
+  user: UserAccount;
+  branches: Branch[];
+  selectedBranchId: string;
+  transactions: Transaction[];
+  isOffline: boolean;
+  onUpdateStatus: (
+    txId: string,
+    nextStatus: 'CONFIRMED' | 'FAILED'
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onEditNote: (
+    txId: string,
+    notes: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onReverseTransaction: (
+    txId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onRetrySyncFailed: (txId: string) => Promise<{ ok: boolean; error?: string }>;
+  onExportAudit: (count: number) => void;
+}
+
+export const LedgerView: React.FC<LedgerViewProps> = ({
+  user,
+  branches,
+  selectedBranchId,
+  transactions,
+  isOffline,
+  onUpdateStatus,
+  onEditNote,
+  onReverseTransaction,
+  onRetrySyncFailed,
+  onExportAudit,
+}) => {
+  const [search, setSearch] = useState('');
+  const [providerFilter, setProviderFilter] = useState<'ALL' | ProviderId>('ALL');
+  const [typeFilter, setTypeFilter] = useState<'ALL' | TransactionType>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | TransactionStatus>('ALL');
+  const [syncFilter, setSyncFilter] = useState<'ALL' | SyncStatus>('ALL');
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+
+  const [editingNoteTxId, setEditingNoteTxId] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
+
+  const [reversingTxId, setReversingTxId] = useState<string | null>(null);
+  const [reversalReason, setReversalReason] = useState('');
+
+  const isManagerOrOwner = user.role === 'OWNER' || user.role === 'MANAGER';
+  const canEditNote = (tx: Transaction) => {
+    if (user.role === 'AUDITOR') return false;
+    if (isManagerOrOwner) return true;
+    return user.role === 'CASHIER' && tx.userId === user.id && tx.status === 'PENDING';
+  };
+
+  const branchNameMap = useMemo(
+    () => Object.fromEntries(branches.map((b) => [b.id, b.name])),
+    [branches]
+  );
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return transactions.filter((tx) => {
+      if (user.role === 'CASHIER') {
+        if (tx.branchId !== user.branchId || tx.userId !== user.id) return false;
+      } else if (user.role === 'MANAGER') {
+        if (tx.branchId !== user.branchId) return false;
+      } else if (selectedBranchId !== 'ALL' && tx.branchId !== selectedBranchId) {
+        return false;
+      }
+
+      if (
+        providerFilter !== 'ALL' &&
+        tx.provider !== providerFilter &&
+        tx.destinationProvider !== providerFilter
+      ) {
+        return false;
+      }
+      if (typeFilter !== 'ALL' && tx.type !== typeFilter) {
+        return false;
+      }
+      if (statusFilter !== 'ALL' && tx.status !== statusFilter) {
+        return false;
+      }
+      if (syncFilter !== 'ALL' && tx.syncStatus !== syncFilter) {
+        return false;
+      }
+      if (q) {
+        const hay = `${tx.reference} ${tx.userName} ${tx.customerIdentifier} ${
+          PROVIDER_NAMES[tx.provider]
+        } ${tx.destinationProvider ? PROVIDER_NAMES[tx.destinationProvider] : ''} ${
+          tx.notes
+        }`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [
+    transactions,
+    user,
+    selectedBranchId,
+    providerFilter,
+    typeFilter,
+    statusFilter,
+    syncFilter,
+    search,
+  ]);
+
+  const activeConfirmed = filtered.filter(
+    (tx) => tx.status === 'CONFIRMED' && tx.type !== 'REVERSAL'
+  );
+  const confirmedAmount = activeConfirmed.reduce(
+    (acc, tx) => acc + tx.amountTzs,
+    0
+  );
+  const estimatedCommission = activeConfirmed.reduce(
+    (acc, tx) => acc + tx.estimatedCommissionTzs,
+    0
+  );
+  const confirmedProfit = activeConfirmed.reduce(
+    (acc, tx) => acc + (tx.confirmedProfitTzs ?? 0),
+    0
+  );
+
+  const handleExport = () => {
+    exportTransactionsCsv(filtered, branchNameMap, 'avalon-money-ledger');
+    onExportAudit(filtered.length);
+  };
+
+  const handleStatusClick = async (
+    txId: string,
+    nextStatus: 'CONFIRMED' | 'FAILED'
+  ) => {
+    setActionError(null);
+    setActionSuccess(null);
+    const res = await onUpdateStatus(txId, nextStatus);
+    if (!res.ok) {
+      setActionError(res.error || 'Could not update transaction status.');
+    } else {
+      setActionSuccess(`Transaction marked ${nextStatus}.`);
+    }
+  };
+
+  const handleSaveNote = async (txId: string) => {
+    setActionError(null);
+    setActionSuccess(null);
+    const res = await onEditNote(txId, noteDraft);
+    if (!res.ok) {
+      setActionError(res.error || 'Could not update note.');
+      return;
+    }
+    setEditingNoteTxId(null);
+    setNoteDraft('');
+    setActionSuccess('Transaction note updated and audited.');
+  };
+
+  const handleConfirmReversal = async (txId: string) => {
+    setActionError(null);
+    setActionSuccess(null);
+    if (reversalReason.trim().length < 5) {
+      setActionError('Enter a reversal reason (at least 5 characters).');
+      return;
+    }
+    const res = await onReverseTransaction(txId, reversalReason.trim());
+    if (!res.ok) {
+      setActionError(res.error || 'Reversal failed.');
+      return;
+    }
+    setReversingTxId(null);
+    setReversalReason('');
+    setActionSuccess('Immutable Reversal Entry created and balances restored.');
+  };
+
+  const handleRetrySync = async (txId: string) => {
+    setActionError(null);
+    setActionSuccess(null);
+    const res = await onRetrySyncFailed(txId);
+    if (!res.ok) {
+      setActionError(res.error || 'Retry sync failed.');
+    } else {
+      setActionSuccess('Synchronized successfully.');
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-royal-950">
+            Transaction Ledger
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+            Confirmed transactions cannot be deleted — corrections use linked
+            Reversal Entries. Pending &amp; Sync Failed items remain visible.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleExport}
+          disabled={filtered.length === 0}
+          className="min-h-[44px] px-4 py-2 rounded-xl bg-royal-900 hover:bg-royal-800 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+        >
+          <Download className="w-4 h-4 text-amber-400" />
+          <span>Export CSV ({filtered.length})</span>
+        </button>
+      </div>
+
+      {actionError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800 font-medium"
+        >
+          {actionError}
+        </div>
+      )}
+      {actionSuccess && (
+        <div
+          role="status"
+          className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-800 font-medium"
+        >
+          {actionSuccess}
+        </div>
+      )}
+
+      {/* Filter Bar */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search ref, staff, notes..."
+              className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-royal-700"
+            />
+          </div>
+
+          <select
+            aria-label="Filter by provider"
+            value={providerFilter}
+            onChange={(e) =>
+              setProviderFilter(e.target.value as 'ALL' | ProviderId)
+            }
+            className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm text-slate-800"
+          >
+            <option value="ALL">All Channels (6)</option>
+            {PROVIDERS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by transaction type"
+            value={typeFilter}
+            onChange={(e) =>
+              setTypeFilter(e.target.value as 'ALL' | TransactionType)
+            }
+            className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm text-slate-800"
+          >
+            <option value="ALL">All Types</option>
+            {(Object.keys(TRANSACTION_TYPE_LABELS) as TransactionType[]).map(
+              (key) => (
+                <option key={key} value={key}>
+                  {TRANSACTION_TYPE_LABELS[key]}
+                </option>
+              )
+            )}
+          </select>
+
+          <select
+            aria-label="Filter by status"
+            value={statusFilter}
+            onChange={(e) =>
+              setStatusFilter(e.target.value as 'ALL' | TransactionStatus)
+            }
+            className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm text-slate-800"
+          >
+            <option value="ALL">All Statuses</option>
+            {(Object.keys(TRANSACTION_STATUS_LABELS) as TransactionStatus[]).map(
+              (key) => (
+                <option key={key} value={key}>
+                  {TRANSACTION_STATUS_LABELS[key]}
+                </option>
+              )
+            )}
+          </select>
+
+          <select
+            aria-label="Filter by sync status"
+            value={syncFilter}
+            onChange={(e) =>
+              setSyncFilter(e.target.value as 'ALL' | SyncStatus)
+            }
+            className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm text-slate-800"
+          >
+            <option value="ALL">All Sync States</option>
+            {(Object.keys(SYNC_STATUS_LABELS) as SyncStatus[]).map((key) => (
+              <option key={key} value={key}>
+                {SYNC_STATUS_LABELS[key]}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+          <span>
+            Entries:{' '}
+            <strong className="font-mono text-slate-900">
+              {filtered.length}
+            </strong>{' '}
+            ({activeConfirmed.length} active confirmed)
+          </span>
+          <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
+            <span>
+              Confirmed Vol:{' '}
+              <strong className="text-royal-950">
+                {formatTzs(confirmedAmount)}
+              </strong>
+            </span>
+            <span>
+              Confirmed Profit:{' '}
+              <strong className="text-emerald-700">
+                {formatTzs(confirmedProfit)}
+              </strong>
+            </span>
+            <span>
+              Est. Comm (Unconfirmed):{' '}
+              <strong className="text-amber-800">
+                {formatTzs(estimatedCommission)}
+              </strong>
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Reversal Modal / Inline Prompt */}
+      {reversingTxId && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 space-y-3">
+          <div className="text-sm font-bold text-royal-950">
+            Issue Reversal Entry (Immutable Audit Correction)
+          </div>
+          <p className="text-xs text-amber-950">
+            This will mark the original transaction REVERSED and create a linked
+            Reversal Entry restoring cash &amp; channel balances.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={reversalReason}
+              onChange={(e) => setReversalReason(e.target.value)}
+              placeholder="Enter mandatory reversal reason (e.g. Wrong amount entered)"
+              className="flex-1 h-10 px-3 rounded-xl border border-amber-300 bg-white text-sm"
+            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleConfirmReversal(reversingTxId)}
+                className="min-h-[40px] px-4 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-semibold cursor-pointer"
+              >
+                Confirm Reversal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setReversingTxId(null);
+                  setReversalReason('');
+                }}
+                className="min-h-[40px] px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Note Inline Panel */}
+      {editingNoteTxId && (
+        <div className="bg-blue-50 border border-blue-200 rounded-2xl p-4 space-y-3">
+          <div className="text-sm font-bold text-royal-950">
+            Edit Transaction Note (Audited)
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={noteDraft}
+              onChange={(e) => setNoteDraft(e.target.value)}
+              placeholder="Update teller or manager note (no PINs/OTPs)"
+              className="flex-1 h-10 px-3 rounded-xl border border-blue-200 bg-white text-sm"
+            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleSaveNote(editingNoteTxId)}
+                className="min-h-[40px] px-4 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+              >
+                Save Note
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingNoteTxId(null);
+                  setNoteDraft('');
+                }}
+                className="min-h-[40px] px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Cards + Desktop Table */}
+      {filtered.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-600">
+          No matching transactions found for the current filters.
+        </div>
+      ) : (
+        <>
+          <div className="lg:hidden space-y-2.5">
+            {filtered.map((tx) => (
+              <div
+                key={tx.id}
+                className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-bold text-royal-950">
+                      {PROVIDER_NAMES[tx.provider]}
+                      {tx.destinationProvider
+                        ? ` → ${PROVIDER_NAMES[tx.destinationProvider]}`
+                        : ''}{' '}
+                      · {TRANSACTION_TYPE_LABELS[tx.type]}
+                    </div>
+                    <div className="text-xs font-mono text-slate-500 mt-0.5">
+                      Ref: {tx.reference} ·{' '}
+                      <span
+                        className={
+                          tx.status === 'CONFIRMED'
+                            ? 'text-emerald-700 font-semibold'
+                            : tx.status === 'PENDING'
+                            ? 'text-amber-700 font-semibold'
+                            : 'text-red-700 font-semibold'
+                        }
+                      >
+                        {TRANSACTION_STATUS_LABELS[tx.status]}
+                      </span>
+                      {' · '}
+                      <span
+                        className={
+                          tx.syncStatus === 'SYNC_FAILED'
+                            ? 'text-red-700 font-semibold'
+                            : tx.syncStatus === 'PENDING_SYNC'
+                            ? 'text-amber-700 font-semibold'
+                            : 'text-slate-500'
+                        }
+                      >
+                        {SYNC_STATUS_LABELS[tx.syncStatus]}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div
+                      className={`font-mono text-sm font-bold tabular-nums ${
+                        tx.status === 'FAILED' || tx.status === 'REVERSED'
+                          ? 'line-through text-slate-400'
+                          : 'text-slate-900'
+                      }`}
+                    >
+                      {formatTzs(tx.amountTzs)}
+                    </div>
+                    <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                      Est: {formatTzs(tx.estimatedCommissionTzs)}
+                    </div>
+                  </div>
+                </div>
+
+                {tx.syncError && (
+                  <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">
+                    Sync Error: {tx.syncError}
+                  </div>
+                )}
+
+                {tx.notes && (
+                  <div className="text-xs text-slate-600">{tx.notes}</div>
+                )}
+
+                <div className="pt-2 flex flex-wrap items-center gap-2">
+                  {tx.syncStatus === 'SYNC_FAILED' && !isOffline && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRetrySync(tx.id)}
+                      className="min-h-[36px] px-3 rounded-lg bg-amber-400 text-royal-950 text-xs font-semibold cursor-pointer"
+                    >
+                      Retry Sync
+                    </button>
+                  )}
+                  {tx.status === 'PENDING' &&
+                    tx.syncStatus === 'SYNCED' &&
+                    isManagerOrOwner && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleStatusClick(tx.id, 'CONFIRMED')}
+                          className="min-h-[36px] px-3 rounded-lg bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleStatusClick(tx.id, 'FAILED')}
+                          className="min-h-[36px] px-3 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs font-semibold cursor-pointer"
+                        >
+                          Fail
+                        </button>
+                      </>
+                    )}
+                  {tx.status === 'CONFIRMED' &&
+                    tx.type !== 'REVERSAL' &&
+                    isManagerOrOwner && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReversingTxId(tx.id);
+                          setReversalReason('');
+                        }}
+                        className="min-h-[36px] px-3 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs font-semibold cursor-pointer"
+                      >
+                        Reverse
+                      </button>
+                    )}
+                  {canEditNote(tx) && tx.syncStatus === 'SYNCED' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingNoteTxId(tx.id);
+                        setNoteDraft(tx.notes);
+                      }}
+                      className="min-h-[36px] px-3 rounded-lg border border-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
+                    >
+                      Edit Note
+                    </button>
+                  )}
+                </div>
+
+                <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <span>
+                    {tx.userName} · {branchNameMap[tx.branchId]}
+                  </span>
+                  <span>{formatDateTime(tx.createdAt)}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden lg:block bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                    <th className="py-3 px-4">Time</th>
+                    <th className="py-3 px-4">Reference</th>
+                    <th className="py-3 px-4">Branch</th>
+                    <th className="py-3 px-4">Channel(s)</th>
+                    <th className="py-3 px-4">Type</th>
+                    <th className="py-3 px-4">Status / Sync</th>
+                    <th className="py-3 px-4 text-right">Amount (TZS)</th>
+                    <th className="py-3 px-4 text-right">Est. Comm</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {filtered.map((tx) => (
+                    <tr key={tx.id} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-4 text-xs text-slate-500 whitespace-nowrap font-mono tabular-nums">
+                        {formatDateTime(tx.createdAt)}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs font-semibold text-royal-950 whitespace-nowrap">
+                        <div>{tx.reference}</div>
+                        <div className="text-[10px] font-sans font-normal text-slate-500">
+                          By {tx.userName}
+                          {tx.editedBy ? ` · Ed: ${tx.editedBy}` : ''}
+                          {tx.reversedBy ? ` · Rev: ${tx.reversedBy}` : ''}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
+                        {branchNameMap[tx.branchId]}
+                      </td>
+                      <td className="py-3 px-4 text-xs font-semibold text-slate-900 whitespace-nowrap">
+                        {PROVIDER_NAMES[tx.provider]}
+                        {tx.destinationProvider
+                          ? ` → ${PROVIDER_NAMES[tx.destinationProvider]}`
+                          : ''}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
+                        {TRANSACTION_TYPE_LABELS[tx.type]}
+                      </td>
+                      <td className="py-3 px-4 text-xs whitespace-nowrap">
+                        <div
+                          className={
+                            tx.status === 'CONFIRMED'
+                              ? 'text-emerald-700 font-semibold'
+                              : tx.status === 'PENDING'
+                              ? 'text-amber-700 font-semibold'
+                              : 'text-red-700 font-semibold'
+                          }
+                        >
+                          {TRANSACTION_STATUS_LABELS[tx.status]}
+                        </div>
+                        <div
+                          className={`text-[11px] ${
+                            tx.syncStatus === 'SYNC_FAILED'
+                              ? 'text-red-700 font-semibold'
+                              : tx.syncStatus === 'PENDING_SYNC'
+                              ? 'text-amber-700'
+                              : 'text-slate-400'
+                          }`}
+                          title={tx.syncError || ''}
+                        >
+                          {SYNC_STATUS_LABELS[tx.syncStatus]}
+                        </div>
+                      </td>
+                      <td
+                        className={`py-3 px-4 font-mono text-xs font-bold text-right tabular-nums whitespace-nowrap ${
+                          tx.status === 'FAILED' || tx.status === 'REVERSED'
+                            ? 'line-through text-slate-400'
+                            : 'text-slate-900'
+                        }`}
+                      >
+                        {formatTzs(tx.amountTzs)}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-600 text-right tabular-nums whitespace-nowrap">
+                        {formatTzs(tx.estimatedCommissionTzs)}
+                        {tx.confirmedProfitTzs !== null && (
+                          <div className="text-[10px] text-emerald-700 font-semibold">
+                            Profit: {formatTzs(tx.confirmedProfitTzs)}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          {tx.syncStatus === 'SYNC_FAILED' && !isOffline && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRetrySync(tx.id)}
+                              title="Retry synchronization"
+                              className="p-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 cursor-pointer"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {tx.status === 'PENDING' &&
+                            tx.syncStatus === 'SYNCED' &&
+                            isManagerOrOwner && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleStatusClick(tx.id, 'CONFIRMED')
+                                  }
+                                  title="Confirm transaction"
+                                  className="p-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 cursor-pointer"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleStatusClick(tx.id, 'FAILED')
+                                  }
+                                  title="Mark failed"
+                                  className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
+                          {canEditNote(tx) && tx.syncStatus === 'SYNCED' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingNoteTxId(tx.id);
+                                setNoteDraft(tx.notes);
+                              }}
+                              title="Edit note (audited)"
+                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {tx.status === 'CONFIRMED' &&
+                            tx.type !== 'REVERSAL' &&
+                            isManagerOrOwner && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReversingTxId(tx.id);
+                                  setReversalReason('');
+                                }}
+                                title="Reverse transaction (immutable entry)"
+                                className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+};

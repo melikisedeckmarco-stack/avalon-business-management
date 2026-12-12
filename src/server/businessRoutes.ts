@@ -1,0 +1,3600 @@
+import crypto from 'node:crypto';
+import type express from 'express';
+import type {
+  BranchInventory,
+  Business,
+  BusinessAppState,
+  BusinessAuditLog,
+  BusinessBranch,
+  BusinessExpense,
+  BusinessIndustry,
+  Customer,
+  EmployeeAttendance,
+  PaymentMethodPos,
+  PosPaymentSplit,
+  PosSale,
+  PosSaleLineItem,
+  PosShift,
+  Product,
+  ProductCategory,
+  PurchaseOrder,
+  QueuedPosSalePayload,
+  StockCount,
+  StockMovement,
+  StockTransfer,
+  Supplier,
+  SupplierPayment,
+} from '../businessTypes.ts';
+import { getDefaultPermissionsForRole } from '../data/businessDemoData.ts';
+import {
+  findStoredUserById,
+  getBusinessState,
+  saveBusinessState,
+  upsertStoredUser,
+  withDbTransaction,
+} from '../db/sqliteStore.ts';
+import type { BusinessPermissionSet, UserAccount, UserRole } from '../types.ts';
+import { containsSensitiveSecretPattern, formatTzs } from '../utils/formatters.ts';
+
+export interface AuthedBizRequest extends express.Request {
+  authUser?: UserAccount;
+}
+
+function asStr(val: unknown): string {
+  return typeof val === 'string' ? val : '';
+}
+
+function makeId(prefix: string): string {
+  return `${prefix}-${crypto.randomUUID()}`;
+}
+
+function normCode(val: unknown): string {
+  return asStr(val).trim().toUpperCase().replace(/\s+/g, '');
+}
+
+function hasSensitive(values: Array<unknown>): boolean {
+  return values.some((v) => {
+    const s = asStr(v);
+    return s ? containsSensitiveSecretPattern(s) : false;
+  });
+}
+
+function makeInventoryId(
+  branchId: string,
+  productId: string,
+  variantId: string | null
+): string {
+  return `${branchId}__${productId}__${variantId || 'DEFAULT'}`;
+}
+
+function isBusinessUserAllowed(user: UserAccount): boolean {
+  if (user.role === 'OWNER' || user.role === 'AUDITOR') return true;
+  if (user.role === 'BUSINESS_MANAGER') return true;
+  return Boolean(user.businessId && user.moduleAccess !== 'MONEY_SERVICES');
+}
+
+function canAccessBusiness(user: UserAccount, businessId: string): boolean {
+  if (!isBusinessUserAllowed(user)) return false;
+  if (user.role === 'OWNER' || user.role === 'AUDITOR') return true;
+  return user.businessId === businessId;
+}
+
+function getAllowedBranchIds(user: UserAccount, state: BusinessAppState, businessId: string): string[] {
+  const bizBranches = state.branches.filter((b) => b.businessId === businessId).map((b) => b.id);
+  if (user.role === 'OWNER' || user.role === 'AUDITOR') return bizBranches;
+  if (user.businessId !== businessId) return [];
+  if (user.role === 'BUSINESS_MANAGER') return bizBranches;
+  const assigned = new Set<string>(user.assignedBranchIds || []);
+  if (user.branchId) assigned.add(user.branchId);
+  return bizBranches.filter((id) => assigned.has(id));
+}
+
+function canAccessBranch(user: UserAccount, state: BusinessAppState, businessId: string, branchId: string): boolean {
+  if (!canAccessBusiness(user, businessId)) return false;
+  const allowed = getAllowedBranchIds(user, state, businessId);
+  return allowed.includes(branchId);
+}
+
+function hasBizPerm(user: UserAccount, perm: keyof BusinessPermissionSet): boolean {
+  if (user.role === 'AUDITOR') return false;
+  if (user.role === 'OWNER') return true;
+  const perms = user.permissions || getDefaultPermissionsForRole(user.role);
+  return Boolean(perms[perm]);
+}
+
+function appendBizAudit(
+  state: BusinessAppState,
+  entry: Omit<BusinessAuditLog, 'id' | 'timestamp'>
+): void {
+  const next: BusinessAuditLog = {
+    ...entry,
+    id: makeId('baud'),
+    timestamp: new Date().toISOString(),
+  };
+  state.auditLogs = [next, ...state.auditLogs].slice(0, 400);
+}
+
+function logBizDenied(
+  state: BusinessAppState,
+  user: UserAccount,
+  businessId: string,
+  branchId: string,
+  summary: string
+): void {
+  appendBizAudit(state, {
+    userId: user.id,
+    userName: user.name,
+    userRole: user.role,
+    businessId: businessId || 'ALL',
+    branchId: branchId || 'ALL',
+    deviceId: user.deviceId,
+    action: 'PERMISSION_DENIED',
+    summary: `Blocked (${user.role}): ${summary}`,
+    severity: 'WARNING',
+  });
+}
+
+function sanitizeCostAndProfit(user: UserAccount, state: BusinessAppState): BusinessAppState {
+  const canViewCost =
+    user.role === 'OWNER' ||
+    user.role === 'AUDITOR' ||
+    user.role === 'BUSINESS_MANAGER' ||
+    Boolean(user.permissions?.canViewCostAndProfit);
+
+  if (canViewCost) return state;
+
+  return {
+    ...state,
+    products: state.products.map((p) => ({
+      ...p,
+      purchaseCostTzs: 0,
+      variants: p.variants.map((v) => ({ ...v, costTzs: 0 })),
+    })),
+    sales: state.sales.map((s) => ({
+      ...s,
+      totalCostTzs: 0,
+      grossProfitTzs: 0,
+      items: s.items.map((i) => ({ ...i, unitCostTzs: 0 })),
+    })),
+  };
+}
+
+export function filterBusinessStateForUser(
+  user: UserAccount,
+  full: BusinessAppState
+): BusinessAppState {
+  if (!isBusinessUserAllowed(user)) {
+    return {
+      businesses: [],
+      branches: [],
+      terminals: [],
+      categories: [],
+      products: [],
+      inventory: [],
+      stockMovements: [],
+      stockTransfers: [],
+      stockCounts: [],
+      suppliers: [],
+      purchaseOrders: [],
+      supplierPayments: [],
+      customers: [],
+      shifts: [],
+      attendance: [],
+      expenses: [],
+      sales: [],
+      employees: [],
+      auditLogs: [],
+      lastPosSyncAt: null,
+    };
+  }
+
+  if (user.role === 'OWNER' || user.role === 'AUDITOR') {
+    return full;
+  }
+
+  const bizId = user.businessId || '';
+  const allowedBranches = new Set(getAllowedBranchIds(user, full, bizId));
+  const isBizMgr = user.role === 'BUSINESS_MANAGER';
+
+  const scoped: BusinessAppState = {
+    businesses: full.businesses.filter((b) => b.id === bizId),
+    branches: full.branches.filter((b) =>
+      b.businessId === bizId && (isBizMgr || allowedBranches.has(b.id))
+    ),
+    terminals: full.terminals.filter((t) => {
+      if (t.businessId !== bizId) return false;
+      if (isBizMgr) return true;
+      if (!allowedBranches.has(t.branchId)) return false;
+      if (user.assignedTerminalIds && user.assignedTerminalIds.length > 0) {
+        return user.assignedTerminalIds.includes(t.id);
+      }
+      return true;
+    }),
+    categories: full.categories.filter((c) => {
+      if (c.businessId !== bizId) return false;
+      if (user.assignedCategoryIds && user.assignedCategoryIds.length > 0) {
+        return user.assignedCategoryIds.includes(c.id);
+      }
+      return true;
+    }),
+    products: full.products.filter((p) => {
+      if (p.businessId !== bizId) return false;
+      if (user.assignedCategoryIds && user.assignedCategoryIds.length > 0) {
+        return user.assignedCategoryIds.includes(p.categoryId);
+      }
+      return true;
+    }),
+    inventory: full.inventory.filter(
+      (i) => i.businessId === bizId && (isBizMgr || allowedBranches.has(i.branchId))
+    ),
+    stockMovements: full.stockMovements.filter(
+      (m) => m.businessId === bizId && (isBizMgr || allowedBranches.has(m.branchId))
+    ),
+    stockTransfers: full.stockTransfers.filter(
+      (t) =>
+        t.businessId === bizId &&
+        (isBizMgr ||
+          allowedBranches.has(t.fromBranchId) ||
+          allowedBranches.has(t.toBranchId))
+    ),
+    stockCounts: full.stockCounts.filter(
+      (c) => c.businessId === bizId && (isBizMgr || allowedBranches.has(c.branchId))
+    ),
+    suppliers: full.suppliers.filter((s) => s.businessId === bizId),
+    purchaseOrders: full.purchaseOrders.filter(
+      (p) => p.businessId === bizId && (isBizMgr || allowedBranches.has(p.branchId))
+    ),
+    supplierPayments: full.supplierPayments.filter(
+      (sp) => sp.businessId === bizId && (isBizMgr || allowedBranches.has(sp.branchId))
+    ),
+    customers: full.customers.filter((c) => c.businessId === bizId),
+    shifts: full.shifts.filter(
+      (s) => s.businessId === bizId && (isBizMgr || allowedBranches.has(s.branchId))
+    ),
+    attendance: full.attendance.filter(
+      (a) =>
+        a.businessId === bizId &&
+        (isBizMgr || user.role === 'MANAGER'
+          ? allowedBranches.has(a.branchId)
+          : a.userId === user.id)
+    ),
+    expenses: full.expenses.filter(
+      (e) => e.businessId === bizId && (isBizMgr || allowedBranches.has(e.branchId))
+    ),
+    sales: full.sales.filter((s) =>
+      s.businessId === bizId &&
+      (isBizMgr || user.role === 'MANAGER'
+        ? allowedBranches.has(s.branchId)
+        : allowedBranches.has(s.branchId))
+    ),
+    employees: full.employees.filter((e) => e.businessId === bizId),
+    auditLogs:
+      user.role === 'CASHIER'
+        ? []
+        : full.auditLogs.filter(
+            (l) =>
+              l.businessId === bizId &&
+              (isBizMgr || l.branchId === 'ALL' || allowedBranches.has(l.branchId))
+          ),
+    lastPosSyncAt: full.lastPosSyncAt,
+  };
+
+  return sanitizeCostAndProfit(user, scoped);
+}
+
+function getStockRecord(
+  state: BusinessAppState,
+  branchId: string,
+  productId: string,
+  variantId: string | null
+): BranchInventory | undefined {
+  const id = makeInventoryId(branchId, productId, variantId);
+  return state.inventory.find((i) => i.id === id);
+}
+
+function adjustBranchStock(
+  state: BusinessAppState,
+  params: {
+    businessId: string;
+    branchId: string;
+    productId: string;
+    variantId: string | null;
+    productName: string;
+    sku: string;
+    delta: number;
+    unitCostTzs: number;
+    type: StockMovement['type'];
+    referenceId: string;
+    referenceCode: string;
+    reason: string;
+    user: UserAccount;
+    allowNegativeStock: boolean;
+  }
+): { ok: true; balanceAfter: number } | { ok: false; error: string } {
+  const now = new Date().toISOString();
+  const invId = makeInventoryId(params.branchId, params.productId, params.variantId);
+  const existing = state.inventory.find((i) => i.id === invId);
+  const currentQty = existing ? existing.quantityOnHand : 0;
+  const nextQty = Number((currentQty + params.delta).toFixed(4));
+
+  if (!params.allowNegativeStock && params.delta < 0 && nextQty < 0) {
+    return {
+      ok: false,
+      error: `Insufficient stock for ${params.productName} (${params.sku}). On hand: ${currentQty}, needed: ${Math.abs(params.delta)}.`,
+    };
+  }
+
+  if (existing) {
+    existing.quantityOnHand = nextQty;
+    existing.updatedAt = now;
+  } else {
+    state.inventory.push({
+      id: invId,
+      businessId: params.businessId,
+      branchId: params.branchId,
+      productId: params.productId,
+      variantId: params.variantId,
+      quantityOnHand: nextQty,
+      updatedAt: now,
+    });
+  }
+
+  state.stockMovements.unshift({
+    id: makeId('smov'),
+    businessId: params.businessId,
+    branchId: params.branchId,
+    productId: params.productId,
+    variantId: params.variantId,
+    productName: params.productName,
+    sku: params.sku,
+    type: params.type,
+    quantityDelta: params.delta,
+    balanceAfter: nextQty,
+    unitCostTzs: params.unitCostTzs,
+    referenceId: params.referenceId,
+    referenceCode: params.referenceCode,
+    reason: params.reason,
+    performedByUserId: params.user.id,
+    performedByName: params.user.name,
+    createdAt: now,
+  });
+
+  return { ok: true, balanceAfter: nextQty };
+}
+
+function processPosSaleCore(
+  state: BusinessAppState,
+  user: UserAccount,
+  input: {
+    mode: 'COMPLETE' | 'HOLD';
+    heldSaleId?: string;
+    idempotencyKey?: string;
+    businessId: string;
+    branchId: string;
+    shiftId?: string | null;
+    customerId?: string | null;
+    ticketName?: string;
+    items: Array<{
+      productId: string;
+      variantId?: string | null;
+      quantity: number;
+      modifiers?: Array<{ id: string; name: string; priceDeltaTzs: number }>;
+      discountType?: 'NONE' | 'PERCENT' | 'FIXED';
+      discountValue?: number;
+    }>;
+    receiptDiscountType?: 'NONE' | 'PERCENT' | 'FIXED';
+    receiptDiscountValue?: number;
+    payments?: PosPaymentSplit[];
+    notes?: string;
+    createdAt?: string;
+    cashierUser?: UserAccount;
+  }
+): { ok: true; sale: PosSale } | { ok: false; status: number; error: string } {
+  const business = state.businesses.find((b) => b.id === input.businessId);
+  if (!business) return { ok: false, status: 404, error: 'Business not found.' };
+  const branch = state.branches.find(
+    (b) => b.id === input.branchId && b.businessId === business.id
+  );
+  if (!branch) {
+    return {
+      ok: false,
+      status: 404,
+      error: 'Store/branch does not belong to the selected business.',
+    };
+  }
+
+  if (!Array.isArray(input.items) || input.items.length === 0) {
+    return { ok: false, status: 400, error: 'Sale must include at least one item.' };
+  }
+
+  const idemKey =
+    (input.idempotencyKey || '').trim() ||
+    `pos-${business.id}-${branch.id}-${crypto.randomUUID()}`;
+
+  const existingByIdem = state.sales.find((s) => s.idempotencyKey === idemKey);
+  if (existingByIdem && !input.heldSaleId) {
+    appendBizAudit(state, {
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      businessId: business.id,
+      branchId: branch.id,
+      deviceId: user.deviceId,
+      action: 'DUPLICATE_SALE_PREVENTED',
+      summary: `Duplicate POS sale blocked for idempotency key ${idemKey}`,
+      severity: 'WARNING',
+    });
+    return {
+      ok: false,
+      status: 409,
+      error: `Duplicate sale prevented (Receipt ${existingByIdem.receiptNumber} already recorded).`,
+    };
+  }
+
+  let heldExisting: PosSale | undefined;
+  if (input.heldSaleId) {
+    heldExisting = state.sales.find(
+      (s) =>
+        s.id === input.heldSaleId &&
+        s.businessId === business.id &&
+        s.branchId === branch.id
+    );
+    if (!heldExisting || heldExisting.status !== 'HELD') {
+      return { ok: false, status: 400, error: 'Held ticket not found or no longer open.' };
+    }
+  }
+
+  const lineItems: PosSaleLineItem[] = [];
+  let subtotalTzs = 0;
+  let itemDiscountsTzs = 0;
+  let taxTotalTzs = 0;
+  let totalCostTzs = 0;
+
+  // Track aggregate qty per tracked SKU/variant so negative stock check handles duplicate line items cleanly
+  const stockCheckDemand = new Map<
+    string,
+    {
+      product: Product;
+      variantId: string | null;
+      label: string;
+      sku: string;
+      unitCostTzs: number;
+      qty: number;
+    }
+  >();
+
+  for (const rawItem of input.items) {
+    const product = state.products.find(
+      (p) => p.id === rawItem.productId && p.businessId === business.id
+    );
+    if (!product) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Product not found in this business catalog (cross-business product access blocked).',
+      };
+    }
+    if (product.archived) {
+      return { ok: false, status: 400, error: `Product ${product.name} is archived.` };
+    }
+
+    const qty = Number(rawItem.quantity);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      return { ok: false, status: 400, error: `Invalid quantity for ${product.name}.` };
+    }
+
+    const variantId = rawItem.variantId || null;
+    const variant = variantId
+      ? product.variants.find((v) => v.id === variantId)
+      : undefined;
+    if (variantId && !variant) {
+      return { ok: false, status: 400, error: `Variant not found for ${product.name}.` };
+    }
+
+    const basePrice = variant ? variant.priceTzs : product.sellingPriceTzs;
+    const baseCost = variant ? variant.costTzs : product.purchaseCostTzs;
+    const itemName = variant ? `${product.name} · ${variant.name}` : product.name;
+    const itemSku = variant ? variant.sku : product.sku;
+
+    const validMods: Array<{ id: string; name: string; priceDeltaTzs: number }> = [];
+    let modSum = 0;
+    if (Array.isArray(rawItem.modifiers)) {
+      for (const rm of rawItem.modifiers) {
+        const mod = product.modifiers.find((m) => m.id === rm.id);
+        if (mod) {
+          validMods.push({ id: mod.id, name: mod.name, priceDeltaTzs: mod.priceDeltaTzs });
+          modSum += mod.priceDeltaTzs;
+        }
+      }
+    }
+
+    const unitEffectivePrice = basePrice + modSum;
+    const grossLine = Math.round(unitEffectivePrice * qty);
+
+    const dType = rawItem.discountType || 'NONE';
+    if (dType !== 'NONE' && dType !== 'PERCENT' && dType !== 'FIXED') {
+      return { ok: false, status: 400, error: `Invalid item discount type for ${product.name}.` };
+    }
+    const dVal = Number(rawItem.discountValue ?? 0);
+    if (!Number.isFinite(dVal) || dVal < 0) {
+      return { ok: false, status: 400, error: `Invalid item discount value for ${product.name}.` };
+    }
+    if (dType !== 'NONE' && dVal > 0 && !hasBizPerm(user, 'canApplyDiscounts')) {
+      return { ok: false, status: 403, error: 'Role lacks permission to apply discounts.' };
+    }
+    let discountAmt = 0;
+    if (dType === 'PERCENT') {
+      const pct = Math.max(0, Math.min(100, dVal));
+      discountAmt = Math.round((grossLine * pct) / 100);
+    } else if (dType === 'FIXED') {
+      discountAmt = Math.max(0, Math.min(grossLine, Math.round(dVal)));
+    }
+
+    const afterItemDiscount = Math.max(0, grossLine - discountAmt);
+    const taxRate = product.taxable ? (product.taxRatePct ?? business.defaultTaxRatePct) : 0;
+    const taxAmt = Math.round((afterItemDiscount * taxRate) / 100);
+    const lineTotal = afterItemDiscount + taxAmt;
+
+    subtotalTzs += grossLine;
+    itemDiscountsTzs += discountAmt;
+    taxTotalTzs += taxAmt;
+    totalCostTzs += Math.round(baseCost * qty);
+
+    lineItems.push({
+      id: makeId('li'),
+      productId: product.id,
+      variantId,
+      productName: itemName,
+      sku: itemSku,
+      unitOfMeasure: product.unitOfMeasure,
+      quantity: qty,
+      unitPriceTzs: basePrice,
+      unitCostTzs: baseCost,
+      modifiers: validMods,
+      discountType: dType,
+      discountValue: dVal,
+      discountAmountTzs: discountAmt,
+      taxRatePct: taxRate,
+      taxAmountTzs: taxAmt,
+      lineSubtotalTzs: grossLine,
+      lineTotalTzs: lineTotal,
+      refundedQty: 0,
+    });
+
+    if (product.trackStock) {
+      const k = `${product.id}__${variantId || 'DEFAULT'}`;
+      const prev = stockCheckDemand.get(k);
+      if (prev) {
+        prev.qty += qty;
+      } else {
+        stockCheckDemand.set(k, {
+          product,
+          variantId,
+          label: itemName,
+          sku: itemSku,
+          unitCostTzs: baseCost,
+          qty,
+        });
+      }
+    }
+  }
+
+  const netBeforeReceiptDiscount = Math.max(0, subtotalTzs - itemDiscountsTzs);
+  const rDiscType = input.receiptDiscountType || 'NONE';
+  if (rDiscType !== 'NONE' && rDiscType !== 'PERCENT' && rDiscType !== 'FIXED') {
+    return { ok: false, status: 400, error: 'Invalid receipt discount type.' };
+  }
+  const rDiscVal = Number(input.receiptDiscountValue ?? 0);
+  if (!Number.isFinite(rDiscVal) || rDiscVal < 0) {
+    return { ok: false, status: 400, error: 'Invalid receipt discount value.' };
+  }
+  if (rDiscType !== 'NONE' && rDiscVal > 0 && !hasBizPerm(user, 'canApplyDiscounts')) {
+    return { ok: false, status: 403, error: 'Role lacks permission to apply receipt discounts.' };
+  }
+  let receiptDiscountTzs = 0;
+  if (rDiscType === 'PERCENT') {
+    const pct = Math.max(0, Math.min(100, rDiscVal));
+    receiptDiscountTzs = Math.round((netBeforeReceiptDiscount * pct) / 100);
+  } else if (rDiscType === 'FIXED') {
+    receiptDiscountTzs = Math.max(0, Math.min(netBeforeReceiptDiscount, Math.round(rDiscVal)));
+  }
+
+  // Proportionally reduce tax if receipt-level discount is applied
+  if (receiptDiscountTzs > 0 && netBeforeReceiptDiscount > 0 && taxTotalTzs > 0) {
+    const ratio = (netBeforeReceiptDiscount - receiptDiscountTzs) / netBeforeReceiptDiscount;
+    taxTotalTzs = Math.round(taxTotalTzs * ratio);
+  }
+
+  const netRevenueExTax = Math.max(0, netBeforeReceiptDiscount - receiptDiscountTzs);
+  const totalTzs = netRevenueExTax + taxTotalTzs;
+  const grossProfitTzs = netRevenueExTax - totalCostTzs;
+
+  let customer: Customer | undefined;
+  if (input.customerId) {
+    customer = state.customers.find(
+      (c) => c.id === input.customerId && c.businessId === business.id
+    );
+    if (!customer) {
+      return { ok: false, status: 404, error: 'Customer does not belong to this business.' };
+    }
+  }
+
+  const now = new Date().toISOString();
+  const saleCreatedAt =
+    input.createdAt && !Number.isNaN(Date.parse(input.createdAt))
+      ? input.createdAt
+      : now;
+
+  const actor = input.cashierUser || user;
+  const receiptCount = state.sales.filter((s) => s.businessId === business.id).length + 101;
+  const receiptNumber =
+    heldExisting?.receiptNumber ||
+    `${branch.code}-${String(receiptCount).padStart(6, '0')}`;
+
+  if (input.mode === 'HOLD') {
+    const heldSale: PosSale = {
+      id: heldExisting?.id || makeId('pos'),
+      idempotencyKey: heldExisting?.idempotencyKey || idemKey,
+      receiptNumber,
+      businessId: business.id,
+      branchId: branch.id,
+      shiftId: input.shiftId || null,
+      cashierUserId: actor.id,
+      cashierName: actor.name,
+      customerId: customer?.id || null,
+      customerName: customer?.name || 'Walk-in Customer',
+      ticketName: (input.ticketName || '').trim() || `Ticket ${receiptNumber}`,
+      status: 'HELD',
+      items: lineItems,
+      subtotalTzs,
+      itemDiscountsTzs,
+      receiptDiscountType: rDiscType,
+      receiptDiscountValue: rDiscVal,
+      receiptDiscountTzs,
+      taxTotalTzs,
+      totalTzs,
+      totalCostTzs,
+      grossProfitTzs,
+      payments: [],
+      amountTenderedTzs: 0,
+      changeDueTzs: 0,
+      loyaltyPointsEarned: 0,
+      loyaltyPointsRedeemed: 0,
+      refunds: [],
+      notes: (input.notes || '').trim(),
+      createdAt: heldExisting?.createdAt || saleCreatedAt,
+      syncStatus: 'SYNCED',
+    };
+
+    if (heldExisting) {
+      state.sales = state.sales.map((s) => (s.id === heldExisting!.id ? heldSale : s));
+    } else {
+      state.sales.unshift(heldSale);
+    }
+
+    appendBizAudit(state, {
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      businessId: business.id,
+      branchId: branch.id,
+      deviceId: user.deviceId,
+      action: 'POS_TICKET_HELD',
+      summary: `Held ticket ${heldSale.ticketName} (${formatTzs(totalTzs)})`,
+      severity: 'INFO',
+    });
+
+    return { ok: true, sale: heldSale };
+  }
+
+  // COMPLETE SALE: Validate payments, shift, loyalty, credit, and inventory atomically
+  const payments = Array.isArray(input.payments) ? input.payments : [];
+  const validMethods: PaymentMethodPos[] = [
+    'CASH',
+    'BANK',
+    'MOBILE_MONEY',
+    'LOYALTY',
+    'CREDIT',
+  ];
+
+  const cleanPayments: PosPaymentSplit[] = [];
+  let amountTenderedTzs = 0;
+  let cashTenderedTzs = 0;
+  let loyaltyPointsRedeemed = 0;
+  let creditUsedTzs = 0;
+
+  for (const p of payments) {
+    if (!validMethods.includes(p.method)) {
+      return { ok: false, status: 400, error: `Invalid payment method ${String(p.method)}.` };
+    }
+    const amt = Math.round(Number(p.amountTzs));
+    if (!Number.isFinite(amt) || amt <= 0) {
+      return { ok: false, status: 400, error: 'Payment split amounts must be positive.' };
+    }
+    if (p.method === 'LOYALTY') {
+      if (!business.loyaltyEnabled) {
+        return { ok: false, status: 400, error: 'Loyalty program is disabled for this business.' };
+      }
+      if (!customer) {
+        return { ok: false, status: 400, error: 'Select a registered customer to redeem loyalty points.' };
+      }
+      const rawPts = p.pointsUsed !== undefined ? Number(p.pointsUsed) : undefined;
+      if (rawPts !== undefined && (!Number.isFinite(rawPts) || rawPts < 0)) {
+        return { ok: false, status: 400, error: 'Loyalty points used must be a valid non-negative number.' };
+      }
+      const ptsNeeded =
+        rawPts !== undefined && rawPts > 0
+          ? Math.round(rawPts)
+          : Math.ceil(amt / Math.max(1, business.loyaltyRedeemTzsPerPoint));
+      if (customer.loyaltyPoints < ptsNeeded) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Insufficient loyalty points (Available: ${customer.loyaltyPoints}, needed: ${ptsNeeded}).`,
+        };
+      }
+      loyaltyPointsRedeemed += ptsNeeded;
+    }
+    if (p.method === 'CREDIT') {
+      if (!customer || !customer.allowCreditSales) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'Credit payment requires an authorized customer with credit enabled.',
+        };
+      }
+      if (customer.creditBalanceTzs + creditUsedTzs + amt > customer.creditLimitTzs) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Customer credit limit exceeded (Limit: ${formatTzs(customer.creditLimitTzs)}).`,
+        };
+      }
+      creditUsedTzs += amt;
+    }
+    if (p.method === 'CASH') {
+      cashTenderedTzs += amt;
+    }
+    amountTenderedTzs += amt;
+    cleanPayments.push({
+      method: p.method,
+      amountTzs: amt,
+      reference: p.reference ? p.reference.trim() : undefined,
+      pointsUsed: p.pointsUsed,
+    });
+  }
+
+  if (amountTenderedTzs < totalTzs) {
+    return {
+      ok: false,
+      status: 400,
+      error: `Payment tendered (${formatTzs(amountTenderedTzs)}) is less than sale total (${formatTzs(totalTzs)}).`,
+    };
+  }
+
+  const changeDueTzs = Math.max(0, amountTenderedTzs - totalTzs);
+  if (changeDueTzs > cashTenderedTzs) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Change due can only come from CASH overpayment.',
+    };
+  }
+
+  // Atomic stock deduction check & apply
+  for (const demand of stockCheckDemand.values()) {
+    const res = adjustBranchStock(state, {
+      businessId: business.id,
+      branchId: branch.id,
+      productId: demand.product.id,
+      variantId: demand.variantId,
+      productName: demand.label,
+      sku: demand.sku,
+      delta: -demand.qty,
+      unitCostTzs: demand.unitCostTzs,
+      type: 'SALE_DEDUCTION',
+      referenceId: heldExisting?.id || idemKey,
+      referenceCode: receiptNumber,
+      reason: `POS sale ${receiptNumber}`,
+      user: actor,
+      allowNegativeStock: business.allowNegativeStock,
+    });
+    if (!res.ok) {
+      return { ok: false, status: 400, error: res.error };
+    }
+  }
+
+  // Link to active open POS shift for this branch if any
+  const activeShift =
+    (input.shiftId
+      ? state.shifts.find(
+          (s) => s.id === input.shiftId && s.branchId === branch.id && s.status === 'OPEN'
+        )
+      : undefined) ||
+    state.shifts.find((s) => s.branchId === branch.id && s.status === 'OPEN');
+
+  const netCashReceived = cashTenderedTzs - changeDueTzs;
+  const nonCashTotal = totalTzs - netCashReceived;
+  if (activeShift) {
+    activeShift.cashSalesTzs += netCashReceived;
+    activeShift.otherPaymentsTotalTzs += Math.max(0, nonCashTotal);
+    activeShift.expectedCashTzs =
+      activeShift.openingCashTzs +
+      activeShift.cashInTotalTzs -
+      activeShift.cashOutTotalTzs +
+      activeShift.cashSalesTzs -
+      activeShift.cashRefundsTzs;
+  }
+
+  let loyaltyPointsEarned = 0;
+  if (customer) {
+    if (business.loyaltyEnabled && business.loyaltyEarnTzsPerPoint > 0) {
+      const cashAndDigitalPaid = Math.max(0, totalTzs - creditUsedTzs);
+      loyaltyPointsEarned = Math.floor(
+        cashAndDigitalPaid / business.loyaltyEarnTzsPerPoint
+      );
+    }
+    customer.loyaltyPoints = Math.max(
+      0,
+      customer.loyaltyPoints - loyaltyPointsRedeemed + loyaltyPointsEarned
+    );
+    customer.totalSpentTzs += totalTzs;
+    customer.visitCount += 1;
+    customer.creditBalanceTzs += creditUsedTzs;
+  }
+
+  const completedSale: PosSale = {
+    id: heldExisting?.id || makeId('pos'),
+    idempotencyKey: heldExisting?.idempotencyKey || idemKey,
+    receiptNumber,
+    businessId: business.id,
+    branchId: branch.id,
+    shiftId: activeShift?.id || null,
+    cashierUserId: actor.id,
+    cashierName: actor.name,
+    customerId: customer?.id || null,
+    customerName: customer?.name || 'Walk-in Customer',
+    ticketName: (input.ticketName || '').trim() || `Receipt ${receiptNumber}`,
+    status: 'COMPLETED',
+    items: lineItems,
+    subtotalTzs,
+    itemDiscountsTzs,
+    receiptDiscountType: rDiscType,
+    receiptDiscountValue: rDiscVal,
+    receiptDiscountTzs,
+    taxTotalTzs,
+    totalTzs,
+    totalCostTzs,
+    grossProfitTzs,
+    payments: cleanPayments,
+    amountTenderedTzs,
+    changeDueTzs,
+    loyaltyPointsEarned,
+    loyaltyPointsRedeemed,
+    refunds: [],
+    notes: (input.notes || '').trim(),
+    createdAt: heldExisting?.createdAt || saleCreatedAt,
+    completedAt: now,
+    syncStatus: 'SYNCED',
+  };
+
+  if (heldExisting) {
+    state.sales = state.sales.map((s) => (s.id === heldExisting!.id ? completedSale : s));
+  } else {
+    state.sales.unshift(completedSale);
+  }
+
+  appendBizAudit(state, {
+    userId: actor.id,
+    userName: actor.name,
+    userRole: actor.role,
+    businessId: business.id,
+    branchId: branch.id,
+    deviceId: actor.deviceId,
+    action: 'POS_SALE_COMPLETED',
+    summary: `Completed POS Receipt ${receiptNumber} for ${formatTzs(totalTzs)} (${cleanPayments
+      .map((p) => p.method)
+      .join('+')})`,
+    severity: 'INFO',
+  });
+
+  return { ok: true, sale: completedSale };
+}
+
+export function registerBusinessRoutes(
+  app: express.Application,
+  requireAuth: express.RequestHandler
+): void {
+  // 1. Role-scoped Business Management state
+  app.get('/api/business/state', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!isBusinessUserAllowed(user)) {
+      res.status(403).json({
+        error: 'This employee account is assigned solely to Money Services.',
+      });
+      return;
+    }
+    const state = getBusinessState();
+    res.json(filterBusinessStateForUser(user, state));
+  });
+
+  // 2. Create a new independent business (Owner only)
+  app.post('/api/business/businesses', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can create new businesses.' });
+      return;
+    }
+    const body = req.body as {
+      name?: string;
+      code?: string;
+      industry?: BusinessIndustry;
+      description?: string;
+      allowNegativeStock?: boolean;
+      defaultTaxRatePct?: number;
+      initialBranchName?: string;
+      initialBranchCode?: string;
+      initialBranchRegion?: string;
+    };
+
+    const name = asStr(body.name).trim();
+    const code = normCode(body.code);
+    if (name.length < 2 || code.length < 2) {
+      res.status(400).json({ error: 'Business name and code are required.' });
+      return;
+    }
+    const rawTaxPct = Number(body.defaultTaxRatePct ?? 18);
+    if (!Number.isFinite(rawTaxPct) || rawTaxPct < 0 || rawTaxPct > 30) {
+      res.status(400).json({ error: 'Default tax rate must be between 0% and 30%.' });
+      return;
+    }
+    if (hasSensitive([name, code, body.description])) {
+      res.status(400).json({ error: 'Security policy violation: sensitive keywords not permitted.' });
+      return;
+    }
+
+    try {
+      const created = withDbTransaction(() => {
+        const state = getBusinessState();
+        if (state.businesses.some((b) => normCode(b.code) === code)) {
+          throw { status: 409, message: `Business code ${code} already exists.` };
+        }
+        const now = new Date().toISOString();
+        const biz: Business = {
+          id: makeId('biz'),
+          code,
+          name,
+          industry: body.industry || 'RETAIL',
+          description: asStr(body.description).trim() || `${name} retail operations`,
+          currency: 'TZS',
+          allowNegativeStock: Boolean(body.allowNegativeStock),
+          defaultTaxRatePct: rawTaxPct,
+          loyaltyEnabled: true,
+          loyaltyEarnTzsPerPoint: 1000,
+          loyaltyRedeemTzsPerPoint: 20,
+          active: true,
+          createdAt: now,
+        };
+        state.businesses.push(biz);
+
+        const defaultCat: ProductCategory = {
+          id: makeId('cat'),
+          businessId: biz.id,
+          name: 'General Stock',
+          parentCategoryId: null,
+          colorHex: '#1849ab',
+          archived: false,
+        };
+        state.categories.push(defaultCat);
+
+        let initialBranch: BusinessBranch | null = null;
+        if (body.initialBranchName && body.initialBranchName.trim()) {
+          initialBranch = {
+            id: makeId('sb'),
+            businessId: biz.id,
+            code: normCode(body.initialBranchCode || `${code}-01`),
+            name: body.initialBranchName.trim(),
+            region: (body.initialBranchRegion || 'Dar es Salaam').trim(),
+            address: 'Main Street',
+            phone: '+255 700 000 000',
+            managerName: user.name,
+            openingPosCashTzs: 200_000,
+            active: true,
+            createdAt: now,
+          };
+          state.branches.push(initialBranch);
+        }
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: biz.id,
+          branchId: initialBranch?.id || 'ALL',
+          deviceId: user.deviceId,
+          action: 'BUSINESS_CREATED',
+          summary: `Created independent business ${biz.name} (${biz.code})`,
+          severity: 'INFO',
+        });
+
+        saveBusinessState(state);
+        return { business: biz, initialBranch };
+      });
+      res.status(201).json(created);
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Failed to create business.' });
+    }
+  });
+
+  // 3. Update business settings (negative stock prevention toggle, tax, loyalty)
+  app.patch('/api/business/businesses/:id/settings', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    const businessId = req.params.id;
+    if (user.role !== 'OWNER' && !(user.role === 'BUSINESS_MANAGER' && user.businessId === businessId)) {
+      res.status(403).json({ error: 'Only Owner or assigned Business Manager can update business settings.' });
+      return;
+    }
+
+    const body = req.body as Partial<Business>;
+    try {
+      const updated = withDbTransaction(() => {
+        const state = getBusinessState();
+        const biz = state.businesses.find((b) => b.id === businessId);
+        if (!biz) throw { status: 404, message: 'Business not found.' };
+
+        if (typeof body.allowNegativeStock === 'boolean') {
+          biz.allowNegativeStock = body.allowNegativeStock;
+        }
+        if (body.defaultTaxRatePct !== undefined) {
+          const tax = Number(body.defaultTaxRatePct);
+          if (!Number.isFinite(tax) || tax < 0 || tax > 30) {
+            throw { status: 400, message: 'Default tax rate must be 0%–30%.' };
+          }
+          biz.defaultTaxRatePct = tax;
+        }
+        if (typeof body.loyaltyEnabled === 'boolean') biz.loyaltyEnabled = body.loyaltyEnabled;
+        if (body.loyaltyEarnTzsPerPoint !== undefined) {
+          const earn = Number(body.loyaltyEarnTzsPerPoint);
+          if (!Number.isFinite(earn) || earn < 100) {
+            throw { status: 400, message: 'Loyalty earn rate must be at least 100 TZS.' };
+          }
+          biz.loyaltyEarnTzsPerPoint = Math.round(earn);
+        }
+        if (body.loyaltyRedeemTzsPerPoint !== undefined) {
+          const redeem = Number(body.loyaltyRedeemTzsPerPoint);
+          if (!Number.isFinite(redeem) || redeem < 1) {
+            throw { status: 400, message: 'Loyalty redeem value must be at least 1 TZS.' };
+          }
+          biz.loyaltyRedeemTzsPerPoint = Math.round(redeem);
+        }
+        if (typeof body.name === 'string' && body.name.trim()) biz.name = body.name.trim();
+        if (typeof body.description === 'string') biz.description = body.description.trim();
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: biz.id,
+          branchId: 'ALL',
+          deviceId: user.deviceId,
+          action: 'BUSINESS_UPDATED',
+          summary: `Updated ${biz.name} settings (Negative stock: ${biz.allowNegativeStock ? 'Allowed' : 'Blocked'}, Tax: ${biz.defaultTaxRatePct}%)`,
+          severity: 'INFO',
+        });
+
+        saveBusinessState(state);
+        return biz;
+      });
+      res.json({ business: updated });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Failed to update settings.' });
+    }
+  });
+
+  // 4. Create store/branch inside a business
+  app.post('/api/business/branches', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      businessId?: string;
+      name?: string;
+      code?: string;
+      region?: string;
+      address?: string;
+      phone?: string;
+      managerName?: string;
+      openingPosCashTzs?: number;
+    };
+    const businessId = user.role === 'OWNER' ? asStr(body.businessId) : user.businessId || '';
+    if (user.role !== 'OWNER' && !(user.role === 'BUSINESS_MANAGER' && user.businessId === businessId)) {
+      res.status(403).json({ error: 'Only Owner or assigned Business Manager can create stores.' });
+      return;
+    }
+
+    const name = asStr(body.name).trim();
+    const code = normCode(body.code);
+    if (!businessId || !name || !code) {
+      res.status(400).json({ error: 'Business, store name, and store code are required.' });
+      return;
+    }
+    const rawOpeningCash = Number(body.openingPosCashTzs ?? 200_000);
+    if (!Number.isFinite(rawOpeningCash) || rawOpeningCash < 0) {
+      res.status(400).json({ error: 'Opening POS cash must be a non-negative number.' });
+      return;
+    }
+
+    try {
+      const branch = withDbTransaction(() => {
+        const state = getBusinessState();
+        const biz = state.businesses.find((b) => b.id === businessId);
+        if (!biz) throw { status: 404, message: 'Business not found.' };
+        if (state.branches.some((b) => b.businessId === businessId && normCode(b.code) === code)) {
+          throw { status: 409, message: `Store code ${code} already exists in ${biz.name}.` };
+        }
+        const created: BusinessBranch = {
+          id: makeId('sb'),
+          businessId,
+          code,
+          name,
+          region: (asStr(body.region) || 'Dar es Salaam').trim(),
+          address: (asStr(body.address) || 'Town Center').trim(),
+          phone: (asStr(body.phone) || '+255 700 000 000').trim(),
+          managerName: (asStr(body.managerName) || user.name).trim(),
+          openingPosCashTzs: Math.round(rawOpeningCash),
+          active: true,
+          createdAt: new Date().toISOString(),
+        };
+        state.branches.push(created);
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId,
+          branchId: created.id,
+          deviceId: user.deviceId,
+          action: 'STORE_CREATED',
+          summary: `Created store ${created.name} (${created.code}) under ${biz.name}`,
+          severity: 'INFO',
+        });
+
+        saveBusinessState(state);
+        return created;
+      });
+      res.status(201).json({ branch });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Failed to create store.' });
+    }
+  });
+
+  // 5. Categories
+  app.post('/api/business/categories', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageProducts')) {
+      res.status(403).json({ error: 'Permission denied: cannot manage categories.' });
+      return;
+    }
+    const body = req.body as { businessId?: string; name?: string; colorHex?: string };
+    const businessId = user.role === 'OWNER' ? body.businessId || '' : user.businessId || '';
+    if (!canAccessBusiness(user, businessId)) {
+      res.status(403).json({ error: 'Cross-business access denied.' });
+      return;
+    }
+    const name = (body.name || '').trim();
+    if (!name) {
+      res.status(400).json({ error: 'Category name is required.' });
+      return;
+    }
+
+    const cat = withDbTransaction(() => {
+      const state = getBusinessState();
+      const created: ProductCategory = {
+        id: makeId('cat'),
+        businessId,
+        name,
+        parentCategoryId: null,
+        colorHex: body.colorHex || '#1849ab',
+        archived: false,
+      };
+      state.categories.push(created);
+      saveBusinessState(state);
+      return created;
+    });
+    res.status(201).json({ category: cat });
+  });
+
+  // 6. Products CRUD + Bulk + CSV Import
+  app.post('/api/business/products', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageProducts')) {
+      res.status(403).json({ error: 'Permission denied: cannot create products.' });
+      return;
+    }
+
+    const body = req.body as Partial<Product> & {
+      openingBranchId?: string;
+      openingQty?: number;
+    };
+    const businessId = user.role === 'OWNER' ? body.businessId || '' : user.businessId || '';
+    if (!canAccessBusiness(user, businessId)) {
+      res.status(403).json({ error: 'Cross-business product creation denied.' });
+      return;
+    }
+
+    const name = asStr(body.name).trim();
+    const sku = normCode(body.sku);
+    if (!name || !sku) {
+      res.status(400).json({ error: 'Product name and SKU are required.' });
+      return;
+    }
+
+    const rawSell = Number(body.sellingPriceTzs ?? 0);
+    const rawCost = Number(body.purchaseCostTzs ?? 0);
+    const rawWholesale = Number(body.wholesalePriceTzs ?? rawSell);
+    const rawMinStock = Number(body.minStockLevel ?? 5);
+    const rawOpenQty = body.openingQty !== undefined ? Number(body.openingQty) : 0;
+    if (
+      !Number.isFinite(rawSell) ||
+      !Number.isFinite(rawCost) ||
+      !Number.isFinite(rawWholesale) ||
+      !Number.isFinite(rawMinStock) ||
+      !Number.isFinite(rawOpenQty) ||
+      rawSell < 0 ||
+      rawCost < 0 ||
+      rawWholesale < 0 ||
+      rawMinStock < 0 ||
+      rawOpenQty < 0
+    ) {
+      res.status(400).json({ error: 'Prices, costs, and stock quantities must be valid non-negative numbers.' });
+      return;
+    }
+    const sellingPriceTzs = Math.round(rawSell);
+    const purchaseCostTzs = Math.round(rawCost);
+    const wholesalePriceTzs = Math.round(rawWholesale);
+
+    try {
+      const created = withDbTransaction(() => {
+        const state = getBusinessState();
+        const biz = state.businesses.find((b) => b.id === businessId);
+        if (!biz) throw { status: 404, message: 'Business not found.' };
+        if (state.products.some((p) => p.businessId === businessId && normCode(p.sku) === sku)) {
+          throw { status: 409, message: `SKU ${sku} already exists in ${biz.name}.` };
+        }
+
+        const catId =
+          asStr(body.categoryId) ||
+          state.categories.find((c) => c.businessId === businessId)?.id ||
+          '';
+        const rawTax = Number(body.taxRatePct ?? (body.taxable === false ? 0 : biz.defaultTaxRatePct));
+        if (!Number.isFinite(rawTax) || rawTax < 0 || rawTax > 30) {
+          throw { status: 400, message: 'Product tax rate must be 0%–30%.' };
+        }
+        const now = new Date().toISOString();
+        const prod: Product = {
+          id: makeId('prd'),
+          businessId,
+          categoryId: catId,
+          subcategory: asStr(body.subcategory).trim(),
+          name,
+          sku,
+          barcode: (asStr(body.barcode) || sku).trim(),
+          imageUrl: asStr(body.imageUrl).trim(),
+          purchaseCostTzs,
+          sellingPriceTzs,
+          wholesalePriceTzs,
+          unitOfMeasure: (asStr(body.unitOfMeasure) || 'Unit').trim(),
+          variants: Array.isArray(body.variants) ? body.variants : [],
+          modifiers: Array.isArray(body.modifiers) ? body.modifiers : [],
+          taxable: body.taxable ?? biz.defaultTaxRatePct > 0,
+          taxRatePct: rawTax,
+          trackStock: body.trackStock ?? true,
+          minStockLevel: Math.round(rawMinStock),
+          preferredSupplierId: body.preferredSupplierId || null,
+          archived: false,
+          createdAt: now,
+          updatedAt: now,
+        };
+        state.products.push(prod);
+
+        if (prod.trackStock && body.openingBranchId && rawOpenQty > 0) {
+          if (!canAccessBranch(user, state, businessId, body.openingBranchId)) {
+            throw { status: 403, message: 'Access denied to opening stock branch.' };
+          }
+          const openBr = state.branches.find(
+            (b) => b.id === body.openingBranchId && b.businessId === businessId
+          );
+          if (openBr) {
+            adjustBranchStock(state, {
+              businessId,
+              branchId: openBr.id,
+              productId: prod.id,
+              variantId: prod.variants[0]?.id || null,
+              productName: prod.name,
+              sku: prod.sku,
+              delta: rawOpenQty,
+              unitCostTzs: prod.purchaseCostTzs,
+              type: 'OPENING_STOCK',
+              referenceId: prod.id,
+              referenceCode: prod.sku,
+              reason: 'Initial opening stock on product creation',
+              user,
+              allowNegativeStock: biz.allowNegativeStock,
+            });
+          }
+        }
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId,
+          branchId: body.openingBranchId || 'ALL',
+          deviceId: user.deviceId,
+          action: 'PRODUCT_CREATED',
+          summary: `Created product ${prod.name} (${prod.sku}) at ${formatTzs(prod.sellingPriceTzs)}`,
+          severity: 'INFO',
+        });
+
+        saveBusinessState(state);
+        return prod;
+      });
+      res.status(201).json({ product: created });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Failed to create product.' });
+    }
+  });
+
+  app.patch('/api/business/products/:id', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageProducts')) {
+      res.status(403).json({ error: 'Permission denied: cannot edit products.' });
+      return;
+    }
+    const body = req.body as Partial<Product>;
+    try {
+      const updated = withDbTransaction(() => {
+        const state = getBusinessState();
+        const prod = state.products.find((p) => p.id === req.params.id);
+        if (!prod) throw { status: 404, message: 'Product not found.' };
+        if (!canAccessBusiness(user, prod.businessId)) {
+          throw { status: 403, message: 'Cannot modify product of another business.' };
+        }
+        if (typeof body.name === 'string' && body.name.trim()) prod.name = body.name.trim();
+        if (typeof body.categoryId === 'string') prod.categoryId = body.categoryId;
+        if (typeof body.subcategory === 'string') prod.subcategory = body.subcategory.trim();
+        if (typeof body.barcode === 'string') prod.barcode = body.barcode.trim();
+        if (typeof body.unitOfMeasure === 'string') prod.unitOfMeasure = body.unitOfMeasure.trim();
+        if (body.purchaseCostTzs !== undefined) {
+          const v = Number(body.purchaseCostTzs);
+          if (!Number.isFinite(v) || v < 0) throw { status: 400, message: 'Invalid purchase cost.' };
+          prod.purchaseCostTzs = Math.round(v);
+        }
+        if (body.sellingPriceTzs !== undefined) {
+          const v = Number(body.sellingPriceTzs);
+          if (!Number.isFinite(v) || v < 0) throw { status: 400, message: 'Invalid selling price.' };
+          prod.sellingPriceTzs = Math.round(v);
+        }
+        if (body.wholesalePriceTzs !== undefined) {
+          const v = Number(body.wholesalePriceTzs);
+          if (!Number.isFinite(v) || v < 0) throw { status: 400, message: 'Invalid wholesale price.' };
+          prod.wholesalePriceTzs = Math.round(v);
+        }
+        if (body.minStockLevel !== undefined) {
+          const v = Number(body.minStockLevel);
+          if (!Number.isFinite(v) || v < 0) throw { status: 400, message: 'Invalid minimum stock level.' };
+          prod.minStockLevel = Math.round(v);
+        }
+        if (typeof body.taxable === 'boolean') prod.taxable = body.taxable;
+        if (body.taxRatePct !== undefined) {
+          const v = Number(body.taxRatePct);
+          if (!Number.isFinite(v) || v < 0 || v > 30) throw { status: 400, message: 'Tax rate must be 0%–30%.' };
+          prod.taxRatePct = v;
+        }
+        if (typeof body.trackStock === 'boolean') prod.trackStock = body.trackStock;
+        if (typeof body.archived === 'boolean') prod.archived = body.archived;
+        if (Array.isArray(body.variants)) prod.variants = body.variants;
+        if (Array.isArray(body.modifiers)) prod.modifiers = body.modifiers;
+        prod.updatedAt = new Date().toISOString();
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: prod.businessId,
+          branchId: 'ALL',
+          deviceId: user.deviceId,
+          action: 'PRODUCT_UPDATED',
+          summary: `Updated product ${prod.name} (${prod.sku})${prod.archived ? ' [Archived]' : ''}`,
+          severity: 'INFO',
+        });
+
+        saveBusinessState(state);
+        return prod;
+      });
+      res.json({ product: updated });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Failed to update product.' });
+    }
+  });
+
+  app.post('/api/business/products/bulk', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageProducts')) {
+      res.status(403).json({ error: 'Permission denied: cannot bulk edit products.' });
+      return;
+    }
+    const body = req.body as {
+      businessId?: string;
+      productIds?: string[];
+      priceAdjustmentPct?: number;
+      minStockLevel?: number;
+      archived?: boolean;
+      categoryId?: string;
+    };
+    const businessId = user.role === 'OWNER' ? body.businessId || '' : user.businessId || '';
+    if (!canAccessBusiness(user, businessId)) {
+      res.status(403).json({ error: 'Cross-business bulk edit denied.' });
+      return;
+    }
+    const ids = new Set(Array.isArray(body.productIds) ? body.productIds : []);
+    if (ids.size === 0) {
+      res.status(400).json({ error: 'Select at least one product to bulk edit.' });
+      return;
+    }
+
+    const updatedCount = withDbTransaction(() => {
+      const state = getBusinessState();
+      let count = 0;
+      const now = new Date().toISOString();
+      for (const p of state.products) {
+        if (p.businessId === businessId && ids.has(p.id)) {
+          if (body.priceAdjustmentPct !== undefined && Number.isFinite(Number(body.priceAdjustmentPct))) {
+            const factor = 1 + Number(body.priceAdjustmentPct) / 100;
+            p.sellingPriceTzs = Math.max(0, Math.round(p.sellingPriceTzs * factor));
+            p.wholesalePriceTzs = Math.max(0, Math.round(p.wholesalePriceTzs * factor));
+          }
+          if (body.minStockLevel !== undefined) {
+            p.minStockLevel = Math.max(0, Math.round(Number(body.minStockLevel)));
+          }
+          if (typeof body.archived === 'boolean') p.archived = body.archived;
+          if (body.categoryId) p.categoryId = body.categoryId;
+          p.updatedAt = now;
+          count += 1;
+        }
+      }
+      if (count > 0) {
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId,
+          branchId: 'ALL',
+          deviceId: user.deviceId,
+          action: 'PRODUCT_BULK_UPDATED',
+          summary: `Bulk updated ${count} product(s)`,
+          severity: 'INFO',
+        });
+        saveBusinessState(state);
+      }
+      return count;
+    });
+
+    res.json({ updatedCount });
+  });
+
+  app.post('/api/business/products/import-csv', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageProducts')) {
+      res.status(403).json({ error: 'Permission denied: cannot import products.' });
+      return;
+    }
+    const body = req.body as {
+      businessId?: string;
+      branchId?: string;
+      rows?: Array<{
+        name: string;
+        sku: string;
+        barcode?: string;
+        category?: string;
+        purchaseCostTzs?: number;
+        sellingPriceTzs: number;
+        wholesalePriceTzs?: number;
+        unitOfMeasure?: string;
+        minStockLevel?: number;
+        openingQty?: number;
+      }>;
+    };
+    const businessId = user.role === 'OWNER' ? body.businessId || '' : user.businessId || '';
+    if (!canAccessBusiness(user, businessId)) {
+      res.status(403).json({ error: 'Cross-business import denied.' });
+      return;
+    }
+    const rows = Array.isArray(body.rows) ? body.rows : [];
+    if (rows.length === 0) {
+      res.status(400).json({ error: 'No product rows provided for import.' });
+      return;
+    }
+
+    try {
+      const importedCount = withDbTransaction(() => {
+        const state = getBusinessState();
+        const biz = state.businesses.find((b) => b.id === businessId);
+        if (!biz) return 0;
+        if (body.branchId && !canAccessBranch(user, state, businessId, body.branchId)) {
+          throw { status: 403, message: 'Access denied for target import branch.' };
+        }
+        const now = new Date().toISOString();
+        let imported = 0;
+
+        for (const r of rows) {
+          if (!r || typeof r !== 'object') continue;
+          const name = asStr(r.name).trim();
+          const sku = normCode(r.sku);
+          if (!name || !sku) continue;
+          if (state.products.some((p) => p.businessId === businessId && normCode(p.sku) === sku)) {
+            continue;
+          }
+          const rawPrice = Number(r.sellingPriceTzs ?? 0);
+          const rawCost = Number(r.purchaseCostTzs ?? 0);
+          const rawWholesale = Number(r.wholesalePriceTzs ?? rawPrice);
+          const rawMin = Number(r.minStockLevel ?? 5);
+          const rawOpen = Number(r.openingQty ?? 0);
+          if (
+            !Number.isFinite(rawPrice) ||
+            !Number.isFinite(rawCost) ||
+            !Number.isFinite(rawWholesale) ||
+            !Number.isFinite(rawMin) ||
+            !Number.isFinite(rawOpen) ||
+            rawPrice < 0 ||
+            rawCost < 0 ||
+            rawWholesale < 0 ||
+            rawMin < 0 ||
+            rawOpen < 0
+          ) {
+            continue;
+          }
+
+          const catName = (asStr(r.category) || 'General Stock').trim();
+          let cat = state.categories.find(
+            (c) => c.businessId === businessId && c.name.toLowerCase() === catName.toLowerCase()
+          );
+          if (!cat) {
+            cat = {
+              id: makeId('cat'),
+              businessId,
+              name: catName,
+              parentCategoryId: null,
+              colorHex: '#1849ab',
+              archived: false,
+            };
+            state.categories.push(cat);
+          }
+
+          const price = Math.round(rawPrice);
+          const cost = Math.round(rawCost);
+          const prod: Product = {
+            id: makeId('prd'),
+            businessId,
+            categoryId: cat.id,
+            subcategory: '',
+            name,
+            sku,
+            barcode: (asStr(r.barcode) || sku).trim(),
+            imageUrl: '',
+            purchaseCostTzs: cost,
+            sellingPriceTzs: price,
+            wholesalePriceTzs: Math.round(rawWholesale),
+            unitOfMeasure: (asStr(r.unitOfMeasure) || 'Unit').trim(),
+            variants: [],
+            modifiers: [],
+            taxable: biz.defaultTaxRatePct > 0,
+            taxRatePct: biz.defaultTaxRatePct,
+            trackStock: true,
+            minStockLevel: Math.round(rawMin),
+            preferredSupplierId: null,
+            archived: false,
+            createdAt: now,
+            updatedAt: now,
+          };
+          state.products.push(prod);
+
+          if (body.branchId && rawOpen > 0) {
+            adjustBranchStock(state, {
+              businessId,
+              branchId: body.branchId,
+              productId: prod.id,
+              variantId: null,
+              productName: prod.name,
+              sku: prod.sku,
+              delta: rawOpen,
+              unitCostTzs: cost,
+              type: 'OPENING_STOCK',
+              referenceId: prod.id,
+              referenceCode: prod.sku,
+              reason: 'CSV import opening stock',
+              user,
+              allowNegativeStock: biz.allowNegativeStock,
+            });
+          }
+          imported += 1;
+        }
+
+        if (imported > 0) {
+          appendBizAudit(state, {
+            userId: user.id,
+            userName: user.name,
+            userRole: user.role,
+            businessId,
+            branchId: body.branchId || 'ALL',
+            deviceId: user.deviceId,
+            action: 'PRODUCT_CSV_IMPORTED',
+            summary: `Imported ${imported} product(s) via CSV`,
+            severity: 'INFO',
+          });
+          saveBusinessState(state);
+        }
+        return imported;
+      });
+
+      res.status(201).json({ importedCount });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'CSV import failed.' });
+    }
+  });
+
+  // 7. Inventory Adjustment (mandatory reason)
+  app.post('/api/business/inventory/adjust', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canAdjustStock')) {
+      res.status(403).json({ error: 'Permission denied: cannot adjust stock.' });
+      return;
+    }
+    const body = req.body as {
+      businessId?: string;
+      branchId?: string;
+      productId?: string;
+      variantId?: string | null;
+      delta?: number;
+      reason?: string;
+    };
+    const reason = asStr(body.reason).trim();
+    if (reason.length < 5) {
+      res.status(400).json({ error: 'A stock adjustment explanation (at least 5 characters) is required.' });
+      return;
+    }
+    const delta = Number(body.delta);
+    if (!Number.isFinite(delta) || delta === 0) {
+      res.status(400).json({ error: 'Adjustment quantity delta must be non-zero.' });
+      return;
+    }
+
+    try {
+      const outcome = withDbTransaction(() => {
+        const state = getBusinessState();
+        const prod = state.products.find((p) => p.id === body.productId);
+        if (!prod) throw { status: 404, message: 'Product not found.' };
+        const biz = state.businesses.find((b) => b.id === prod.businessId);
+        if (!biz) throw { status: 404, message: 'Business not found.' };
+        const branchId = asStr(body.branchId) || user.branchId || '';
+        if (!canAccessBranch(user, state, biz.id, branchId)) {
+          logBizDenied(state, user, biz.id, branchId, `Cross-branch stock adjust on ${prod.sku}`);
+          saveBusinessState(state);
+          return { ok: false as const, status: 403, error: 'Access denied for selected branch.' };
+        }
+        const variant = body.variantId
+          ? prod.variants.find((v) => v.id === body.variantId)
+          : undefined;
+        const adj = adjustBranchStock(state, {
+          businessId: biz.id,
+          branchId,
+          productId: prod.id,
+          variantId: variant ? variant.id : null,
+          productName: variant ? `${prod.name} · ${variant.name}` : prod.name,
+          sku: variant ? variant.sku : prod.sku,
+          delta,
+          unitCostTzs: variant ? variant.costTzs : prod.purchaseCostTzs,
+          type: 'ADJUSTMENT',
+          referenceId: makeId('adj-ref'),
+          referenceCode: `ADJ-${Date.now().toString().slice(-5)}`,
+          reason,
+          user,
+          allowNegativeStock: biz.allowNegativeStock,
+        });
+        if (!adj.ok) {
+          throw { status: 400, message: adj.error };
+        }
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: biz.id,
+          branchId,
+          deviceId: user.deviceId,
+          action: 'STOCK_ADJUSTED',
+          summary: `Adjusted ${prod.sku} by ${delta > 0 ? `+${delta}` : delta} (Balance: ${adj.balanceAfter}) · ${reason}`,
+          severity: delta < 0 ? 'WARNING' : 'INFO',
+        });
+
+        saveBusinessState(state);
+        return { ok: true as const, adj };
+      });
+      if (!outcome.ok) {
+        res.status(outcome.status).json({ error: outcome.error });
+        return;
+      }
+      res.status(201).json(outcome.adj);
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Stock adjustment failed.' });
+    }
+  });
+
+  // 8. Physical Stock Counts (Full & Partial)
+  app.post('/api/business/stock-counts', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canAdjustStock')) {
+      res.status(403).json({ error: 'Permission denied: cannot submit stock counts.' });
+      return;
+    }
+    const body = req.body as {
+      businessId?: string;
+      branchId?: string;
+      scope?: 'FULL' | 'PARTIAL';
+      notes?: string;
+      items?: Array<{
+        productId: string;
+        variantId?: string | null;
+        countedQty: number;
+        note?: string;
+      }>;
+    };
+    const items = Array.isArray(body.items) ? body.items : [];
+    if (items.length === 0) {
+      res.status(400).json({ error: 'Stock count requires at least one counted product line.' });
+      return;
+    }
+
+    try {
+      const countRecord = withDbTransaction(() => {
+        const state = getBusinessState();
+        const businessId = user.role === 'OWNER' ? body.businessId || '' : user.businessId || '';
+        const branchId = body.branchId || user.branchId || '';
+        if (!canAccessBranch(user, state, businessId, branchId)) {
+          throw { status: 403, message: 'Access denied for branch stock count.' };
+        }
+        const biz = state.businesses.find((b) => b.id === businessId)!;
+        const now = new Date().toISOString();
+        const countNumber = `CNT-${String(state.stockCounts.length + 101)}`;
+        const countItems: StockCount['items'] = [];
+
+        for (const row of items) {
+          const prod = state.products.find(
+            (p) => p.id === row.productId && p.businessId === businessId
+          );
+          if (!prod) throw { status: 404, message: 'Product not found in business.' };
+          const variantId = row.variantId || null;
+          const variant = variantId ? prod.variants.find((v) => v.id === variantId) : undefined;
+          const inv = getStockRecord(state, branchId, prod.id, variantId);
+          const expectedQty = inv ? inv.quantityOnHand : 0;
+          const countedQty = Math.max(0, Number(row.countedQty));
+          if (!Number.isFinite(countedQty)) throw { status: 400, message: 'Invalid counted quantity.' };
+          const varianceQty = Number((countedQty - expectedQty).toFixed(4));
+          const label = variant ? `${prod.name} · ${variant.name}` : prod.name;
+          const sku = variant ? variant.sku : prod.sku;
+          const unitCostTzs = variant ? variant.costTzs : prod.purchaseCostTzs;
+
+          if (varianceQty !== 0) {
+            adjustBranchStock(state, {
+              businessId,
+              branchId,
+              productId: prod.id,
+              variantId,
+              productName: label,
+              sku,
+              delta: varianceQty,
+              unitCostTzs,
+              type: 'STOCK_COUNT_VARIANCE',
+              referenceId: countNumber,
+              referenceCode: countNumber,
+              reason: row.note || `Physical stock count (${body.scope || 'PARTIAL'})`,
+              user,
+              allowNegativeStock: true,
+            });
+          }
+
+          countItems.push({
+            productId: prod.id,
+            variantId,
+            productName: label,
+            sku,
+            expectedQty,
+            countedQty,
+            varianceQty,
+            unitCostTzs,
+            note: row.note,
+          });
+        }
+
+        const record: StockCount = {
+          id: makeId('cnt'),
+          countNumber,
+          businessId,
+          branchId,
+          scope: body.scope === 'FULL' ? 'FULL' : 'PARTIAL',
+          status: 'CONFIRMED',
+          items: countItems,
+          notes: (body.notes || '').trim(),
+          performedByUserId: user.id,
+          performedByName: user.name,
+          confirmedByName: user.name,
+          createdAt: now,
+          confirmedAt: now,
+        };
+        state.stockCounts.unshift(record);
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId,
+          branchId,
+          deviceId: user.deviceId,
+          action: 'STOCK_COUNT_CONFIRMED',
+          summary: `Confirmed ${record.scope} stock count ${countNumber} (${countItems.length} item(s))`,
+          severity: countItems.some((i) => i.varianceQty !== 0) ? 'WARNING' : 'INFO',
+        });
+
+        saveBusinessState(state);
+        return record;
+      });
+      res.status(201).json({ stockCount: countRecord });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Stock count failed.' });
+    }
+  });
+
+  // 9. Same-Business Stock Transfers (strictly prevents cross-business mixing!)
+  app.post('/api/business/transfers', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canApproveTransfers')) {
+      res.status(403).json({ error: 'Permission denied: cannot initiate stock transfers.' });
+      return;
+    }
+    const body = req.body as {
+      businessId?: string;
+      fromBranchId?: string;
+      toBranchId?: string;
+      notes?: string;
+      dispatchImmediately?: boolean;
+      items?: Array<{ productId: string; variantId?: string | null; quantity: number }>;
+    };
+
+    try {
+      const outcome = withDbTransaction(() => {
+        const state = getBusinessState();
+        const fromBr = state.branches.find((b) => b.id === body.fromBranchId);
+        const toBr = state.branches.find((b) => b.id === body.toBranchId);
+        if (!fromBr || !toBr) throw { status: 404, message: 'Source or destination store not found.' };
+
+        // CRITICAL BUSINESS ISOLATION RULE
+        if (fromBr.businessId !== toBr.businessId) {
+          logBizDenied(
+            state,
+            user,
+            fromBr.businessId,
+            fromBr.id,
+            `Cross-business stock transfer blocked (${fromBr.name} -> ${toBr.name})`
+          );
+          saveBusinessState(state);
+          return {
+            ok: false as const,
+            status: 403,
+            error:
+              'Stock transfers are strictly restricted to stores within the SAME business.',
+          };
+        }
+        if (fromBr.id === toBr.id) {
+          throw { status: 400, message: 'Source and destination stores must be different.' };
+        }
+        if (!canAccessBranch(user, state, fromBr.businessId, fromBr.id)) {
+          throw { status: 403, message: 'No access to source store for transfer.' };
+        }
+
+        const biz = state.businesses.find((b) => b.id === fromBr.businessId)!;
+        const rawItems = Array.isArray(body.items) ? body.items : [];
+        if (rawItems.length === 0) throw { status: 400, message: 'Transfer must include at least one item.' };
+
+        const now = new Date().toISOString();
+        const trfNum = `TRF-${biz.code.replace('BIZ-', '')}-${String(state.stockTransfers.length + 101)}`;
+        const trfItems: StockTransfer['items'] = [];
+
+        for (const ri of rawItems) {
+          const prod = state.products.find(
+            (p) => p.id === ri.productId && p.businessId === biz.id
+          );
+          if (!prod) throw { status: 403, message: 'Product does not belong to this business.' };
+          const qty = Number(ri.quantity);
+          if (!Number.isFinite(qty) || qty <= 0) throw { status: 400, message: 'Invalid transfer quantity.' };
+          const variant = ri.variantId ? prod.variants.find((v) => v.id === ri.variantId) : undefined;
+          const label = variant ? `${prod.name} · ${variant.name}` : prod.name;
+          const sku = variant ? variant.sku : prod.sku;
+          const unitCostTzs = variant ? variant.costTzs : prod.purchaseCostTzs;
+
+          trfItems.push({
+            productId: prod.id,
+            variantId: variant ? variant.id : null,
+            productName: label,
+            sku,
+            quantity: qty,
+            unitCostTzs,
+          });
+        }
+
+        const status: StockTransfer['status'] = body.dispatchImmediately ? 'IN_TRANSIT' : 'PENDING';
+        if (status === 'IN_TRANSIT') {
+          for (const item of trfItems) {
+            const adj = adjustBranchStock(state, {
+              businessId: biz.id,
+              branchId: fromBr.id,
+              productId: item.productId,
+              variantId: item.variantId,
+              productName: item.productName,
+              sku: item.sku,
+              delta: -item.quantity,
+              unitCostTzs: item.unitCostTzs,
+              type: 'TRANSFER_OUT',
+              referenceId: trfNum,
+              referenceCode: trfNum,
+              reason: `Dispatched transfer to ${toBr.name}`,
+              user,
+              allowNegativeStock: biz.allowNegativeStock,
+            });
+            if (!adj.ok) throw { status: 400, message: adj.error };
+          }
+        }
+
+        const trf: StockTransfer = {
+          id: makeId('trf'),
+          transferNumber: trfNum,
+          businessId: biz.id,
+          fromBranchId: fromBr.id,
+          toBranchId: toBr.id,
+          status,
+          items: trfItems,
+          notes: asStr(body.notes).trim(),
+          createdByUserId: user.id,
+          createdByName: user.name,
+          dispatchedByName: status === 'IN_TRANSIT' ? user.name : undefined,
+          createdAt: now,
+          dispatchedAt: status === 'IN_TRANSIT' ? now : undefined,
+        };
+        state.stockTransfers.unshift(trf);
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: biz.id,
+          branchId: fromBr.id,
+          deviceId: user.deviceId,
+          action: status === 'IN_TRANSIT' ? 'STOCK_TRANSFER_DISPATCHED' : 'STOCK_TRANSFER_CREATED',
+          summary: `${status === 'IN_TRANSIT' ? 'Dispatched' : 'Created'} transfer ${trfNum}: ${fromBr.name} → ${toBr.name}`,
+          severity: 'INFO',
+        });
+
+        saveBusinessState(state);
+        return { ok: true as const, trf };
+      });
+      if (!outcome.ok) {
+        res.status(outcome.status).json({ error: outcome.error });
+        return;
+      }
+      res.status(201).json({ transfer: outcome.trf });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Transfer creation failed.' });
+    }
+  });
+
+  app.post('/api/business/transfers/:id/status', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canApproveTransfers')) {
+      res.status(403).json({ error: 'Permission denied: cannot transition stock transfers.' });
+      return;
+    }
+    const nextStatus = (req.body as { status?: StockTransfer['status'] }).status;
+
+    try {
+      const transfer = withDbTransaction(() => {
+        const state = getBusinessState();
+        const trf = state.stockTransfers.find((t) => t.id === req.params.id);
+        if (!trf) throw { status: 404, message: 'Transfer not found.' };
+        if (!canAccessBusiness(user, trf.businessId)) {
+          throw { status: 403, message: 'Cross-business transfer action denied.' };
+        }
+        const biz = state.businesses.find((b) => b.id === trf.businessId)!;
+        const fromBr = state.branches.find((b) => b.id === trf.fromBranchId)!;
+        const toBr = state.branches.find((b) => b.id === trf.toBranchId)!;
+        const now = new Date().toISOString();
+
+        if (trf.status === 'PENDING' && nextStatus === 'IN_TRANSIT') {
+          if (!canAccessBranch(user, state, biz.id, trf.fromBranchId)) {
+            throw { status: 403, message: 'No access to dispatch from source store.' };
+          }
+          for (const item of trf.items) {
+            const adj = adjustBranchStock(state, {
+              businessId: biz.id,
+              branchId: trf.fromBranchId,
+              productId: item.productId,
+              variantId: item.variantId,
+              productName: item.productName,
+              sku: item.sku,
+              delta: -item.quantity,
+              unitCostTzs: item.unitCostTzs,
+              type: 'TRANSFER_OUT',
+              referenceId: trf.id,
+              referenceCode: trf.transferNumber,
+              reason: `Dispatched transfer to ${toBr.name}`,
+              user,
+              allowNegativeStock: biz.allowNegativeStock,
+            });
+            if (!adj.ok) throw { status: 400, message: adj.error };
+          }
+          trf.status = 'IN_TRANSIT';
+          trf.dispatchedByName = user.name;
+          trf.dispatchedAt = now;
+          appendBizAudit(state, {
+            userId: user.id,
+            userName: user.name,
+            userRole: user.role,
+            businessId: biz.id,
+            branchId: fromBr.id,
+            deviceId: user.deviceId,
+            action: 'STOCK_TRANSFER_DISPATCHED',
+            summary: `Dispatched ${trf.transferNumber} from ${fromBr.name} to ${toBr.name}`,
+            severity: 'INFO',
+          });
+        } else if (trf.status === 'IN_TRANSIT' && nextStatus === 'RECEIVED') {
+          if (!canAccessBranch(user, state, biz.id, trf.toBranchId)) {
+            throw { status: 403, message: 'Destination store confirmation requires destination branch access.' };
+          }
+          for (const item of trf.items) {
+            adjustBranchStock(state, {
+              businessId: biz.id,
+              branchId: trf.toBranchId,
+              productId: item.productId,
+              variantId: item.variantId,
+              productName: item.productName,
+              sku: item.sku,
+              delta: item.quantity,
+              unitCostTzs: item.unitCostTzs,
+              type: 'TRANSFER_IN',
+              referenceId: trf.id,
+              referenceCode: trf.transferNumber,
+              reason: `Confirmed receipt from ${fromBr.name}`,
+              user,
+              allowNegativeStock: true,
+            });
+          }
+          trf.status = 'RECEIVED';
+          trf.receivedByName = user.name;
+          trf.receivedAt = now;
+          appendBizAudit(state, {
+            userId: user.id,
+            userName: user.name,
+            userRole: user.role,
+            businessId: biz.id,
+            branchId: toBr.id,
+            deviceId: user.deviceId,
+            action: 'STOCK_TRANSFER_RECEIVED',
+            summary: `Confirmed receipt of ${trf.transferNumber} at ${toBr.name}`,
+            severity: 'INFO',
+          });
+        } else if (trf.status === 'PENDING' && nextStatus === 'CANCELLED') {
+          trf.status = 'CANCELLED';
+        } else {
+          throw {
+            status: 400,
+            message: `Invalid transfer transition from ${trf.status} to ${String(nextStatus)}.`,
+          };
+        }
+
+        saveBusinessState(state);
+        return trf;
+      });
+      res.json({ transfer });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Transfer update failed.' });
+    }
+  });
+
+  // 10. Suppliers, Purchase Orders, Receiving & Supplier Payments
+  app.post('/api/business/suppliers', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManagePurchases')) {
+      res.status(403).json({ error: 'Permission denied: cannot manage suppliers.' });
+      return;
+    }
+    const body = req.body as Partial<Supplier>;
+    const businessId = user.role === 'OWNER' ? body.businessId || '' : user.businessId || '';
+    if (!canAccessBusiness(user, businessId)) {
+      res.status(403).json({ error: 'Cross-business supplier creation denied.' });
+      return;
+    }
+    const name = (body.name || '').trim();
+    if (!name) {
+      res.status(400).json({ error: 'Supplier name is required.' });
+      return;
+    }
+
+    const supplier = withDbTransaction(() => {
+      const state = getBusinessState();
+      const created: Supplier = {
+        id: makeId('sup'),
+        businessId,
+        name,
+        contactPerson: (body.contactPerson || '').trim(),
+        phone: (body.phone || '').trim(),
+        email: (body.email || '').trim(),
+        address: (body.address || '').trim(),
+        notes: (body.notes || '').trim(),
+        balanceOwedTzs: 0,
+        active: true,
+        createdAt: new Date().toISOString(),
+      };
+      state.suppliers.push(created);
+      saveBusinessState(state);
+      return created;
+    });
+    res.status(201).json({ supplier });
+  });
+
+  app.post('/api/business/purchase-orders', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManagePurchases')) {
+      res.status(403).json({ error: 'Permission denied: cannot create purchase orders.' });
+      return;
+    }
+    const body = req.body as {
+      businessId?: string;
+      branchId?: string;
+      supplierId?: string;
+      supplierInvoiceRef?: string;
+      notes?: string;
+      items?: Array<{
+        productId: string;
+        variantId?: string | null;
+        orderedQty: number;
+        unitCostTzs: number;
+      }>;
+    };
+
+    try {
+      const po = withDbTransaction(() => {
+        const state = getBusinessState();
+        const businessId = user.role === 'OWNER' ? body.businessId || '' : user.businessId || '';
+        const branchId = body.branchId || user.branchId || '';
+        if (!canAccessBranch(user, state, businessId, branchId)) {
+          throw { status: 403, message: 'Access denied for branch purchase order.' };
+        }
+        const supplier = state.suppliers.find(
+          (s) => s.id === body.supplierId && s.businessId === businessId
+        );
+        if (!supplier) throw { status: 404, message: 'Supplier not found in this business.' };
+        const rawItems = Array.isArray(body.items) ? body.items : [];
+        if (rawItems.length === 0) throw { status: 400, message: 'Purchase order requires at least one item.' };
+
+        const poItems: PurchaseOrder['items'] = [];
+        let totalCostTzs = 0;
+
+        for (const row of rawItems) {
+          const prod = state.products.find(
+            (p) => p.id === row.productId && p.businessId === businessId
+          );
+          if (!prod) throw { status: 403, message: 'Product does not belong to this business.' };
+          const orderedQty = Math.round(Number(row.orderedQty));
+          const unitCostTzs = Math.round(Number(row.unitCostTzs));
+          if (!Number.isFinite(orderedQty) || orderedQty <= 0 || !Number.isFinite(unitCostTzs) || unitCostTzs < 0) {
+            throw { status: 400, message: `Invalid quantity or cost for ${prod.name}.` };
+          }
+          const variant = row.variantId ? prod.variants.find((v) => v.id === row.variantId) : undefined;
+          poItems.push({
+            id: makeId('poi'),
+            productId: prod.id,
+            variantId: variant ? variant.id : null,
+            productName: variant ? `${prod.name} · ${variant.name}` : prod.name,
+            sku: variant ? variant.sku : prod.sku,
+            orderedQty,
+            receivedQty: 0,
+            unitCostTzs,
+          });
+          totalCostTzs += orderedQty * unitCostTzs;
+        }
+
+        const poNum = `PO-${String(state.purchaseOrders.length + 101).padStart(5, '0')}`;
+        const created: PurchaseOrder = {
+          id: makeId('po'),
+          poNumber: poNum,
+          businessId,
+          branchId,
+          supplierId: supplier.id,
+          supplierName: supplier.name,
+          status: 'ORDERED',
+          supplierInvoiceRef: (body.supplierInvoiceRef || '').trim(),
+          items: poItems,
+          totalCostTzs,
+          receivedValueTzs: 0,
+          paidTzs: 0,
+          notes: (body.notes || '').trim(),
+          createdByName: user.name,
+          createdAt: new Date().toISOString(),
+        };
+        state.purchaseOrders.unshift(created);
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId,
+          branchId,
+          deviceId: user.deviceId,
+          action: 'PO_CREATED',
+          summary: `Created PO ${poNum} with ${supplier.name} (${formatTzs(totalCostTzs)}) — stock unchanged until received`,
+          severity: 'INFO',
+        });
+
+        saveBusinessState(state);
+        return created;
+      });
+      res.status(201).json({ purchaseOrder: po });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Purchase order creation failed.' });
+    }
+  });
+
+  app.post('/api/business/purchase-orders/:id/receive', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManagePurchases')) {
+      res.status(403).json({ error: 'Permission denied: cannot receive purchase orders.' });
+      return;
+    }
+    const body = req.body as {
+      supplierInvoiceRef?: string;
+      items?: Array<{ poItemId: string; receiveQty: number; unitCostTzs?: number }>;
+    };
+
+    try {
+      const po = withDbTransaction(() => {
+        const state = getBusinessState();
+        const found = state.purchaseOrders.find((p) => p.id === req.params.id);
+        if (!found) throw { status: 404, message: 'Purchase order not found.' };
+        if (!canAccessBranch(user, state, found.businessId, found.branchId)) {
+          throw { status: 403, message: 'Access denied to receive this purchase order.' };
+        }
+        if (found.status === 'RECEIVED' || found.status === 'CANCELLED') {
+          throw { status: 400, message: `Purchase order is already ${found.status}.` };
+        }
+
+        const receiveList = Array.isArray(body.items) ? body.items : [];
+        if (receiveList.length === 0) throw { status: 400, message: 'Provide quantities to receive.' };
+
+        let batchValue = 0;
+        let receivedAny = false;
+        const now = new Date().toISOString();
+
+        for (const r of receiveList) {
+          const line = found.items.find((li) => li.id === r.poItemId);
+          if (!line) continue;
+          const remaining = line.orderedQty - line.receivedQty;
+          const qty = Math.round(Number(r.receiveQty));
+          if (!Number.isFinite(qty) || qty <= 0) continue;
+          if (qty > remaining) {
+            throw {
+              status: 400,
+              message: `Cannot receive ${qty} of ${line.productName}; only ${remaining} remaining on PO.`,
+            };
+          }
+          if (r.unitCostTzs !== undefined) {
+            const uc = Number(r.unitCostTzs);
+            if (!Number.isFinite(uc) || uc < 0) {
+              throw { status: 400, message: `Invalid unit cost for ${line.productName}.` };
+            }
+            line.unitCostTzs = Math.round(uc);
+          }
+          line.receivedQty += qty;
+          batchValue += qty * line.unitCostTzs;
+          receivedAny = true;
+
+          adjustBranchStock(state, {
+            businessId: found.businessId,
+            branchId: found.branchId,
+            productId: line.productId,
+            variantId: line.variantId,
+            productName: line.productName,
+            sku: line.sku,
+            delta: qty,
+            unitCostTzs: line.unitCostTzs,
+            type: 'PO_RECEIPT',
+            referenceId: found.id,
+            referenceCode: found.poNumber,
+            reason: `Confirmed PO receipt (${body.supplierInvoiceRef || found.supplierInvoiceRef || found.poNumber})`,
+            user,
+            allowNegativeStock: true,
+          });
+        }
+
+        if (!receivedAny) throw { status: 400, message: 'No positive quantities were received.' };
+
+        if (body.supplierInvoiceRef) {
+          found.supplierInvoiceRef = body.supplierInvoiceRef.trim();
+        }
+        found.receivedValueTzs += batchValue;
+        found.totalCostTzs = found.items.reduce(
+          (acc, it) => acc + it.orderedQty * it.unitCostTzs,
+          0
+        );
+        found.receivedByName = user.name;
+        found.receivedAt = now;
+        const allDone = found.items.every((it) => it.receivedQty >= it.orderedQty);
+        found.status = allDone ? 'RECEIVED' : 'PARTIAL';
+
+        const supplier = state.suppliers.find((s) => s.id === found.supplierId);
+        if (supplier) {
+          supplier.balanceOwedTzs += batchValue;
+        }
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: found.businessId,
+          branchId: found.branchId,
+          deviceId: user.deviceId,
+          action: 'PO_RECEIVED',
+          summary: `Received ${found.status} stock for ${found.poNumber} (${formatTzs(batchValue)})`,
+          severity: 'INFO',
+        });
+
+        saveBusinessState(state);
+        return found;
+      });
+      res.json({ purchaseOrder: po });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'PO receiving failed.' });
+    }
+  });
+
+  app.post('/api/business/supplier-payments', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManagePurchases')) {
+      res.status(403).json({ error: 'Permission denied: cannot record supplier payments.' });
+      return;
+    }
+    const body = req.body as {
+      businessId?: string;
+      branchId?: string;
+      supplierId?: string;
+      purchaseOrderId?: string;
+      amountTzs?: number;
+      method?: 'CASH' | 'BANK' | 'MOBILE_MONEY';
+      reference?: string;
+      notes?: string;
+    };
+    const amountTzs = Math.round(Number(body.amountTzs));
+    if (!Number.isFinite(amountTzs) || amountTzs <= 0) {
+      res.status(400).json({ error: 'Supplier payment amount must exceed TZS 0.' });
+      return;
+    }
+
+    const payMethod = body.method || 'BANK';
+    if (payMethod !== 'CASH' && payMethod !== 'BANK' && payMethod !== 'MOBILE_MONEY') {
+      res.status(400).json({ error: 'Invalid supplier payment method.' });
+      return;
+    }
+
+    try {
+      const payment = withDbTransaction(() => {
+        const state = getBusinessState();
+        const supplier = state.suppliers.find((s) => s.id === body.supplierId);
+        if (!supplier) throw { status: 404, message: 'Supplier not found.' };
+        if (!canAccessBusiness(user, supplier.businessId)) {
+          throw { status: 403, message: 'Cross-business supplier payment denied.' };
+        }
+        const branchId =
+          asStr(body.branchId) ||
+          user.branchId ||
+          state.branches.find((b) => b.businessId === supplier.businessId)?.id ||
+          '';
+        if (!canAccessBranch(user, state, supplier.businessId, branchId)) {
+          throw { status: 403, message: 'Access denied for selected branch supplier payment.' };
+        }
+        const pay: SupplierPayment = {
+          id: makeId('spay'),
+          businessId: supplier.businessId,
+          branchId,
+          supplierId: supplier.id,
+          supplierName: supplier.name,
+          purchaseOrderId: body.purchaseOrderId,
+          amountTzs,
+          method: payMethod,
+          reference: (asStr(body.reference) || `SPAY-${Date.now().toString().slice(-5)}`).trim(),
+          notes: asStr(body.notes).trim(),
+          recordedByName: user.name,
+          createdAt: new Date().toISOString(),
+        };
+        state.supplierPayments.unshift(pay);
+        supplier.balanceOwedTzs = Math.max(0, supplier.balanceOwedTzs - amountTzs);
+        if (body.purchaseOrderId) {
+          const po = state.purchaseOrders.find(
+            (p) => p.id === body.purchaseOrderId && p.businessId === supplier.businessId
+          );
+          if (po) po.paidTzs += amountTzs;
+        }
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: supplier.businessId,
+          branchId,
+          deviceId: user.deviceId,
+          action: 'SUPPLIER_PAYMENT_RECORDED',
+          summary: `Recorded ${pay.method} payment of ${formatTzs(amountTzs)} to ${supplier.name}`,
+          severity: 'INFO',
+        });
+
+        saveBusinessState(state);
+        return pay;
+      });
+      res.status(201).json({ payment });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Supplier payment failed.' });
+    }
+  });
+
+  // 11. Customers & Credit Repayment
+  app.post('/api/business/customers', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageCustomers')) {
+      res.status(403).json({ error: 'Permission denied: cannot manage customers.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Partial<Customer>;
+    const businessId = user.role === 'OWNER' ? asStr(body.businessId) : user.businessId || '';
+    if (!canAccessBusiness(user, businessId)) {
+      res.status(403).json({ error: 'Cross-business customer access denied.' });
+      return;
+    }
+    const name = asStr(body.name).trim();
+    if (!name) {
+      res.status(400).json({ error: 'Customer name is required.' });
+      return;
+    }
+    const rawLimit = Number(body.creditLimitTzs ?? 0);
+    const rawDisc = Number(body.discountPct ?? 0);
+    if (!Number.isFinite(rawLimit) || rawLimit < 0 || !Number.isFinite(rawDisc) || rawDisc < 0 || rawDisc > 50) {
+      res.status(400).json({ error: 'Credit limit (>= 0) and discount (0%–50%) must be valid numbers.' });
+      return;
+    }
+    const canAuthorizeCredit =
+      user.role === 'OWNER' || user.role === 'BUSINESS_MANAGER' || user.role === 'MANAGER';
+
+    const customer = withDbTransaction(() => {
+      const state = getBusinessState();
+      const created: Customer = {
+        id: makeId('cust'),
+        businessId,
+        name,
+        phone: asStr(body.phone).trim(),
+        email: asStr(body.email).trim(),
+        notes: asStr(body.notes).trim(),
+        loyaltyPoints: 0,
+        totalSpentTzs: 0,
+        visitCount: 0,
+        allowCreditSales: canAuthorizeCredit ? Boolean(body.allowCreditSales) : false,
+        creditLimitTzs: canAuthorizeCredit ? Math.round(rawLimit) : 0,
+        creditBalanceTzs: 0,
+        discountPct: rawDisc,
+        createdAt: new Date().toISOString(),
+      };
+      state.customers.push(created);
+
+      appendBizAudit(state, {
+        userId: user.id,
+        userName: user.name,
+        userRole: user.role,
+        businessId,
+        branchId: user.branchId || 'ALL',
+        deviceId: user.deviceId,
+        action: 'CUSTOMER_CREATED',
+        summary: `Registered customer ${created.name}${created.allowCreditSales ? ' (Credit Authorized)' : ''}`,
+        severity: 'INFO',
+      });
+
+      saveBusinessState(state);
+      return created;
+    });
+    res.status(201).json({ customer });
+  });
+
+  app.post('/api/business/customers/:id/credit-repay', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageCustomers')) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    const amountTzs = Math.round(Number((req.body as { amountTzs?: number }).amountTzs));
+    if (!Number.isFinite(amountTzs) || amountTzs <= 0) {
+      res.status(400).json({ error: 'Repayment amount must be positive.' });
+      return;
+    }
+    try {
+      const customer = withDbTransaction(() => {
+        const state = getBusinessState();
+        const found = state.customers.find((c) => c.id === req.params.id);
+        if (!found) throw { status: 404, message: 'Customer not found.' };
+        if (!canAccessBusiness(user, found.businessId)) throw { status: 403, message: 'Cross-business access denied.' };
+        found.creditBalanceTzs = Math.max(0, found.creditBalanceTzs - amountTzs);
+        saveBusinessState(state);
+        return found;
+      });
+      res.json({ customer });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Credit repayment failed.' });
+    }
+  });
+
+  // 12. POS Cash Shifts (Strictly separated from Money Services vault/floats!)
+  app.post('/api/business/shifts/open', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageShifts')) {
+      res.status(403).json({ error: 'Permission denied: cannot open cash shift.' });
+      return;
+    }
+    const body = req.body as {
+      businessId?: string;
+      branchId?: string;
+      openingCashTzs?: number;
+    };
+    const openingCashTzs = Math.round(Number(body.openingCashTzs ?? 0));
+    if (!Number.isFinite(openingCashTzs) || openingCashTzs < 0) {
+      res.status(400).json({ error: 'Opening cash must be non-negative.' });
+      return;
+    }
+
+    try {
+      const shift = withDbTransaction(() => {
+        const state = getBusinessState();
+        const businessId = user.role === 'OWNER' ? body.businessId || '' : user.businessId || '';
+        const branchId = body.branchId || user.branchId || '';
+        if (!canAccessBranch(user, state, businessId, branchId)) {
+          throw { status: 403, message: 'Access denied for branch shift.' };
+        }
+        if (state.shifts.some((s) => s.branchId === branchId && s.status === 'OPEN')) {
+          throw { status: 409, message: 'A POS cash shift is already open for this store.' };
+        }
+        const created: PosShift = {
+          id: makeId('shf'),
+          businessId,
+          branchId,
+          openedByUserId: user.id,
+          openedByName: user.name,
+          status: 'OPEN',
+          openingCashTzs,
+          cashInTotalTzs: 0,
+          cashOutTotalTzs: 0,
+          cashSalesTzs: 0,
+          cashRefundsTzs: 0,
+          otherPaymentsTotalTzs: 0,
+          expectedCashTzs: openingCashTzs,
+          movements: [],
+          openedAt: new Date().toISOString(),
+        };
+        state.shifts.unshift(created);
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId,
+          branchId,
+          deviceId: user.deviceId,
+          action: 'POS_SHIFT_OPENED',
+          summary: `Opened POS cash drawer shift with ${formatTzs(openingCashTzs)}`,
+          severity: 'INFO',
+        });
+
+        saveBusinessState(state);
+        return created;
+      });
+      res.status(201).json({ shift });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Failed to open shift.' });
+    }
+  });
+
+  app.post('/api/business/shifts/:id/movement', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageShifts')) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    const body = req.body as {
+      type?: 'CASH_IN' | 'CASH_OUT';
+      amountTzs?: number;
+      reason?: string;
+    };
+    const amountTzs = Math.round(Number(body.amountTzs));
+    const reason = (body.reason || '').trim();
+    if ((body.type !== 'CASH_IN' && body.type !== 'CASH_OUT') || !Number.isFinite(amountTzs) || amountTzs <= 0) {
+      res.status(400).json({ error: 'Valid movement type and positive amount are required.' });
+      return;
+    }
+    const moveType: 'CASH_IN' | 'CASH_OUT' = body.type;
+    if (reason.length < 4) {
+      res.status(400).json({ error: 'Reason for POS cash drawer movement is required.' });
+      return;
+    }
+
+    try {
+      const shift = withDbTransaction(() => {
+        const state = getBusinessState();
+        const found = state.shifts.find((s) => s.id === req.params.id);
+        if (!found) throw { status: 404, message: 'Shift not found.' };
+        if (!canAccessBranch(user, state, found.businessId, found.branchId)) {
+          throw { status: 403, message: 'Access denied.' };
+        }
+        if (found.status !== 'OPEN') throw { status: 400, message: 'Shift is already closed.' };
+
+        if (moveType === 'CASH_OUT' && found.expectedCashTzs - amountTzs < 0) {
+          throw { status: 400, message: 'Insufficient expected cash in POS drawer for cash out.' };
+        }
+
+        found.movements.unshift({
+          id: makeId('smv'),
+          type: moveType,
+          amountTzs,
+          reason,
+          recordedByName: user.name,
+          createdAt: new Date().toISOString(),
+        });
+        if (body.type === 'CASH_IN') {
+          found.cashInTotalTzs += amountTzs;
+        } else {
+          found.cashOutTotalTzs += amountTzs;
+        }
+        found.expectedCashTzs =
+          found.openingCashTzs +
+          found.cashInTotalTzs -
+          found.cashOutTotalTzs +
+          found.cashSalesTzs -
+          found.cashRefundsTzs;
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: found.businessId,
+          branchId: found.branchId,
+          deviceId: user.deviceId,
+          action: 'POS_SHIFT_MOVEMENT',
+          summary: `POS Drawer ${body.type}: ${formatTzs(amountTzs)} · ${reason}`,
+          severity: 'INFO',
+        });
+
+        saveBusinessState(state);
+        return found;
+      });
+      res.json({ shift });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Shift movement failed.' });
+    }
+  });
+
+  app.post('/api/business/shifts/:id/close', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageShifts')) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    const body = req.body as {
+      actualCountedCashTzs?: number;
+      varianceExplanation?: string;
+    };
+    const actualCountedCashTzs = Math.round(Number(body.actualCountedCashTzs));
+    if (!Number.isFinite(actualCountedCashTzs) || actualCountedCashTzs < 0) {
+      res.status(400).json({ error: 'Actual counted cash must be a non-negative number.' });
+      return;
+    }
+
+    try {
+      const shift = withDbTransaction(() => {
+        const state = getBusinessState();
+        const found = state.shifts.find((s) => s.id === req.params.id);
+        if (!found) throw { status: 404, message: 'Shift not found.' };
+        if (!canAccessBranch(user, state, found.businessId, found.branchId)) {
+          throw { status: 403, message: 'Access denied.' };
+        }
+        if (found.status !== 'OPEN') throw { status: 400, message: 'Shift is already closed.' };
+
+        const varianceTzs = actualCountedCashTzs - found.expectedCashTzs;
+        const explanation = (body.varianceExplanation || '').trim();
+        if (varianceTzs !== 0 && explanation.length < 6) {
+          throw {
+            status: 400,
+            message: 'An explanation (at least 6 characters) is required when counted cash differs from expected cash.',
+          };
+        }
+
+        found.status = 'CLOSED';
+        found.actualCountedCashTzs = actualCountedCashTzs;
+        found.varianceTzs = varianceTzs;
+        found.varianceExplanation = explanation || 'Balanced shift close';
+        found.closedAt = new Date().toISOString();
+        found.closedByName = user.name;
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: found.businessId,
+          branchId: found.branchId,
+          deviceId: user.deviceId,
+          action: 'POS_SHIFT_CLOSED',
+          summary: `Closed POS shift (Expected: ${formatTzs(found.expectedCashTzs)}, Counted: ${formatTzs(actualCountedCashTzs)}, Variance: ${formatTzs(varianceTzs)})`,
+          severity: varianceTzs === 0 ? 'INFO' : 'WARNING',
+        });
+
+        saveBusinessState(state);
+        return found;
+      });
+      res.json({ shift });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Failed to close shift.' });
+    }
+  });
+
+  // 13. Employee Clock-in / Clock-out, Employee Management & Permissions
+  app.post('/api/business/attendance/clock', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (user.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Auditor accounts are read-only.' });
+      return;
+    }
+    const body = req.body as {
+      action?: 'CLOCK_IN' | 'CLOCK_OUT';
+      businessId?: string;
+      branchId?: string;
+      shiftLabel?: string;
+      notes?: string;
+    };
+
+    try {
+      const record = withDbTransaction(() => {
+        const state = getBusinessState();
+        const businessId = user.role === 'OWNER' ? body.businessId || '' : user.businessId || '';
+        const branchId = body.branchId || user.branchId || '';
+        if (!canAccessBranch(user, state, businessId, branchId)) {
+          throw { status: 403, message: 'Access denied for branch clock event.' };
+        }
+        const now = new Date().toISOString();
+
+        if (body.action === 'CLOCK_OUT') {
+          const openAtt = state.attendance.find(
+            (a) => a.userId === user.id && !a.clockOutAt
+          );
+          if (!openAtt) throw { status: 400, message: 'No active clock-in session found.' };
+          openAtt.clockOutAt = now;
+          const hrs =
+            (Date.parse(now) - Date.parse(openAtt.clockInAt)) / (1000 * 60 * 60);
+          openAtt.hoursWorked = Number(Math.max(0.01, hrs).toFixed(2));
+          if (body.notes) openAtt.notes = body.notes.trim();
+
+          appendBizAudit(state, {
+            userId: user.id,
+            userName: user.name,
+            userRole: user.role,
+            businessId: openAtt.businessId,
+            branchId: openAtt.branchId,
+            deviceId: user.deviceId,
+            action: 'EMPLOYEE_CLOCK_EVENT',
+            summary: `${user.name} clocked out (${openAtt.hoursWorked} hrs)`,
+            severity: 'INFO',
+          });
+          saveBusinessState(state);
+          return openAtt;
+        }
+
+        const existingOpen = state.attendance.find(
+          (a) => a.userId === user.id && !a.clockOutAt
+        );
+        if (existingOpen) throw { status: 409, message: 'Already clocked in.' };
+
+        const att: EmployeeAttendance = {
+          id: makeId('att'),
+          businessId,
+          branchId,
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          shiftLabel: (body.shiftLabel || 'Store Shift').trim(),
+          clockInAt: now,
+          notes: (body.notes || '').trim(),
+        };
+        state.attendance.unshift(att);
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId,
+          branchId,
+          deviceId: user.deviceId,
+          action: 'EMPLOYEE_CLOCK_EVENT',
+          summary: `${user.name} clocked in (${att.shiftLabel})`,
+          severity: 'INFO',
+        });
+        saveBusinessState(state);
+        return att;
+      });
+      res.status(201).json({ attendance: record });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Clock action failed.' });
+    }
+  });
+
+  app.post('/api/business/employees', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageEmployees')) {
+      res.status(403).json({ error: 'Only Owner or authorized Business Manager can create employees.' });
+      return;
+    }
+    const body = req.body as {
+      name?: string;
+      email?: string;
+      role?: UserRole;
+      businessId?: string;
+      branchId?: string;
+      assignedBranchIds?: string[];
+      accessCode?: string;
+      title?: string;
+      permissions?: Partial<BusinessPermissionSet>;
+    };
+
+    const businessId = user.role === 'OWNER' ? body.businessId || '' : user.businessId || '';
+    if (!canAccessBusiness(user, businessId)) {
+      res.status(403).json({ error: 'Cannot create employee outside your business.' });
+      return;
+    }
+    const role: UserRole =
+      body.role && ['BUSINESS_MANAGER', 'MANAGER', 'CASHIER', 'AUDITOR'].includes(body.role)
+        ? body.role
+        : 'CASHIER';
+    if (user.role !== 'OWNER' && role === 'BUSINESS_MANAGER') {
+      res.status(403).json({ error: 'Only Owner can assign Business Manager role.' });
+      return;
+    }
+
+    const name = asStr(body.name).trim();
+    const email = asStr(body.email).trim().toLowerCase();
+    const accessCode = (asStr(body.accessCode) || 'AVALON-POS').trim();
+    if (!name || !email.includes('@') || accessCode.length < 4) {
+      res.status(400).json({ error: 'Valid name, email, and access code (>= 4 chars) required.' });
+      return;
+    }
+
+    try {
+      const created = withDbTransaction(() => {
+        const state = getBusinessState();
+        const biz = state.businesses.find((b) => b.id === businessId);
+        if (!biz) throw { status: 404, message: 'Business not found.' };
+        if (state.employees.some((e) => e.email.toLowerCase() === email)) {
+          throw { status: 409, message: `Email ${email} already exists.` };
+        }
+        const bizBranchIds = new Set(
+          state.branches.filter((b) => b.businessId === businessId).map((b) => b.id)
+        );
+        const br = state.branches.find(
+          (b) => b.id === body.branchId && b.businessId === businessId
+        ) || state.branches.find((b) => b.businessId === businessId);
+        if (!br) throw { status: 400, message: 'Create at least one store branch first.' };
+
+        let assigned: string[] = [br.id];
+        if (Array.isArray(body.assignedBranchIds) && body.assignedBranchIds.length > 0) {
+          const validIds = body.assignedBranchIds.filter((id) => bizBranchIds.has(id));
+          if (validIds.length !== body.assignedBranchIds.length) {
+            throw { status: 400, message: 'Assigned store branches must belong to this business.' };
+          }
+          assigned = validIds;
+        }
+
+        const basePerms = getDefaultPermissionsForRole(role);
+        const mergedPerms: BusinessPermissionSet = {
+          ...basePerms,
+          ...(body.permissions || {}),
+        };
+
+        const profile: UserAccount = {
+          id: makeId('usr-biz'),
+          name,
+          email,
+          role,
+          branchId: br.id,
+          branchName: role === 'BUSINESS_MANAGER' ? `${biz.name} (All Stores)` : br.name,
+          deviceId: `POS-${role.slice(0, 3)}-${Math.floor(100 + Math.random() * 899)}`,
+          title: (asStr(body.title) || `${role.replace('_', ' ')} · ${biz.name}`).trim(),
+          moduleAccess: 'BUSINESS',
+          businessId: biz.id,
+          businessName: biz.name,
+          assignedBranchIds: assigned,
+          permissions: mergedPerms,
+          active: true,
+        };
+
+        const saved = upsertStoredUser(profile, accessCode);
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: biz.id,
+          branchId: br.id,
+          deviceId: user.deviceId,
+          action: 'EMPLOYEE_CREATED',
+          summary: `Created ${role} account ${name} (${email}) for ${biz.name}`,
+          severity: 'INFO',
+        });
+        saveBusinessState(state);
+        return saved;
+      });
+      res.status(201).json({ employee: created });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Employee creation failed.' });
+    }
+  });
+
+  app.patch('/api/business/employees/:id/permissions', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageEmployees')) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      permissions?: Partial<BusinessPermissionSet>;
+      assignedBranchIds?: string[];
+      active?: boolean;
+    };
+
+    try {
+      const updated = withDbTransaction(() => {
+        const stored = findStoredUserById(req.params.id);
+        if (!stored) throw { status: 404, message: 'Employee not found.' };
+        if (user.role !== 'OWNER' && stored.profile.businessId !== user.businessId) {
+          throw { status: 403, message: 'Cannot modify employee of another business.' };
+        }
+        const state = getBusinessState();
+        let nextAssigned = stored.profile.assignedBranchIds;
+        if (Array.isArray(body.assignedBranchIds)) {
+          const targetBizId = stored.profile.businessId || '';
+          const bizBranchIds = new Set(
+            state.branches.filter((b) => b.businessId === targetBizId).map((b) => b.id)
+          );
+          const validIds = body.assignedBranchIds.filter((id) => bizBranchIds.has(id));
+          if (validIds.length !== body.assignedBranchIds.length) {
+            throw { status: 400, message: 'Assigned branches must belong to the employee business.' };
+          }
+          nextAssigned = validIds;
+        }
+        const nextProfile: UserAccount = {
+          ...stored.profile,
+          permissions: {
+            ...(stored.profile.permissions || getDefaultPermissionsForRole(stored.profile.role)),
+            ...(body.permissions || {}),
+          },
+          assignedBranchIds: nextAssigned,
+          active: typeof body.active === 'boolean' ? body.active : stored.profile.active,
+        };
+        const saved = upsertStoredUser(nextProfile);
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: saved.businessId || 'ALL',
+          branchId: saved.branchId || 'ALL',
+          deviceId: user.deviceId,
+          action: 'EMPLOYEE_PERMISSIONS_UPDATED',
+          summary: `Updated permissions for ${saved.name} (${saved.role})`,
+          severity: 'INFO',
+        });
+        saveBusinessState(state);
+        return saved;
+      });
+      res.json({ employee: updated });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Permission update failed.' });
+    }
+  });
+
+  // 14. Business Expenses
+  app.post('/api/business/expenses', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (user.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Auditor accounts are read-only.' });
+      return;
+    }
+    const body = req.body as {
+      businessId?: string;
+      branchId?: string;
+      category?: string;
+      description?: string;
+      amountTzs?: number;
+      paymentMethod?: 'CASH' | 'BANK' | 'MOBILE_MONEY';
+      reference?: string;
+      expenseDate?: string;
+    };
+    const amountTzs = Math.round(Number(body.amountTzs));
+    if (!Number.isFinite(amountTzs) || amountTzs <= 0) {
+      res.status(400).json({ error: 'Expense amount must exceed TZS 0.' });
+      return;
+    }
+    const desc = asStr(body.description).trim();
+    if (!desc) {
+      res.status(400).json({ error: 'Expense description is required.' });
+      return;
+    }
+    const expMethod = body.paymentMethod || 'CASH';
+    if (expMethod !== 'CASH' && expMethod !== 'BANK' && expMethod !== 'MOBILE_MONEY') {
+      res.status(400).json({ error: 'Invalid expense payment method.' });
+      return;
+    }
+
+    try {
+      const expense = withDbTransaction(() => {
+        const state = getBusinessState();
+        const businessId = user.role === 'OWNER' ? asStr(body.businessId) : user.businessId || '';
+        const branchId = asStr(body.branchId) || user.branchId || '';
+        if (!canAccessBranch(user, state, businessId, branchId)) {
+          throw { status: 403, message: 'Access denied for branch expense.' };
+        }
+        const exp: BusinessExpense = {
+          id: makeId('exp'),
+          businessId,
+          branchId,
+          category: (asStr(body.category) || 'Operating Expense').trim(),
+          description: desc,
+          amountTzs,
+          paymentMethod: expMethod,
+          reference: (asStr(body.reference) || `EXP-${Date.now().toString().slice(-5)}`).trim(),
+          recordedByName: user.name,
+          expenseDate: asStr(body.expenseDate) || new Date().toISOString().slice(0, 10),
+          createdAt: new Date().toISOString(),
+        };
+        state.expenses.unshift(exp);
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId,
+          branchId,
+          deviceId: user.deviceId,
+          action: 'EXPENSE_RECORDED',
+          summary: `Recorded ${exp.category} expense of ${formatTzs(amountTzs)}: ${desc}`,
+          severity: 'INFO',
+        });
+
+        saveBusinessState(state);
+        return exp;
+      });
+      res.status(201).json({ expense });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Failed to record expense.' });
+    }
+  });
+
+  // 15. POS Sales (Complete or Hold)
+  app.post('/api/business/sales', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canProcessPosSales')) {
+      res.status(403).json({ error: 'Permission denied: cannot process POS sales.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      mode?: 'COMPLETE' | 'HOLD';
+      heldSaleId?: string;
+      idempotencyKey?: string;
+      businessId?: string;
+      branchId?: string;
+      shiftId?: string | null;
+      customerId?: string | null;
+      ticketName?: string;
+      items?: Array<{
+        productId: string;
+        variantId?: string | null;
+        quantity: number;
+        modifiers?: Array<{ id: string; name: string; priceDeltaTzs: number }>;
+        discountType?: 'NONE' | 'PERCENT' | 'FIXED';
+        discountValue?: number;
+      }>;
+      receiptDiscountType?: 'NONE' | 'PERCENT' | 'FIXED';
+      receiptDiscountValue?: number;
+      payments?: PosPaymentSplit[];
+      notes?: string;
+    };
+
+    const businessId = user.role === 'OWNER' ? asStr(body.businessId) : user.businessId || '';
+    const branchId = asStr(body.branchId) || user.branchId || '';
+
+    try {
+      const outcome = withDbTransaction(() => {
+        const state = getBusinessState();
+        if (!canAccessBranch(user, state, businessId, branchId)) {
+          logBizDenied(state, user, businessId, branchId, `Attempted POS sale in unauthorized branch ${branchId}`);
+          saveBusinessState(state);
+          return { ok: false as const, status: 403, error: 'Access denied for this store.' };
+        }
+        const result = processPosSaleCore(state, user, {
+          mode: body.mode === 'HOLD' ? 'HOLD' : 'COMPLETE',
+          heldSaleId: body.heldSaleId,
+          idempotencyKey: body.idempotencyKey,
+          businessId,
+          branchId,
+          shiftId: body.shiftId,
+          customerId: body.customerId,
+          ticketName: body.ticketName,
+          items: body.items || [],
+          receiptDiscountType: body.receiptDiscountType,
+          receiptDiscountValue: body.receiptDiscountValue,
+          payments: body.payments,
+          notes: body.notes,
+        });
+        if (!result.ok) {
+          if (result.status === 409) {
+            saveBusinessState(state);
+          }
+          return { ok: false as const, status: result.status, error: result.error };
+        }
+        saveBusinessState(state);
+        return { ok: true as const, sale: result.sale };
+      });
+      if (!outcome.ok) {
+        res.status(outcome.status).json({ error: outcome.error });
+        return;
+      }
+      res.status(201).json({ sale: outcome.sale });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'POS sale failed.' });
+    }
+  });
+
+  // Cancel a HELD open ticket (completed sales cannot be cancelled; must be refunded)
+  app.post('/api/business/sales/:id/cancel', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canProcessPosSales')) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    const reason = ((req.body as { reason?: string }).reason || '').trim();
+    if (reason.length < 4) {
+      res.status(400).json({ error: 'A cancellation reason is required.' });
+      return;
+    }
+
+    try {
+      const sale = withDbTransaction(() => {
+        const state = getBusinessState();
+        const found = state.sales.find((s) => s.id === req.params.id);
+        if (!found) throw { status: 404, message: 'Ticket not found.' };
+        if (!canAccessBranch(user, state, found.businessId, found.branchId)) {
+          throw { status: 403, message: 'Access denied.' };
+        }
+        if (found.status !== 'HELD') {
+          throw { status: 400, message: 'Only open HELD tickets can be cancelled. Use Refund for completed sales.' };
+        }
+        found.status = 'CANCELLED';
+        found.cancelReason = reason;
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: found.businessId,
+          branchId: found.branchId,
+          deviceId: user.deviceId,
+          action: 'POS_TICKET_CANCELLED',
+          summary: `Cancelled held ticket ${found.ticketName} · Reason: ${reason}`,
+          severity: 'WARNING',
+        });
+        saveBusinessState(state);
+        return found;
+      });
+      res.json({ sale });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Cancel ticket failed.' });
+    }
+  });
+
+  // Item-level or full receipt refund (requires reason + restores inventory if restockItems)
+  app.post('/api/business/sales/:id/refund', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canProcessRefunds')) {
+      res.status(403).json({ error: 'Permission denied: role cannot issue POS refunds.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      reason?: string;
+      restockItems?: boolean;
+      refundMethod?: 'CASH' | 'BANK' | 'MOBILE_MONEY' | 'CREDIT';
+      items?: Array<{ lineItemId: string; quantity: number }>;
+    };
+    const reason = asStr(body.reason).trim();
+    if (reason.length < 5) {
+      res.status(400).json({ error: 'A refund explanation (at least 5 characters) is required.' });
+      return;
+    }
+    const refundMethod = body.refundMethod || 'CASH';
+    if (
+      refundMethod !== 'CASH' &&
+      refundMethod !== 'BANK' &&
+      refundMethod !== 'MOBILE_MONEY' &&
+      refundMethod !== 'CREDIT'
+    ) {
+      res.status(400).json({ error: 'Invalid refund method.' });
+      return;
+    }
+
+    try {
+      const sale = withDbTransaction(() => {
+        const state = getBusinessState();
+        const found = state.sales.find((s) => s.id === req.params.id);
+        if (!found) throw { status: 404, message: 'Receipt not found.' };
+        if (!canAccessBranch(user, state, found.businessId, found.branchId)) {
+          throw { status: 403, message: 'Access denied.' };
+        }
+        if (found.status !== 'COMPLETED' && found.status !== 'PARTIAL_REFUND') {
+          throw { status: 400, message: `Receipt ${found.receiptNumber} cannot be refunded (status: ${found.status}).` };
+        }
+
+        const restock = body.restockItems !== false;
+        const requestedLines =
+          Array.isArray(body.items) && body.items.length > 0
+            ? body.items
+            : found.items.map((li) => ({
+                lineItemId: li.id,
+                quantity: li.quantity - li.refundedQty,
+              }));
+
+        const refundLines: Array<{
+          lineItemId: string;
+          productId: string;
+          variantId: string | null;
+          productName: string;
+          quantity: number;
+          amountTzs: number;
+        }> = [];
+        let totalRefundAmount = 0;
+
+        for (const reqLine of requestedLines) {
+          const line = found.items.find((i) => i.id === reqLine.lineItemId);
+          if (!line) continue;
+          const remaining = line.quantity - line.refundedQty;
+          const qty = Number(reqLine.quantity);
+          if (!Number.isFinite(qty) || qty <= 0) continue;
+          if (qty > remaining) {
+            throw {
+              status: 400,
+              message: `Cannot refund ${qty} of ${line.productName}; only ${remaining} refundable.`,
+            };
+          }
+
+          const preReceiptTotal = found.items.reduce((acc, li) => acc + li.lineTotalTzs, 0);
+          const proportionOfReceipt =
+            preReceiptTotal > 0
+              ? (line.lineTotalTzs / preReceiptTotal) * found.totalTzs
+              : line.lineTotalTzs;
+          const lineRefundTzs = Math.round((proportionOfReceipt / line.quantity) * qty);
+
+          line.refundedQty += qty;
+          totalRefundAmount += lineRefundTzs;
+          refundLines.push({
+            lineItemId: line.id,
+            productId: line.productId,
+            variantId: line.variantId,
+            productName: line.productName,
+            quantity: qty,
+            amountTzs: lineRefundTzs,
+          });
+
+          if (restock) {
+            const prod = state.products.find((p) => p.id === line.productId);
+            if (prod && prod.trackStock) {
+              adjustBranchStock(state, {
+                businessId: found.businessId,
+                branchId: found.branchId,
+                productId: line.productId,
+                variantId: line.variantId,
+                productName: line.productName,
+                sku: line.sku,
+                delta: qty,
+                unitCostTzs: line.unitCostTzs,
+                type: 'REFUND_RESTOCK',
+                referenceId: found.id,
+                referenceCode: found.receiptNumber,
+                reason: `Refund restock (${found.receiptNumber}): ${reason}`,
+                user,
+                allowNegativeStock: true,
+              });
+            }
+          }
+        }
+
+        if (refundLines.length === 0) {
+          throw { status: 400, message: 'No refundable items specified.' };
+        }
+
+        const refundNum = `REF-${found.receiptNumber}-${found.refunds.length + 1}`;
+        found.refunds.push({
+          id: makeId('ref'),
+          refundNumber: refundNum,
+          refundedAt: new Date().toISOString(),
+          refundedByUserId: user.id,
+          refundedByName: user.name,
+          reason,
+          restockItems: restock,
+          refundAmountTzs: totalRefundAmount,
+          refundMethod,
+          items: refundLines,
+        });
+
+        const fullyRefunded = found.items.every((i) => i.refundedQty >= i.quantity);
+        found.status = fullyRefunded ? 'REFUNDED' : 'PARTIAL_REFUND';
+
+        if (refundMethod === 'CASH') {
+          const openShift = state.shifts.find(
+            (s) => s.branchId === found.branchId && s.status === 'OPEN'
+          );
+          if (openShift) {
+            openShift.cashRefundsTzs += totalRefundAmount;
+            openShift.expectedCashTzs =
+              openShift.openingCashTzs +
+              openShift.cashInTotalTzs -
+              openShift.cashOutTotalTzs +
+              openShift.cashSalesTzs -
+              openShift.cashRefundsTzs;
+          }
+        }
+
+        if (found.customerId) {
+          const cust = state.customers.find((c) => c.id === found.customerId);
+          if (cust) {
+            cust.totalSpentTzs = Math.max(0, cust.totalSpentTzs - totalRefundAmount);
+            if (refundMethod === 'CREDIT') {
+              cust.creditBalanceTzs = Math.max(0, cust.creditBalanceTzs - totalRefundAmount);
+            }
+          }
+        }
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: found.businessId,
+          branchId: found.branchId,
+          deviceId: user.deviceId,
+          action: 'POS_SALE_REFUNDED',
+          summary: `Issued ${refundNum} on ${found.receiptNumber} for ${formatTzs(totalRefundAmount)} (${refundMethod}) · ${reason}`,
+          severity: 'WARNING',
+        });
+
+        saveBusinessState(state);
+        return found;
+      });
+      res.json({ sale });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Refund failed.' });
+    }
+  });
+
+  // Explicit guard: completed sales cannot be permanently deleted
+  app.delete('/api/business/sales/:id', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    withDbTransaction(() => {
+      const state = getBusinessState();
+      logBizDenied(
+        state,
+        user,
+        user.businessId || 'ALL',
+        user.branchId || 'ALL',
+        `Attempted permanent deletion of POS sale ${req.params.id}`
+      );
+      saveBusinessState(state);
+    });
+    res.status(405).json({
+      error:
+        'Completed POS sales are immutable and cannot be deleted. Use Refund instead.',
+    });
+  });
+
+  // 16. POS Offline Sync Endpoint (deduplication, atomic stock deduction, anti-spoofing)
+  app.post('/api/business/sync', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canProcessPosSales')) {
+      res.status(403).json({ error: 'Role cannot sync POS sales.' });
+      return;
+    }
+
+    const queue = Array.isArray((req.body as { queue?: QueuedPosSalePayload[] }).queue)
+      ? (req.body as { queue: QueuedPosSalePayload[] }).queue
+      : [];
+
+    const output = withDbTransaction(() => {
+      const state = getBusinessState();
+      const results: Array<{
+        id: string;
+        idempotencyKey: string;
+        outcome: 'SYNCED' | 'ALREADY_SYNCED' | 'SYNC_FAILED';
+        error?: string;
+        sale?: PosSale;
+      }> = [];
+
+      for (const item of queue) {
+        if (!item || typeof item !== 'object') continue;
+        const idemKey = asStr(item.idempotencyKey).trim();
+        if (!idemKey) {
+          results.push({
+            id: asStr(item.id) || makeId('sync'),
+            idempotencyKey: '',
+            outcome: 'SYNC_FAILED',
+            error: 'Missing idempotencyKey in queued POS sale.',
+          });
+          continue;
+        }
+
+        const existing = state.sales.find((s) => s.idempotencyKey === idemKey);
+        if (existing) {
+          results.push({
+            id: item.id,
+            idempotencyKey: idemKey,
+            outcome: 'ALREADY_SYNCED',
+            sale: existing,
+          });
+          continue;
+        }
+
+        const enforcedBizId = user.role === 'OWNER' ? asStr(item.businessId) : user.businessId || '';
+        const enforcedBrId = asStr(item.branchId);
+        if (!canAccessBranch(user, state, enforcedBizId, enforcedBrId)) {
+          results.push({
+            id: item.id,
+            idempotencyKey: idemKey,
+            outcome: 'SYNC_FAILED',
+            error: 'Branch/business permission mismatch during POS sync.',
+          });
+          continue;
+        }
+
+        if (user.role === 'CASHIER' && item.cashierUserId && item.cashierUserId !== user.id) {
+          results.push({
+            id: item.id,
+            idempotencyKey: idemKey,
+            outcome: 'SYNC_FAILED',
+            error: 'Cashier can only sync POS sales created by their own account.',
+          });
+          continue;
+        }
+
+        const candidateCreator = item.cashierUserId
+          ? findStoredUserById(item.cashierUserId)?.profile
+          : undefined;
+        const verifiedCreator =
+          candidateCreator &&
+          (candidateCreator.role === 'OWNER' || candidateCreator.businessId === enforcedBizId)
+            ? candidateCreator
+            : user;
+
+        const core = processPosSaleCore(state, user, {
+          mode: 'COMPLETE',
+          idempotencyKey: idemKey,
+          businessId: enforcedBizId,
+          branchId: enforcedBrId,
+          shiftId: item.shiftId,
+          customerId: item.customerId,
+          ticketName: item.ticketName,
+          items: item.items,
+          receiptDiscountType: item.receiptDiscountType,
+          receiptDiscountValue: item.receiptDiscountValue,
+          payments: item.payments,
+          notes: item.notes,
+          createdAt: item.createdAt,
+          cashierUser: verifiedCreator,
+        });
+
+        if (!core.ok) {
+          results.push({
+            id: item.id,
+            idempotencyKey: idemKey,
+            outcome: 'SYNC_FAILED',
+            error: core.error,
+          });
+          continue;
+        }
+
+        results.push({
+          id: item.id,
+          idempotencyKey: idemKey,
+          outcome: 'SYNCED',
+          sale: core.sale,
+        });
+      }
+
+      const now = new Date().toISOString();
+      state.lastPosSyncAt = now;
+      if (queue.length > 0) {
+        const syncedCount = results.filter((r) => r.outcome === 'SYNCED').length;
+        const failedCount = results.filter((r) => r.outcome === 'SYNC_FAILED').length;
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: user.businessId || 'ALL',
+          branchId: user.branchId || 'ALL',
+          deviceId: user.deviceId,
+          action: 'POS_OFFLINE_SYNC',
+          summary: `POS offline sync: ${syncedCount} synced, ${failedCount} failed`,
+          severity: failedCount > 0 ? 'WARNING' : 'INFO',
+        });
+      }
+      saveBusinessState(state);
+
+      return {
+        results,
+        state: filterBusinessStateForUser(user, state),
+      };
+    });
+
+    res.json(output);
+  });
+
+  // 17. Business report export audit
+  app.post('/api/business/audit/export', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    const body = req.body as { businessId?: string; reportType?: string; count?: number };
+    withDbTransaction(() => {
+      const state = getBusinessState();
+      appendBizAudit(state, {
+        userId: user.id,
+        userName: user.name,
+        userRole: user.role,
+        businessId: body.businessId || user.businessId || 'ALL',
+        branchId: user.branchId || 'ALL',
+        deviceId: user.deviceId,
+        action: 'POS_OFFLINE_SYNC',
+        summary: `Exported Business Report (${body.reportType || 'CSV'}, ${body.count ?? 0} rows)`,
+        severity: 'INFO',
+      });
+      saveBusinessState(state);
+    });
+    res.json({ ok: true });
+  });
+}

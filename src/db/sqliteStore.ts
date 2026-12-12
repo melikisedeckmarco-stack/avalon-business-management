@@ -1,0 +1,2126 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type {
+  BranchInventory,
+  Business,
+  BusinessAppState,
+  BusinessAuditLog,
+  BusinessBranch,
+  BusinessExpense,
+  Customer,
+  EmployeeAttendance,
+  PosSale,
+  PosShift,
+  PosTerminal,
+  Product,
+  ProductCategory,
+  PurchaseOrder,
+  StockCount,
+  StockMovement,
+  StockTransfer,
+  Supplier,
+  SupplierPayment,
+} from '../businessTypes.ts';
+import { BUSINESS_DEMO_USERS, INITIAL_BUSINESS_STATE } from '../data/businessDemoData.ts';
+import { DEMO_USERS, INITIAL_DEMO_STATE } from '../data/demoData.ts';
+import type {
+  AuditLogEntry,
+  AvalonAppState,
+  Branch,
+  FloatAdjustment,
+  ReconciliationRecord,
+  Transaction,
+  UserAccount,
+} from '../types.ts';
+
+export interface StoredUserAuthRecord {
+  profile: UserAccount;
+  salt: string;
+  codeHash: string;
+  isDemoAccount: boolean;
+  tokensValidAfterMs: number;
+}
+
+export interface UserMfaRecord {
+  userId: string;
+  mfaEnabled: boolean;
+  totpSecretEnc: string | null;
+  recoveryCodesHashJson: string | null;
+  verifiedAt: string | null;
+  updatedAt: string;
+}
+
+export interface LoginAttemptRecord {
+  attemptKey: string;
+  failedCount: number;
+  firstFailedAt: number;
+  lastAttemptAt: number;
+  lockedUntil: number;
+}
+
+export interface BackupHistoryRecord {
+  id: string;
+  createdAt: string;
+  backupType: 'SCHEDULED' | 'MANUAL' | 'PRE_RESTORE';
+  encrypted: boolean;
+  checksumSha256: string;
+  fileName: string;
+  sizeBytes: number;
+  offSiteTarget: string | null;
+  status: 'CREATED' | 'VERIFIED' | 'FAILED';
+  verifiedAt: string | null;
+}
+
+export interface DbIntegrityReport {
+  dbPath: string;
+  journalMode: string;
+  integrityCheck: string;
+  foreignKeyViolations: number;
+  appliedMigrations: string[];
+  tableCounts: Record<string, number>;
+}
+
+const DEFAULT_DB_PATH = path.resolve(process.cwd(), 'data', 'avalon.sqlite');
+
+const SEEDED_DEMO_USER_IDS = new Set([
+  ...DEMO_USERS.map((u) => u.id),
+  ...BUSINESS_DEMO_USERS.map((u) => u.id),
+]);
+
+export function getPersistentStorageRoot(): string {
+  const raw = (process.env.AVALON_PERSISTENT_ROOT || '/var/data').trim() || '/var/data';
+  return path.resolve(raw);
+}
+
+export function isPathWithinRoot(
+  targetPath: string,
+  rootPath: string,
+  allowRootEqual = false
+): boolean {
+  const resolvedTarget = path.resolve(targetPath);
+  const resolvedRoot = path.resolve(rootPath);
+  if (resolvedTarget === resolvedRoot) {
+    return allowRootEqual;
+  }
+  const prefix = resolvedRoot.endsWith(path.sep)
+    ? resolvedRoot
+    : `${resolvedRoot}${path.sep}`;
+  return resolvedTarget.startsWith(prefix);
+}
+
+export function resolveDbPath(): string {
+  const raw = (process.env.AVALON_DB_PATH || '').trim();
+  if (process.env.NODE_ENV === 'production') {
+    if (!raw) {
+      throw new Error(
+        'FATAL STORAGE CONFIGURATION: AVALON_DB_PATH is required when NODE_ENV=production. Ephemeral fallback is disabled.'
+      );
+    }
+    if (!path.isAbsolute(raw)) {
+      throw new Error(
+        'FATAL STORAGE CONFIGURATION: AVALON_DB_PATH must be an absolute path when NODE_ENV=production.'
+      );
+    }
+    const resolved = path.resolve(raw);
+    const root = getPersistentStorageRoot();
+    if (!isPathWithinRoot(resolved, root, false)) {
+      throw new Error(
+        'FATAL STORAGE CONFIGURATION: AVALON_DB_PATH must reside inside the configured persistent storage root when NODE_ENV=production.'
+      );
+    }
+    return resolved;
+  }
+  return raw ? path.resolve(raw) : DEFAULT_DB_PATH;
+}
+
+let dbInstance: DatabaseSync | null = null;
+let inTransactionDepth = 0;
+
+function ensureDb(): DatabaseSync {
+  if (dbInstance) return dbInstance;
+  const dbPath = resolveDbPath();
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA synchronous = NORMAL;');
+  db.exec('PRAGMA foreign_keys = ON;');
+  db.exec('PRAGMA busy_timeout = 5000;');
+  runMigrations(db);
+  seedIfEmpty(db);
+  dbInstance = db;
+  return db;
+}
+
+export function pingDatabase(): boolean {
+  const db = ensureDb();
+  const row = db.prepare('SELECT 1 AS ok').get() as { ok?: number } | undefined;
+  return row?.ok === 1;
+}
+
+export function closeDb(): void {
+  if (dbInstance) {
+    try {
+      dbInstance.close();
+    } catch {
+      // Ignore close errors
+    }
+    dbInstance = null;
+    inTransactionDepth = 0;
+  }
+}
+
+export function withDbTransaction<T>(fn: () => T): T {
+  const db = ensureDb();
+  if (inTransactionDepth > 0) {
+    return fn();
+  }
+  db.exec('BEGIN IMMEDIATE;');
+  inTransactionDepth += 1;
+  try {
+    const result = fn();
+    db.exec('COMMIT;');
+    inTransactionDepth -= 1;
+    return result;
+  } catch (err) {
+    inTransactionDepth -= 1;
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // Ignore rollback errors
+    }
+    throw err;
+  }
+}
+
+function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+    name: string;
+  }>;
+  return cols.some((c) => c.name === column);
+}
+
+function runMigrations(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version TEXT PRIMARY KEY,
+      applied_at TEXT NOT NULL
+    );
+  `);
+
+  const applied001 = db
+    .prepare(`SELECT version FROM schema_migrations WHERE version = ?`)
+    .get('001_initial_money_and_business') as { version?: string } | undefined;
+
+  if (!applied001) {
+    db.exec(`
+      -- MODULE 1: MONEY SERVICES TABLES
+      CREATE TABLE IF NOT EXISTS money_branches (
+        id TEXT PRIMARY KEY,
+        code TEXT UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS money_transactions (
+        id TEXT PRIMARY KEY,
+        idempotency_key TEXT UNIQUE NOT NULL,
+        reference TEXT NOT NULL,
+        branch_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS money_float_adjustments (
+        id TEXT PRIMARY KEY,
+        branch_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS money_reconciliations (
+        id TEXT PRIMARY KEY,
+        branch_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS money_audit_logs (
+        id TEXT PRIMARY KEY,
+        timestamp TEXT NOT NULL,
+        branch_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS app_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
+      -- MODULE 2: BUSINESS MANAGEMENT TABLES
+      CREATE TABLE IF NOT EXISTS biz_businesses (
+        id TEXT PRIMARY KEY,
+        code TEXT UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        industry TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS biz_branches (
+        id TEXT PRIMARY KEY,
+        business_id TEXT NOT NULL,
+        code TEXT NOT NULL,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        UNIQUE(business_id, code)
+      );
+
+      CREATE TABLE IF NOT EXISTS app_users (
+        id TEXT PRIMARY KEY,
+        email TEXT UNIQUE NOT NULL,
+        role TEXT NOT NULL,
+        business_id TEXT,
+        salt TEXT NOT NULL,
+        code_hash TEXT NOT NULL,
+        profile_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS biz_categories (
+        id TEXT PRIMARY KEY,
+        business_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS biz_products (
+        id TEXT PRIMARY KEY,
+        business_id TEXT NOT NULL,
+        category_id TEXT NOT NULL,
+        sku TEXT NOT NULL,
+        barcode TEXT NOT NULL,
+        name TEXT NOT NULL,
+        archived INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        UNIQUE(business_id, sku)
+      );
+
+      CREATE TABLE IF NOT EXISTS biz_inventory (
+        id TEXT PRIMARY KEY,
+        business_id TEXT NOT NULL,
+        branch_id TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        variant_id TEXT,
+        quantity_on_hand REAL NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS biz_stock_movements (
+        id TEXT PRIMARY KEY,
+        business_id TEXT NOT NULL,
+        branch_id TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        type TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS biz_stock_transfers (
+        id TEXT PRIMARY KEY,
+        transfer_number TEXT UNIQUE NOT NULL,
+        business_id TEXT NOT NULL,
+        from_branch_id TEXT NOT NULL,
+        to_branch_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS biz_stock_counts (
+        id TEXT PRIMARY KEY,
+        count_number TEXT UNIQUE NOT NULL,
+        business_id TEXT NOT NULL,
+        branch_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS biz_suppliers (
+        id TEXT PRIMARY KEY,
+        business_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS biz_purchase_orders (
+        id TEXT PRIMARY KEY,
+        po_number TEXT UNIQUE NOT NULL,
+        business_id TEXT NOT NULL,
+        branch_id TEXT NOT NULL,
+        supplier_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS biz_supplier_payments (
+        id TEXT PRIMARY KEY,
+        business_id TEXT NOT NULL,
+        supplier_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS biz_customers (
+        id TEXT PRIMARY KEY,
+        business_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS biz_shifts (
+        id TEXT PRIMARY KEY,
+        business_id TEXT NOT NULL,
+        branch_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        opened_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS biz_attendance (
+        id TEXT PRIMARY KEY,
+        business_id TEXT NOT NULL,
+        branch_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        clock_in_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS biz_expenses (
+        id TEXT PRIMARY KEY,
+        business_id TEXT NOT NULL,
+        branch_id TEXT NOT NULL,
+        expense_date TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS biz_sales (
+        id TEXT PRIMARY KEY,
+        idempotency_key TEXT UNIQUE NOT NULL,
+        receipt_number TEXT NOT NULL,
+        business_id TEXT NOT NULL,
+        branch_id TEXT NOT NULL,
+        shift_id TEXT,
+        cashier_user_id TEXT NOT NULL,
+        customer_id TEXT,
+        status TEXT NOT NULL,
+        total_tzs REAL NOT NULL,
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS biz_audit_logs (
+        id TEXT PRIMARY KEY,
+        timestamp TEXT NOT NULL,
+        business_id TEXT NOT NULL,
+        branch_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+    `);
+
+    db.prepare(
+      `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+    ).run('001_initial_money_and_business', new Date().toISOString());
+  }
+
+  const applied002 = db
+    .prepare(`SELECT version FROM schema_migrations WHERE version = ?`)
+    .get('002_phase1_integrity_auth_backups') as { version?: string } | undefined;
+
+  if (!applied002) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      // Additive user security columns preserving all existing user rows
+      if (!hasColumn(db, 'app_users', 'is_demo_account')) {
+        db.exec(
+          `ALTER TABLE app_users ADD COLUMN is_demo_account INTEGER NOT NULL DEFAULT 0;`
+        );
+      }
+      if (!hasColumn(db, 'app_users', 'tokens_valid_after')) {
+        db.exec(
+          `ALTER TABLE app_users ADD COLUMN tokens_valid_after INTEGER NOT NULL DEFAULT 0;`
+        );
+      }
+      if (!hasColumn(db, 'app_users', 'updated_at')) {
+        db.exec(`ALTER TABLE app_users ADD COLUMN updated_at TEXT;`);
+      }
+
+      // Mark initial seeded demo accounts cleanly without touching custom accounts
+      const markDemoStmt = db.prepare(
+        `UPDATE app_users SET is_demo_account = 1 WHERE id = ?`
+      );
+      for (const demoId of SEEDED_DEMO_USER_IDS) {
+        markDemoStmt.run(demoId);
+      }
+
+      // Security tables (rate limiting, lockout, token revocation, MFA readiness)
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS auth_login_attempts (
+          attempt_key TEXT PRIMARY KEY,
+          failed_count INTEGER NOT NULL DEFAULT 0,
+          first_failed_at INTEGER NOT NULL,
+          last_attempt_at INTEGER NOT NULL,
+          locked_until INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS auth_revoked_tokens (
+          jti TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          expires_at INTEGER NOT NULL,
+          revoked_at TEXT NOT NULL,
+          reason TEXT NOT NULL,
+          FOREIGN KEY(user_id) REFERENCES app_users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS auth_user_mfa (
+          user_id TEXT PRIMARY KEY,
+          mfa_enabled INTEGER NOT NULL DEFAULT 0,
+          totp_secret_enc TEXT,
+          recovery_codes_hash_json TEXT,
+          verified_at TEXT,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY(user_id) REFERENCES app_users(id) ON DELETE CASCADE
+        );
+
+        -- Archive tables so historical audit & stock records are never silently truncated
+        CREATE TABLE IF NOT EXISTS money_audit_logs_archive (
+          id TEXT PRIMARY KEY,
+          timestamp TEXT NOT NULL,
+          branch_id TEXT NOT NULL,
+          action TEXT NOT NULL,
+          archived_at TEXT NOT NULL,
+          payload_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS biz_audit_logs_archive (
+          id TEXT PRIMARY KEY,
+          timestamp TEXT NOT NULL,
+          business_id TEXT NOT NULL,
+          branch_id TEXT NOT NULL,
+          action TEXT NOT NULL,
+          archived_at TEXT NOT NULL,
+          payload_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS biz_stock_movements_archive (
+          id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL,
+          branch_id TEXT NOT NULL,
+          product_id TEXT NOT NULL,
+          type TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          archived_at TEXT NOT NULL,
+          payload_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS backup_history (
+          id TEXT PRIMARY KEY,
+          created_at TEXT NOT NULL,
+          backup_type TEXT NOT NULL,
+          encrypted INTEGER NOT NULL DEFAULT 0,
+          checksum_sha256 TEXT NOT NULL,
+          file_name TEXT NOT NULL,
+          size_bytes INTEGER NOT NULL,
+          off_site_target TEXT,
+          status TEXT NOT NULL,
+          verified_at TEXT
+        );
+
+        -- Operational & integrity indexes
+        CREATE INDEX IF NOT EXISTS idx_money_tx_branch_created
+          ON money_transactions(branch_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_money_tx_ref_provider
+          ON money_transactions(reference, provider);
+        CREATE INDEX IF NOT EXISTS idx_money_audit_ts
+          ON money_audit_logs(timestamp DESC);
+        CREATE INDEX IF NOT EXISTS idx_money_audit_branch
+          ON money_audit_logs(branch_id);
+
+        CREATE INDEX IF NOT EXISTS idx_biz_branches_biz
+          ON biz_branches(business_id);
+        CREATE INDEX IF NOT EXISTS idx_biz_products_biz_arch
+          ON biz_products(business_id, archived);
+        CREATE INDEX IF NOT EXISTS idx_biz_inv_lookup
+          ON biz_inventory(business_id, branch_id, product_id);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_biz_inv_unique_slot
+          ON biz_inventory(branch_id, product_id, COALESCE(variant_id, ''));
+        CREATE INDEX IF NOT EXISTS idx_biz_movements_lookup
+          ON biz_stock_movements(business_id, branch_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_biz_sales_lookup
+          ON biz_sales(business_id, branch_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_biz_audit_lookup
+          ON biz_audit_logs(business_id, timestamp DESC);
+        CREATE INDEX IF NOT EXISTS idx_auth_revoked_exp
+          ON auth_revoked_tokens(expires_at);
+        CREATE INDEX IF NOT EXISTS idx_auth_revoked_user
+          ON auth_revoked_tokens(user_id);
+      `);
+
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('002_phase1_integrity_auth_backups', new Date().toISOString());
+
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied003 = db
+    .prepare(`SELECT version FROM schema_migrations WHERE version = ?`)
+    .get('003_pos_terminals_and_category_permissions') as { version?: string } | undefined;
+
+  if (!applied003) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS biz_terminals (
+          id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL,
+          branch_id TEXT NOT NULL,
+          code TEXT NOT NULL,
+          name TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'ACTIVE',
+          assigned_cashier_user_id TEXT,
+          current_shift_id TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          UNIQUE(business_id, code)
+        );
+        CREATE INDEX IF NOT EXISTS idx_biz_terminals_branch ON biz_terminals(branch_id);
+        CREATE INDEX IF NOT EXISTS idx_biz_terminals_business ON biz_terminals(business_id);
+      `);
+
+      const branches = parseRows<BusinessBranch>(
+        db,
+        `SELECT payload_json FROM biz_branches ORDER BY created_at ASC`
+      );
+
+      const existingTerminals = parseRows<PosTerminal>(
+        db,
+        `SELECT payload_json FROM biz_terminals`
+      );
+
+      const branchHasTerminal = new Set(existingTerminals.map((t) => t.branchId));
+
+      const insertTerminalStmt = db.prepare(`
+        INSERT INTO biz_terminals (id, business_id, branch_id, code, name, status, assigned_cashier_user_id, current_shift_id, created_at, updated_at, payload_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+
+      const nowIso = new Date().toISOString();
+      const seededMap = new Map<string, PosTerminal>();
+      if (INITIAL_BUSINESS_STATE.terminals) {
+        for (const t of INITIAL_BUSINESS_STATE.terminals) {
+          seededMap.set(t.branchId, t);
+        }
+      }
+
+      for (const br of branches) {
+        if (!branchHasTerminal.has(br.id)) {
+          const seeded = seededMap.get(br.id);
+          const terminal: PosTerminal = seeded || {
+            id: `trm-${br.id}-01`,
+            businessId: br.businessId,
+            branchId: br.id,
+            name: `${br.name} Register 1`,
+            code: `TRM-${br.code.replace(/[^A-Za-z0-9]/g, '')}-01`.toUpperCase(),
+            status: 'ACTIVE',
+            assignedCashierUserId: null,
+            assignedCashierName: null,
+            currentShiftId: null,
+            createdAt: br.createdAt || nowIso,
+            updatedAt: br.createdAt || nowIso,
+          };
+
+          insertTerminalStmt.run(
+            terminal.id,
+            terminal.businessId,
+            terminal.branchId,
+            terminal.code,
+            terminal.name,
+            terminal.status,
+            terminal.assignedCashierUserId || null,
+            terminal.currentShiftId || null,
+            terminal.createdAt,
+            terminal.updatedAt,
+            JSON.stringify(terminal)
+          );
+          branchHasTerminal.add(br.id);
+        }
+      }
+
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('003_pos_terminals_and_category_permissions', nowIso);
+
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+}
+
+export function hashAccessCode(code: string): { salt: string; codeHash: string } {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const normalized = code.trim().toUpperCase();
+  const codeHash = crypto.scryptSync(normalized, salt, 32).toString('hex');
+  return { salt, codeHash };
+}
+
+export function sanitizeUserProfile(u: UserAccount): UserAccount {
+  const copy: UserAccount = {
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    ...(u.username ? { username: u.username } : {}),
+    ...(u.phone ? { phone: u.phone } : {}),
+    ...(u.avatarUrl ? { avatarUrl: u.avatarUrl } : {}),
+    role: u.role,
+    branchId: u.branchId,
+    branchName: u.branchName,
+    deviceId: u.deviceId,
+    title: u.title,
+    ...(u.moduleAccess ? { moduleAccess: u.moduleAccess } : {}),
+    ...(u.businessId !== undefined ? { businessId: u.businessId } : {}),
+    ...(u.businessName ? { businessName: u.businessName } : {}),
+    ...(u.assignedBranchIds ? { assignedBranchIds: [...u.assignedBranchIds] } : {}),
+    ...(u.assignedTerminalIds ? { assignedTerminalIds: [...u.assignedTerminalIds] } : {}),
+    ...(u.assignedCategoryIds ? { assignedCategoryIds: [...u.assignedCategoryIds] } : {}),
+    ...(u.permissions ? { permissions: { ...u.permissions } } : {}),
+    ...(u.active !== undefined ? { active: u.active } : {}),
+  };
+  return copy;
+}
+
+function seedUsers(db: DatabaseSync): void {
+  db.exec('DELETE FROM app_users;');
+  const insert = db.prepare(`
+    INSERT INTO app_users (
+      id, email, role, business_id, salt, code_hash, profile_json,
+      is_demo_account, tokens_valid_after, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const nowIso = new Date().toISOString();
+  const allSeeded: UserAccount[] = [
+    ...DEMO_USERS.map((u) => ({
+      ...u,
+      moduleAccess:
+        u.role === 'OWNER' || u.role === 'AUDITOR'
+          ? ('BOTH' as const)
+          : ('MONEY_SERVICES' as const),
+      active: true,
+    })),
+    ...BUSINESS_DEMO_USERS,
+  ];
+
+  for (const u of allSeeded) {
+    const { salt, codeHash } = hashAccessCode(u.demoAccessCode || 'AVALON-DEMO');
+    const clean = sanitizeUserProfile(u);
+    insert.run(
+      clean.id,
+      clean.email.toLowerCase(),
+      clean.role,
+      clean.businessId || null,
+      salt,
+      codeHash,
+      JSON.stringify(clean),
+      1,
+      0,
+      nowIso
+    );
+  }
+}
+
+function syncTableIncremental<T>(params: {
+  db: DatabaseSync;
+  tableName: string;
+  items: T[];
+  getId: (item: T) => string;
+  upsertSql: string;
+  buildUpsertParams: (item: T, json: string) => Array<string | number | null>;
+  appendOnly?: boolean;
+}): void {
+  const {
+    db,
+    tableName,
+    items,
+    getId,
+    upsertSql,
+    buildUpsertParams,
+    appendOnly = false,
+  } = params;
+
+  const existingRows = db
+    .prepare(`SELECT id, payload_json FROM ${tableName}`)
+    .all() as Array<{ id: string; payload_json: string }>;
+  const existingMap = new Map(existingRows.map((r) => [r.id, r.payload_json]));
+
+  const upsertStmt = db.prepare(upsertSql);
+  const seenIds = new Set<string>();
+
+  for (const item of items) {
+    const id = getId(item);
+    seenIds.add(id);
+    const json = JSON.stringify(item);
+    const prevJson = existingMap.get(id);
+    if (prevJson === json) {
+      continue;
+    }
+    if (appendOnly && prevJson !== undefined) {
+      continue;
+    }
+    upsertStmt.run(...buildUpsertParams(item, json));
+  }
+
+  if (!appendOnly) {
+    const deleteStmt = db.prepare(`DELETE FROM ${tableName} WHERE id = ?`);
+    for (const existingId of existingMap.keys()) {
+      if (!seenIds.has(existingId)) {
+        deleteStmt.run(existingId);
+      }
+    }
+  }
+}
+
+function clearMoneyTablesForDemoReset(db: DatabaseSync): void {
+  db.exec(`
+    DELETE FROM money_branches;
+    DELETE FROM money_transactions;
+    DELETE FROM money_float_adjustments;
+    DELETE FROM money_reconciliations;
+    DELETE FROM money_audit_logs;
+    DELETE FROM money_audit_logs_archive;
+  `);
+}
+
+function clearBusinessTablesForDemoReset(db: DatabaseSync): void {
+  db.exec(`
+    DELETE FROM biz_businesses;
+    DELETE FROM biz_branches;
+    DELETE FROM biz_terminals;
+    DELETE FROM biz_categories;
+    DELETE FROM biz_products;
+    DELETE FROM biz_inventory;
+    DELETE FROM biz_stock_movements;
+    DELETE FROM biz_stock_movements_archive;
+    DELETE FROM biz_stock_transfers;
+    DELETE FROM biz_stock_counts;
+    DELETE FROM biz_suppliers;
+    DELETE FROM biz_purchase_orders;
+    DELETE FROM biz_supplier_payments;
+    DELETE FROM biz_customers;
+    DELETE FROM biz_shifts;
+    DELETE FROM biz_attendance;
+    DELETE FROM biz_expenses;
+    DELETE FROM biz_sales;
+    DELETE FROM biz_audit_logs;
+    DELETE FROM biz_audit_logs_archive;
+  `);
+}
+
+function writeMoneyStateToDb(
+  db: DatabaseSync,
+  state: AvalonAppState,
+  options: { isDemoReset?: boolean } = {}
+): void {
+  if (options.isDemoReset) {
+    clearMoneyTablesForDemoReset(db);
+  }
+
+  syncTableIncremental({
+    db,
+    tableName: 'money_branches',
+    items: state.branches,
+    getId: (b) => b.id,
+    upsertSql: `
+      INSERT INTO money_branches (id, code, name, payload_json)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        code = excluded.code,
+        name = excluded.name,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (b, json) => [b.id, b.code, b.name, json],
+  });
+
+  syncTableIncremental({
+    db,
+    tableName: 'money_transactions',
+    items: state.transactions,
+    getId: (tx) => tx.id,
+    upsertSql: `
+      INSERT INTO money_transactions
+      (id, idempotency_key, reference, branch_id, provider, status, created_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        idempotency_key = excluded.idempotency_key,
+        reference = excluded.reference,
+        branch_id = excluded.branch_id,
+        provider = excluded.provider,
+        status = excluded.status,
+        created_at = excluded.created_at,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (tx, json) => [
+      tx.id,
+      tx.idempotencyKey,
+      tx.reference,
+      tx.branchId,
+      tx.provider,
+      tx.status,
+      tx.createdAt,
+      json,
+    ],
+  });
+
+  syncTableIncremental({
+    db,
+    tableName: 'money_float_adjustments',
+    items: state.floatAdjustments,
+    getId: (a) => a.id,
+    upsertSql: `
+      INSERT INTO money_float_adjustments (id, branch_id, created_at, payload_json)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        branch_id = excluded.branch_id,
+        created_at = excluded.created_at,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (a, json) => [a.id, a.branchId, a.createdAt, json],
+  });
+
+  syncTableIncremental({
+    db,
+    tableName: 'money_reconciliations',
+    items: state.reconciliations,
+    getId: (r) => r.id,
+    upsertSql: `
+      INSERT INTO money_reconciliations (id, branch_id, created_at, payload_json)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        branch_id = excluded.branch_id,
+        created_at = excluded.created_at,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (r, json) => [r.id, r.branchId, r.createdAt, json],
+  });
+
+  // Append-only: never truncate or silently delete Money Services audit history
+  syncTableIncremental({
+    db,
+    tableName: 'money_audit_logs',
+    items: state.auditLogs,
+    getId: (l) => l.id,
+    appendOnly: true,
+    upsertSql: `
+      INSERT OR IGNORE INTO money_audit_logs (id, timestamp, branch_id, action, payload_json)
+      VALUES (?, ?, ?, ?, ?)
+    `,
+    buildUpsertParams: (l, json) => [l.id, l.timestamp, l.branchId, l.action, json],
+  });
+
+  db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)`).run(
+    'lastSimulatedSyncAt',
+    state.lastSimulatedSyncAt || ''
+  );
+  db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)`).run(
+    'dataSourceMode',
+    state.dataSourceMode
+  );
+}
+
+function writeBusinessStateToDb(
+  db: DatabaseSync,
+  state: BusinessAppState,
+  options: { isDemoReset?: boolean } = {}
+): void {
+  if (options.isDemoReset) {
+    clearBusinessTablesForDemoReset(db);
+  }
+
+  syncTableIncremental({
+    db,
+    tableName: 'biz_businesses',
+    items: state.businesses,
+    getId: (b) => b.id,
+    upsertSql: `
+      INSERT INTO biz_businesses (id, code, name, industry, created_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        code = excluded.code,
+        name = excluded.name,
+        industry = excluded.industry,
+        created_at = excluded.created_at,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (b, json) => [b.id, b.code, b.name, b.industry, b.createdAt, json],
+  });
+
+  syncTableIncremental({
+    db,
+    tableName: 'biz_branches',
+    items: state.branches,
+    getId: (br) => br.id,
+    upsertSql: `
+      INSERT INTO biz_branches (id, business_id, code, name, created_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        business_id = excluded.business_id,
+        code = excluded.code,
+        name = excluded.name,
+        created_at = excluded.created_at,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (br, json) => [
+      br.id,
+      br.businessId,
+      br.code,
+      br.name,
+      br.createdAt,
+      json,
+    ],
+  });
+
+  syncTableIncremental({
+    db,
+    tableName: 'biz_terminals',
+    items: state.terminals || [],
+    getId: (t) => t.id,
+    upsertSql: `
+      INSERT INTO biz_terminals (id, business_id, branch_id, code, name, status, assigned_cashier_user_id, current_shift_id, created_at, updated_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        business_id = excluded.business_id,
+        branch_id = excluded.branch_id,
+        code = excluded.code,
+        name = excluded.name,
+        status = excluded.status,
+        assigned_cashier_user_id = excluded.assigned_cashier_user_id,
+        current_shift_id = excluded.current_shift_id,
+        updated_at = excluded.updated_at,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (t, json) => [
+      t.id,
+      t.businessId,
+      t.branchId,
+      t.code,
+      t.name,
+      t.status,
+      t.assignedCashierUserId || null,
+      t.currentShiftId || null,
+      t.createdAt,
+      t.updatedAt || t.createdAt,
+      json,
+    ],
+  });
+
+  syncTableIncremental({
+    db,
+    tableName: 'biz_categories',
+    items: state.categories,
+    getId: (c) => c.id,
+    upsertSql: `
+      INSERT INTO biz_categories (id, business_id, name, payload_json)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        business_id = excluded.business_id,
+        name = excluded.name,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (c, json) => [c.id, c.businessId, c.name, json],
+  });
+
+  syncTableIncremental({
+    db,
+    tableName: 'biz_products',
+    items: state.products,
+    getId: (p) => p.id,
+    upsertSql: `
+      INSERT INTO biz_products (id, business_id, category_id, sku, barcode, name, archived, created_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        business_id = excluded.business_id,
+        category_id = excluded.category_id,
+        sku = excluded.sku,
+        barcode = excluded.barcode,
+        name = excluded.name,
+        archived = excluded.archived,
+        created_at = excluded.created_at,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (p, json) => [
+      p.id,
+      p.businessId,
+      p.categoryId,
+      p.sku,
+      p.barcode,
+      p.name,
+      p.archived ? 1 : 0,
+      p.createdAt,
+      json,
+    ],
+  });
+
+  syncTableIncremental({
+    db,
+    tableName: 'biz_inventory',
+    items: state.inventory,
+    getId: (inv) => inv.id,
+    upsertSql: `
+      INSERT INTO biz_inventory (id, business_id, branch_id, product_id, variant_id, quantity_on_hand, updated_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        business_id = excluded.business_id,
+        branch_id = excluded.branch_id,
+        product_id = excluded.product_id,
+        variant_id = excluded.variant_id,
+        quantity_on_hand = excluded.quantity_on_hand,
+        updated_at = excluded.updated_at,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (inv, json) => [
+      inv.id,
+      inv.businessId,
+      inv.branchId,
+      inv.productId,
+      inv.variantId,
+      inv.quantityOnHand,
+      inv.updatedAt,
+      json,
+    ],
+  });
+
+  // Append-only: never truncate or silently delete stock movement ledger
+  syncTableIncremental({
+    db,
+    tableName: 'biz_stock_movements',
+    items: state.stockMovements,
+    getId: (m) => m.id,
+    appendOnly: true,
+    upsertSql: `
+      INSERT OR IGNORE INTO biz_stock_movements (id, business_id, branch_id, product_id, type, created_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `,
+    buildUpsertParams: (m, json) => [
+      m.id,
+      m.businessId,
+      m.branchId,
+      m.productId,
+      m.type,
+      m.createdAt,
+      json,
+    ],
+  });
+
+  syncTableIncremental({
+    db,
+    tableName: 'biz_stock_transfers',
+    items: state.stockTransfers,
+    getId: (t) => t.id,
+    upsertSql: `
+      INSERT INTO biz_stock_transfers (id, transfer_number, business_id, from_branch_id, to_branch_id, status, created_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        transfer_number = excluded.transfer_number,
+        business_id = excluded.business_id,
+        from_branch_id = excluded.from_branch_id,
+        to_branch_id = excluded.to_branch_id,
+        status = excluded.status,
+        created_at = excluded.created_at,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (t, json) => [
+      t.id,
+      t.transferNumber,
+      t.businessId,
+      t.fromBranchId,
+      t.toBranchId,
+      t.status,
+      t.createdAt,
+      json,
+    ],
+  });
+
+  syncTableIncremental({
+    db,
+    tableName: 'biz_stock_counts',
+    items: state.stockCounts,
+    getId: (sc) => sc.id,
+    upsertSql: `
+      INSERT INTO biz_stock_counts (id, count_number, business_id, branch_id, status, created_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        count_number = excluded.count_number,
+        business_id = excluded.business_id,
+        branch_id = excluded.branch_id,
+        status = excluded.status,
+        created_at = excluded.created_at,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (sc, json) => [
+      sc.id,
+      sc.countNumber,
+      sc.businessId,
+      sc.branchId,
+      sc.status,
+      sc.createdAt,
+      json,
+    ],
+  });
+
+  syncTableIncremental({
+    db,
+    tableName: 'biz_suppliers',
+    items: state.suppliers,
+    getId: (s) => s.id,
+    upsertSql: `
+      INSERT INTO biz_suppliers (id, business_id, name, created_at, payload_json)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        business_id = excluded.business_id,
+        name = excluded.name,
+        created_at = excluded.created_at,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (s, json) => [s.id, s.businessId, s.name, s.createdAt, json],
+  });
+
+  syncTableIncremental({
+    db,
+    tableName: 'biz_purchase_orders',
+    items: state.purchaseOrders,
+    getId: (po) => po.id,
+    upsertSql: `
+      INSERT INTO biz_purchase_orders (id, po_number, business_id, branch_id, supplier_id, status, created_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        po_number = excluded.po_number,
+        business_id = excluded.business_id,
+        branch_id = excluded.branch_id,
+        supplier_id = excluded.supplier_id,
+        status = excluded.status,
+        created_at = excluded.created_at,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (po, json) => [
+      po.id,
+      po.poNumber,
+      po.businessId,
+      po.branchId,
+      po.supplierId,
+      po.status,
+      po.createdAt,
+      json,
+    ],
+  });
+
+  syncTableIncremental({
+    db,
+    tableName: 'biz_supplier_payments',
+    items: state.supplierPayments,
+    getId: (sp) => sp.id,
+    upsertSql: `
+      INSERT INTO biz_supplier_payments (id, business_id, supplier_id, created_at, payload_json)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        business_id = excluded.business_id,
+        supplier_id = excluded.supplier_id,
+        created_at = excluded.created_at,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (sp, json) => [
+      sp.id,
+      sp.businessId,
+      sp.supplierId,
+      sp.createdAt,
+      json,
+    ],
+  });
+
+  syncTableIncremental({
+    db,
+    tableName: 'biz_customers',
+    items: state.customers,
+    getId: (c) => c.id,
+    upsertSql: `
+      INSERT INTO biz_customers (id, business_id, name, created_at, payload_json)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        business_id = excluded.business_id,
+        name = excluded.name,
+        created_at = excluded.created_at,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (c, json) => [c.id, c.businessId, c.name, c.createdAt, json],
+  });
+
+  syncTableIncremental({
+    db,
+    tableName: 'biz_shifts',
+    items: state.shifts,
+    getId: (sh) => sh.id,
+    upsertSql: `
+      INSERT INTO biz_shifts (id, business_id, branch_id, status, opened_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        business_id = excluded.business_id,
+        branch_id = excluded.branch_id,
+        status = excluded.status,
+        opened_at = excluded.opened_at,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (sh, json) => [
+      sh.id,
+      sh.businessId,
+      sh.branchId,
+      sh.status,
+      sh.openedAt,
+      json,
+    ],
+  });
+
+  syncTableIncremental({
+    db,
+    tableName: 'biz_attendance',
+    items: state.attendance,
+    getId: (a) => a.id,
+    upsertSql: `
+      INSERT INTO biz_attendance (id, business_id, branch_id, user_id, clock_in_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        business_id = excluded.business_id,
+        branch_id = excluded.branch_id,
+        user_id = excluded.user_id,
+        clock_in_at = excluded.clock_in_at,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (a, json) => [
+      a.id,
+      a.businessId,
+      a.branchId,
+      a.userId,
+      a.clockInAt,
+      json,
+    ],
+  });
+
+  syncTableIncremental({
+    db,
+    tableName: 'biz_expenses',
+    items: state.expenses,
+    getId: (ex) => ex.id,
+    upsertSql: `
+      INSERT INTO biz_expenses (id, business_id, branch_id, expense_date, created_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        business_id = excluded.business_id,
+        branch_id = excluded.branch_id,
+        expense_date = excluded.expense_date,
+        created_at = excluded.created_at,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (ex, json) => [
+      ex.id,
+      ex.businessId,
+      ex.branchId,
+      ex.expenseDate,
+      ex.createdAt,
+      json,
+    ],
+  });
+
+  syncTableIncremental({
+    db,
+    tableName: 'biz_sales',
+    items: state.sales,
+    getId: (sl) => sl.id,
+    upsertSql: `
+      INSERT INTO biz_sales (id, idempotency_key, receipt_number, business_id, branch_id, shift_id, cashier_user_id, customer_id, status, total_tzs, created_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        idempotency_key = excluded.idempotency_key,
+        receipt_number = excluded.receipt_number,
+        business_id = excluded.business_id,
+        branch_id = excluded.branch_id,
+        shift_id = excluded.shift_id,
+        cashier_user_id = excluded.cashier_user_id,
+        customer_id = excluded.customer_id,
+        status = excluded.status,
+        total_tzs = excluded.total_tzs,
+        created_at = excluded.created_at,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (sl, json) => [
+      sl.id,
+      sl.idempotencyKey,
+      sl.receiptNumber,
+      sl.businessId,
+      sl.branchId,
+      sl.shiftId,
+      sl.cashierUserId,
+      sl.customerId,
+      sl.status,
+      sl.totalTzs,
+      sl.createdAt,
+      json,
+    ],
+  });
+
+  // Append-only: never truncate or silently delete business audit history
+  syncTableIncremental({
+    db,
+    tableName: 'biz_audit_logs',
+    items: state.auditLogs,
+    getId: (l) => l.id,
+    appendOnly: true,
+    upsertSql: `
+      INSERT OR IGNORE INTO biz_audit_logs (id, timestamp, business_id, branch_id, action, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `,
+    buildUpsertParams: (l, json) => [
+      l.id,
+      l.timestamp,
+      l.businessId,
+      l.branchId,
+      l.action,
+      json,
+    ],
+  });
+
+  db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)`).run(
+    'lastPosSyncAt',
+    state.lastPosSyncAt || ''
+  );
+}
+
+function seedIfEmpty(db: DatabaseSync): void {
+  const row = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM money_branches`)
+    .get() as { cnt: number };
+  if (row.cnt === 0) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      seedUsers(db);
+      writeMoneyStateToDb(
+        db,
+        JSON.parse(JSON.stringify(INITIAL_DEMO_STATE)) as AvalonAppState,
+        { isDemoReset: true }
+      );
+      writeBusinessStateToDb(
+        db,
+        JSON.parse(JSON.stringify(INITIAL_BUSINESS_STATE)) as BusinessAppState,
+        { isDemoReset: true }
+      );
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  } else {
+    const bizCount = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM biz_businesses`)
+      .get() as { cnt: number };
+    if (bizCount.cnt === 0) {
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        seedUsers(db);
+        writeBusinessStateToDb(
+          db,
+          JSON.parse(JSON.stringify(INITIAL_BUSINESS_STATE)) as BusinessAppState,
+          { isDemoReset: true }
+        );
+        db.exec('COMMIT;');
+      } catch (err) {
+        db.exec('ROLLBACK;');
+        throw err;
+      }
+    }
+  }
+}
+
+function parseRows<T>(db: DatabaseSync, sql: string): T[] {
+  const rows = db.prepare(sql).all() as Array<{ payload_json: string }>;
+  return rows.map((r) => JSON.parse(r.payload_json) as T);
+}
+
+export function getStoredUsers(): StoredUserAuthRecord[] {
+  const db = ensureDb();
+  const rows = db
+    .prepare(
+      `SELECT salt, code_hash, profile_json, is_demo_account, tokens_valid_after FROM app_users`
+    )
+    .all() as Array<{
+    salt: string;
+    code_hash: string;
+    profile_json: string;
+    is_demo_account: number;
+    tokens_valid_after: number;
+  }>;
+  return rows.map((r) => ({
+    profile: JSON.parse(r.profile_json) as UserAccount,
+    salt: r.salt,
+    codeHash: r.code_hash,
+    isDemoAccount: Boolean(r.is_demo_account),
+    tokensValidAfterMs: Number(r.tokens_valid_after || 0),
+  }));
+}
+
+export function findStoredUserById(id: string): StoredUserAuthRecord | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(
+      `SELECT salt, code_hash, profile_json, is_demo_account, tokens_valid_after FROM app_users WHERE id = ?`
+    )
+    .get(id) as
+    | {
+        salt: string;
+        code_hash: string;
+        profile_json: string;
+        is_demo_account: number;
+        tokens_valid_after: number;
+      }
+    | undefined;
+  if (!row) return null;
+  return {
+    profile: JSON.parse(row.profile_json) as UserAccount,
+    salt: row.salt,
+    codeHash: row.code_hash,
+    isDemoAccount: Boolean(row.is_demo_account),
+    tokensValidAfterMs: Number(row.tokens_valid_after || 0),
+  };
+}
+
+export function upsertStoredUser(
+  profile: UserAccount,
+  accessCode?: string,
+  options: { isDemoAccount?: boolean } = {}
+): UserAccount {
+  const db = ensureDb();
+  const clean = sanitizeUserProfile(profile);
+  const existing = db
+    .prepare(
+      `SELECT salt, code_hash, is_demo_account, tokens_valid_after FROM app_users WHERE id = ?`
+    )
+    .get(clean.id) as
+    | {
+        salt: string;
+        code_hash: string;
+        is_demo_account: number;
+        tokens_valid_after: number;
+      }
+    | undefined;
+
+  let salt = existing?.salt || '';
+  let codeHash = existing?.code_hash || '';
+  let isDemoAccount =
+    options.isDemoAccount !== undefined
+      ? options.isDemoAccount
+        ? 1
+        : 0
+      : existing?.is_demo_account ?? 0;
+
+  if (accessCode && accessCode.trim()) {
+    const hashed = hashAccessCode(accessCode);
+    salt = hashed.salt;
+    codeHash = hashed.codeHash;
+    if (options.isDemoAccount === undefined) {
+      isDemoAccount = 0;
+    }
+  } else if (!existing) {
+    const hashed = hashAccessCode(crypto.randomBytes(16).toString('hex'));
+    salt = hashed.salt;
+    codeHash = hashed.codeHash;
+    isDemoAccount = 0;
+  }
+
+  const nowIso = new Date().toISOString();
+  const validAfter = existing?.tokens_valid_after ?? 0;
+
+  // Use ON CONFLICT DO UPDATE (never INSERT OR REPLACE) so MFA/revocation FKs stay intact
+  db.prepare(`
+    INSERT INTO app_users (
+      id, email, role, business_id, salt, code_hash, profile_json,
+      is_demo_account, tokens_valid_after, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      email = excluded.email,
+      role = excluded.role,
+      business_id = excluded.business_id,
+      salt = excluded.salt,
+      code_hash = excluded.code_hash,
+      profile_json = excluded.profile_json,
+      is_demo_account = excluded.is_demo_account,
+      tokens_valid_after = excluded.tokens_valid_after,
+      updated_at = excluded.updated_at
+  `).run(
+    clean.id,
+    clean.email.toLowerCase(),
+    clean.role,
+    clean.businessId || null,
+    salt,
+    codeHash,
+    JSON.stringify(clean),
+    isDemoAccount,
+    validAfter,
+    nowIso
+  );
+  return clean;
+}
+
+export function setUserTokensValidAfter(userId: string, validAfterMs: number): void {
+  const db = ensureDb();
+  db.prepare(
+    `UPDATE app_users SET tokens_valid_after = ?, updated_at = ? WHERE id = ?`
+  ).run(validAfterMs, new Date().toISOString(), userId);
+}
+
+export function isTokenJtiRevoked(jti: string): boolean {
+  const db = ensureDb();
+  const row = db
+    .prepare(`SELECT jti FROM auth_revoked_tokens WHERE jti = ?`)
+    .get(jti) as { jti?: string } | undefined;
+  return Boolean(row?.jti);
+}
+
+export function revokeTokenJti(params: {
+  jti: string;
+  userId: string;
+  expiresAtMs: number;
+  reason: string;
+}): void {
+  const db = ensureDb();
+  const nowMs = Date.now();
+  db.prepare(`DELETE FROM auth_revoked_tokens WHERE expires_at < ?`).run(nowMs);
+  db.prepare(`
+    INSERT OR IGNORE INTO auth_revoked_tokens (jti, user_id, expires_at, revoked_at, reason)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(
+    params.jti,
+    params.userId,
+    params.expiresAtMs,
+    new Date().toISOString(),
+    params.reason
+  );
+}
+
+export function getLoginAttemptRecord(attemptKey: string): LoginAttemptRecord | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(
+      `SELECT attempt_key, failed_count, first_failed_at, last_attempt_at, locked_until FROM auth_login_attempts WHERE attempt_key = ?`
+    )
+    .get(attemptKey) as
+    | {
+        attempt_key: string;
+        failed_count: number;
+        first_failed_at: number;
+        last_attempt_at: number;
+        locked_until: number;
+      }
+    | undefined;
+  if (!row) return null;
+  return {
+    attemptKey: row.attempt_key,
+    failedCount: row.failed_count,
+    firstFailedAt: row.first_failed_at,
+    lastAttemptAt: row.last_attempt_at,
+    lockedUntil: row.locked_until,
+  };
+}
+
+export function saveLoginAttemptRecord(rec: LoginAttemptRecord): void {
+  const db = ensureDb();
+  db.prepare(`
+    INSERT INTO auth_login_attempts (
+      attempt_key, failed_count, first_failed_at, last_attempt_at, locked_until
+    )
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(attempt_key) DO UPDATE SET
+      failed_count = excluded.failed_count,
+      first_failed_at = excluded.first_failed_at,
+      last_attempt_at = excluded.last_attempt_at,
+      locked_until = excluded.locked_until
+  `).run(
+    rec.attemptKey,
+    rec.failedCount,
+    rec.firstFailedAt,
+    rec.lastAttemptAt,
+    rec.lockedUntil
+  );
+}
+
+export function deleteLoginAttemptRecord(attemptKey: string): void {
+  const db = ensureDb();
+  db.prepare(`DELETE FROM auth_login_attempts WHERE attempt_key = ?`).run(attemptKey);
+}
+
+export function getUserMfaRecord(userId: string): UserMfaRecord | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(
+      `SELECT user_id, mfa_enabled, totp_secret_enc, recovery_codes_hash_json, verified_at, updated_at FROM auth_user_mfa WHERE user_id = ?`
+    )
+    .get(userId) as
+    | {
+        user_id: string;
+        mfa_enabled: number;
+        totp_secret_enc: string | null;
+        recovery_codes_hash_json: string | null;
+        verified_at: string | null;
+        updated_at: string;
+      }
+    | undefined;
+  if (!row) return null;
+  return {
+    userId: row.user_id,
+    mfaEnabled: Boolean(row.mfa_enabled),
+    totpSecretEnc: row.totp_secret_enc,
+    recoveryCodesHashJson: row.recovery_codes_hash_json,
+    verifiedAt: row.verified_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function saveUserMfaRecord(rec: UserMfaRecord): void {
+  const db = ensureDb();
+  db.prepare(`
+    INSERT INTO auth_user_mfa (
+      user_id, mfa_enabled, totp_secret_enc, recovery_codes_hash_json, verified_at, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET
+      mfa_enabled = excluded.mfa_enabled,
+      totp_secret_enc = excluded.totp_secret_enc,
+      recovery_codes_hash_json = excluded.recovery_codes_hash_json,
+      verified_at = excluded.verified_at,
+      updated_at = excluded.updated_at
+  `).run(
+    rec.userId,
+    rec.mfaEnabled ? 1 : 0,
+    rec.totpSecretEnc,
+    rec.recoveryCodesHashJson,
+    rec.verifiedAt,
+    rec.updatedAt
+  );
+}
+
+export function createSqliteVacuumSnapshot(destPath: string): void {
+  const db = ensureDb();
+  const escaped = destPath.replace(/'/g, "''");
+  db.exec(`VACUUM INTO '${escaped}';`);
+}
+
+export function recordBackupHistory(rec: BackupHistoryRecord): void {
+  const db = ensureDb();
+  db.prepare(`
+    INSERT INTO backup_history (
+      id, created_at, backup_type, encrypted, checksum_sha256,
+      file_name, size_bytes, off_site_target, status, verified_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      off_site_target = excluded.off_site_target,
+      status = excluded.status,
+      verified_at = excluded.verified_at
+  `).run(
+    rec.id,
+    rec.createdAt,
+    rec.backupType,
+    rec.encrypted ? 1 : 0,
+    rec.checksumSha256,
+    rec.fileName,
+    rec.sizeBytes,
+    rec.offSiteTarget,
+    rec.status,
+    rec.verifiedAt
+  );
+}
+
+export function listBackupHistory(limit = 50): BackupHistoryRecord[] {
+  const db = ensureDb();
+  const rows = db
+    .prepare(
+      `SELECT id, created_at, backup_type, encrypted, checksum_sha256, file_name, size_bytes, off_site_target, status, verified_at FROM backup_history ORDER BY created_at DESC LIMIT ?`
+    )
+    .all(limit) as Array<{
+    id: string;
+    created_at: string;
+    backup_type: 'SCHEDULED' | 'MANUAL' | 'PRE_RESTORE';
+    encrypted: number;
+    checksum_sha256: string;
+    file_name: string;
+    size_bytes: number;
+    off_site_target: string | null;
+    status: 'CREATED' | 'VERIFIED' | 'FAILED';
+    verified_at: string | null;
+  }>;
+  return rows.map((r) => ({
+    id: r.id,
+    createdAt: r.created_at,
+    backupType: r.backup_type,
+    encrypted: Boolean(r.encrypted),
+    checksumSha256: r.checksum_sha256,
+    fileName: r.file_name,
+    sizeBytes: r.size_bytes,
+    offSiteTarget: r.off_site_target,
+    status: r.status,
+    verifiedAt: r.verified_at,
+  }));
+}
+
+export function getBackupHistoryById(id: string): BackupHistoryRecord | null {
+  const db = ensureDb();
+  const r = db
+    .prepare(
+      `SELECT id, created_at, backup_type, encrypted, checksum_sha256, file_name, size_bytes, off_site_target, status, verified_at FROM backup_history WHERE id = ?`
+    )
+    .get(id) as
+    | {
+        id: string;
+        created_at: string;
+        backup_type: 'SCHEDULED' | 'MANUAL' | 'PRE_RESTORE';
+        encrypted: number;
+        checksum_sha256: string;
+        file_name: string;
+        size_bytes: number;
+        off_site_target: string | null;
+        status: 'CREATED' | 'VERIFIED' | 'FAILED';
+        verified_at: string | null;
+      }
+    | undefined;
+  if (!r) return null;
+  return {
+    id: r.id,
+    createdAt: r.created_at,
+    backupType: r.backup_type,
+    encrypted: Boolean(r.encrypted),
+    checksumSha256: r.checksum_sha256,
+    fileName: r.file_name,
+    sizeBytes: r.size_bytes,
+    offSiteTarget: r.off_site_target,
+    status: r.status,
+    verifiedAt: r.verified_at,
+  };
+}
+
+export function archiveOperationalLogsBefore(cutoffIso: string): {
+  moneyAuditArchived: number;
+  bizAuditArchived: number;
+  stockMovementsArchived: number;
+} {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const nowIso = new Date().toISOString();
+
+    const moneyOld = db
+      .prepare(`SELECT id, timestamp, branch_id, action, payload_json FROM money_audit_logs WHERE timestamp < ?`)
+      .all(cutoffIso) as Array<{
+      id: string;
+      timestamp: string;
+      branch_id: string;
+      action: string;
+      payload_json: string;
+    }>;
+    const insMoneyArch = db.prepare(`
+      INSERT OR IGNORE INTO money_audit_logs_archive (id, timestamp, branch_id, action, archived_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    const delMoneyOld = db.prepare(`DELETE FROM money_audit_logs WHERE id = ?`);
+    for (const r of moneyOld) {
+      insMoneyArch.run(r.id, r.timestamp, r.branch_id, r.action, nowIso, r.payload_json);
+      delMoneyOld.run(r.id);
+    }
+
+    const bizOld = db
+      .prepare(`SELECT id, timestamp, business_id, branch_id, action, payload_json FROM biz_audit_logs WHERE timestamp < ?`)
+      .all(cutoffIso) as Array<{
+      id: string;
+      timestamp: string;
+      business_id: string;
+      branch_id: string;
+      action: string;
+      payload_json: string;
+    }>;
+    const insBizArch = db.prepare(`
+      INSERT OR IGNORE INTO biz_audit_logs_archive (id, timestamp, business_id, branch_id, action, archived_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    const delBizOld = db.prepare(`DELETE FROM biz_audit_logs WHERE id = ?`);
+    for (const r of bizOld) {
+      insBizArch.run(
+        r.id,
+        r.timestamp,
+        r.business_id,
+        r.branch_id,
+        r.action,
+        nowIso,
+        r.payload_json
+      );
+      delBizOld.run(r.id);
+    }
+
+    const movOld = db
+      .prepare(`SELECT id, business_id, branch_id, product_id, type, created_at, payload_json FROM biz_stock_movements WHERE created_at < ?`)
+      .all(cutoffIso) as Array<{
+      id: string;
+      business_id: string;
+      branch_id: string;
+      product_id: string;
+      type: string;
+      created_at: string;
+      payload_json: string;
+    }>;
+    const insMovArch = db.prepare(`
+      INSERT OR IGNORE INTO biz_stock_movements_archive (id, business_id, branch_id, product_id, type, created_at, archived_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const delMovOld = db.prepare(`DELETE FROM biz_stock_movements WHERE id = ?`);
+    for (const r of movOld) {
+      insMovArch.run(
+        r.id,
+        r.business_id,
+        r.branch_id,
+        r.product_id,
+        r.type,
+        r.created_at,
+        nowIso,
+        r.payload_json
+      );
+      delMovOld.run(r.id);
+    }
+
+    return {
+      moneyAuditArchived: moneyOld.length,
+      bizAuditArchived: bizOld.length,
+      stockMovementsArchived: movOld.length,
+    };
+  });
+}
+
+export function getDbIntegrityReport(): DbIntegrityReport {
+  const db = ensureDb();
+  const journalRow = db.prepare(`PRAGMA journal_mode;`).get() as {
+    journal_mode?: string;
+  };
+  const integrityRow = db.prepare(`PRAGMA integrity_check;`).get() as {
+    integrity_check?: string;
+  };
+  const fkViolations = db.prepare(`PRAGMA foreign_key_check;`).all();
+  const migrations = (
+    db
+      .prepare(`SELECT version FROM schema_migrations ORDER BY applied_at ASC`)
+      .all() as Array<{ version: string }>
+  ).map((m) => m.version);
+
+  const tables = (
+    db
+      .prepare(
+        `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC`
+      )
+      .all() as Array<{ name: string }>
+  ).map((t) => t.name);
+
+  const tableCounts: Record<string, number> = {};
+  for (const name of tables) {
+    const row = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM "${name}"`)
+      .get() as { cnt: number };
+    tableCounts[name] = row.cnt;
+  }
+
+  return {
+    dbPath: resolveDbPath(),
+    journalMode: journalRow?.journal_mode || 'unknown',
+    integrityCheck: integrityRow?.integrity_check || 'unknown',
+    foreignKeyViolations: fkViolations.length,
+    appliedMigrations: migrations,
+    tableCounts,
+  };
+}
+
+export function getMoneyState(): AvalonAppState {
+  const db = ensureDb();
+  const syncMeta = db
+    .prepare(`SELECT value FROM app_meta WHERE key = 'lastSimulatedSyncAt'`)
+    .get() as { value?: string } | undefined;
+  return {
+    branches: parseRows<Branch>(
+      db,
+      `SELECT payload_json FROM money_branches ORDER BY rowid ASC`
+    ),
+    transactions: parseRows<Transaction>(
+      db,
+      `SELECT payload_json FROM money_transactions ORDER BY created_at DESC`
+    ),
+    floatAdjustments: parseRows<FloatAdjustment>(
+      db,
+      `SELECT payload_json FROM money_float_adjustments ORDER BY created_at DESC`
+    ),
+    reconciliations: parseRows<ReconciliationRecord>(
+      db,
+      `SELECT payload_json FROM money_reconciliations ORDER BY created_at DESC`
+    ),
+    auditLogs: parseRows<AuditLogEntry>(
+      db,
+      `SELECT payload_json FROM money_audit_logs ORDER BY timestamp DESC`
+    ),
+    lastSimulatedSyncAt: syncMeta?.value ? syncMeta.value : null,
+    dataSourceMode: 'DEMO_BACKEND',
+  };
+}
+
+export function saveMoneyState(state: AvalonAppState): void {
+  withDbTransaction(() => {
+    const db = ensureDb();
+    writeMoneyStateToDb(db, state);
+  });
+}
+
+export function resetMoneyState(): AvalonAppState {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const fresh = JSON.parse(JSON.stringify(INITIAL_DEMO_STATE)) as AvalonAppState;
+    writeMoneyStateToDb(db, fresh, { isDemoReset: true });
+    return fresh;
+  });
+}
+
+export function getBusinessState(): BusinessAppState {
+  const db = ensureDb();
+  const syncMeta = db
+    .prepare(`SELECT value FROM app_meta WHERE key = 'lastPosSyncAt'`)
+    .get() as { value?: string } | undefined;
+  const users = getStoredUsers()
+    .map((u) => u.profile)
+    .filter((u) => u.moduleAccess === 'BUSINESS' || u.moduleAccess === 'BOTH');
+
+  return {
+    businesses: parseRows<Business>(
+      db,
+      `SELECT payload_json FROM biz_businesses ORDER BY created_at ASC`
+    ),
+    branches: parseRows<BusinessBranch>(
+      db,
+      `SELECT payload_json FROM biz_branches ORDER BY created_at ASC`
+    ),
+    terminals: parseRows<PosTerminal>(
+      db,
+      `SELECT payload_json FROM biz_terminals ORDER BY name ASC`
+    ),
+    categories: parseRows<ProductCategory>(
+      db,
+      `SELECT payload_json FROM biz_categories ORDER BY name ASC`
+    ),
+    products: parseRows<Product>(
+      db,
+      `SELECT payload_json FROM biz_products ORDER BY name ASC`
+    ),
+    inventory: parseRows<BranchInventory>(db, `SELECT payload_json FROM biz_inventory`),
+    stockMovements: parseRows<StockMovement>(
+      db,
+      `SELECT payload_json FROM biz_stock_movements ORDER BY created_at DESC`
+    ),
+    stockTransfers: parseRows<StockTransfer>(
+      db,
+      `SELECT payload_json FROM biz_stock_transfers ORDER BY created_at DESC`
+    ),
+    stockCounts: parseRows<StockCount>(
+      db,
+      `SELECT payload_json FROM biz_stock_counts ORDER BY created_at DESC`
+    ),
+    suppliers: parseRows<Supplier>(
+      db,
+      `SELECT payload_json FROM biz_suppliers ORDER BY name ASC`
+    ),
+    purchaseOrders: parseRows<PurchaseOrder>(
+      db,
+      `SELECT payload_json FROM biz_purchase_orders ORDER BY created_at DESC`
+    ),
+    supplierPayments: parseRows<SupplierPayment>(
+      db,
+      `SELECT payload_json FROM biz_supplier_payments ORDER BY created_at DESC`
+    ),
+    customers: parseRows<Customer>(
+      db,
+      `SELECT payload_json FROM biz_customers ORDER BY name ASC`
+    ),
+    shifts: parseRows<PosShift>(
+      db,
+      `SELECT payload_json FROM biz_shifts ORDER BY opened_at DESC`
+    ),
+    attendance: parseRows<EmployeeAttendance>(
+      db,
+      `SELECT payload_json FROM biz_attendance ORDER BY clock_in_at DESC`
+    ),
+    expenses: parseRows<BusinessExpense>(
+      db,
+      `SELECT payload_json FROM biz_expenses ORDER BY created_at DESC`
+    ),
+    sales: parseRows<PosSale>(
+      db,
+      `SELECT payload_json FROM biz_sales ORDER BY created_at DESC`
+    ),
+    employees: users,
+    auditLogs: parseRows<BusinessAuditLog>(
+      db,
+      `SELECT payload_json FROM biz_audit_logs ORDER BY timestamp DESC`
+    ),
+    lastPosSyncAt: syncMeta?.value ? syncMeta.value : null,
+  };
+}
+
+export function saveBusinessState(state: BusinessAppState): void {
+  withDbTransaction(() => {
+    const db = ensureDb();
+    writeBusinessStateToDb(db, state);
+  });
+}
+
+export function resetAllDemoStates(): {
+  money: AvalonAppState;
+  business: BusinessAppState;
+} {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    seedUsers(db);
+    const freshMoney = JSON.parse(
+      JSON.stringify(INITIAL_DEMO_STATE)
+    ) as AvalonAppState;
+    const freshBiz = JSON.parse(
+      JSON.stringify(INITIAL_BUSINESS_STATE)
+    ) as BusinessAppState;
+    writeMoneyStateToDb(db, freshMoney, { isDemoReset: true });
+    writeBusinessStateToDb(db, freshBiz, { isDemoReset: true });
+    return { money: freshMoney, business: freshBiz };
+  });
+}

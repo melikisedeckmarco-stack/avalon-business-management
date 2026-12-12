@@ -1,0 +1,1399 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Archive,
+  CheckSquare,
+  Download,
+  Edit3,
+  FileSpreadsheet,
+  FolderPlus,
+  Layers,
+  PackagePlus,
+  Search,
+  Sparkles,
+  Upload,
+  X,
+} from 'lucide-react';
+import type {
+  Business,
+  BusinessAppState,
+  BusinessBranch,
+  Product,
+  ProductModifier,
+  ProductVariant,
+} from '../../businessTypes.ts';
+import type { UserAccount } from '../../types.ts';
+import { formatTzs } from '../../utils/formatters.ts';
+import { exportGenericCsv } from '../../utils/storage.ts';
+
+interface ProductsCatalogViewProps {
+  user: UserAccount;
+  business: Business;
+  branches: BusinessBranch[];
+  selectedBranchId: string;
+  state: BusinessAppState;
+  onCreateCategory: (payload: { businessId: string; name: string; colorHex: string }) => Promise<{ ok: boolean; error?: string }>;
+  onCreateProduct: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateProduct: (productId: string, payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
+  onBulkUpdateProducts: (payload: {
+    businessId: string;
+    productIds: string[];
+    priceAdjustmentPct?: number;
+    minStockLevel?: number;
+    archived?: boolean;
+    categoryId?: string;
+  }) => Promise<{ ok: boolean; updatedCount?: number; error?: string }>;
+  onImportCsvProducts: (payload: {
+    businessId: string;
+    branchId?: string;
+    rows: Array<{
+      name: string;
+      sku: string;
+      barcode?: string;
+      category?: string;
+      purchaseCostTzs?: number;
+      sellingPriceTzs: number;
+      wholesalePriceTzs?: number;
+      unitOfMeasure?: string;
+      minStockLevel?: number;
+      openingQty?: number;
+    }>;
+  }) => Promise<{ ok: boolean; importedCount?: number; error?: string }>;
+}
+
+const SAMPLE_CSV = `name,sku,barcode,category,purchaseCostTzs,sellingPriceTzs,wholesalePriceTzs,unitOfMeasure,minStockLevel,openingQty
+Zinc Sulfate 20mg Blister,DLDM-ZNC-20,620100009101,Essential Medicines,1500,2500,2100,Pack,15,40
+Hand Sanitizer 500ml,DLDM-SAN-500,620100009102,OTC & First Aid,4500,7500,6500,Bottle,10,24`;
+
+export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
+  user,
+  business,
+  branches,
+  selectedBranchId,
+  state,
+  onCreateCategory,
+  onCreateProduct,
+  onUpdateProduct,
+  onBulkUpdateProducts,
+  onImportCsvProducts,
+}) => {
+  const canManage =
+    user.role === 'OWNER' ||
+    user.role === 'BUSINESS_MANAGER' ||
+    Boolean(user.permissions?.canManageProducts);
+  const canViewCost =
+    user.role === 'OWNER' ||
+    user.role === 'AUDITOR' ||
+    user.role === 'BUSINESS_MANAGER' ||
+    Boolean(user.permissions?.canViewCostAndProfit);
+
+  const [search, setSearch] = useState('');
+  const [catFilter, setCatFilter] = useState<string>('ALL');
+  const [showArchived, setShowArchived] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Category quick modal
+  const [showCategoryModal, setShowCategoryModal] = useState(false);
+  const [catName, setCatName] = useState('');
+  const [catColor, setCatColor] = useState('#1849ab');
+
+  // Product Create / Edit modal
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [showProductModal, setShowProductModal] = useState(false);
+  const [pName, setPName] = useState('');
+  const [pSku, setPSku] = useState('');
+  const [pBarcode, setPBarcode] = useState('');
+  const [pCatId, setPCatId] = useState('');
+  const [pSubcat, setPSubcat] = useState('');
+  const [pCost, setPCost] = useState('0');
+  const [pPrice, setPPrice] = useState('0');
+  const [pWholesale, setPWholesale] = useState('0');
+  const [pUom, setPUom] = useState('Unit');
+  const [pTaxable, setPTaxable] = useState(business.defaultTaxRatePct > 0);
+  const [pTaxRate, setPTaxRate] = useState(String(business.defaultTaxRatePct));
+  const [pTrackStock, setPTrackStock] = useState(true);
+  const [pMinStock, setPMinStock] = useState('5');
+  const [pSupplierId, setPSupplierId] = useState('');
+  const [pOpeningBranchId, setPOpeningBranchId] = useState(branches[0]?.id || '');
+  const [pOpeningQty, setPOpeningQty] = useState('0');
+  const [pVariants, setPVariants] = useState<ProductVariant[]>([]);
+  const [pModifiers, setPModifiers] = useState<ProductModifier[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+
+  // Bulk Edit modal
+  const [showBulkModal, setShowBulkModal] = useState(false);
+  const [bulkPricePct, setBulkPricePct] = useState('');
+  const [bulkMinStock, setBulkMinStock] = useState('');
+  const [bulkCategoryId, setBulkCategoryId] = useState('');
+  const [bulkArchiveState, setBulkArchiveState] = useState<'KEEP' | 'ARCHIVE' | 'UNARCHIVE'>('KEEP');
+
+  // CSV Import modal
+  const [showCsvModal, setShowCsvModal] = useState(false);
+  const [csvText, setCsvText] = useState(SAMPLE_CSV);
+  const [csvBranchId, setCsvBranchId] = useState(branches[0]?.id || '');
+
+  const bizCategories = useMemo(
+    () => state.categories.filter((c) => c.businessId === business.id && !c.archived),
+    [state.categories, business.id]
+  );
+
+  const bizSuppliers = useMemo(
+    () => state.suppliers.filter((s) => s.businessId === business.id && s.active),
+    [state.suppliers, business.id]
+  );
+
+  const bizProducts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return state.products.filter((p) => {
+      if (p.businessId !== business.id) return false;
+      if (!showArchived && p.archived) return false;
+      if (catFilter !== 'ALL' && p.categoryId !== catFilter) return false;
+      if (
+        q &&
+        !p.name.toLowerCase().includes(q) &&
+        !p.sku.toLowerCase().includes(q) &&
+        !p.barcode.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [state.products, business.id, showArchived, catFilter, search]);
+
+  const catNameById = useMemo(
+    () => new Map(bizCategories.map((c) => [c.id, c.name])),
+    [bizCategories]
+  );
+
+  const getProductStockInScope = (prod: Product): number => {
+    if (!prod.trackStock) return 0;
+    return state.inventory
+      .filter(
+        (i) =>
+          i.businessId === business.id &&
+          i.productId === prod.id &&
+          (selectedBranchId === 'ALL' || i.branchId === selectedBranchId)
+      )
+      .reduce((acc, i) => acc + i.quantityOnHand, 0);
+  };
+
+  const openCreateModal = () => {
+    setEditingProduct(null);
+    setPName('');
+    setPSku(`${business.code.replace('BIZ-', '')}-${String(bizProducts.length + 101)}`);
+    setPBarcode('');
+    setPCatId(bizCategories[0]?.id || '');
+    setPSubcat('');
+    setPCost('0');
+    setPPrice('0');
+    setPWholesale('0');
+    setPUom('Unit');
+    setPTaxable(business.defaultTaxRatePct > 0);
+    setPTaxRate(String(business.defaultTaxRatePct));
+    setPTrackStock(true);
+    setPMinStock('5');
+    setPSupplierId(bizSuppliers[0]?.id || '');
+    setPOpeningBranchId(
+      selectedBranchId !== 'ALL' ? selectedBranchId : branches[0]?.id || ''
+    );
+    setPOpeningQty('0');
+    setPVariants([]);
+    setPModifiers([]);
+    setShowProductModal(true);
+  };
+
+  const openEditModal = (prod: Product) => {
+    setEditingProduct(prod);
+    setPName(prod.name);
+    setPSku(prod.sku);
+    setPBarcode(prod.barcode);
+    setPCatId(prod.categoryId);
+    setPSubcat(prod.subcategory);
+    setPCost(String(prod.purchaseCostTzs));
+    setPPrice(String(prod.sellingPriceTzs));
+    setPWholesale(String(prod.wholesalePriceTzs));
+    setPUom(prod.unitOfMeasure);
+    setPTaxable(prod.taxable);
+    setPTaxRate(String(prod.taxRatePct));
+    setPTrackStock(prod.trackStock);
+    setPMinStock(String(prod.minStockLevel));
+    setPSupplierId(prod.preferredSupplierId || '');
+    setPVariants(prod.variants);
+    setPModifiers(prod.modifiers);
+    setShowProductModal(true);
+  };
+
+  const handleSaveProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    setFeedback(null);
+    const payload = {
+      businessId: business.id,
+      name: pName.trim(),
+      sku: pSku.trim(),
+      barcode: pBarcode.trim() || pSku.trim(),
+      categoryId: pCatId,
+      subcategory: pSubcat.trim(),
+      purchaseCostTzs: Number(pCost || 0),
+      sellingPriceTzs: Number(pPrice || 0),
+      wholesalePriceTzs: Number(pWholesale || pPrice || 0),
+      unitOfMeasure: pUom.trim() || 'Unit',
+      taxable: pTaxable,
+      taxRatePct: pTaxable ? Number(pTaxRate || 0) : 0,
+      trackStock: pTrackStock,
+      minStockLevel: Number(pMinStock || 0),
+      preferredSupplierId: pSupplierId || null,
+      variants: pVariants,
+      modifiers: pModifiers,
+      openingBranchId: !editingProduct ? pOpeningBranchId : undefined,
+      openingQty: !editingProduct ? Number(pOpeningQty || 0) : undefined,
+    };
+
+    const res = editingProduct
+      ? await onUpdateProduct(editingProduct.id, payload)
+      : await onCreateProduct(payload);
+    setSubmitting(false);
+
+    if (!res.ok) {
+      setFeedback({ type: 'err', text: res.error || 'Could not save product.' });
+      return;
+    }
+    setShowProductModal(false);
+    setFeedback({
+      type: 'ok',
+      text: editingProduct ? `Updated ${pName}.` : `Created product ${pName}.`,
+    });
+  };
+
+  const handleToggleArchive = async (prod: Product) => {
+    const res = await onUpdateProduct(prod.id, { archived: !prod.archived });
+    if (!res.ok) {
+      setFeedback({ type: 'err', text: res.error || 'Failed to update status.' });
+    } else {
+      setFeedback({
+        type: 'ok',
+        text: `${prod.name} ${prod.archived ? 'restored' : 'archived'}.`,
+      });
+    }
+  };
+
+  const handleCreateCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!catName.trim()) return;
+    const res = await onCreateCategory({
+      businessId: business.id,
+      name: catName.trim(),
+      colorHex: catColor,
+    });
+    if (!res.ok) {
+      setFeedback({ type: 'err', text: res.error || 'Failed to add category.' });
+      return;
+    }
+    setCatName('');
+    setShowCategoryModal(false);
+    setFeedback({ type: 'ok', text: 'Category added.' });
+  };
+
+  const handleBulkSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (selectedIds.length === 0) return;
+    const payload: Parameters<typeof onBulkUpdateProducts>[0] = {
+      businessId: business.id,
+      productIds: selectedIds,
+    };
+    if (bulkPricePct.trim() !== '') payload.priceAdjustmentPct = Number(bulkPricePct);
+    if (bulkMinStock.trim() !== '') payload.minStockLevel = Number(bulkMinStock);
+    if (bulkCategoryId) payload.categoryId = bulkCategoryId;
+    if (bulkArchiveState === 'ARCHIVE') payload.archived = true;
+    if (bulkArchiveState === 'UNARCHIVE') payload.archived = false;
+
+    const res = await onBulkUpdateProducts(payload);
+    if (!res.ok) {
+      setFeedback({ type: 'err', text: res.error || 'Bulk update failed.' });
+      return;
+    }
+    setShowBulkModal(false);
+    setSelectedIds([]);
+    setBulkPricePct('');
+    setBulkMinStock('');
+    setBulkCategoryId('');
+    setBulkArchiveState('KEEP');
+    setFeedback({
+      type: 'ok',
+      text: `Bulk updated ${res.updatedCount ?? selectedIds.length} product(s).`,
+    });
+  };
+
+  const parseCsvRows = (raw: string) => {
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length < 2) return [];
+    const headers = lines[0].split(',').map((h) => h.trim().toLowerCase());
+    const idx = (name: string) => headers.indexOf(name.toLowerCase());
+    const out: Array<{
+      name: string;
+      sku: string;
+      barcode?: string;
+      category?: string;
+      purchaseCostTzs?: number;
+      sellingPriceTzs: number;
+      wholesalePriceTzs?: number;
+      unitOfMeasure?: string;
+      minStockLevel?: number;
+      openingQty?: number;
+    }> = [];
+
+    for (let i = 1; i < lines.length; i++) {
+      const cols = lines[i].split(',').map((c) => c.trim());
+      const name = cols[idx('name')] || '';
+      const sku = cols[idx('sku')] || '';
+      const sellingPriceTzs = Number(cols[idx('sellingpricetzs')] || 0);
+      if (!name || !sku) continue;
+      out.push({
+        name,
+        sku,
+        barcode: cols[idx('barcode')] || sku,
+        category: cols[idx('category')] || 'General Stock',
+        purchaseCostTzs: Number(cols[idx('purchasecosttzs')] || 0),
+        sellingPriceTzs,
+        wholesalePriceTzs: Number(cols[idx('wholesalepricetzs')] || sellingPriceTzs),
+        unitOfMeasure: cols[idx('unitofmeasure')] || 'Unit',
+        minStockLevel: Number(cols[idx('minstocklevel')] || 5),
+        openingQty: Number(cols[idx('openingqty')] || 0),
+      });
+    }
+    return out;
+  };
+
+  const handleImportCsv = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const rows = parseCsvRows(csvText);
+    if (rows.length === 0) {
+      setFeedback({ type: 'err', text: 'No valid CSV rows found. Include header + at least 1 product.' });
+      return;
+    }
+    const res = await onImportCsvProducts({
+      businessId: business.id,
+      branchId: csvBranchId || undefined,
+      rows,
+    });
+    if (!res.ok) {
+      setFeedback({ type: 'err', text: res.error || 'CSV import failed.' });
+      return;
+    }
+    setShowCsvModal(false);
+    setFeedback({
+      type: 'ok',
+      text: `Imported ${res.importedCount ?? 0} new product(s) from CSV.`,
+    });
+  };
+
+  const handleExportProductsCsv = () => {
+    const headers = [
+      'SKU',
+      'Barcode',
+      'Product Name',
+      'Category',
+      'UoM',
+      ...(canViewCost ? ['Purchase Cost (TZS)'] : []),
+      'Selling Price (TZS)',
+      'Wholesale Price (TZS)',
+      'Tax %',
+      'Track Stock',
+      'Min Stock Alert',
+      'Stock In Scope',
+      'Status',
+    ];
+    const rows = bizProducts.map((p) => [
+      p.sku,
+      p.barcode,
+      p.name,
+      catNameById.get(p.categoryId) || 'General',
+      p.unitOfMeasure,
+      ...(canViewCost ? [p.purchaseCostTzs] : []),
+      p.sellingPriceTzs,
+      p.wholesalePriceTzs,
+      p.taxable ? p.taxRatePct : 0,
+      p.trackStock ? 'Yes' : 'Service',
+      p.minStockLevel,
+      p.trackStock ? getProductStockInScope(p) : '-',
+      p.archived ? 'Archived' : 'Active',
+    ]);
+    exportGenericCsv(headers, rows, `${business.code.toLowerCase()}-products`);
+  };
+
+  const toggleSelected = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const allSelected =
+    bizProducts.length > 0 && bizProducts.every((p) => selectedIds.includes(p.id));
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-royal-950">
+            Products &amp; Categories · {business.name}
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-600">
+            Manage SKUs, barcodes, variants, modifiers, wholesale pricing, and CSV imports.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportProductsCsv}
+            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-4 h-4" />
+            <span>Export CSV</span>
+          </button>
+
+          {canManage && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowCsvModal(true)}
+                className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Import CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCategoryModal(true)}
+                className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <FolderPlus className="w-4 h-4" />
+                <span>Category</span>
+              </button>
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="min-h-[44px] px-4 rounded-xl bg-royal-900 hover:bg-royal-800 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <PackagePlus className="w-4 h-4 text-amber-400" />
+                <span>Add Product</span>
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {feedback && (
+        <div
+          className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between ${
+            feedback.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-red-50 border-red-200 text-red-800'
+          }`}
+        >
+          <span>{feedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="p-1 cursor-pointer"
+            aria-label="Dismiss notice"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Search, Category Filter & Bulk Bar */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+        <div className="flex flex-col md:flex-row gap-3">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search product name, SKU, or barcode..."
+              className="w-full h-11 pl-10 pr-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-royal-700"
+            />
+          </div>
+          <select
+            aria-label="Filter by category"
+            value={catFilter}
+            onChange={(e) => setCatFilter(e.target.value)}
+            className="h-11 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-800"
+          >
+            <option value="ALL">All Categories ({bizCategories.length})</option>
+            {bizCategories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          <label className="min-h-[44px] px-3 rounded-xl border border-slate-200 flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={showArchived}
+              onChange={(e) => setShowArchived(e.target.checked)}
+              className="w-4 h-4 accent-royal-900"
+            />
+            <span>Show Archived</span>
+          </label>
+        </div>
+
+        {canManage && selectedIds.length > 0 && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-amber-950">
+              {selectedIds.length} product(s) selected for bulk edit
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowBulkModal(true)}
+                className="min-h-[36px] px-3 rounded-lg bg-royal-900 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <CheckSquare className="w-3.5 h-3.5 text-amber-400" />
+                <span>Bulk Edit Selected</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="min-h-[36px] px-2.5 rounded-lg border border-amber-300 text-xs font-medium text-amber-900 cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Products Table */}
+      <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                {canManage && (
+                  <th className="py-3 px-4 w-10">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all visible products"
+                      checked={allSelected}
+                      onChange={() =>
+                        setSelectedIds(
+                          allSelected ? [] : bizProducts.map((p) => p.id)
+                        )
+                      }
+                      className="w-4 h-4 accent-royal-900"
+                    />
+                  </th>
+                )}
+                <th className="py-3 px-4">Product &amp; SKU</th>
+                <th className="py-3 px-4">Category</th>
+                {canViewCost && <th className="py-3 px-4 text-right">Cost</th>}
+                <th className="py-3 px-4 text-right">Selling Price</th>
+                <th className="py-3 px-4 text-right">Wholesale</th>
+                <th className="py-3 px-4 text-right">Stock</th>
+                <th className="py-3 px-4">Config</th>
+                {canManage && <th className="py-3 px-4 text-right">Actions</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-sm">
+              {bizProducts.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={canManage ? 9 : 7}
+                    className="py-12 text-center text-sm text-slate-500"
+                  >
+                    No products match this filter.
+                  </td>
+                </tr>
+              ) : (
+                bizProducts.map((p) => {
+                  const qty = getProductStockInScope(p);
+                  const isLow = p.trackStock && qty > 0 && qty <= p.minStockLevel;
+                  const isOut = p.trackStock && qty <= 0;
+                  return (
+                    <tr
+                      key={p.id}
+                      className={`hover:bg-slate-50/70 ${p.archived ? 'opacity-60' : ''}`}
+                    >
+                      {canManage && (
+                        <td className="py-3 px-4">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${p.name}`}
+                            checked={selectedIds.includes(p.id)}
+                            onChange={() => toggleSelected(p.id)}
+                            className="w-4 h-4 accent-royal-900"
+                          />
+                        </td>
+                      )}
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-royal-950">{p.name}</div>
+                        <div className="text-[11px] font-mono text-slate-500">
+                          {p.sku} · {p.barcode} · {p.unitOfMeasure}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-700">
+                        {catNameById.get(p.categoryId) || 'General'}
+                        {p.subcategory && (
+                          <div className="text-[11px] text-slate-400">{p.subcategory}</div>
+                        )}
+                      </td>
+                      {canViewCost && (
+                        <td className="py-3 px-4 text-right font-mono text-xs tabular-nums text-slate-600">
+                          {formatTzs(p.purchaseCostTzs)}
+                        </td>
+                      )}
+                      <td className="py-3 px-4 text-right font-mono text-xs font-semibold tabular-nums text-royal-950">
+                        {formatTzs(p.sellingPriceTzs)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono text-xs tabular-nums text-slate-600">
+                        {formatTzs(p.wholesalePriceTzs)}
+                      </td>
+                      <td className="py-3 px-4 text-right tabular-nums">
+                        {!p.trackStock ? (
+                          <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-slate-100 text-slate-600">
+                            Service
+                          </span>
+                        ) : (
+                          <span
+                            className={`text-xs font-mono font-bold px-2 py-0.5 rounded-md ${
+                              isOut
+                                ? 'bg-red-100 text-red-800'
+                                : isLow
+                                ? 'bg-amber-100 text-amber-900'
+                                : 'bg-emerald-50 text-emerald-800'
+                            }`}
+                          >
+                            {qty}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-[11px] text-slate-600 space-y-0.5">
+                        <div>{p.taxable ? `Tax ${p.taxRatePct}%` : 'Tax Exempt'}</div>
+                        {(p.variants.length > 0 || p.modifiers.length > 0) && (
+                          <div className="text-royal-800 font-medium">
+                            {p.variants.length > 0 ? `${p.variants.length} var ` : ''}
+                            {p.modifiers.length > 0 ? `${p.modifiers.length} mod` : ''}
+                          </div>
+                        )}
+                      </td>
+                      {canManage && (
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(p)}
+                              className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-medium text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleArchive(p)}
+                              className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-medium text-slate-600 inline-flex items-center gap-1 cursor-pointer"
+                              title={p.archived ? 'Restore product' : 'Archive product'}
+                            >
+                              <Archive className="w-3.5 h-3.5" />
+                              <span>{p.archived ? 'Restore' : 'Archive'}</span>
+                            </button>
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Create Category Modal */}
+      {showCategoryModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreateCategory}
+            className="bg-white rounded-2xl border border-slate-200 w-full max-w-md p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold text-royal-950">
+                New Product Category
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowCategoryModal(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Category Name
+              </label>
+              <input
+                type="text"
+                required
+                value={catName}
+                onChange={(e) => setCatName(e.target.value)}
+                placeholder="e.g., Antibiotics, Plumbing, Skincare"
+                className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Accent Color
+              </label>
+              <input
+                type="color"
+                value={catColor}
+                onChange={(e) => setCatColor(e.target.value)}
+                className="h-10 w-20 rounded-lg border border-slate-200 cursor-pointer"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowCategoryModal(false)}
+                className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+              >
+                Save Category
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Create / Edit Product Modal */}
+      {showProductModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 overflow-y-auto">
+          <form
+            onSubmit={handleSaveProduct}
+            className="bg-white rounded-2xl border border-slate-200 w-full max-w-2xl p-6 space-y-4 my-6 max-h-[92vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h2 className="font-display text-lg font-bold text-royal-950">
+                {editingProduct ? `Edit Product · ${editingProduct.sku}` : 'Add New Product'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowProductModal(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Product / Service Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={pName}
+                  onChange={(e) => setPName(e.target.value)}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  SKU *
+                </label>
+                <input
+                  type="text"
+                  required
+                  disabled={Boolean(editingProduct)}
+                  value={pSku}
+                  onChange={(e) => setPSku(e.target.value)}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono disabled:bg-slate-100"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Barcode (EAN / UPC / Custom)
+                </label>
+                <input
+                  type="text"
+                  value={pBarcode}
+                  onChange={(e) => setPBarcode(e.target.value)}
+                  placeholder="Defaults to SKU"
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Category
+                </label>
+                <select
+                  value={pCatId}
+                  onChange={(e) => setPCatId(e.target.value)}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm bg-white"
+                >
+                  {bizCategories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Unit of Measure
+                </label>
+                <input
+                  type="text"
+                  value={pUom}
+                  onChange={(e) => setPUom(e.target.value)}
+                  placeholder="Unit, Pack, Ream, Bag, Session"
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Purchase Cost (TZS)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={pCost}
+                  onChange={(e) => setPCost(e.target.value)}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Selling Price (TZS) *
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={pPrice}
+                  onChange={(e) => setPPrice(e.target.value)}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Wholesale Price (TZS)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={pWholesale}
+                  onChange={(e) => setPWholesale(e.target.value)}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Preferred Supplier
+                </label>
+                <select
+                  value={pSupplierId}
+                  onChange={(e) => setPSupplierId(e.target.value)}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm bg-white"
+                >
+                  <option value="">None specified</option>
+                  {bizSuppliers.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center gap-4 pt-2">
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pTrackStock}
+                    onChange={(e) => setPTrackStock(e.target.checked)}
+                    className="w-4 h-4 accent-royal-900"
+                  />
+                  <span>Track Inventory</span>
+                </label>
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pTaxable}
+                    onChange={(e) => setPTaxable(e.target.checked)}
+                    className="w-4 h-4 accent-royal-900"
+                  />
+                  <span>Taxable</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Min Stock Alert
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    disabled={!pTrackStock}
+                    value={pMinStock}
+                    onChange={(e) => setPMinStock(e.target.value)}
+                    className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono disabled:bg-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Tax Rate (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={30}
+                    disabled={!pTaxable}
+                    value={pTaxRate}
+                    onChange={(e) => setPTaxRate(e.target.value)}
+                    className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono disabled:bg-slate-100"
+                  />
+                </div>
+              </div>
+
+              {!editingProduct && pTrackStock && (
+                <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Opening Stock Branch
+                    </label>
+                    <select
+                      value={pOpeningBranchId}
+                      onChange={(e) => setPOpeningBranchId(e.target.value)}
+                      className="w-full h-10 px-3 rounded-lg border border-slate-200 text-xs bg-white"
+                    >
+                      {branches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Opening Stock Qty
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={pOpeningQty}
+                      onChange={(e) => setPOpeningQty(e.target.value)}
+                      className="w-full h-10 px-3 rounded-lg border border-slate-200 text-xs font-mono"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Variants Editor */}
+            <div className="border-t border-slate-100 pt-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-royal-950 inline-flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-royal-700" />
+                  Product Variants ({pVariants.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPVariants((prev) => [
+                      ...prev,
+                      {
+                        id: `var-${Date.now()}-${prev.length + 1}`,
+                        name: `Option ${prev.length + 1}`,
+                        sku: `${pSku || 'SKU'}-V${prev.length + 1}`,
+                        barcode: `${pBarcode || pSku || 'BAR'}${prev.length + 1}`,
+                        costTzs: Number(pCost || 0),
+                        priceTzs: Number(pPrice || 0),
+                        wholesalePriceTzs: Number(pWholesale || pPrice || 0),
+                      },
+                    ])
+                  }
+                  className="text-xs font-semibold text-royal-800 hover:underline cursor-pointer"
+                >
+                  + Add Variant
+                </button>
+              </div>
+              {pVariants.map((v, i) => (
+                <div
+                  key={v.id}
+                  className="grid grid-cols-12 gap-2 items-center bg-slate-50 p-2 rounded-xl"
+                >
+                  <input
+                    type="text"
+                    value={v.name}
+                    placeholder="Size / Color"
+                    onChange={(e) =>
+                      setPVariants((prev) =>
+                        prev.map((row, idx) =>
+                          idx === i ? { ...row, name: e.target.value } : row
+                        )
+                      )
+                    }
+                    className="col-span-4 h-9 px-2 rounded-lg border border-slate-200 text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={v.sku}
+                    placeholder="Variant SKU"
+                    onChange={(e) =>
+                      setPVariants((prev) =>
+                        prev.map((row, idx) =>
+                          idx === i ? { ...row, sku: e.target.value } : row
+                        )
+                      )
+                    }
+                    className="col-span-3 h-9 px-2 rounded-lg border border-slate-200 text-xs font-mono"
+                  />
+                  <input
+                    type="number"
+                    value={v.costTzs}
+                    placeholder="Cost"
+                    onChange={(e) =>
+                      setPVariants((prev) =>
+                        prev.map((row, idx) =>
+                          idx === i ? { ...row, costTzs: Number(e.target.value) } : row
+                        )
+                      )
+                    }
+                    className="col-span-2 h-9 px-2 rounded-lg border border-slate-200 text-xs font-mono"
+                  />
+                  <input
+                    type="number"
+                    value={v.priceTzs}
+                    placeholder="Price"
+                    onChange={(e) =>
+                      setPVariants((prev) =>
+                        prev.map((row, idx) =>
+                          idx === i ? { ...row, priceTzs: Number(e.target.value) } : row
+                        )
+                      )
+                    }
+                    className="col-span-2 h-9 px-2 rounded-lg border border-slate-200 text-xs font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPVariants((prev) => prev.filter((_, idx) => idx !== i))
+                    }
+                    className="col-span-1 text-red-600 flex justify-center cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            {/* Modifiers Editor */}
+            <div className="border-t border-slate-100 pt-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-royal-950 inline-flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+                  Add-on Modifiers ({pModifiers.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPModifiers((prev) => [
+                      ...prev,
+                      {
+                        id: `mod-${Date.now()}-${prev.length + 1}`,
+                        name: 'Add-on',
+                        priceDeltaTzs: 1000,
+                      },
+                    ])
+                  }
+                  className="text-xs font-semibold text-royal-800 hover:underline cursor-pointer"
+                >
+                  + Add Modifier
+                </button>
+              </div>
+              {pModifiers.map((m, i) => (
+                <div
+                  key={m.id}
+                  className="grid grid-cols-12 gap-2 items-center bg-slate-50 p-2 rounded-xl"
+                >
+                  <input
+                    type="text"
+                    value={m.name}
+                    placeholder="Modifier label"
+                    onChange={(e) =>
+                      setPModifiers((prev) =>
+                        prev.map((row, idx) =>
+                          idx === i ? { ...row, name: e.target.value } : row
+                        )
+                      )
+                    }
+                    className="col-span-7 h-9 px-2 rounded-lg border border-slate-200 text-xs"
+                  />
+                  <input
+                    type="number"
+                    value={m.priceDeltaTzs}
+                    placeholder="+ TZS"
+                    onChange={(e) =>
+                      setPModifiers((prev) =>
+                        prev.map((row, idx) =>
+                          idx === i
+                            ? { ...row, priceDeltaTzs: Number(e.target.value) }
+                            : row
+                        )
+                      )
+                    }
+                    className="col-span-4 h-9 px-2 rounded-lg border border-slate-200 text-xs font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPModifiers((prev) => prev.filter((_, idx) => idx !== i))
+                    }
+                    className="col-span-1 text-red-600 flex justify-center cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowProductModal(false)}
+                className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="min-h-[44px] px-5 rounded-xl bg-royal-900 hover:bg-royal-800 text-white text-xs font-semibold cursor-pointer"
+              >
+                {submitting ? 'Saving...' : editingProduct ? 'Save Changes' : 'Create Product'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Bulk Edit Modal */}
+      {showBulkModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleBulkSubmit}
+            className="bg-white rounded-2xl border border-slate-200 w-full max-w-md p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold text-royal-950">
+                Bulk Edit {selectedIds.length} Product(s)
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowBulkModal(false)}
+                className="p-1.5 text-slate-400 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Selling &amp; Wholesale Price Adjustment (%) — optional
+              </label>
+              <input
+                type="number"
+                step="0.5"
+                value={bulkPricePct}
+                onChange={(e) => setBulkPricePct(e.target.value)}
+                placeholder="e.g. 10 for +10% or -5 for -5%"
+                className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Set Minimum Stock Alert — optional
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={bulkMinStock}
+                onChange={(e) => setBulkMinStock(e.target.value)}
+                placeholder="Leave blank to keep existing"
+                className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Reassign Category — optional
+              </label>
+              <select
+                value={bulkCategoryId}
+                onChange={(e) => setBulkCategoryId(e.target.value)}
+                className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm bg-white"
+              >
+                <option value="">Keep current category</option>
+                {bizCategories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Archive Status
+              </label>
+              <select
+                value={bulkArchiveState}
+                onChange={(e) =>
+                  setBulkArchiveState(e.target.value as 'KEEP' | 'ARCHIVE' | 'UNARCHIVE')
+                }
+                className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm bg-white"
+              >
+                <option value="KEEP">No change</option>
+                <option value="ARCHIVE">Archive selected</option>
+                <option value="UNARCHIVE">Restore selected</option>
+              </select>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowBulkModal(false)}
+                className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+              >
+                Apply Bulk Changes
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* CSV Import Modal */}
+      {showCsvModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleImportCsv}
+            className="bg-white rounded-2xl border border-slate-200 w-full max-w-2xl p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold text-royal-950 inline-flex items-center gap-2">
+                <FileSpreadsheet className="w-5 h-5 text-royal-800" />
+                CSV Product Import · {business.name}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowCsvModal(false)}
+                className="p-1.5 text-slate-400 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+              <span>Duplicate SKUs are automatically skipped safely.</span>
+              <button
+                type="button"
+                onClick={() => setCsvText(SAMPLE_CSV)}
+                className="text-royal-800 font-semibold underline cursor-pointer"
+              >
+                Load Sample CSV Template
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Apply Opening Stock To Branch
+                </label>
+                <select
+                  value={csvBranchId}
+                  onChange={(e) => setCsvBranchId(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs bg-white"
+                >
+                  <option value="">Catalog only (0 stock)</option>
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Upload .csv File (optional)
+                </label>
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      if (typeof reader.result === 'string') {
+                        setCsvText(reader.result);
+                      }
+                    };
+                    reader.readAsText(file);
+                  }}
+                  className="w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-slate-100 file:text-slate-700"
+                />
+              </div>
+            </div>
+
+            <textarea
+              rows={7}
+              value={csvText}
+              onChange={(e) => setCsvText(e.target.value)}
+              className="w-full p-3 rounded-xl border border-slate-200 font-mono text-xs"
+            />
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCsvModal(false)}
+                className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+              >
+                Import Rows
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

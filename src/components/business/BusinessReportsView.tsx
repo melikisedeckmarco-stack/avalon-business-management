@@ -1,0 +1,749 @@
+import React, { useMemo, useState } from 'react';
+import { Download, Printer } from 'lucide-react';
+import type { Business, BusinessAppState, BusinessBranch } from '../../businessTypes.ts';
+import type { UserAccount } from '../../types.ts';
+import { formatDateTime, formatTzs } from '../../utils/formatters.ts';
+import {
+  computeBusinessMetrics,
+  getDateRangeBounds,
+  getSaleRefundedTotal,
+  isPostedPosSale,
+} from '../../utils/posStorage.ts';
+import { exportGenericCsv } from '../../utils/storage.ts';
+
+interface BusinessReportsViewProps {
+  user: UserAccount;
+  business: Business;
+  branches: BusinessBranch[];
+  selectedBranchId: string;
+  onSelectBranch: (id: string) => void;
+  state: BusinessAppState;
+  onExportAudit: (businessId: string, reportType: string, count: number) => void;
+}
+
+type ReportTab =
+  | 'SUMMARY'
+  | 'BY_PRODUCT'
+  | 'BY_CATEGORY'
+  | 'BY_EMPLOYEE'
+  | 'BY_STORE'
+  | 'BY_PAYMENT'
+  | 'TAX_REFUNDS'
+  | 'PROFIT_COGS'
+  | 'INVENTORY'
+  | 'OPERATIONS';
+
+export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
+  user,
+  business,
+  branches,
+  selectedBranchId,
+  onSelectBranch,
+  state,
+  onExportAudit,
+}) => {
+  const canExport =
+    user.role === 'OWNER' ||
+    user.role === 'AUDITOR' ||
+    user.role === 'BUSINESS_MANAGER' ||
+    Boolean(user.permissions?.canExportReports);
+  const canViewCost =
+    user.role === 'OWNER' ||
+    user.role === 'AUDITOR' ||
+    user.role === 'BUSINESS_MANAGER' ||
+    Boolean(user.permissions?.canViewCostAndProfit);
+
+  const [reportTab, setReportTab] = useState<ReportTab>('SUMMARY');
+  const [preset, setPreset] = useState<'TODAY' | '7D' | '30D' | 'ALL' | 'CUSTOM'>('30D');
+  const [customFrom, setCustomFrom] = useState(
+    new Date(Date.now() - 29 * 86400_000).toISOString().slice(0, 10)
+  );
+  const [customTo, setCustomTo] = useState(new Date().toISOString().slice(0, 10));
+
+  const bounds = useMemo(
+    () => getDateRangeBounds(preset, customFrom, customTo),
+    [preset, customFrom, customTo]
+  );
+
+  const metrics = useMemo(
+    () => computeBusinessMetrics(state, business.id, selectedBranchId, bounds),
+    [state, business.id, selectedBranchId, bounds]
+  );
+
+  const salesInScope = useMemo(() => {
+    return state.sales.filter((s) => {
+      if (!isPostedPosSale(s)) return false;
+      if (s.businessId !== business.id) return false;
+      if (selectedBranchId !== 'ALL' && s.branchId !== selectedBranchId) return false;
+      const ts = Date.parse(s.completedAt || s.createdAt);
+      return ts >= bounds.startMs && ts <= bounds.endMs;
+    });
+  }, [state.sales, business.id, selectedBranchId, bounds]);
+
+  const branchNameMap = useMemo(
+    () => new Map(branches.map((b) => [b.id, b.name])),
+    [branches]
+  );
+
+  // Sales by Product
+  const byProductRows = useMemo(() => {
+    const map = new Map<
+      string,
+      { name: string; sku: string; qty: number; netRevenue: number; cogs: number }
+    >();
+    for (const s of salesInScope) {
+      for (const li of s.items) {
+        const netQty = Math.max(0, li.quantity - li.refundedQty);
+        if (netQty <= 0) continue;
+        const rev = Math.round((li.lineTotalTzs / li.quantity) * netQty);
+        const cost = Math.round(li.unitCostTzs * netQty);
+        const prev = map.get(li.productId);
+        if (prev) {
+          prev.qty += netQty;
+          prev.netRevenue += rev;
+          prev.cogs += cost;
+        } else {
+          map.set(li.productId, {
+            name: li.productName,
+            sku: li.sku,
+            qty: netQty,
+            netRevenue: rev,
+            cogs: cost,
+          });
+        }
+      }
+    }
+    return [...map.values()].sort((a, b) => b.netRevenue - a.netRevenue);
+  }, [salesInScope]);
+
+  // Sales by Category
+  const byCategoryRows = useMemo(() => {
+    const pCat = new Map(
+      state.products.filter((p) => p.businessId === business.id).map((p) => [p.id, p.categoryId])
+    );
+    const cName = new Map(
+      state.categories.filter((c) => c.businessId === business.id).map((c) => [c.id, c.name])
+    );
+    const map = new Map<string, { category: string; units: number; netRevenue: number }>();
+    for (const s of salesInScope) {
+      for (const li of s.items) {
+        const netQty = Math.max(0, li.quantity - li.refundedQty);
+        if (netQty <= 0) continue;
+        const cat = cName.get(pCat.get(li.productId) || '') || 'General';
+        const rev = Math.round((li.lineTotalTzs / li.quantity) * netQty);
+        const prev = map.get(cat);
+        if (prev) {
+          prev.units += netQty;
+          prev.netRevenue += rev;
+        } else {
+          map.set(cat, { category: cat, units: netQty, netRevenue: rev });
+        }
+      }
+    }
+    return [...map.values()].sort((a, b) => b.netRevenue - a.netRevenue);
+  }, [salesInScope, state.products, state.categories, business.id]);
+
+  // Sales by Employee
+  const byEmployeeRows = useMemo(() => {
+    const map = new Map<
+      string,
+      { name: string; receipts: number; netSales: number; refunds: number }
+    >();
+    for (const s of salesInScope) {
+      const ref = getSaleRefundedTotal(s);
+      const net = Math.max(0, s.totalTzs - ref);
+      const prev = map.get(s.cashierUserId);
+      if (prev) {
+        prev.receipts += 1;
+        prev.netSales += net;
+        prev.refunds += ref;
+      } else {
+        map.set(s.cashierUserId, {
+          name: s.cashierName,
+          receipts: 1,
+          netSales: net,
+          refunds: ref,
+        });
+      }
+    }
+    return [...map.values()].sort((a, b) => b.netSales - a.netSales);
+  }, [salesInScope]);
+
+  // Sales by Store
+  const byStoreRows = useMemo(() => {
+    return branches.map((b) => {
+      const m = computeBusinessMetrics(state, business.id, b.id, bounds);
+      return { branch: b, metrics: m };
+    });
+  }, [branches, state, business.id, bounds]);
+
+  // Sales by Payment Method
+  const byPaymentRows = useMemo(() => {
+    const map = new Map<string, { method: string; count: number; totalTzs: number }>();
+    for (const s of salesInScope) {
+      for (const pay of s.payments) {
+        const prev = map.get(pay.method);
+        if (prev) {
+          prev.count += 1;
+          prev.totalTzs += pay.amountTzs;
+        } else {
+          map.set(pay.method, { method: pay.method, count: 1, totalTzs: pay.amountTzs });
+        }
+      }
+    }
+    return [...map.values()].sort((a, b) => b.totalTzs - a.totalTzs);
+  }, [salesInScope]);
+
+  const handleExportCurrentCsv = () => {
+    if (!canExport) return;
+    let headers: string[] = [];
+    let rows: Array<Array<string | number>> = [];
+
+    if (reportTab === 'BY_PRODUCT' || reportTab === 'PROFIT_COGS') {
+      headers = [
+        'SKU',
+        'Product',
+        'Units Sold',
+        'Net Revenue (TZS)',
+        ...(canViewCost ? ['COGS (TZS)', 'Gross Profit (TZS)'] : []),
+      ];
+      rows = byProductRows.map((r) => [
+        r.sku,
+        r.name,
+        r.qty,
+        r.netRevenue,
+        ...(canViewCost ? [r.cogs, r.netRevenue - r.cogs] : []),
+      ]);
+    } else if (reportTab === 'BY_CATEGORY') {
+      headers = ['Category', 'Units', 'Net Revenue (TZS)'];
+      rows = byCategoryRows.map((r) => [r.category, r.units, r.netRevenue]);
+    } else if (reportTab === 'BY_EMPLOYEE') {
+      headers = ['Employee', 'Receipts', 'Refunds (TZS)', 'Net Sales (TZS)'];
+      rows = byEmployeeRows.map((r) => [r.name, r.receipts, r.refunds, r.netSales]);
+    } else if (reportTab === 'BY_STORE') {
+      headers = [
+        'Store',
+        'Receipts',
+        'Net Sales (TZS)',
+        ...(canViewCost ? ['Gross Profit (TZS)', 'Est. Net Profit (TZS)'] : []),
+      ];
+      rows = byStoreRows.map((r) => [
+        r.branch.name,
+        r.metrics.receiptCount,
+        r.metrics.netSalesTzs,
+        ...(canViewCost ? [r.metrics.grossProfitTzs, r.metrics.estimatedNetProfitTzs] : []),
+      ]);
+    } else if (reportTab === 'BY_PAYMENT') {
+      headers = ['Payment Method', 'Entries', 'Amount Tendered (TZS)'];
+      rows = byPaymentRows.map((r) => [r.method, r.count, r.totalTzs]);
+    } else {
+      headers = [
+        'Receipt #',
+        'Date',
+        'Store',
+        'Cashier',
+        'Status',
+        'Discounts (TZS)',
+        'Tax (TZS)',
+        'Total (TZS)',
+        'Refunded (TZS)',
+      ];
+      rows = salesInScope.map((s) => [
+        s.receiptNumber,
+        s.completedAt || s.createdAt,
+        branchNameMap.get(s.branchId) || s.branchId,
+        s.cashierName,
+        s.status,
+        s.itemDiscountsTzs + s.receiptDiscountTzs,
+        s.taxTotalTzs,
+        s.totalTzs,
+        getSaleRefundedTotal(s),
+      ]);
+    }
+
+    exportGenericCsv(headers, rows, `${business.code.toLowerCase()}-${reportTab.toLowerCase()}`);
+    onExportAudit(business.id, reportTab, rows.length);
+  };
+
+  const REPORT_TABS: Array<{ id: ReportTab; label: string; hide?: boolean }> = [
+    { id: 'SUMMARY', label: '1. Sales Summary' },
+    { id: 'BY_PRODUCT', label: '2. By Product' },
+    { id: 'BY_CATEGORY', label: '3. By Category' },
+    { id: 'BY_EMPLOYEE', label: '4. By Employee' },
+    { id: 'BY_STORE', label: '5. By Store' },
+    { id: 'BY_PAYMENT', label: '6. Payment Methods' },
+    { id: 'TAX_REFUNDS', label: '7. Discounts/Tax/Refunds' },
+    { id: 'PROFIT_COGS', label: '8. Gross Profit & COGS', hide: !canViewCost },
+    { id: 'INVENTORY', label: '9. Inventory Valuation' },
+    { id: 'OPERATIONS', label: '10. POs, Customers & Shifts' },
+  ];
+
+  return (
+    <div className="space-y-5">
+      {/* Header & Controls */}
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 no-print">
+        <div>
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-royal-950">
+            Business Reports · {business.name}
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-600">
+            Isolated business sales, COGS, tax, inventory, and operational reporting.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Filter report branch"
+            value={selectedBranchId}
+            onChange={(e) => onSelectBranch(e.target.value)}
+            className="h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold"
+          >
+            <option value="ALL">All Stores ({branches.length})</option>
+            {branches.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Date preset"
+            value={preset}
+            onChange={(e) =>
+              setPreset(e.target.value as 'TODAY' | '7D' | '30D' | 'ALL' | 'CUSTOM')
+            }
+            className="h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold"
+          >
+            <option value="TODAY">Today</option>
+            <option value="7D">Last 7 Days</option>
+            <option value="30D">Last 30 Days</option>
+            <option value="ALL">All Time</option>
+            <option value="CUSTOM">Custom Range</option>
+          </select>
+
+          {canExport && (
+            <button
+              type="button"
+              onClick={handleExportCurrentCsv}
+              className="min-h-[40px] px-3.5 rounded-xl bg-royal-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-amber-400" />
+              <span>Export CSV</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>Print</span>
+          </button>
+        </div>
+      </div>
+
+      {preset === 'CUSTOM' && (
+        <div className="flex flex-wrap gap-3 bg-white border border-slate-200 rounded-xl p-3 text-xs no-print">
+          <div className="flex items-center gap-2">
+            <span className="font-semibold text-slate-600">From:</span>
+            <input
+              type="date"
+              value={customFrom}
+              onChange={(e) => setCustomFrom(e.target.value)}
+              className="h-9 px-2 rounded-lg border border-slate-200"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="font-semibold text-slate-600">To:</span>
+            <input
+              type="date"
+              value={customTo}
+              onChange={(e) => setCustomTo(e.target.value)}
+              className="h-9 px-2 rounded-lg border border-slate-200"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* 10 Report Switcher */}
+      <div className="flex flex-wrap gap-1.5 no-print">
+        {REPORT_TABS.filter((t) => !t.hide).map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setReportTab(t.id)}
+            className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+              reportTab === t.id
+                ? 'bg-amber-400 text-royal-950'
+                : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Report Body */}
+      {reportTab === 'SUMMARY' && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="bg-white border border-slate-200 rounded-2xl p-4">
+            <div className="text-xs text-slate-500">Gross Sales</div>
+            <div className="mt-1 font-display text-xl font-bold text-royal-950 tabular-nums">
+              {formatTzs(metrics.grossSalesTzs)}
+            </div>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-2xl p-4">
+            <div className="text-xs text-slate-500">Refunds</div>
+            <div className="mt-1 font-display text-xl font-bold text-red-700 tabular-nums">
+              {formatTzs(metrics.refundsTotalTzs)}
+            </div>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-2xl p-4">
+            <div className="text-xs text-slate-500">Net Sales</div>
+            <div className="mt-1 font-display text-xl font-bold text-emerald-700 tabular-nums">
+              {formatTzs(metrics.netSalesTzs)}
+            </div>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-2xl p-4">
+            <div className="text-xs text-slate-500">Receipts &amp; Avg Ticket</div>
+            <div className="mt-1 font-display text-lg font-bold text-royal-950 tabular-nums">
+              {metrics.receiptCount} · {formatTzs(metrics.avgTicketTzs)}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {reportTab === 'BY_PRODUCT' && (
+        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
+                <th className="py-3 px-4">Product</th>
+                <th className="py-3 px-4 text-right">Units Sold</th>
+                <th className="py-3 px-4 text-right">Net Revenue</th>
+                {canViewCost && <th className="py-3 px-4 text-right">Gross Profit</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {byProductRows.map((r) => (
+                <tr key={r.sku}>
+                  <td className="py-3 px-4">
+                    <div className="font-semibold text-royal-950">{r.name}</div>
+                    <div className="text-[11px] font-mono text-slate-500">{r.sku}</div>
+                  </td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums">{r.qty}</td>
+                  <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
+                    {formatTzs(r.netRevenue)}
+                  </td>
+                  {canViewCost && (
+                    <td className="py-3 px-4 text-right font-mono font-bold text-emerald-700 tabular-nums">
+                      {formatTzs(r.netRevenue - r.cogs)}
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {reportTab === 'BY_CATEGORY' && (
+        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
+                <th className="py-3 px-4">Category</th>
+                <th className="py-3 px-4 text-right">Units</th>
+                <th className="py-3 px-4 text-right">Net Revenue</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {byCategoryRows.map((r) => (
+                <tr key={r.category}>
+                  <td className="py-3 px-4 font-semibold text-royal-950">{r.category}</td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums">{r.units}</td>
+                  <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
+                    {formatTzs(r.netRevenue)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {reportTab === 'BY_EMPLOYEE' && (
+        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
+                <th className="py-3 px-4">Employee</th>
+                <th className="py-3 px-4 text-right">Receipts</th>
+                <th className="py-3 px-4 text-right">Refunds</th>
+                <th className="py-3 px-4 text-right">Net Sales</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {byEmployeeRows.map((r) => (
+                <tr key={r.name}>
+                  <td className="py-3 px-4 font-semibold text-royal-950">{r.name}</td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums">{r.receipts}</td>
+                  <td className="py-3 px-4 text-right font-mono text-red-700 tabular-nums">
+                    {formatTzs(r.refunds)}
+                  </td>
+                  <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
+                    {formatTzs(r.netSales)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {reportTab === 'BY_STORE' && (
+        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
+                <th className="py-3 px-4">Store</th>
+                <th className="py-3 px-4 text-right">Receipts</th>
+                <th className="py-3 px-4 text-right">Net Sales</th>
+                {canViewCost && <th className="py-3 px-4 text-right">Gross Profit</th>}
+                {canViewCost && <th className="py-3 px-4 text-right">Expenses</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {byStoreRows.map((r) => (
+                <tr key={r.branch.id}>
+                  <td className="py-3 px-4 font-semibold text-royal-950">
+                    {r.branch.name} ({r.branch.code})
+                  </td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums">
+                    {r.metrics.receiptCount}
+                  </td>
+                  <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
+                    {formatTzs(r.metrics.netSalesTzs)}
+                  </td>
+                  {canViewCost && (
+                    <td className="py-3 px-4 text-right font-mono text-emerald-700 tabular-nums">
+                      {formatTzs(r.metrics.grossProfitTzs)}
+                    </td>
+                  )}
+                  {canViewCost && (
+                    <td className="py-3 px-4 text-right font-mono text-red-700 tabular-nums">
+                      {formatTzs(r.metrics.expensesTotalTzs)}
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {reportTab === 'BY_PAYMENT' && (
+        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
+                <th className="py-3 px-4">Payment Method</th>
+                <th className="py-3 px-4 text-right">Payment Splits</th>
+                <th className="py-3 px-4 text-right">Total Tendered</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {byPaymentRows.map((r) => (
+                <tr key={r.method}>
+                  <td className="py-3 px-4 font-semibold text-royal-950">{r.method}</td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums">{r.count}</td>
+                  <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
+                    {formatTzs(r.totalTzs)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {reportTab === 'TAX_REFUNDS' && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="bg-white border border-slate-200 rounded-2xl p-4">
+            <div className="text-xs text-slate-500">Discounts Granted</div>
+            <div className="mt-1 font-display text-xl font-bold text-amber-800 tabular-nums">
+              {formatTzs(metrics.discountsTotalTzs)}
+            </div>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-2xl p-4">
+            <div className="text-xs text-slate-500">Tax Collected</div>
+            <div className="mt-1 font-display text-xl font-bold text-royal-950 tabular-nums">
+              {formatTzs(metrics.taxCollectedTzs)}
+            </div>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-2xl p-4">
+            <div className="text-xs text-slate-500">Total Refunds Issued</div>
+            <div className="mt-1 font-display text-xl font-bold text-red-700 tabular-nums">
+              {formatTzs(metrics.refundsTotalTzs)}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {reportTab === 'PROFIT_COGS' && canViewCost && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 grid grid-cols-2 lg:grid-cols-5 gap-3 text-xs tabular-nums">
+          <div className="bg-slate-50 rounded-xl p-3">
+            <div className="text-slate-500">Net Sales (incl. tax)</div>
+            <div className="font-mono font-bold text-base text-royal-950 mt-1">
+              {formatTzs(metrics.netSalesTzs)}
+            </div>
+          </div>
+          <div className="bg-slate-50 rounded-xl p-3">
+            <div className="text-slate-500">Cost of Goods Sold</div>
+            <div className="font-mono font-bold text-base text-slate-800 mt-1">
+              {formatTzs(metrics.cogsTzs)}
+            </div>
+          </div>
+          <div className="bg-slate-50 rounded-xl p-3">
+            <div className="text-slate-500">Gross Profit (ex. tax)</div>
+            <div className="font-mono font-bold text-base text-emerald-700 mt-1">
+              {formatTzs(metrics.grossProfitTzs)}
+            </div>
+          </div>
+          <div className="bg-slate-50 rounded-xl p-3">
+            <div className="text-slate-500">Business Expenses</div>
+            <div className="font-mono font-bold text-base text-red-700 mt-1">
+              {formatTzs(metrics.expensesTotalTzs)}
+            </div>
+          </div>
+          <div className="bg-royal-950 text-white rounded-xl p-3">
+            <div className="text-blue-200">Estimated Net Profit</div>
+            <div className="font-mono font-bold text-base text-amber-300 mt-1">
+              {formatTzs(metrics.estimatedNetProfitTzs)}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {reportTab === 'INVENTORY' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="bg-white border border-slate-200 rounded-2xl p-4">
+              <div className="text-xs text-slate-500">Low / Out Stock Alerts</div>
+              <div className="mt-1 font-display text-lg font-bold text-amber-800 tabular-nums">
+                {metrics.lowStockCount} Low · {metrics.outOfStockCount} Out
+              </div>
+            </div>
+            {canViewCost && (
+              <div className="bg-white border border-slate-200 rounded-2xl p-4">
+                <div className="text-xs text-slate-500">Stock Valuation (Cost)</div>
+                <div className="mt-1 font-display text-lg font-bold text-royal-950 tabular-nums">
+                  {formatTzs(metrics.stockValuationCostTzs)}
+                </div>
+              </div>
+            )}
+            <div className="bg-white border border-slate-200 rounded-2xl p-4">
+              <div className="text-xs text-slate-500">Retail Stock Value</div>
+              <div className="mt-1 font-display text-lg font-bold text-royal-950 tabular-nums">
+                {formatTzs(metrics.stockRetailValueTzs)}
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-100 font-bold text-xs text-royal-950">
+              Recent Stock Movements
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                    <th className="py-2.5 px-4">Time</th>
+                    <th className="py-2.5 px-4">Product</th>
+                    <th className="py-2.5 px-4">Type</th>
+                    <th className="py-2.5 px-4 text-right">Delta</th>
+                    <th className="py-2.5 px-4 text-right">Balance</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {state.stockMovements
+                    .filter((m) => m.businessId === business.id)
+                    .slice(0, 30)
+                    .map((m) => (
+                      <tr key={m.id}>
+                        <td className="py-2 px-4 text-slate-500">{formatDateTime(m.createdAt)}</td>
+                        <td className="py-2 px-4 font-semibold text-royal-950">{m.productName}</td>
+                        <td className="py-2 px-4 font-mono">{m.type}</td>
+                        <td className="py-2 px-4 text-right font-mono font-bold">
+                          {m.quantityDelta > 0 ? `+${m.quantityDelta}` : m.quantityDelta}
+                        </td>
+                        <td className="py-2 px-4 text-right font-mono">{m.balanceAfter}</td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {reportTab === 'OPERATIONS' && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2">
+            <h3 className="font-display font-bold text-sm text-royal-950">Suppliers &amp; POs</h3>
+            <div>
+              Purchase Orders:{' '}
+              <strong>
+                {state.purchaseOrders.filter((po) => po.businessId === business.id).length}
+              </strong>
+            </div>
+            <div>
+              Payables Owed:{' '}
+              <strong className="font-mono text-amber-800">
+                {formatTzs(
+                  state.suppliers
+                    .filter((s) => s.businessId === business.id)
+                    .reduce((acc, s) => acc + s.balanceOwedTzs, 0)
+                )}
+              </strong>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2">
+            <h3 className="font-display font-bold text-sm text-royal-950">Customers &amp; Credit</h3>
+            <div>
+              Registered Customers:{' '}
+              <strong>
+                {state.customers.filter((c) => c.businessId === business.id).length}
+              </strong>
+            </div>
+            <div>
+              Credit Receivables:{' '}
+              <strong className="font-mono text-amber-800">
+                {formatTzs(
+                  state.customers
+                    .filter((c) => c.businessId === business.id)
+                    .reduce((acc, c) => acc + c.creditBalanceTzs, 0)
+                )}
+              </strong>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2">
+            <h3 className="font-display font-bold text-sm text-royal-950">POS Cash Shifts</h3>
+            <div>
+              Open Drawer Cash:{' '}
+              <strong className="font-mono text-emerald-700">
+                {formatTzs(metrics.openPosCashTzs)}
+              </strong>
+            </div>
+            <div>
+              Total Shifts Recorded:{' '}
+              <strong>{state.shifts.filter((s) => s.businessId === business.id).length}</strong>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
