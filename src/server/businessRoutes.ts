@@ -371,6 +371,7 @@ function processPosSaleCore(
     idempotencyKey?: string;
     businessId: string;
     branchId: string;
+    terminalId?: string | null;
     shiftId?: string | null;
     customerId?: string | null;
     ticketName?: string;
@@ -626,10 +627,19 @@ function processPosSaleCore(
       : now;
 
   const actor = input.cashierUser || user;
-  const receiptCount = state.sales.filter((s) => s.businessId === business.id).length + 101;
-  const receiptNumber =
-    heldExisting?.receiptNumber ||
-    `${branch.code}-${String(receiptCount).padStart(6, '0')}`;
+  const terminal = input.terminalId
+    ? state.terminals.find((t) => t.id === input.terminalId)
+    : undefined;
+  const assignedTerminalId = terminal?.id || input.terminalId || null;
+  const assignedTerminalName = terminal?.name || undefined;
+
+  let receiptSeq = state.sales.filter((s) => s.businessId === business.id).length + 101;
+  let candidateReceipt = `${branch.code}-${String(receiptSeq).padStart(6, '0')}`;
+  while (state.sales.some((s) => s.receiptNumber === candidateReceipt)) {
+    receiptSeq += 1;
+    candidateReceipt = `${branch.code}-${String(receiptSeq).padStart(6, '0')}`;
+  }
+  const receiptNumber = heldExisting?.receiptNumber || candidateReceipt;
 
   if (input.mode === 'HOLD') {
     const heldSale: PosSale = {
@@ -638,6 +648,8 @@ function processPosSaleCore(
       receiptNumber,
       businessId: business.id,
       branchId: branch.id,
+      terminalId: assignedTerminalId,
+      terminalName: assignedTerminalName,
       shiftId: input.shiftId || null,
       cashierUserId: actor.id,
       cashierName: actor.name,
@@ -2566,6 +2578,7 @@ export function registerBusinessRoutes(
     const body = req.body as {
       businessId?: string;
       branchId?: string;
+      terminalId?: string;
       openingCashTzs?: number;
     };
     const openingCashTzs = Math.round(Number(body.openingCashTzs ?? 0));
@@ -2582,13 +2595,25 @@ export function registerBusinessRoutes(
         if (!canAccessBranch(user, state, businessId, branchId)) {
           throw { status: 403, message: 'Access denied for branch shift.' };
         }
-        if (state.shifts.some((s) => s.branchId === branchId && s.status === 'OPEN')) {
-          throw { status: 409, message: 'A POS cash shift is already open for this store.' };
+        const terminal = body.terminalId
+          ? state.terminals.find((t) => t.id === body.terminalId && t.branchId === branchId)
+          : undefined;
+
+        if (terminal) {
+          if (state.shifts.some((s) => s.terminalId === terminal.id && s.status === 'OPEN')) {
+            throw { status: 409, message: `A POS cash shift is already open on terminal ${terminal.name}.` };
+          }
+        } else {
+          if (state.shifts.some((s) => s.branchId === branchId && !s.terminalId && s.status === 'OPEN')) {
+            throw { status: 409, message: 'A POS cash shift is already open for this store.' };
+          }
         }
         const created: PosShift = {
           id: makeId('shf'),
           businessId,
           branchId,
+          terminalId: terminal?.id || null,
+          terminalName: terminal?.name || undefined,
           openedByUserId: user.id,
           openedByName: user.name,
           status: 'OPEN',
@@ -2603,6 +2628,13 @@ export function registerBusinessRoutes(
           openedAt: new Date().toISOString(),
         };
         state.shifts.unshift(created);
+
+        if (terminal) {
+          terminal.currentShiftId = created.id;
+          terminal.assignedCashierUserId = user.id;
+          terminal.assignedCashierName = user.name;
+          terminal.updatedAt = new Date().toISOString();
+        }
 
         appendBizAudit(state, {
           userId: user.id,
@@ -2746,6 +2778,14 @@ export function registerBusinessRoutes(
         found.varianceExplanation = explanation || 'Balanced shift close';
         found.closedAt = new Date().toISOString();
         found.closedByName = user.name;
+
+        if (found.terminalId) {
+          const terminal = state.terminals.find((t) => t.id === found.terminalId);
+          if (terminal) {
+            terminal.currentShiftId = null;
+            terminal.updatedAt = new Date().toISOString();
+          }
+        }
 
         appendBizAudit(state, {
           userId: user.id,
@@ -3109,6 +3149,45 @@ export function registerBusinessRoutes(
     }
   });
 
+  // 14b. Bounded / Paginated POS Sales Query
+  app.get('/api/business/sales', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    const state = getBusinessState();
+    const qBiz = typeof req.query.businessId === 'string' ? req.query.businessId.trim() : '';
+    const qBranch = typeof req.query.branchId === 'string' ? req.query.branchId.trim() : '';
+
+    const businessId = user.role === 'OWNER' ? qBiz : user.businessId || '';
+    const branchId = qBranch || (user.role === 'OWNER' ? '' : user.branchId || '');
+
+    let filtered = state.sales;
+    if (businessId) {
+      filtered = filtered.filter((s) => s.businessId === businessId);
+    }
+    if (branchId) {
+      filtered = filtered.filter((s) => s.branchId === branchId);
+    }
+    if (user.role === 'CASHIER' && user.branchId) {
+      filtered = filtered.filter((s) => s.branchId === user.branchId);
+    }
+
+    const rawLimit = Number(req.query.limit);
+    const rawOffset = Number(req.query.offset);
+    const limit = Math.min(Math.max(Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 50, 1), 200);
+    const offset = Math.max(Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0, 0);
+
+    const totalCount = filtered.length;
+    const paged = filtered.slice(offset, offset + limit);
+    const hasMore = offset + limit < totalCount;
+
+    res.json({
+      sales: paged,
+      totalCount,
+      limit,
+      offset,
+      hasMore,
+    });
+  });
+
   // 15. POS Sales (Complete or Hold)
   app.post('/api/business/sales', requireAuth, (req: AuthedBizRequest, res) => {
     const user = req.authUser!;
@@ -3123,6 +3202,7 @@ export function registerBusinessRoutes(
       idempotencyKey?: string;
       businessId?: string;
       branchId?: string;
+      terminalId?: string | null;
       shiftId?: string | null;
       customerId?: string | null;
       ticketName?: string;
@@ -3157,6 +3237,7 @@ export function registerBusinessRoutes(
           idempotencyKey: body.idempotencyKey,
           businessId,
           branchId,
+          terminalId: body.terminalId,
           shiftId: body.shiftId,
           customerId: body.customerId,
           ticketName: body.ticketName,

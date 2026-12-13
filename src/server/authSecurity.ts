@@ -346,7 +346,13 @@ export function validateCsrfRequest(params: {
       typeof params.requestedWithHeader === 'string'
         ? params.requestedWithHeader.trim().toLowerCase()
         : '';
-    if (custom !== '1' && custom !== 'true' && reqWith !== 'xmlhttprequest') {
+    if (
+      custom !== '1' &&
+      custom !== 'true' &&
+      custom !== 'avalon-web' &&
+      !custom.startsWith('avalon') &&
+      reqWith !== 'xmlhttprequest'
+    ) {
       return {
         valid: false,
         reason: 'Missing required X-Avalon-Client CSRF protection header.',

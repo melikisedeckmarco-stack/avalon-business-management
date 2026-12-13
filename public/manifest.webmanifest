@@ -1,0 +1,32 @@
+{
+  "id": "/",
+  "name": "AVALON BUSINESS MANAGEMENT SYSTEM",
+  "short_name": "AVALON",
+  "description": "AVALON INVESTMENT Business Management & Money Services Platform",
+  "theme_color": "#071942",
+  "background_color": "#071942",
+  "display": "standalone",
+  "orientation": "any",
+  "start_url": "/",
+  "scope": "/",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

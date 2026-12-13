@@ -1063,6 +1063,13 @@ function writeMoneyStateToDb(
     'dataSourceMode',
     state.dataSourceMode
   );
+  const curMoneyVerRow = db
+    .prepare(`SELECT value FROM app_meta WHERE key = 'moneyVersion'`)
+    .get() as { value?: string } | undefined;
+  const nextMoneyVer = (curMoneyVerRow?.value ? Number(curMoneyVerRow.value) : 0) + 1;
+  db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES ('moneyVersion', ?)`).run(
+    String(nextMoneyVer)
+  );
 }
 
 function writeBusinessStateToDb(
@@ -1527,6 +1534,13 @@ function writeBusinessStateToDb(
   db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)`).run(
     'lastPosSyncAt',
     state.lastPosSyncAt || ''
+  );
+  const curBizVerRow = db
+    .prepare(`SELECT value FROM app_meta WHERE key = 'businessVersion'`)
+    .get() as { value?: string } | undefined;
+  const nextBizVer = (curBizVerRow?.value ? Number(curBizVerRow.value) : 0) + 1;
+  db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES ('businessVersion', ?)`).run(
+    String(nextBizVer)
   );
 }
 
@@ -2506,3 +2520,39 @@ export function resetAllDemoStates(): {
     return { money: freshMoney, business: freshBiz };
   });
 }
+
+export function getSyncVersions(): {
+  moneyVersion: number;
+  businessVersion: number;
+  serverTime: string;
+} {
+  const db = ensureDb();
+  const mRow = db
+    .prepare(`SELECT value FROM app_meta WHERE key = 'moneyVersion'`)
+    .get() as { value?: string } | undefined;
+  const bRow = db
+    .prepare(`SELECT value FROM app_meta WHERE key = 'businessVersion'`)
+    .get() as { value?: string } | undefined;
+  return {
+    moneyVersion: mRow?.value ? Number(mRow.value) : 1,
+    businessVersion: bRow?.value ? Number(bRow.value) : 1,
+    serverTime: new Date().toISOString(),
+  };
+}
+
+export function incrementSyncVersion(module: 'MONEY' | 'BUSINESS'): number {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const key = module === 'MONEY' ? 'moneyVersion' : 'businessVersion';
+    const row = db
+      .prepare(`SELECT value FROM app_meta WHERE key = ?`)
+      .get(key) as { value?: string } | undefined;
+    const nextVer = (row?.value ? Number(row.value) : 0) + 1;
+    db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)`).run(
+      key,
+      String(nextVer)
+    );
+    return nextVer;
+  });
+}
+

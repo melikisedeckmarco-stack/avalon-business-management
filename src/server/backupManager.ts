@@ -53,7 +53,22 @@ export function resolveBackupDir(): string {
 
 export function resolveOffsiteBackupDir(): string | null {
   const dir = (process.env.AVALON_OFFSITE_BACKUP_DIR || '').trim();
-  return dir ? path.resolve(dir) : null;
+  if (!dir) return null;
+  const resolved = path.resolve(dir);
+  const liveDbDir = path.dirname(path.resolve(resolveDbPath()));
+  const localBackupDir = path.resolve(resolveBackupDir());
+
+  if (resolved === liveDbDir || resolved.startsWith(liveDbDir + path.sep)) {
+    throw new Error(
+      'FATAL BACKUP CONFIGURATION: AVALON_OFFSITE_BACKUP_DIR must not reside inside the live database directory.'
+    );
+  }
+  if (resolved === localBackupDir || resolved.startsWith(localBackupDir + path.sep)) {
+    throw new Error(
+      'FATAL BACKUP CONFIGURATION: AVALON_OFFSITE_BACKUP_DIR must not reside inside the local backup directory.'
+    );
+  }
+  return resolved;
 }
 
 function createFilesystemOffsiteAdapter(): OffsiteBackupAdapter | null {
@@ -565,3 +580,97 @@ export function startScheduledBackupRunner(): void {
     scheduledTimer.unref();
   }
 }
+
+export function testRestoreIsolated(params: {
+  backupId?: string;
+  fileName?: string;
+  backupDir?: string;
+  encryptionKey?: string;
+}): {
+  valid: boolean;
+  integrityCheck: string;
+  foreignKeyViolations: number;
+  checksumMatched: boolean;
+  checksumSha256: string;
+  tableCounts: Record<string, number>;
+  testedFileName: string;
+} {
+  const backupDir = path.resolve(params.backupDir || resolveBackupDir());
+  let targetFileName = params.fileName || '';
+  let expectedChecksum: string | undefined;
+
+  if (params.backupId) {
+    const rec = getBackupHistoryById(params.backupId);
+    if (!rec) {
+      throw new Error(`Backup record not found: ${params.backupId}`);
+    }
+    targetFileName = rec.fileName;
+    expectedChecksum = rec.checksumSha256;
+  }
+
+  if (!targetFileName) {
+    throw new Error('Either backupId or fileName is required.');
+  }
+
+  const backupPath = resolveBackupFileWithinDir(targetFileName, backupDir);
+  if (!fs.existsSync(backupPath)) {
+    throw new Error(`Backup file not found on disk: ${targetFileName}`);
+  }
+
+  const manifestPath = `${backupPath}.manifest.json`;
+  if (!expectedChecksum && fs.existsSync(manifestPath)) {
+    const man = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+      checksumSha256?: string;
+    };
+    expectedChecksum = man.checksumSha256;
+  }
+
+  const rawPayload = fs.readFileSync(backupPath);
+  const isEncrypted = backupPath.endsWith('.enc');
+  const plainBytes = isEncrypted
+    ? decryptSnapshotBuffer(
+        rawPayload,
+        (() => {
+          const k = (
+            params.encryptionKey ??
+            process.env.AVALON_BACKUP_ENCRYPTION_KEY ??
+            ''
+          ).trim();
+          if (!k) {
+            throw new Error(
+              'Encryption key is required to restore an encrypted backup.'
+            );
+          }
+          return k;
+        })()
+      )
+    : rawPayload;
+
+  const stagedPath = path.join(
+    os.tmpdir(),
+    `avalon-restore-test-${crypto.randomUUID()}.sqlite`
+  );
+
+  try {
+    fs.writeFileSync(stagedPath, plainBytes, { mode: 0o600 });
+    const verification = inspectStagedSqlite(stagedPath, expectedChecksum);
+    return {
+      valid: verification.valid,
+      integrityCheck: verification.integrityCheck,
+      foreignKeyViolations: verification.foreignKeyViolations,
+      checksumMatched: verification.checksumMatched,
+      checksumSha256: verification.checksumSha256,
+      tableCounts: verification.tableCounts,
+      testedFileName: targetFileName,
+    };
+  } finally {
+    if (fs.existsSync(stagedPath)) {
+      try {
+        fs.unlinkSync(stagedPath);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
+}
+
