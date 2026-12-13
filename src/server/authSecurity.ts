@@ -166,7 +166,14 @@ export function resolveTrustProxySetting(): number | false {
       return Math.floor(parsed);
     }
   }
-  if (isProductionRuntime() || process.env.RENDER || process.env.K_SERVICE) {
+  if (
+    isProductionRuntime() ||
+    process.env.RENDER ||
+    process.env.K_SERVICE ||
+    process.env.RAILWAY_ENVIRONMENT ||
+    process.env.RAILWAY_PROJECT_ID ||
+    process.env.RAILWAY_PUBLIC_DOMAIN
+  ) {
     return 1;
   }
   return false;
@@ -378,6 +385,11 @@ export function validateCsrfRequest(params: {
 
   const appUrlOrigin = normalizeOriginCandidate(process.env.APP_URL);
   if (appUrlOrigin) expectedOrigins.add(appUrlOrigin);
+
+  if (process.env.RAILWAY_PUBLIC_DOMAIN) {
+    const railwayOrigin = normalizeOriginCandidate(`https://${process.env.RAILWAY_PUBLIC_DOMAIN}`);
+    if (railwayOrigin) expectedOrigins.add(railwayOrigin);
+  }
 
   const extraOrigins = (process.env.AVALON_ALLOWED_ORIGINS || '')
     .split(',')

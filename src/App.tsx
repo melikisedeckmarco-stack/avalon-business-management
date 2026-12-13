@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AccountAndAdminModal } from './components/AccountAndAdminModal';
 import { AppShell } from './components/AppShell';
 import { AuditLogsView, BranchesView } from './components/BranchesAndAuditView';
 import { DashboardView } from './components/DashboardView';
 import { FloatManagementView } from './components/FloatManagementView';
 import { LedgerView } from './components/LedgerView';
 import { LoginScreen } from './components/LoginScreen';
+import { PWAOfflineBanner } from './components/PWAControls';
 import { ReportsView } from './components/ReportsView';
 import { TransactionFormView } from './components/TransactionFormView';
 import { BusinessDashboardView } from './components/business/BusinessDashboardView';
@@ -44,15 +46,22 @@ import {
 } from './utils/posStorage';
 import {
   buildIdempotencyKey,
+  getOrCreateClientDeviceId,
   isDuplicateTransaction,
   loadOfflineQueue,
   saveOfflineQueue,
 } from './utils/storage';
 
 export default function App() {
-  // Keep auth Bearer token & user profile strictly in React memory (never localStorage)
+  // Keep auth Bearer token (if any) & user profile strictly in React memory (never localStorage)
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserAccount | null>(null);
+  const [isHydratingAuth, setIsHydratingAuth] = useState<boolean>(true);
+  const [adminModalState, setAdminModalState] = useState<{
+    open: boolean;
+    tab: 'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS';
+  }>({ open: false, tab: 'DEVICES' });
+  const syncVersionsRef = useRef<{ moneyVersion: number; businessVersion: number } | null>(null);
 
   // Active Module
   const [activeModule, setActiveModule] = useState<AppModule>('MONEY_SERVICES');
@@ -114,10 +123,16 @@ export default function App() {
       if (authToken) {
         headers.set('Authorization', `Bearer ${authToken}`);
       }
+      if (!headers.has('X-Avalon-Client')) {
+        headers.set('X-Avalon-Client', 'avalon-web');
+      }
+      if (!headers.has('X-Avalon-Device-Id')) {
+        headers.set('X-Avalon-Device-Id', getOrCreateClientDeviceId());
+      }
       if (options.body && !headers.has('Content-Type')) {
         headers.set('Content-Type', 'application/json');
       }
-      return fetch(url, { ...options, headers });
+      return fetch(url, { ...options, credentials: 'include', headers });
     },
     [authToken]
   );
@@ -143,7 +158,7 @@ export default function App() {
   );
 
   const refreshServerState = useCallback(async () => {
-    if (!authToken || isOffline || !hasMoneyAccess) return;
+    if (!user || isOffline || !hasMoneyAccess) return;
     try {
       const res = await authFetch('/api/state');
       if (res.status === 401) {
@@ -158,10 +173,10 @@ export default function App() {
     } catch {
       // Keep cached state
     }
-  }, [authToken, authFetch, isOffline, hasMoneyAccess]);
+  }, [user, authFetch, isOffline, hasMoneyAccess]);
 
   const refreshBusinessState = useCallback(async () => {
-    if (!authToken || isOffline || !hasBizAccess) return;
+    if (!user || isOffline || !hasBizAccess) return;
     try {
       const res = await authFetch('/api/business/state');
       if (res.status === 401) {
@@ -176,16 +191,80 @@ export default function App() {
     } catch {
       // Keep cached state
     }
-  }, [authToken, authFetch, isOffline, hasBizAccess]);
+  }, [user, authFetch, isOffline, hasBizAccess]);
 
   useEffect(() => {
-    if (authToken && !isOffline) {
+    if (user && !isOffline) {
       if (hasMoneyAccess) void refreshServerState();
       if (hasBizAccess) void refreshBusinessState();
     }
   }, [
-    authToken,
+    user,
     isOffline,
+    hasMoneyAccess,
+    hasBizAccess,
+    refreshServerState,
+    refreshBusinessState,
+  ]);
+
+  // Multi-branch live sync pulse polling
+  useEffect(() => {
+    if (!user || isOffline) return;
+
+    const checkPulse = async () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
+      try {
+        const res = await authFetch('/api/sync/pulse');
+        if (res.status === 401) {
+          setAuthToken(null);
+          setUser(null);
+          return;
+        }
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          moneyVersion?: number;
+          businessVersion?: number;
+        };
+        const nextMoney = Number(data.moneyVersion || 0);
+        const nextBiz = Number(data.businessVersion || 0);
+        const prev = syncVersionsRef.current;
+        syncVersionsRef.current = {
+          moneyVersion: nextMoney,
+          businessVersion: nextBiz,
+        };
+        if (prev) {
+          if (nextMoney > prev.moneyVersion && hasMoneyAccess) {
+            void refreshServerState();
+          }
+          if (nextBiz > prev.businessVersion && hasBizAccess) {
+            void refreshBusinessState();
+          }
+        }
+      } catch {
+        // Ignore transient network poll errors
+      }
+    };
+
+    void checkPulse();
+    const timer = window.setInterval(() => {
+      void checkPulse();
+    }, 12000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void checkPulse();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [
+    user,
+    isOffline,
+    authFetch,
     hasMoneyAccess,
     hasBizAccess,
     refreshServerState,
@@ -244,12 +323,7 @@ export default function App() {
     serverState.floatAdjustments,
   ]);
 
-  const handleLoginSuccess = (payload: {
-    token: string;
-    user: UserAccount;
-  }) => {
-    const u = payload.user;
-    setAuthToken(payload.token);
+  const applyAuthenticatedUser = useCallback((u: UserAccount) => {
     setUser(u);
     setActiveRoute('DASHBOARD');
     setActiveBizRoute(u.role === 'CASHIER' ? 'POS' : 'BIZ_DASHBOARD');
@@ -279,10 +353,49 @@ export default function App() {
         ? 'ALL'
         : u.branchId || 'ALL'
     );
+  }, []);
+
+  // Hydrate HttpOnly cookie session on initial load
+  useEffect(() => {
+    let active = true;
+    const hydrateSession = async () => {
+      try {
+        const res = await fetch('/api/auth/me', {
+          credentials: 'include',
+          headers: {
+            'X-Avalon-Client': 'avalon-web',
+            'X-Avalon-Device-Id': getOrCreateClientDeviceId(),
+          },
+        });
+        if (!active) return;
+        if (res.ok) {
+          const data = (await res.json()) as { user?: UserAccount };
+          if (data.user) {
+            applyAuthenticatedUser(data.user);
+          }
+        }
+      } catch {
+        // Offline or no active cookie session
+      } finally {
+        if (active) setIsHydratingAuth(false);
+      }
+    };
+    void hydrateSession();
+    return () => {
+      active = false;
+    };
+  }, [applyAuthenticatedUser]);
+
+  const handleLoginSuccess = (payload: {
+    token: string | null;
+    user: UserAccount;
+  }) => {
+    setAuthToken(payload.token);
+    applyAuthenticatedUser(payload.user);
   };
 
   const handleLogout = async () => {
-    if (authToken && !isOffline) {
+    if (user && !isOffline) {
       try {
         await authFetch('/api/auth/logout', { method: 'POST' });
       } catch {
@@ -291,12 +404,14 @@ export default function App() {
     }
     setAuthToken(null);
     setUser(null);
+    setAdminModalState({ open: false, tab: 'DEVICES' });
+    syncVersionsRef.current = null;
     setActiveRoute('DASHBOARD');
   };
 
   // Unified Sync (Money Services + POS Sales)
   const handleTriggerMoneySync = useCallback(async () => {
-    if (!user || !authToken || isOffline || !hasMoneyAccess) return;
+    if (!user || isOffline || !hasMoneyAccess) return;
     if (user.role === 'AUDITOR') return;
 
     const toSync = visibleOfflineQueue.filter(
@@ -344,10 +459,10 @@ export default function App() {
     } catch {
       // Keep items safely in PENDING_SYNC
     }
-  }, [user, authToken, isOffline, hasMoneyAccess, visibleOfflineQueue, authFetch]);
+  }, [user, isOffline, hasMoneyAccess, visibleOfflineQueue, authFetch]);
 
   const handleTriggerPosSync = useCallback(async () => {
-    if (!user || !authToken || isOffline || !hasBizAccess) return;
+    if (!user || isOffline || !hasBizAccess) return;
     if (user.role === 'AUDITOR') return;
 
     const toSync = visiblePosOfflineQueue.filter(
@@ -395,21 +510,21 @@ export default function App() {
     } catch {
       // Keep queued safely
     }
-  }, [user, authToken, isOffline, hasBizAccess, visiblePosOfflineQueue, authFetch]);
+  }, [user, isOffline, hasBizAccess, visiblePosOfflineQueue, authFetch]);
 
   const handleTriggerSyncAll = useCallback(async () => {
-    if (isSyncing || isOffline || !authToken || !user) return;
+    if (isSyncing || isOffline || !user) return;
     setIsSyncing(true);
     try {
       await Promise.all([handleTriggerMoneySync(), handleTriggerPosSync()]);
     } finally {
       setIsSyncing(false);
     }
-  }, [isSyncing, isOffline, authToken, user, handleTriggerMoneySync, handleTriggerPosSync]);
+  }, [isSyncing, isOffline, user, handleTriggerMoneySync, handleTriggerPosSync]);
 
   // Auto-sync both queues when returning online
   useEffect(() => {
-    if (!isOffline && authToken && user && user.role !== 'AUDITOR') {
+    if (!isOffline && user && user.role !== 'AUDITOR') {
       const hasPendingMoney = visibleOfflineQueue.some(
         (t) => t.syncStatus === 'PENDING_SYNC'
       );
@@ -426,7 +541,6 @@ export default function App() {
     return undefined;
   }, [
     isOffline,
-    authToken,
     user,
     visibleOfflineQueue,
     visiblePosOfflineQueue,
@@ -805,7 +919,7 @@ export default function App() {
   };
 
   const handleExportAudit = (count: number, reportType = 'CSV') => {
-    if (!isOffline && authToken) {
+    if (!isOffline && user) {
       void authFetch('/api/audit/export', {
         method: 'POST',
         body: JSON.stringify({ count, reportType }),
@@ -860,6 +974,7 @@ export default function App() {
     heldSaleId?: string;
     businessId: string;
     branchId: string;
+    terminalId?: string | null;
     shiftId: string | null;
     customerId: string | null;
     ticketName: string;
@@ -971,8 +1086,25 @@ export default function App() {
     }
   };
 
-  if (!user || !authToken) {
-    return <LoginScreen onLoginSuccess={handleLoginSuccess} />;
+  if (isHydratingAuth && !user) {
+    return (
+      <div className="min-h-screen bg-royal-950 text-white flex flex-col items-center justify-center p-6 text-center space-y-3">
+        <div className="w-10 h-10 rounded-full border-2 border-amber-400 border-t-transparent animate-spin" />
+        <div className="font-display font-bold text-base">
+          AVALON BUSINESS MANAGEMENT SYSTEM
+        </div>
+        <p className="text-xs text-blue-200">Checking authenticated session...</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <>
+        <LoginScreen onLoginSuccess={handleLoginSuccess} />
+        <PWAOfflineBanner isOffline={isOffline} />
+      </>
+    );
   }
 
   // Enforce safe module & route boundaries
@@ -1065,6 +1197,7 @@ export default function App() {
       failedSyncCount={totalFailedSync}
       isSyncing={isSyncing}
       onTriggerSync={() => void handleTriggerSyncAll()}
+      onOpenAdmin={(tab) => setAdminModalState({ open: true, tab })}
       onLogout={() => void handleLogout()}
     >
       {/* EXECUTIVE CONSOLIDATED OVERVIEW */}
@@ -1369,7 +1502,7 @@ export default function App() {
               onSelectBranch={setSelectedBizBranchId}
               state={businessState}
               onExportAudit={(businessId, reportType, count) => {
-                if (!isOffline && authToken) {
+                if (!isOffline && user) {
                   void authFetch('/api/business/audit/export', {
                     method: 'POST',
                     body: JSON.stringify({ businessId, reportType, count }),
@@ -1411,6 +1544,30 @@ export default function App() {
           )}
         </>
       )}
+
+      <AccountAndAdminModal
+        isOpen={adminModalState.open}
+        initialTab={adminModalState.tab}
+        onClose={() => setAdminModalState((prev) => ({ ...prev, open: false }))}
+        user={user}
+        authFetch={authFetch}
+        moneyBranches={serverState.branches}
+        businesses={businessState.businesses}
+        businessBranches={businessState.branches}
+        terminals={businessState.terminals}
+        onSelfSessionRevoked={() => {
+          setAuthToken(null);
+          setUser(null);
+          setAdminModalState({ open: false, tab: 'DEVICES' });
+        }}
+        onRefreshStates={async () => {
+          await Promise.all([
+            hasMoneyAccess ? refreshServerState() : Promise.resolve(),
+            hasBizAccess ? refreshBusinessState() : Promise.resolve(),
+          ]);
+        }}
+      />
+      <PWAOfflineBanner isOffline={isOffline} />
     </AppShell>
   );
 }

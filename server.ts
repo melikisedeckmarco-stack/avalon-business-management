@@ -1,19 +1,26 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
 import {
   archiveOperationalLogsBefore,
+  closeDb,
+  countNonDemoOwners,
+  findAuthSessionBySid,
   findStoredUserById,
+  getBusinessState,
   getDbIntegrityReport,
   getMoneyState,
   getStoredUsers,
+  getSyncVersions,
+  listUserAuthSessions,
   pingDatabase,
   resetAllDemoStates,
   resolveDbPath,
+  revokeAuthSessionBySid,
   saveMoneyState,
   upsertStoredUser,
   withDbTransaction,
@@ -51,6 +58,8 @@ import {
   getBackupScheduleSummary,
   resolveBackupDir,
   startScheduledBackupRunner,
+  stopScheduledBackupRunner,
+  testRestoreIsolated,
   verifyDatabaseBackup,
 } from './src/server/backupManager.ts';
 import { registerBusinessRoutes } from './src/server/businessRoutes.ts';
@@ -64,6 +73,7 @@ import type {
   Transaction,
   TransactionType,
   UserAccount,
+  UserRole,
 } from './src/types.ts';
 import { computeBranchBalances } from './src/utils/balanceEngine.ts';
 import {
@@ -84,7 +94,9 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT || 3000);
+const rawPort = (process.env.PORT ?? '').trim();
+const parsedPort = rawPort === '' ? 3000 : Number(rawPort);
+const PORT = Number.isFinite(parsedPort) && parsedPort >= 0 ? parsedPort : 3000;
 
 function asStr(val: unknown): string {
   return typeof val === 'string' ? val : '';
@@ -390,6 +402,173 @@ async function startServer() {
     res.json({
       productionMode: isProductionRuntime(),
       demoModeAllowed: isDemoLoginAllowed(),
+      bootstrapRequired: countNonDemoOwners() === 0 && Boolean((process.env.AVALON_BOOTSTRAP_TOKEN || '').trim()),
+      bootstrapConfigured: Boolean((process.env.AVALON_BOOTSTRAP_TOKEN || '').trim()),
+    });
+  });
+
+  // Stage 3F-1C: First-time Production Owner Bootstrap
+  app.post('/api/auth/bootstrap-owner', (req, res) => {
+    const csrf = validateCsrfRequest({
+      method: 'POST',
+      originHeader: req.headers.origin,
+      refererHeader: req.headers.referer,
+      hostHeader: req.headers.host,
+      forwardedHostHeader: req.headers['x-forwarded-host'],
+      trustProxy,
+      isHttps: isHttpsRequest(req),
+      customClientHeader: req.headers['x-avalon-client'],
+      requestedWithHeader: req.headers['x-requested-with'],
+      requireOriginForBrowser: false,
+      requireCustomHeader: true,
+    });
+    if (!csrf.valid) {
+      res.status(403).json({ error: csrf.reason || 'CSRF validation failed.' });
+      return;
+    }
+
+    const expectedToken = (process.env.AVALON_BOOTSTRAP_TOKEN || '').trim();
+    if (!expectedToken) {
+      res.status(403).json({
+        error: 'Public Owner bootstrap is disabled because AVALON_BOOTSTRAP_TOKEN is not configured.',
+      });
+      return;
+    }
+
+    const clientIp = resolveClientIp(req);
+    const devCtx = resolveSanitizedDeviceContext(
+      req.headers as Record<string, unknown>,
+      'DEV-OWNER-SETUP'
+    );
+    const rateDeviceId = devCtx.hasClientDeviceId ? devCtx.deviceId : undefined;
+    const gate = checkLoginAllowed('__bootstrap_owner__', clientIp, rateDeviceId);
+    if (!gate.allowed) {
+      if (gate.retryAfterSeconds) {
+        res.setHeader('Retry-After', String(gate.retryAfterSeconds));
+      }
+      res.status(gate.statusCode || 429).json({
+        error: gate.error || 'Too many bootstrap attempts.',
+        retryAfterSeconds: gate.retryAfterSeconds,
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      bootstrapToken?: unknown;
+      name?: unknown;
+      email?: unknown;
+      username?: unknown;
+      phone?: unknown;
+      accessCode?: unknown;
+      title?: unknown;
+    };
+
+    const suppliedToken = asStr(body.bootstrapToken).trim();
+    const suppliedBuf = Buffer.from(suppliedToken);
+    const expectedBuf = Buffer.from(expectedToken);
+    if (
+      suppliedBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(suppliedBuf, expectedBuf)
+    ) {
+      recordFailedLoginAttempt('__bootstrap_owner__', clientIp, rateDeviceId);
+      res.status(403).json({ error: 'Invalid bootstrap token.' });
+      return;
+    }
+
+    if (countNonDemoOwners() > 0) {
+      res.status(409).json({
+        error: 'A production Owner account has already been provisioned. Bootstrap is locked.',
+      });
+      return;
+    }
+
+    const name = asStr(body.name).trim();
+    const email = asStr(body.email).trim().toLowerCase();
+    const username = asStr(body.username).trim().toLowerCase() || undefined;
+    const phone = asStr(body.phone).trim() || undefined;
+    const accessCode = asStr(body.accessCode);
+    const title = asStr(body.title).trim() || 'Managing Director & Owner';
+
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Owner full name is required (min 2 characters).' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'A valid Owner email address is required.' });
+      return;
+    }
+    if (accessCode.trim().length < 8) {
+      res.status(400).json({ error: 'Owner access code must be at least 8 characters.' });
+      return;
+    }
+
+    const existingUsers = getStoredUsers();
+    if (
+      existingUsers.some(
+        (u) =>
+          u.profile.email.toLowerCase() === email ||
+          (username && u.profile.username?.toLowerCase() === username)
+      )
+    ) {
+      res.status(409).json({ error: 'An account with this email or username already exists.' });
+      return;
+    }
+
+    clearAccountLockout('__bootstrap_owner__', clientIp, rateDeviceId);
+
+    const ownerAccount: UserAccount = {
+      id: makeId('usr-owner'),
+      name,
+      email,
+      ...(username ? { username } : {}),
+      ...(phone ? { phone } : {}),
+      role: 'OWNER',
+      branchId: null,
+      branchName: 'All Branches',
+      deviceId: devCtx.hasClientDeviceId ? devCtx.deviceId : 'DEV-OWNER-HQ',
+      title,
+      moduleAccess: 'BOTH',
+      active: true,
+    };
+
+    const savedOwner = upsertStoredUser(ownerAccount, accessCode, {
+      isDemoAccount: false,
+      createdBy: 'BOOTSTRAP',
+    });
+
+    const { token, sid, deviceId, expiresAtMs } = signSessionToken(savedOwner, {
+      deviceId: savedOwner.deviceId,
+      deviceLabel: devCtx.deviceLabel,
+      ipAddress: clientIp,
+    });
+
+    withDbTransaction(() => {
+      const state = getMoneyState();
+      appendMoneyAudit(state, {
+        userId: savedOwner.id,
+        userName: savedOwner.name,
+        userRole: savedOwner.role,
+        branchId: 'ALL',
+        deviceId,
+        action: 'LOGIN',
+        summary: `Production Owner account bootstrapped (${savedOwner.email}) on ${devCtx.deviceLabel}`,
+        severity: 'INFO',
+      });
+      saveMoneyState(state);
+    });
+
+    res.setHeader(
+      'Set-Cookie',
+      buildSessionCookieHeader(token, expiresAtMs, {
+        secure: isHttpsRequest(req),
+      })
+    );
+    res.status(201).json({
+      token,
+      sessionId: sid,
+      deviceId,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      user: savedOwner,
     });
   });
 
@@ -443,7 +622,9 @@ async function startServer() {
 
     const storedUsers = getStoredUsers();
     const found = storedUsers.find(
-      (u) => u.profile.email.toLowerCase() === email
+      (u) =>
+        u.profile.email.toLowerCase() === email ||
+        (u.profile.username && u.profile.username.toLowerCase() === email)
     );
 
     if (found && found.isDemoAccount && !isDemoLoginAllowed()) {
@@ -552,6 +733,88 @@ async function startServer() {
       mfa: getUserMfaStatus(req.authUser!.id),
       dataSourceMode: state.dataSourceMode,
     });
+  });
+
+  // Stage 3F-1E: Session Hydration, Active Device Inspection & Remote Device Revocation
+  app.get('/api/auth/sessions', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    const wantAll = req.query.all === 'true' || req.query.all === '1';
+    if (wantAll) {
+      if (actor.role !== 'OWNER') {
+        res.status(403).json({ error: 'Only Owner can inspect fleet-wide device sessions.' });
+        return;
+      }
+      const users = getStoredUsers();
+      const sessions = users.flatMap((u) =>
+        listUserAuthSessions(u.profile.id).map((s) => ({
+          ...s,
+          userName: u.profile.name,
+          userEmail: u.profile.email,
+          userRole: u.profile.role,
+          branchName: u.profile.branchName,
+          isCurrent: s.sid === req.authSessionId,
+        }))
+      );
+      res.json({ sessions });
+      return;
+    }
+
+    const sessions = listUserAuthSessions(actor.id).map((s) => ({
+      ...s,
+      userName: actor.name,
+      userEmail: actor.email,
+      userRole: actor.role,
+      branchName: actor.branchName,
+      isCurrent: s.sid === req.authSessionId,
+    }));
+    res.json({ sessions });
+  });
+
+  app.post('/api/auth/sessions/:sid/revoke', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    const sid = asStr(req.params.sid).trim();
+    if (!sid) {
+      res.status(400).json({ error: 'Session ID is required.' });
+      return;
+    }
+    const targetSession = findAuthSessionBySid(sid);
+    if (!targetSession) {
+      res.status(404).json({ error: 'Session not found.' });
+      return;
+    }
+    if (targetSession.userId !== actor.id && actor.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can revoke sessions belonging to another user.' });
+      return;
+    }
+    const reason =
+      targetSession.userId === actor.id ? 'USER_REVOKED_DEVICE' : 'OWNER_REVOKED_DEVICE';
+    const revoked = revokeAuthSessionBySid(sid, reason);
+    const revokedCurrent = sid === req.authSessionId;
+
+    if (hasMoneyModuleAccess(actor)) {
+      withDbTransaction(() => {
+        const state = getMoneyState();
+        appendMoneyAudit(state, {
+          userId: actor.id,
+          userName: actor.name,
+          userRole: actor.role,
+          branchId: actor.branchId || 'ALL',
+          deviceId: req.authDeviceId || actor.deviceId,
+          action: 'LOGOUT',
+          summary: `Revoked device session ${targetSession.deviceId} (${targetSession.deviceLabel})`,
+          severity: 'WARNING',
+        });
+        saveMoneyState(state);
+      });
+    }
+
+    if (revokedCurrent) {
+      res.setHeader(
+        'Set-Cookie',
+        buildClearSessionCookieHeader({ secure: isHttpsRequest(req) })
+      );
+    }
+    res.json({ ok: revoked || targetSession.revokedAt !== null, sid, revokedCurrent });
   });
 
   app.post('/api/auth/logout', requireAuth, (req: AuthedRequest, res) => {
@@ -720,6 +983,418 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Stage 3F-1D: Unified Staff Management (Money Services, Business, Both, Auditor)
+  function sanitizeAvatarUrl(raw: unknown): string | undefined {
+    const val = asStr(raw).trim();
+    if (!val) return undefined;
+    if (/^https:\/\/[^\s"'<>]+$/i.test(val) && val.length <= 512) return val;
+    if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(val) && val.length <= 400_000) {
+      return val;
+    }
+    throw new Error('Profile photo must be an https:// image URL or PNG/JPEG/WebP data image under 300KB.');
+  }
+
+  app.get('/api/admin/staff', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER' && actor.role !== 'AUDITOR') {
+      res.status(403).json({ error: 'Only Owner or Auditor can inspect unified staff accounts.' });
+      return;
+    }
+    const staff = getStoredUsers().map((u) => ({
+      ...u.profile,
+      active: u.profile.active !== false,
+      isDemoAccount: u.isDemoAccount,
+      createdAt: u.createdAt,
+      createdBy: u.createdBy,
+      mfaEnabled: getUserMfaStatus(u.profile.id).mfaEnabled,
+    }));
+    res.json({ staff });
+  });
+
+  app.post('/api/admin/staff', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can provision staff accounts.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      name?: unknown;
+      email?: unknown;
+      username?: unknown;
+      phone?: unknown;
+      avatarUrl?: unknown;
+      role?: unknown;
+      moduleAccess?: unknown;
+      branchId?: unknown;
+      businessId?: unknown;
+      assignedBranchIds?: unknown;
+      assignedTerminalIds?: unknown;
+      permissions?: unknown;
+      accessCode?: unknown;
+      title?: unknown;
+    };
+
+    const name = asStr(body.name).trim();
+    const email = asStr(body.email).trim().toLowerCase();
+    const username = asStr(body.username).trim().toLowerCase() || undefined;
+    const phone = asStr(body.phone).trim() || undefined;
+    let avatarUrl: string | undefined;
+    try {
+      avatarUrl = sanitizeAvatarUrl(body.avatarUrl);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid profile photo.' });
+      return;
+    }
+    const roleRaw = asStr(body.role).trim().toUpperCase() as UserRole;
+    const moduleRaw = (asStr(body.moduleAccess).trim().toUpperCase() ||
+      'MONEY_SERVICES') as 'MONEY_SERVICES' | 'BUSINESS' | 'BOTH';
+    const accessCode = asStr(body.accessCode);
+    const branchIdInput = asStr(body.branchId).trim() || null;
+    const businessIdInput = asStr(body.businessId).trim() || null;
+
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Staff name must be at least 2 characters.' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Valid staff email address is required.' });
+      return;
+    }
+    if (
+      roleRaw !== 'BUSINESS_MANAGER' &&
+      roleRaw !== 'MANAGER' &&
+      roleRaw !== 'CASHIER' &&
+      roleRaw !== 'AUDITOR'
+    ) {
+      res.status(400).json({ error: 'Invalid staff role.' });
+      return;
+    }
+    if (
+      moduleRaw !== 'MONEY_SERVICES' &&
+      moduleRaw !== 'BUSINESS' &&
+      moduleRaw !== 'BOTH'
+    ) {
+      res.status(400).json({ error: 'Invalid moduleAccess.' });
+      return;
+    }
+    if (accessCode.trim().length < 8) {
+      res.status(400).json({ error: 'Staff access code must be at least 8 characters.' });
+      return;
+    }
+
+    const existingUsers = getStoredUsers();
+    if (
+      existingUsers.some(
+        (u) =>
+          u.profile.email.toLowerCase() === email ||
+          (username && u.profile.username?.toLowerCase() === username)
+      )
+    ) {
+      res.status(409).json({ error: 'Email or username is already assigned to an employee.' });
+      return;
+    }
+
+    const moneyState = getMoneyState();
+    const bizState = getBusinessState();
+    const moneyBranch = branchIdInput
+      ? moneyState.branches.find((b) => b.id === branchIdInput)
+      : undefined;
+    const bizBranch = branchIdInput
+      ? bizState.branches.find((b) => b.id === branchIdInput)
+      : undefined;
+    const biz = businessIdInput
+      ? bizState.businesses.find((b) => b.id === businessIdInput)
+      : undefined;
+
+    const branchName =
+      moneyBranch?.name ||
+      bizBranch?.name ||
+      (roleRaw === 'AUDITOR' ? 'All Branches' : 'Unassigned Branch');
+
+    const staffProfile: UserAccount = {
+      id: makeId('usr-staff'),
+      name,
+      email,
+      ...(username ? { username } : {}),
+      ...(phone ? { phone } : {}),
+      ...(avatarUrl ? { avatarUrl } : {}),
+      role: roleRaw,
+      branchId: branchIdInput,
+      branchName,
+      deviceId: `DEV-${roleRaw.slice(0, 3)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      title: asStr(body.title).trim() || roleRaw.replace('_', ' '),
+      moduleAccess: moduleRaw,
+      ...(businessIdInput ? { businessId: businessIdInput } : {}),
+      ...(biz ? { businessName: biz.name } : {}),
+      ...(Array.isArray(body.assignedBranchIds)
+        ? {
+            assignedBranchIds: body.assignedBranchIds.filter(
+              (x): x is string => typeof x === 'string' && x.trim().length > 0
+            ),
+          }
+        : {}),
+      ...(Array.isArray(body.assignedTerminalIds)
+        ? {
+            assignedTerminalIds: body.assignedTerminalIds.filter(
+              (x): x is string => typeof x === 'string' && x.trim().length > 0
+            ),
+          }
+        : {}),
+      ...(body.permissions && typeof body.permissions === 'object'
+        ? { permissions: body.permissions as UserAccount['permissions'] }
+        : {}),
+      active: true,
+    };
+
+    const created = upsertStoredUser(staffProfile, accessCode, {
+      isDemoAccount: false,
+      createdBy: actor.id,
+    });
+
+    withDbTransaction(() => {
+      const state = getMoneyState();
+      appendMoneyAudit(state, {
+        userId: actor.id,
+        userName: actor.name,
+        userRole: actor.role,
+        branchId: created.branchId || 'ALL',
+        deviceId: req.authDeviceId || actor.deviceId,
+        action: 'BRANCH_CREATED',
+        summary: `Provisioned ${created.role} account for ${created.name} (${created.moduleAccess})`,
+        severity: 'INFO',
+      });
+      saveMoneyState(state);
+    });
+
+    res.status(201).json({ staff: created });
+  });
+
+  app.patch('/api/admin/staff/:id', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can modify staff accounts.' });
+      return;
+    }
+    const targetId = asStr(req.params.id).trim();
+    const existing = findStoredUserById(targetId);
+    if (!existing) {
+      res.status(404).json({ error: 'Staff account not found.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      name?: unknown;
+      email?: unknown;
+      username?: unknown;
+      phone?: unknown;
+      avatarUrl?: unknown;
+      role?: unknown;
+      moduleAccess?: unknown;
+      branchId?: unknown;
+      businessId?: unknown;
+      assignedBranchIds?: unknown;
+      assignedTerminalIds?: unknown;
+      permissions?: unknown;
+      title?: unknown;
+      active?: unknown;
+    };
+
+    if (targetId === actor.id && body.active === false) {
+      res.status(400).json({ error: 'You cannot deactivate your own active Owner account.' });
+      return;
+    }
+
+    let nextAvatarUrl = existing.profile.avatarUrl;
+    if (body.avatarUrl !== undefined) {
+      try {
+        nextAvatarUrl = sanitizeAvatarUrl(body.avatarUrl);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid profile photo.' });
+        return;
+      }
+    }
+
+    const nextEmail =
+      body.email !== undefined ? asStr(body.email).trim().toLowerCase() : existing.profile.email;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+      res.status(400).json({ error: 'Valid email address is required.' });
+      return;
+    }
+
+    const nextUsername =
+      body.username !== undefined
+        ? asStr(body.username).trim().toLowerCase() || undefined
+        : existing.profile.username;
+
+    const others = getStoredUsers().filter((u) => u.profile.id !== targetId);
+    if (
+      others.some(
+        (u) =>
+          u.profile.email.toLowerCase() === nextEmail ||
+          (nextUsername && u.profile.username?.toLowerCase() === nextUsername)
+      )
+    ) {
+      res.status(409).json({ error: 'Email or username is already assigned to another account.' });
+      return;
+    }
+
+    const nextRole =
+      body.role !== undefined
+        ? (asStr(body.role).trim().toUpperCase() as UserRole)
+        : existing.profile.role;
+    if (
+      existing.profile.role !== 'OWNER' &&
+      nextRole !== 'BUSINESS_MANAGER' &&
+      nextRole !== 'MANAGER' &&
+      nextRole !== 'CASHIER' &&
+      nextRole !== 'AUDITOR'
+    ) {
+      res.status(400).json({ error: 'Invalid staff role.' });
+      return;
+    }
+
+    const nextModule =
+      body.moduleAccess !== undefined
+        ? (asStr(body.moduleAccess).trim().toUpperCase() as 'MONEY_SERVICES' | 'BUSINESS' | 'BOTH')
+        : existing.profile.moduleAccess || 'MONEY_SERVICES';
+    if (nextModule !== 'MONEY_SERVICES' && nextModule !== 'BUSINESS' && nextModule !== 'BOTH') {
+      res.status(400).json({ error: 'Invalid moduleAccess.' });
+      return;
+    }
+
+    const moneyState = getMoneyState();
+    const bizState = getBusinessState();
+    const nextBranchId =
+      body.branchId !== undefined
+        ? asStr(body.branchId).trim() || null
+        : existing.profile.branchId;
+    const nextBusinessId =
+      body.businessId !== undefined
+        ? asStr(body.businessId).trim() || null
+        : existing.profile.businessId ?? null;
+
+    const moneyBranch = nextBranchId
+      ? moneyState.branches.find((b) => b.id === nextBranchId)
+      : undefined;
+    const bizBranch = nextBranchId
+      ? bizState.branches.find((b) => b.id === nextBranchId)
+      : undefined;
+    const biz = nextBusinessId
+      ? bizState.businesses.find((b) => b.id === nextBusinessId)
+      : undefined;
+
+    const nextBranchName =
+      moneyBranch?.name ||
+      bizBranch?.name ||
+      (nextRole === 'OWNER' || nextRole === 'AUDITOR' ? 'All Branches' : 'Unassigned Branch');
+
+    const nextActive =
+      typeof body.active === 'boolean' ? body.active : existing.profile.active !== false;
+
+    const updatedProfile: UserAccount = {
+      ...existing.profile,
+      name: body.name !== undefined ? asStr(body.name).trim() || existing.profile.name : existing.profile.name,
+      email: nextEmail,
+      username: nextUsername,
+      phone: body.phone !== undefined ? asStr(body.phone).trim() || undefined : existing.profile.phone,
+      avatarUrl: nextAvatarUrl,
+      role: existing.profile.role === 'OWNER' ? 'OWNER' : nextRole,
+      moduleAccess: existing.profile.role === 'OWNER' ? 'BOTH' : nextModule,
+      branchId: nextBranchId,
+      branchName: nextBranchName,
+      businessId: nextBusinessId,
+      businessName: biz?.name,
+      title: body.title !== undefined ? asStr(body.title).trim() || existing.profile.title : existing.profile.title,
+      ...(Array.isArray(body.assignedBranchIds)
+        ? {
+            assignedBranchIds: body.assignedBranchIds.filter(
+              (x): x is string => typeof x === 'string' && x.trim().length > 0
+            ),
+          }
+        : {}),
+      ...(Array.isArray(body.assignedTerminalIds)
+        ? {
+            assignedTerminalIds: body.assignedTerminalIds.filter(
+              (x): x is string => typeof x === 'string' && x.trim().length > 0
+            ),
+          }
+        : {}),
+      ...(body.permissions && typeof body.permissions === 'object'
+        ? { permissions: { ...existing.profile.permissions, ...(body.permissions as UserAccount['permissions']) } as UserAccount['permissions'] }
+        : {}),
+      active: nextActive,
+    };
+
+    const saved = upsertStoredUser(updatedProfile, undefined, {
+      isDemoAccount: existing.isDemoAccount,
+    });
+
+    if (!nextActive) {
+      revokeAllUserSessions(targetId, 'STAFF_DEACTIVATED');
+    }
+
+    withDbTransaction(() => {
+      const state = getMoneyState();
+      appendMoneyAudit(state, {
+        userId: actor.id,
+        userName: actor.name,
+        userRole: actor.role,
+        branchId: saved.branchId || 'ALL',
+        deviceId: req.authDeviceId || actor.deviceId,
+        action: 'BRANCH_CREATED',
+        summary: `Updated staff account ${saved.name} (active=${nextActive}, role=${saved.role}, module=${saved.moduleAccess})`,
+        severity: nextActive ? 'INFO' : 'WARNING',
+      });
+      saveMoneyState(state);
+    });
+
+    res.json({ staff: saved });
+  });
+
+  app.post('/api/admin/staff/:id/reset-access-code', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can reset staff credentials.' });
+      return;
+    }
+    const targetId = asStr(req.params.id).trim();
+    const existing = findStoredUserById(targetId);
+    if (!existing) {
+      res.status(404).json({ error: 'Staff account not found.' });
+      return;
+    }
+    const newAccessCode = asStr((req.body as { newAccessCode?: unknown })?.newAccessCode).trim();
+    if (newAccessCode.length < 8) {
+      res.status(400).json({ error: 'New staff access code must be at least 8 characters.' });
+      return;
+    }
+    const saved = upsertStoredUser(existing.profile, newAccessCode, { isDemoAccount: false });
+    revokeAllUserSessions(targetId, 'ADMIN_RESET_ACCESS_CODE');
+
+    withDbTransaction(() => {
+      const state = getMoneyState();
+      appendMoneyAudit(state, {
+        userId: actor.id,
+        userName: actor.name,
+        userRole: actor.role,
+        branchId: saved.branchId || 'ALL',
+        deviceId: req.authDeviceId || actor.deviceId,
+        action: 'LOGOUT',
+        summary: `Owner reset access credentials and revoked active sessions for ${saved.name}`,
+        severity: 'WARNING',
+      });
+      saveMoneyState(state);
+    });
+
+    res.json({ ok: true, staff: saved });
+  });
+
+  // Stage 3I: Lightweight Multi-Branch Revision Pulse
+  app.get('/api/sync/pulse', requireAuth, (_req: AuthedRequest, res) => {
+    res.json(getSyncVersions());
+  });
+
   // Get role-scoped Money Services state
   app.get('/api/state', requireAuth, (req: AuthedRequest, res) => {
     const user = req.authUser!;
@@ -730,6 +1405,40 @@ async function startServer() {
       return;
     }
     res.json(filterStateForUser(user, getMoneyState()));
+  });
+
+  // Stage 3I: Bounded / Paginated Money Services Transactions Query
+  app.get('/api/transactions', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (!hasMoneyModuleAccess(user)) {
+      res.status(403).json({
+        error: 'This employee account is assigned to Business Management / POS only.',
+      });
+      return;
+    }
+    const scoped = filterStateForUser(user, getMoneyState());
+    const qBranch = typeof req.query.branchId === 'string' ? req.query.branchId.trim() : '';
+    let filtered = scoped.transactions;
+    if (qBranch && qBranch !== 'ALL') {
+      filtered = filtered.filter((tx) => tx.branchId === qBranch);
+    }
+
+    const rawLimit = Number(req.query.limit);
+    const rawOffset = Number(req.query.offset);
+    const limit = Math.min(Math.max(Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 50, 1), 200);
+    const offset = Math.max(Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0, 0);
+
+    const totalCount = filtered.length;
+    const transactions = filtered.slice(offset, offset + limit);
+    const hasMore = offset + limit < totalCount;
+
+    res.json({
+      transactions,
+      totalCount,
+      limit,
+      offset,
+      hasMore,
+    });
   });
 
   // Record a new Money Services transaction (validated & permission-checked on backend)
@@ -2297,6 +3006,47 @@ async function startServer() {
     }
   });
 
+  // Stage 3J: Isolated Disaster Recovery Restore Test (non-destructive)
+  app.post('/api/admin/backups/restore-test', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can run isolated backup restore tests.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      backupId?: unknown;
+      fileName?: unknown;
+    };
+    const backupId = asStr(body.backupId).trim() || undefined;
+    const fileName = asStr(body.fileName).trim() || undefined;
+    if (!backupId && !fileName) {
+      res.status(400).json({ error: 'Either backupId or fileName is required.' });
+      return;
+    }
+    try {
+      const result = testRestoreIsolated({ backupId, fileName });
+      withDbTransaction(() => {
+        const state = getMoneyState();
+        appendMoneyAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          branchId: 'ALL',
+          deviceId: req.authDeviceId || user.deviceId,
+          action: 'REPORT_EXPORTED',
+          summary: `Isolated restore test ${result.valid ? 'PASSED' : 'FAILED'} for ${result.testedFileName} (integrity=${result.integrityCheck}, fkViolations=${result.foreignKeyViolations})`,
+          severity: result.valid ? 'INFO' : 'CRITICAL',
+        });
+        saveMoneyState(state);
+      });
+      res.json({ result });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Isolated restore test failed.',
+      });
+    }
+  });
+
   app.post('/api/admin/logs/archive', requireAuth, (req: AuthedRequest, res) => {
     const user = req.authUser!;
     if (user.role !== 'OWNER') {
@@ -2340,12 +3090,21 @@ async function startServer() {
     next(err);
   });
 
+  const httpServer = http.createServer(app);
+  let viteServer: { close: () => Promise<void> } | null = null;
+
   // Vite dev middleware or static dist serving
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: { server: httpServer },
+      },
       appType: 'spa',
     });
+    viteServer = vite;
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
@@ -2357,9 +3116,46 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`AVALON BUSINESS MANAGEMENT SYSTEM listening on http://0.0.0.0:${PORT}`);
   });
+
+  let shuttingDown = false;
+  const shutdownGracefully = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    stopScheduledBackupRunner();
+    const forceTimer = setTimeout(() => {
+      try {
+        closeDb();
+      } catch {
+        // ignore
+      }
+      process.exit(0);
+    }, 4000);
+    if (typeof forceTimer.unref === 'function') forceTimer.unref();
+
+    httpServer.close(() => {
+      clearTimeout(forceTimer);
+      Promise.resolve(viteServer ? viteServer.close() : undefined)
+        .catch(() => {})
+        .finally(() => {
+          try {
+            closeDb();
+          } catch {
+            // ignore
+          }
+          process.exit(0);
+        });
+    });
+    if (typeof httpServer.closeIdleConnections === 'function') {
+      httpServer.closeIdleConnections();
+    }
+    void signal;
+  };
+
+  process.once('SIGTERM', () => shutdownGracefully('SIGTERM'));
+  process.once('SIGINT', () => shutdownGracefully('SIGINT'));
 }
 
 startServer().catch((err) => {

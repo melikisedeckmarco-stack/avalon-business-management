@@ -581,6 +581,13 @@ export function startScheduledBackupRunner(): void {
   }
 }
 
+export function stopScheduledBackupRunner(): void {
+  if (scheduledTimer) {
+    clearInterval(scheduledTimer);
+    scheduledTimer = null;
+  }
+}
+
 export function testRestoreIsolated(params: {
   backupId?: string;
   fileName?: string;

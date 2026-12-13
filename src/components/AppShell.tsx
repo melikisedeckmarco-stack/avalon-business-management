@@ -5,6 +5,7 @@ import {
   Building2,
   ClipboardList,
   Clock,
+  Database,
   Eye,
   FileSpreadsheet,
   Layers,
@@ -15,6 +16,7 @@ import {
   RefreshCw,
   Settings2,
   ShieldAlert,
+  ShieldCheck,
   ShoppingBag,
   ShoppingCart,
   Store,
@@ -30,6 +32,7 @@ import type {
 } from '../businessTypes.ts';
 import type { AppModule, AppRoute, Branch, UserAccount } from '../types';
 import { BrandMark } from './BrandMark';
+import { PWAInstallButton } from './PWAControls';
 
 interface AppShellProps {
   user: UserAccount;
@@ -57,6 +60,7 @@ interface AppShellProps {
   failedSyncCount: number;
   isSyncing: boolean;
   onTriggerSync: () => void;
+  onOpenAdmin?: (tab: 'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS') => void;
   onLogout: () => void;
   children: React.ReactNode;
 }
@@ -223,6 +227,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   failedSyncCount,
   isSyncing,
   onTriggerSync,
+  onOpenAdmin,
   onLogout,
   children,
 }) => {
@@ -486,22 +491,60 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
 
         {/* User Profile & Logout */}
-        <div className="p-4 border-t border-white/10 bg-royal-950">
-          <div className="min-w-0">
-            <div className="text-sm font-semibold text-white truncate">
-              {user.name}
-            </div>
-            <div className="text-[11px] text-amber-300 font-medium truncate">
-              {user.role.replace('_', ' ')} · {user.businessName || user.branchName}
-            </div>
-            <div className="text-[11px] font-mono text-blue-200/70 truncate mt-0.5">
-              Device: {user.deviceId}
+        <div className="p-4 border-t border-white/10 bg-royal-950 space-y-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {user.avatarUrl ? (
+              <img
+                src={user.avatarUrl}
+                alt={user.name}
+                referrerPolicy="no-referrer"
+                className="w-9 h-9 rounded-xl object-cover border border-amber-400/40 shrink-0"
+              />
+            ) : (
+              <div className="w-9 h-9 rounded-xl bg-amber-400 text-royal-950 font-display font-bold text-xs flex items-center justify-center shrink-0">
+                {user.name.slice(0, 2).toUpperCase()}
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-white truncate">
+                {user.name}
+              </div>
+              <div className="text-[11px] text-amber-300 font-medium truncate">
+                {user.role.replace('_', ' ')} · {user.businessName || user.branchName}
+              </div>
+              <div className="text-[11px] font-mono text-blue-200/70 truncate mt-0.5">
+                Device: {user.deviceId}
+              </div>
             </div>
           </div>
+
+          {onOpenAdmin && (
+            <div className="grid grid-cols-1 gap-1.5">
+              <button
+                type="button"
+                onClick={() => onOpenAdmin('DEVICES')}
+                className="w-full py-1.5 px-3 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium text-blue-100 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-amber-300" />
+                <span>Devices &amp; Security</span>
+              </button>
+              {user.role === 'OWNER' && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAdmin('STAFF')}
+                  className="w-full py-1.5 px-3 rounded-lg bg-amber-400/15 border border-amber-400/30 hover:bg-amber-400/25 text-xs font-semibold text-amber-200 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Database className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Staff, Fleet &amp; Backups</span>
+                </button>
+              )}
+            </div>
+          )}
+
           <button
             type="button"
             onClick={onLogout}
-            className="mt-3 w-full py-2 px-3 rounded-lg border border-white/15 hover:bg-white/10 text-xs font-medium text-blue-100 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            className="w-full py-2 px-3 rounded-lg border border-white/15 hover:bg-white/10 text-xs font-medium text-blue-100 flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>Switch / Sign Out</span>
@@ -606,6 +649,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton compact />
             <button
               type="button"
               onClick={onToggleOffline}
@@ -720,7 +764,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             </div>
           </div>
 
-          {(canSeeConsolidated || (hasMoneyAccess && hasBizAccess) || overflowMoneyNav.length > 0 || overflowBizNav.length > 0) && (
+          {(canSeeConsolidated || (hasMoneyAccess && hasBizAccess) || overflowMoneyNav.length > 0 || overflowBizNav.length > 0 || onOpenAdmin) && (
             <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
               {canSeeConsolidated && (
                 <button
@@ -791,6 +835,24 @@ export const AppShell: React.FC<AppShellProps> = ({
                     {item.mobileLabel}
                   </button>
                 ))}
+              {onOpenAdmin && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAdmin('DEVICES')}
+                  className="px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap bg-white/10 text-blue-100"
+                >
+                  Security
+                </button>
+              )}
+              {onOpenAdmin && user.role === 'OWNER' && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAdmin('STAFF')}
+                  className="px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap bg-amber-400/20 text-amber-200 border border-amber-400/30"
+                >
+                  Admin &amp; Backups
+                </button>
+              )}
             </div>
           )}
         </div>

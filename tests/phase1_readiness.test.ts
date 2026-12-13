@@ -419,7 +419,9 @@ test('Phase 1.3: Live Auth Security (Logout Revocation, Session Revoke, Lockout,
 
 test('Phase 1.4: Encrypted Backups, Tamper Rejection, Off-Site Replication, Restore Verification & Admin Endpoints', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avalon-bak-test-'));
-  const tmpDb = path.join(tmpDir, 'live.sqlite');
+  const tmpLiveDir = path.join(tmpDir, 'live');
+  fs.mkdirSync(tmpLiveDir, { recursive: true });
+  const tmpDb = path.join(tmpLiveDir, 'live.sqlite');
   const tmpBakDir = path.join(tmpDir, 'backups');
   const tmpOffsiteDir = path.join(tmpDir, 'offsite');
   const prevDb = process.env.AVALON_DB_PATH;

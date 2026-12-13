@@ -56,6 +56,7 @@ interface PosTerminalViewProps {
     heldSaleId?: string;
     businessId: string;
     branchId: string;
+    terminalId?: string | null;
     shiftId: string | null;
     customerId: string | null;
     ticketName: string;
@@ -105,8 +106,36 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
       : branches[0]?.id || '';
 
   const activeBranch = branches.find((b) => b.id === effectiveBranchId);
+  const branchTerminals = useMemo(
+    () =>
+      (state.terminals || []).filter(
+        (t) =>
+          t.businessId === business.id &&
+          t.branchId === effectiveBranchId &&
+          t.status === 'ACTIVE'
+      ),
+    [state.terminals, business.id, effectiveBranchId]
+  );
+  const [selectedTerminalId, setSelectedTerminalId] = useState<string>('');
+  useEffect(() => {
+    if (branchTerminals.length === 0) {
+      setSelectedTerminalId('');
+      return;
+    }
+    setSelectedTerminalId((prev) => {
+      if (prev && branchTerminals.some((t) => t.id === prev)) return prev;
+      const assigned = user.assignedTerminalIds?.find((id) =>
+        branchTerminals.some((t) => t.id === id)
+      );
+      return assigned || branchTerminals[0].id;
+    });
+  }, [branchTerminals, user.assignedTerminalIds]);
+
   const openShift = state.shifts.find(
-    (s) => s.branchId === effectiveBranchId && s.status === 'OPEN'
+    (s) =>
+      s.branchId === effectiveBranchId &&
+      s.status === 'OPEN' &&
+      (selectedTerminalId ? s.terminalId === selectedTerminalId || !s.terminalId : true)
   );
 
   const [tab, setTab] = useState<'REGISTER' | 'TICKETS' | 'HISTORY'>('REGISTER');
@@ -457,6 +486,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
       heldSaleId: resumedHeldSaleId,
       businessId: business.id,
       branchId: effectiveBranchId,
+      terminalId: selectedTerminalId || null,
       shiftId: openShift?.id || null,
       customerId: customerId || null,
       ticketName: ticketName.trim() || `Counter Ticket`,
@@ -677,6 +707,21 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
             ))}
           </select>
 
+          {branchTerminals.length > 0 && (
+            <select
+              aria-label="Active POS Terminal"
+              value={selectedTerminalId}
+              onChange={(e) => setSelectedTerminalId(e.target.value)}
+              className="h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-royal-950"
+            >
+              {branchTerminals.map((trm) => (
+                <option key={trm.id} value={trm.id}>
+                  {trm.name} ({trm.code})
+                </option>
+              ))}
+            </select>
+          )}
+
           <span
             className={`px-2.5 py-2 rounded-xl font-semibold ${
               openShift
@@ -685,7 +730,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
             }`}
           >
             {openShift
-              ? `Shift Open · Drawer ${formatTzs(openShift.expectedCashTzs)}`
+              ? `Shift Open${openShift.terminalName ? ` (${openShift.terminalName})` : ''} · Drawer ${formatTzs(openShift.expectedCashTzs)}`
               : 'No Shift Open (Open in Staff & Shifts)'}
           </span>
         </div>

@@ -7,6 +7,33 @@ import {
 } from './formatters.ts';
 
 const OFFLINE_QUEUE_KEY = 'avalon_money_offline_queue_v3';
+const CLIENT_DEVICE_ID_KEY = 'avalon_client_device_id_v1';
+
+export function getOrCreateClientDeviceId(): string {
+  try {
+    const existing = window.localStorage.getItem(CLIENT_DEVICE_ID_KEY);
+    if (existing && /^DEV-WEB-[A-Z0-9]{6,12}$/.test(existing)) {
+      return existing;
+    }
+    const bytes = new Uint8Array(4);
+    if (window.crypto?.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i += 1) {
+        bytes[i] = Math.floor(Math.random() * 256);
+      }
+    }
+    const suffix = Array.from(bytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+      .toUpperCase();
+    const created = `DEV-WEB-${suffix}`;
+    window.localStorage.setItem(CLIENT_DEVICE_ID_KEY, created);
+    return created;
+  } catch {
+    return 'DEV-WEB-BROWSER';
+  }
+}
 
 export function loadOfflineQueue(): Transaction[] {
   try {

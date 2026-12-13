@@ -289,7 +289,13 @@ function getStockRecord(
   variantId: string | null
 ): BranchInventory | undefined {
   const id = makeInventoryId(branchId, productId, variantId);
-  return state.inventory.find((i) => i.id === id);
+  return state.inventory.find(
+    (i) =>
+      i.id === id ||
+      (i.branchId === branchId &&
+        i.productId === productId &&
+        (i.variantId ?? null) === (variantId ?? null))
+  );
 }
 
 function adjustBranchStock(
@@ -313,7 +319,13 @@ function adjustBranchStock(
 ): { ok: true; balanceAfter: number } | { ok: false; error: string } {
   const now = new Date().toISOString();
   const invId = makeInventoryId(params.branchId, params.productId, params.variantId);
-  const existing = state.inventory.find((i) => i.id === invId);
+  const existing = state.inventory.find(
+    (i) =>
+      i.id === invId ||
+      (i.branchId === params.branchId &&
+        i.productId === params.productId &&
+        (i.variantId ?? null) === (params.variantId ?? null))
+  );
   const currentQty = existing ? existing.quantityOnHand : 0;
   const nextQty = Number((currentQty + params.delta).toFixed(4));
 
@@ -816,11 +828,19 @@ function processPosSaleCore(
     }
   }
 
-  // Link to active open POS shift for this branch if any
+  // Link to active open POS shift for this terminal/branch if any
   const activeShift =
     (input.shiftId
       ? state.shifts.find(
           (s) => s.id === input.shiftId && s.branchId === branch.id && s.status === 'OPEN'
+        )
+      : undefined) ||
+    (assignedTerminalId
+      ? state.shifts.find(
+          (s) =>
+            s.branchId === branch.id &&
+            s.terminalId === assignedTerminalId &&
+            s.status === 'OPEN'
         )
       : undefined) ||
     state.shifts.find((s) => s.branchId === branch.id && s.status === 'OPEN');
@@ -861,6 +881,8 @@ function processPosSaleCore(
     receiptNumber,
     businessId: business.id,
     branchId: branch.id,
+    terminalId: assignedTerminalId || activeShift?.terminalId || null,
+    terminalName: assignedTerminalName || activeShift?.terminalName,
     shiftId: activeShift?.id || null,
     cashierUserId: actor.id,
     cashierName: actor.name,
@@ -3152,12 +3174,18 @@ export function registerBusinessRoutes(
   // 14b. Bounded / Paginated POS Sales Query
   app.get('/api/business/sales', requireAuth, (req: AuthedBizRequest, res) => {
     const user = req.authUser!;
+    if (!isBusinessUserAllowed(user)) {
+      res.status(403).json({ error: 'Access denied: Business module permission required.' });
+      return;
+    }
     const state = getBusinessState();
     const qBiz = typeof req.query.businessId === 'string' ? req.query.businessId.trim() : '';
     const qBranch = typeof req.query.branchId === 'string' ? req.query.branchId.trim() : '';
 
-    const businessId = user.role === 'OWNER' ? qBiz : user.businessId || '';
-    const branchId = qBranch || (user.role === 'OWNER' ? '' : user.branchId || '');
+    const businessId =
+      user.role === 'OWNER' || user.role === 'AUDITOR' ? qBiz : user.businessId || '';
+    const branchId =
+      qBranch || (user.role === 'OWNER' || user.role === 'AUDITOR' ? '' : user.branchId || '');
 
     let filtered = state.sales;
     if (businessId) {

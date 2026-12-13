@@ -13,35 +13,62 @@ import { BUSINESS_DEMO_USERS } from '../data/businessDemoData.ts';
 import { DEMO_USERS } from '../data/demoData';
 import type { UserAccount } from '../types';
 import { BrandMark } from './BrandMark';
+import { PWAInstallButton } from './PWAControls';
+import { getOrCreateClientDeviceId } from '../utils/storage';
 
 interface LoginScreenProps {
-  onLoginSuccess: (payload: { token: string; user: UserAccount }) => void;
+  onLoginSuccess: (payload: { token: string | null; user: UserAccount }) => void;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
   const [demoModeAllowed, setDemoModeAllowed] = useState(true);
+  const [bootstrapRequired, setBootstrapRequired] = useState(false);
+  const [authMode, setAuthMode] = useState<'LOGIN' | 'BOOTSTRAP'>('LOGIN');
+
+  // Login fields
   const [email, setEmail] = useState(DEMO_USERS[0].email);
   const [accessCode, setAccessCode] = useState(
     DEMO_USERS[0].demoAccessCode || ''
   );
   const [mfaCode, setMfaCode] = useState('');
   const [mfaRequired, setMfaRequired] = useState(false);
+
+  // Bootstrap Owner fields (Stage 3F-1C)
+  const [bootToken, setBootToken] = useState('');
+  const [bootName, setBootName] = useState('');
+  const [bootEmail, setBootEmail] = useState('');
+  const [bootUsername, setBootUsername] = useState('');
+  const [bootPhone, setBootPhone] = useState('');
+  const [bootTitle, setBootTitle] = useState('Managing Director & Owner');
+  const [bootAccessCode, setBootAccessCode] = useState('');
+
   const [demoTab, setDemoTab] = useState<'MONEY' | 'BUSINESS'>('MONEY');
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     let active = true;
-    fetch('/api/auth/runtime-mode')
+    fetch('/api/auth/runtime-mode', { credentials: 'include' })
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { demoModeAllowed?: boolean } | null) => {
-        if (!active || !data) return;
-        if (data.demoModeAllowed === false) {
-          setDemoModeAllowed(false);
-          setEmail('');
-          setAccessCode('');
+      .then(
+        (
+          data: {
+            demoModeAllowed?: boolean;
+            bootstrapRequired?: boolean;
+          } | null
+        ) => {
+          if (!active || !data) return;
+          if (data.demoModeAllowed === false) {
+            setDemoModeAllowed(false);
+            setEmail('');
+            setAccessCode('');
+          }
+          if (data.bootstrapRequired) {
+            setBootstrapRequired(true);
+            setAuthMode('BOOTSTRAP');
+          }
         }
-      })
+      )
       .catch(() => {
         // Fallback keeps demo UI only in non-production preview
       });
@@ -58,9 +85,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
     setError(null);
     setIsSubmitting(true);
     try {
+      const deviceId = getOrCreateClientDeviceId();
       const res = await fetch('/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Avalon-Client': 'avalon-web',
+          'X-Avalon-Device-Id': deviceId,
+        },
         body: JSON.stringify({
           email: loginEmail,
           accessCode: loginCode,
@@ -76,15 +109,58 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
       if (data.mfaRequired) {
         setMfaRequired(true);
       }
-      if (!res.ok || !data.token || !data.user) {
+      if (!res.ok || !data.user) {
         setError(data.error || 'Could not authenticate employee.');
         return;
       }
-      onLoginSuccess({ token: data.token, user: data.user });
+      onLoginSuccess({ token: data.token ?? null, user: data.user });
     } catch {
       setError(
         'Unable to reach the AVALON server. Check your connection and try again.'
       );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleBootstrapSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setIsSubmitting(true);
+    try {
+      const deviceId = getOrCreateClientDeviceId();
+      const res = await fetch('/api/auth/bootstrap-owner', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Avalon-Client': 'avalon-web',
+          'X-Avalon-Device-Id': deviceId,
+        },
+        body: JSON.stringify({
+          bootstrapToken: bootToken,
+          name: bootName,
+          email: bootEmail,
+          username: bootUsername || undefined,
+          phone: bootPhone || undefined,
+          title: bootTitle || undefined,
+          accessCode: bootAccessCode,
+        }),
+      });
+      const data = (await res.json()) as {
+        token?: string;
+        user?: UserAccount;
+        error?: string;
+      };
+      if (!res.ok || !data.user) {
+        setError(data.error || 'Owner bootstrap setup failed.');
+        return;
+      }
+      setBootToken('');
+      setBootAccessCode('');
+      onLoginSuccess({ token: data.token ?? null, user: data.user });
+    } catch {
+      setError('Unable to reach AVALON server during Owner bootstrap.');
     } finally {
       setIsSubmitting(false);
     }
@@ -112,11 +188,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
       {/* Royal Blue Executive Brand Panel */}
       <aside className="lg:col-span-5 bg-royal-950 text-white px-6 py-8 sm:px-10 lg:px-12 lg:py-12 flex flex-col justify-between">
         <div>
-          <BrandMark
-            variant="light"
-            title="AVALON SYSTEM"
-            subtitle="Money Services & Multi-Business POS"
-          />
+          <div className="flex items-center justify-between gap-2">
+            <BrandMark
+              variant="light"
+              title="AVALON SYSTEM"
+              subtitle="Money Services & Multi-Business POS"
+            />
+            <PWAInstallButton compact />
+          </div>
 
           <div className="mt-8 lg:mt-14 max-w-md">
             <p className="text-xs font-medium tracking-wider text-amber-300 uppercase">
@@ -149,119 +228,267 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
             </span>
           </div>
           <div className="pt-2 text-[11px] text-amber-300/90 font-medium">
-            DEMO ENVIRONMENT · Sample figures stored in local SQLite via Express
-            API · No live telco, bank, or cloud payment APIs connected.
+            {demoModeAllowed
+              ? 'DEMO ENVIRONMENT · Sample figures stored in local SQLite via Express API · No live telco, bank, or cloud payment APIs connected.'
+              : 'PRODUCTION READY · HttpOnly Cookie Sessions · Strict CSRF & Device Controls Active.'}
           </div>
         </div>
       </aside>
 
-      {/* Login Form + Demo Role Switcher */}
+      {/* Login Form + Owner Bootstrap + Demo Role Switcher */}
       <main className="lg:col-span-7 px-4 py-8 sm:px-8 lg:px-14 lg:py-12 flex items-center justify-center">
         <div className="w-full max-w-xl space-y-7">
           <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-5 border-b border-slate-100">
               <div>
                 <h2 className="font-display text-xl font-bold text-royal-950">
-                  Staff Sign In
+                  {authMode === 'BOOTSTRAP' ? 'First-Time Owner Setup' : 'Staff Sign In'}
                 </h2>
                 <p className="text-sm text-slate-500 mt-0.5">
-                  {demoModeAllowed
+                  {authMode === 'BOOTSTRAP'
+                    ? 'Provision the initial Owner account using your one-time bootstrap token'
+                    : demoModeAllowed
                     ? 'Demo Environment · Server-verified session per employee device'
                     : 'Production Environment · Server-verified session per employee device'}
                 </p>
               </div>
-              {demoModeAllowed && (
+              {bootstrapRequired && (
+                <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('LOGIN');
+                      setError(null);
+                    }}
+                    className={`min-h-[32px] px-2.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                      authMode === 'LOGIN' ? 'bg-royal-900 text-white' : 'text-slate-600'
+                    }`}
+                  >
+                    Sign In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('BOOTSTRAP');
+                      setError(null);
+                    }}
+                    className={`min-h-[32px] px-2.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                      authMode === 'BOOTSTRAP' ? 'bg-amber-400 text-royal-950' : 'text-slate-600'
+                    }`}
+                  >
+                    Owner Setup
+                  </button>
+                </div>
+              )}
+              {!bootstrapRequired && demoModeAllowed && (
                 <span className="text-xs font-mono font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-md">
                   DEMO DATA
                 </span>
               )}
             </div>
 
-            <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-              <div>
-                <label
-                  htmlFor="login-email"
-                  className="block text-sm font-medium text-slate-700 mb-1.5"
-                >
-                  Employee Email
-                </label>
-                <input
-                  id="login-email"
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  required
-                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-royal-700 focus:border-royal-700"
-                  placeholder="name@avalonmoney.co.tz"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="login-code"
-                  className="block text-sm font-medium text-slate-700 mb-1.5"
-                >
-                  {demoModeAllowed ? 'Demo Access Code' : 'Staff Access Code'}
-                </label>
-                <div className="relative">
-                  <LockKeyhole className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    id="login-code"
-                    type={demoModeAllowed ? 'text' : 'password'}
-                    value={accessCode}
-                    onChange={(e) => setAccessCode(e.target.value)}
-                    required
-                    className="w-full h-11 pl-10 pr-3.5 rounded-xl border border-slate-300 bg-white text-slate-900 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-royal-700 focus:border-royal-700"
-                    placeholder={demoModeAllowed ? 'AVALON-OWN' : 'Enter access code'}
-                  />
-                </div>
-                <p className="mt-1.5 text-xs text-slate-500">
-                  Never enter your personal M-Pesa, Airtel, NMB, or CRDB PIN.
-                </p>
-              </div>
-
-              {mfaRequired && (
+            {authMode === 'BOOTSTRAP' && bootstrapRequired ? (
+              <form onSubmit={handleBootstrapSubmit} className="mt-6 space-y-3.5 text-sm">
                 <div>
-                  <label
-                    htmlFor="login-mfa"
-                    className="block text-sm font-medium text-slate-700 mb-1.5"
-                  >
-                    Authenticator / Recovery Code
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    One-Time Bootstrap Token
                   </label>
                   <input
-                    id="login-mfa"
-                    type="text"
-                    value={mfaCode}
-                    onChange={(e) => setMfaCode(e.target.value)}
+                    type="password"
                     required
-                    className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-slate-900 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-royal-700 focus:border-royal-700"
-                    placeholder="6-digit TOTP or recovery code"
+                    value={bootToken}
+                    onChange={(e) => setBootToken(e.target.value)}
+                    placeholder="Enter AVALON_BOOTSTRAP_TOKEN"
+                    className="w-full h-11 px-3.5 rounded-xl border border-slate-300 font-mono text-sm"
                   />
                 </div>
-              )}
-
-              {error && (
-                <div
-                  role="alert"
-                  className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5"
-                >
-                  {error}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Owner Full Name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={bootName}
+                      onChange={(e) => setBootName(e.target.value)}
+                      placeholder="Amina Marco"
+                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Owner Email *
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={bootEmail}
+                      onChange={(e) => setBootEmail(e.target.value)}
+                      placeholder="owner@avaloninvestment.co.tz"
+                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Username (optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={bootUsername}
+                      onChange={(e) => setBootUsername(e.target.value)}
+                      placeholder="owner.hq"
+                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 font-mono text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Phone (optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={bootPhone}
+                      onChange={(e) => setBootPhone(e.target.value)}
+                      placeholder="+255 7XX XXX XXX"
+                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
                 </div>
-              )}
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Job Title
+                  </label>
+                  <input
+                    type="text"
+                    value={bootTitle}
+                    onChange={(e) => setBootTitle(e.target.value)}
+                    className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Owner Access Code (min 8 characters) *
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={bootAccessCode}
+                    onChange={(e) => setBootAccessCode(e.target.value)}
+                    placeholder="Choose strong Owner password"
+                    className="w-full h-11 px-3.5 rounded-xl border border-slate-300 font-mono text-sm"
+                  />
+                </div>
 
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="w-full min-h-[48px] bg-royal-900 hover:bg-royal-800 disabled:opacity-60 text-white font-semibold text-sm rounded-xl px-5 py-3 flex items-center justify-center gap-2 transition-colors cursor-pointer"
-              >
-                <span>
-                  {isSubmitting
-                    ? 'Verifying Credentials...'
-                    : 'Sign In to Workspace'}
-                </span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </form>
+                {error && (
+                  <div
+                    role="alert"
+                    className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5"
+                  >
+                    {error}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="w-full min-h-[48px] bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-royal-950 font-bold text-sm rounded-xl px-5 py-3 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <span>
+                    {isSubmitting
+                      ? 'Provisioning Owner...'
+                      : 'Create Owner Account & Sign In'}
+                  </span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+                <div>
+                  <label
+                    htmlFor="login-email"
+                    className="block text-sm font-medium text-slate-700 mb-1.5"
+                  >
+                    Employee Email or Username
+                  </label>
+                  <input
+                    id="login-email"
+                    type="text"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    required
+                    className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-royal-700 focus:border-royal-700"
+                    placeholder="name@avalonmoney.co.tz or username"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="login-code"
+                    className="block text-sm font-medium text-slate-700 mb-1.5"
+                  >
+                    {demoModeAllowed ? 'Demo Access Code' : 'Staff Access Code'}
+                  </label>
+                  <div className="relative">
+                    <LockKeyhole className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      id="login-code"
+                      type={demoModeAllowed ? 'text' : 'password'}
+                      value={accessCode}
+                      onChange={(e) => setAccessCode(e.target.value)}
+                      required
+                      className="w-full h-11 pl-10 pr-3.5 rounded-xl border border-slate-300 bg-white text-slate-900 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-royal-700 focus:border-royal-700"
+                      placeholder={demoModeAllowed ? 'AVALON-OWN' : 'Enter access code'}
+                    />
+                  </div>
+                  <p className="mt-1.5 text-xs text-slate-500">
+                    Never enter your personal M-Pesa, Airtel, NMB, or CRDB PIN.
+                  </p>
+                </div>
+
+                {mfaRequired && (
+                  <div>
+                    <label
+                      htmlFor="login-mfa"
+                      className="block text-sm font-medium text-slate-700 mb-1.5"
+                    >
+                      Authenticator / Recovery Code
+                    </label>
+                    <input
+                      id="login-mfa"
+                      type="text"
+                      value={mfaCode}
+                      onChange={(e) => setMfaCode(e.target.value)}
+                      required
+                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-slate-900 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-royal-700 focus:border-royal-700"
+                      placeholder="6-digit TOTP or recovery code"
+                    />
+                  </div>
+                )}
+
+                {error && (
+                  <div
+                    role="alert"
+                    className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5"
+                  >
+                    {error}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="w-full min-h-[48px] bg-royal-900 hover:bg-royal-800 disabled:opacity-60 text-white font-semibold text-sm rounded-xl px-5 py-3 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <span>
+                    {isSubmitting
+                      ? 'Verifying Credentials...'
+                      : 'Sign In to Workspace'}
+                  </span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </form>
+            )}
           </div>
 
           {/* Instant Demo Role Cards (Hidden in production mode) */}

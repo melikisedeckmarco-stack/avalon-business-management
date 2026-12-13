@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Clock,
   DollarSign,
@@ -28,6 +28,7 @@ interface StaffAndShiftsViewProps {
   onOpenShift: (payload: {
     businessId: string;
     branchId: string;
+    terminalId?: string;
     openingCashTzs: number;
   }) => Promise<{ ok: boolean; error?: string }>;
   onShiftMovement: (
@@ -160,6 +161,30 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
     [branches]
   );
 
+  const branchTerminals = useMemo(
+    () =>
+      (state.terminals || []).filter(
+        (t) =>
+          t.businessId === business.id &&
+          t.branchId === effectiveBranchId &&
+          t.status === 'ACTIVE'
+      ),
+    [state.terminals, business.id, effectiveBranchId]
+  );
+
+  const [openShiftTerminalId, setOpenShiftTerminalId] = useState<string>('');
+  useEffect(() => {
+    if (branchTerminals.length === 0) {
+      setOpenShiftTerminalId('');
+      return;
+    }
+    setOpenShiftTerminalId((prev) =>
+      prev && branchTerminals.some((t) => t.id === prev)
+        ? prev
+        : branchTerminals[0].id
+    );
+  }, [branchTerminals]);
+
   const bizShifts = useMemo(
     () =>
       state.shifts.filter(
@@ -170,9 +195,14 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
     [state.shifts, business.id, selectedBranchId]
   );
 
-  const activeShift = state.shifts.find(
+  const openBranchShifts = state.shifts.filter(
     (s) => s.branchId === effectiveBranchId && s.status === 'OPEN'
   );
+  const activeShift =
+    (openShiftTerminalId
+      ? openBranchShifts.find((s) => s.terminalId === openShiftTerminalId)
+      : undefined) ||
+    (branchTerminals.length === 0 ? openBranchShifts[0] : openBranchShifts.find((s) => !s.terminalId));
 
   const myOpenAttendance = state.attendance.find(
     (a) => a.userId === user.id && !a.clockOutAt
@@ -203,6 +233,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
     const res = await onOpenShift({
       businessId: business.id,
       branchId: effectiveBranchId,
+      ...(openShiftTerminalId ? { terminalId: openShiftTerminalId } : {}),
       openingCashTzs: Number(openCash || 0),
     });
     if (!res.ok) {
@@ -400,6 +431,29 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
       {/* Tab 1: POS Cash Shifts */}
       {tab === 'SHIFTS' && (
         <div className="space-y-5">
+          {branchTerminals.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-royal-950">
+                Active Register / Terminal ({branchTerminals.length})
+              </span>
+              <select
+                aria-label="Select POS terminal for cash shift"
+                value={openShiftTerminalId}
+                onChange={(e) => setOpenShiftTerminalId(e.target.value)}
+                className="h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-royal-950"
+              >
+                {branchTerminals.map((trm) => {
+                  const isOpen = openBranchShifts.some((s) => s.terminalId === trm.id);
+                  return (
+                    <option key={trm.id} value={trm.id}>
+                      {trm.name} ({trm.code}) · {isOpen ? 'Shift Open' : 'Closed'}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          )}
+
           {activeShift ? (
             <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -408,7 +462,9 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                     OPEN POS SHIFT
                   </span>
                   <h2 className="mt-1 font-display text-lg font-bold text-royal-950">
-                    {branchMap.get(activeShift.branchId)} · Opened by {activeShift.openedByName}
+                    {branchMap.get(activeShift.branchId)}
+                    {activeShift.terminalName ? ` · ${activeShift.terminalName}` : ''} · Opened by{' '}
+                    {activeShift.openedByName}
                   </h2>
                   <p className="text-xs text-slate-500">
                     Started {formatDateTime(activeShift.openedAt)}
@@ -584,6 +640,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                       <td className="py-3 px-4">
                         <div className="font-semibold text-royal-950">
                           {branchMap.get(sh.branchId)}
+                          {sh.terminalName ? ` · ${sh.terminalName}` : ''}
                         </div>
                         <div className="text-[11px] text-slate-500">
                           {sh.openedByName} · {formatDateTime(sh.openedAt)}

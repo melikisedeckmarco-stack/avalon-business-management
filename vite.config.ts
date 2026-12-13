@@ -9,6 +9,7 @@ export default defineConfig(() => {
   const currentDir = typeof import.meta.dirname === 'string' ? import.meta.dirname : path.resolve('.');
 
   return {
+    cacheDir: path.resolve(currentDir, '.vite-cache'),
     plugins: [
       react(),
       tailwindcss(),
