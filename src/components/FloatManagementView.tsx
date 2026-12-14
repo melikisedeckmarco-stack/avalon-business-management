@@ -99,13 +99,18 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
+    const branchToUse = formBranchId || visibleBranches[0]?.id || '';
+    if (!branchToUse) {
+      setFeedback({ type: 'err', msg: 'Create an agency branch first.' });
+      return;
+    }
     const amount = Math.max(0, Number(amountInput) || 0);
     if (amount <= 0) {
       setFeedback({ type: 'err', msg: 'Enter an amount greater than 0 TZS.' });
       return;
     }
     const res = await onAdjustFloat({
-      branchId: formBranchId,
+      branchId: branchToUse,
       target,
       direction,
       amountTzs: amount,

@@ -57,6 +57,8 @@ export default function App() {
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserAccount | null>(null);
   const [isHydratingAuth, setIsHydratingAuth] = useState<boolean>(true);
+  const [demoModeAllowed, setDemoModeAllowed] = useState<boolean>(true);
+  const [staffAccounts, setStaffAccounts] = useState<UserAccount[]>([]);
   const [adminModalState, setAdminModalState] = useState<{
     open: boolean;
     tab: 'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS';
@@ -193,10 +195,30 @@ export default function App() {
     }
   }, [user, authFetch, isOffline, hasBizAccess]);
 
+  const refreshStaffAccounts = useCallback(async () => {
+    if (!user || isOffline) return;
+    if (user.role !== 'OWNER' && user.role !== 'AUDITOR') {
+      setStaffAccounts([user]);
+      return;
+    }
+    try {
+      const res = await authFetch('/api/admin/staff');
+      if (res.ok) {
+        const data = (await res.json()) as { staff?: UserAccount[] };
+        if (Array.isArray(data.staff)) {
+          setStaffAccounts(data.staff);
+        }
+      }
+    } catch {
+      // Ignore transient network errors
+    }
+  }, [user, authFetch, isOffline]);
+
   useEffect(() => {
     if (user && !isOffline) {
       if (hasMoneyAccess) void refreshServerState();
       if (hasBizAccess) void refreshBusinessState();
+      void refreshStaffAccounts();
     }
   }, [
     user,
@@ -205,6 +227,7 @@ export default function App() {
     hasBizAccess,
     refreshServerState,
     refreshBusinessState,
+    refreshStaffAccounts,
   ]);
 
   // Multi-branch live sync pulse polling
@@ -355,21 +378,30 @@ export default function App() {
     );
   }, []);
 
-  // Hydrate HttpOnly cookie session on initial load
+  // Hydrate HttpOnly cookie session & runtime mode on initial load
   useEffect(() => {
     let active = true;
     const hydrateSession = async () => {
       try {
-        const res = await fetch('/api/auth/me', {
-          credentials: 'include',
-          headers: {
-            'X-Avalon-Client': 'avalon-web',
-            'X-Avalon-Device-Id': getOrCreateClientDeviceId(),
-          },
-        });
+        const [meRes, modeRes] = await Promise.all([
+          fetch('/api/auth/me', {
+            credentials: 'include',
+            headers: {
+              'X-Avalon-Client': 'avalon-web',
+              'X-Avalon-Device-Id': getOrCreateClientDeviceId(),
+            },
+          }),
+          fetch('/api/auth/runtime-mode'),
+        ]);
         if (!active) return;
-        if (res.ok) {
-          const data = (await res.json()) as { user?: UserAccount };
+        if (modeRes.ok) {
+          const modeData = (await modeRes.json()) as { demoModeAllowed?: boolean };
+          if (typeof modeData.demoModeAllowed === 'boolean') {
+            setDemoModeAllowed(modeData.demoModeAllowed);
+          }
+        }
+        if (meRes.ok) {
+          const data = (await meRes.json()) as { user?: UserAccount };
           if (data.user) {
             applyAuthenticatedUser(data.user);
           }
@@ -918,6 +950,57 @@ export default function App() {
     }
   };
 
+  const handleDeleteBranch = async (
+    branchId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (isOffline) {
+      return { ok: false, error: 'Deleting branches requires online backend.' };
+    }
+    try {
+      const res = await authFetch(`/api/branches/${branchId}`, {
+        method: 'DELETE',
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Failed to delete branch.' };
+      }
+      if (selectedBranchId === branchId) {
+        setSelectedBranchId('ALL');
+      }
+      await refreshServerState();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error deleting branch.' };
+    }
+  };
+
+  const handlePurgeDemoData = async (): Promise<{ ok: boolean; error?: string }> => {
+    if (isOffline) {
+      return { ok: false, error: 'Clearing demo data requires online backend.' };
+    }
+    try {
+      const res = await authFetch('/api/admin/purge-demo-data', {
+        method: 'POST',
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Failed to clear demo data.' };
+      }
+      setSelectedBranchId('ALL');
+      setSelectedBizBranchId('ALL');
+      setOfflineQueue([]);
+      setOfflinePosQueue([]);
+      await Promise.all([
+        hasMoneyAccess ? refreshServerState() : Promise.resolve(),
+        hasBizAccess ? refreshBusinessState() : Promise.resolve(),
+        refreshStaffAccounts(),
+      ]);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error clearing demo data.' };
+    }
+  };
+
   const handleExportAudit = (count: number, reportType = 'CSV') => {
     if (!isOffline && user) {
       void authFetch('/api/audit/export', {
@@ -1135,14 +1218,14 @@ export default function App() {
       : activeBizRoute;
 
   // Active Business & Store resolution
-  const activeBusiness: Business =
+  const activeBusiness: Business | null =
     businessState.businesses.find((b) => b.id === selectedBusinessId) ||
     businessState.businesses[0] ||
-    INITIAL_BUSINESS_STATE.businesses[0];
+    null;
 
-  const activeBizBranches = businessState.branches.filter(
-    (br) => br.businessId === activeBusiness.id
-  );
+  const activeBizBranches = activeBusiness
+    ? businessState.branches.filter((br) => br.businessId === activeBusiness.id)
+    : [];
 
   const safeBizBranchId =
     user.role === 'CASHIER' || user.role === 'MANAGER'
@@ -1181,7 +1264,7 @@ export default function App() {
       activeRoute={safeMoneyRoute}
       onNavigate={(route) => setActiveRoute(route)}
       businesses={businessState.businesses}
-      selectedBusinessId={activeBusiness.id}
+      selectedBusinessId={activeBusiness?.id || ''}
       onSelectBusiness={(bizId) => {
         setSelectedBusinessId(bizId);
         setSelectedBizBranchId('ALL');
@@ -1199,12 +1282,14 @@ export default function App() {
       onTriggerSync={() => void handleTriggerSyncAll()}
       onOpenAdmin={(tab) => setAdminModalState({ open: true, tab })}
       onLogout={() => void handleLogout()}
+      demoModeAllowed={demoModeAllowed}
     >
       {/* EXECUTIVE CONSOLIDATED OVERVIEW */}
       {safeModule === 'OWNER_CONSOLIDATED' && (
         <OwnerConsolidatedView
           moneyState={serverState}
           businessState={businessState}
+          demoModeAllowed={demoModeAllowed}
           onSwitchToMoney={(route) => {
             setActiveModule('MONEY_SERVICES');
             if (route) setActiveRoute(route);
@@ -1298,7 +1383,11 @@ export default function App() {
               user={user}
               branches={serverState.branches}
               balancesByBranch={balancesByBranch}
+              staffAccounts={staffAccounts}
+              demoModeAllowed={demoModeAllowed}
               onAddBranch={handleAddBranch}
+              onDeleteBranch={handleDeleteBranch}
+              onPurgeDemoData={handlePurgeDemoData}
             />
           )}
 
@@ -1307,6 +1396,7 @@ export default function App() {
               user={user}
               branches={serverState.branches}
               logs={serverState.auditLogs}
+              demoModeAllowed={demoModeAllowed}
               onResetDemo={handleResetDemo}
             />
           )}
@@ -1314,7 +1404,38 @@ export default function App() {
       )}
 
       {/* MODULE 2: BUSINESS MANAGEMENT & POS */}
-      {safeModule === 'BUSINESS_MANAGEMENT' && (
+      {safeModule === 'BUSINESS_MANAGEMENT' && !activeBusiness && (
+        <BusinessSettingsView
+          user={user}
+          business={null}
+          branches={[]}
+          state={businessState}
+          onCreateBusiness={async (p) => {
+            const res = await bizRequest<{ business: Business }>(
+              '/api/business/businesses',
+              'POST',
+              p
+            );
+            return {
+              ok: res.ok,
+              business: res.data?.business,
+              error: res.error,
+            };
+          }}
+          onUpdateBusinessSettings={(bizId, p) =>
+            bizRequest(`/api/business/businesses/${bizId}/settings`, 'PATCH', p)
+          }
+          onCreateBranch={(p) =>
+            bizRequest('/api/business/branches', 'POST', p)
+          }
+          onSelectBusiness={(bizId) => {
+            setSelectedBusinessId(bizId);
+            setSelectedBizBranchId('ALL');
+          }}
+        />
+      )}
+
+      {safeModule === 'BUSINESS_MANAGEMENT' && activeBusiness && (
         <>
           {safeBizRoute === 'BIZ_DASHBOARD' && (
             <BusinessDashboardView
@@ -1324,6 +1445,7 @@ export default function App() {
               selectedBranchId={safeBizBranchId}
               onSelectBranch={setSelectedBizBranchId}
               onNavigate={setActiveBizRoute}
+              demoModeAllowed={demoModeAllowed}
             />
           )}
 
@@ -1564,6 +1686,7 @@ export default function App() {
           await Promise.all([
             hasMoneyAccess ? refreshServerState() : Promise.resolve(),
             hasBizAccess ? refreshBusinessState() : Promise.resolve(),
+            refreshStaffAccounts(),
           ]);
         }}
       />

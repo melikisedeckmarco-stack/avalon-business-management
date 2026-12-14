@@ -26,6 +26,7 @@ interface BusinessDashboardViewProps {
   selectedBranchId: string;
   onSelectBranch: (id: string) => void;
   onNavigate: (route: BusinessRoute) => void;
+  demoModeAllowed?: boolean;
 }
 
 export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
@@ -35,6 +36,7 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
   selectedBranchId,
   onSelectBranch,
   onNavigate,
+  demoModeAllowed = true,
 }) => {
   const [preset, setPreset] = useState<'TODAY' | '7D' | '30D' | 'CUSTOM'>('TODAY');
   const [customFrom, setCustomFrom] = useState(
@@ -181,7 +183,8 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-amber-700">
-            {business.code} · {business.industry.replace('_', ' ')} · DEMO DATA
+            {business.code} · {business.industry.replace('_', ' ')}
+            {demoModeAllowed ? ' · DEMO DATA' : ''}
           </p>
           <h1 className="font-display text-2xl font-bold text-royal-950 mt-0.5">
             {business.name} Dashboard

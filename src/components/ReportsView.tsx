@@ -93,7 +93,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     scopedBranches.find((b) => b.id === reconBranchId) ||
     scopedBranches[0] ||
     branches[0];
-  const reconBal = balancesByBranch[reconBranch.id];
+  const reconBal = reconBranch ? balancesByBranch[reconBranch.id] : undefined;
 
   const [actualCashInput, setActualCashInput] = useState<string>('');
   const [actualChannelInputs, setActualChannelInputs] = useState<
@@ -118,7 +118,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     setActualChannelInputs({});
     setReconExplanation('');
     setReconFeedback(null);
-  }, [reconBranch.id]);
+  }, [reconBranch?.id]);
 
   const branchNameMap = useMemo(
     () => Object.fromEntries(branches.map((b) => [b.id, b.name])),
@@ -167,6 +167,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const handleSaveReconciliation = async (e: React.FormEvent) => {
     e.preventDefault();
     setReconFeedback(null);
+    if (!reconBranch) return;
     if (totalReconDiff !== 0 && reconExplanation.trim().length < 6) {
       setReconFeedback({
         type: 'err',
@@ -452,6 +453,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       {/* TAB 1: RECONCILIATION */}
       {activeTab === 'RECONCILIATION' && (
         <div className="space-y-6">
+          {!reconBranch ? (
+            <div className="bg-white border border-slate-200 rounded-2xl p-6 text-center text-sm text-slate-600">
+              No agency branches configured yet. Create a branch in the Branches section first.
+            </div>
+          ) : (
           <form
             onSubmit={handleSaveReconciliation}
             className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5"
@@ -646,6 +652,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
             )}
           </form>
+          )}
 
           {/* Preserved Reconciliation History */}
           <section className="bg-white border border-slate-200 rounded-2xl p-5">

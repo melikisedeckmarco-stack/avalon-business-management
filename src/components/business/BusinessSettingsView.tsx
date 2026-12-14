@@ -18,7 +18,7 @@ import { formatDateTime, formatTzs } from '../../utils/formatters.ts';
 
 interface BusinessSettingsViewProps {
   user: UserAccount;
-  business: Business;
+  business: Business | null;
   branches: BusinessBranch[];
   state: BusinessAppState;
   onCreateBusiness: (payload: {
@@ -60,18 +60,25 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
   onSelectBusiness,
 }) => {
   const canEditSettings =
-    user.role === 'OWNER' ||
-    (user.role === 'BUSINESS_MANAGER' && user.businessId === business.id);
+    Boolean(business) &&
+    (user.role === 'OWNER' ||
+      (user.role === 'BUSINESS_MANAGER' && user.businessId === business?.id));
   const canCreateBusiness = user.role === 'OWNER';
 
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Settings form
-  const [allowNegativeStock, setAllowNegativeStock] = useState(business.allowNegativeStock);
-  const [defaultTaxRatePct, setDefaultTaxRatePct] = useState(String(business.defaultTaxRatePct));
-  const [loyaltyEnabled, setLoyaltyEnabled] = useState(business.loyaltyEnabled);
-  const [earnTzs, setEarnTzs] = useState(String(business.loyaltyEarnTzsPerPoint));
-  const [redeemTzs, setRedeemTzs] = useState(String(business.loyaltyRedeemTzsPerPoint));
+  const [allowNegativeStock, setAllowNegativeStock] = useState(
+    business?.allowNegativeStock ?? false
+  );
+  const [defaultTaxRatePct, setDefaultTaxRatePct] = useState(
+    String(business?.defaultTaxRatePct ?? 18)
+  );
+  const [loyaltyEnabled, setLoyaltyEnabled] = useState(business?.loyaltyEnabled ?? true);
+  const [earnTzs, setEarnTzs] = useState(String(business?.loyaltyEarnTzsPerPoint ?? 1000));
+  const [redeemTzs, setRedeemTzs] = useState(
+    String(business?.loyaltyRedeemTzsPerPoint ?? 20)
+  );
 
   // New Store Modal
   const [showStoreModal, setShowStoreModal] = useState(false);
@@ -95,12 +102,18 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
   const [bzRegion, setBzRegion] = useState('Dar es Salaam');
 
   const bizAuditLogs = useMemo(
-    () => state.auditLogs.filter((l) => l.businessId === business.id || l.businessId === 'ALL').slice(0, 40),
-    [state.auditLogs, business.id]
+    () =>
+      business
+        ? state.auditLogs
+            .filter((l) => l.businessId === business.id || l.businessId === 'ALL')
+            .slice(0, 40)
+        : [],
+    [state.auditLogs, business]
   );
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!business) return;
     const res = await onUpdateBusinessSettings(business.id, {
       allowNegativeStock,
       defaultTaxRatePct: Number(defaultTaxRatePct || 0),
@@ -117,6 +130,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
 
   const handleCreateStore = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!business) return;
     const res = await onCreateBranch({
       businessId: business.id,
       name: stName.trim(),
@@ -172,7 +186,8 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-royal-950">
-            Stores &amp; Business Settings · {business.name}
+            Stores &amp; Business Settings
+            {business ? ` · ${business.name}` : ''}
           </h1>
           <p className="text-xs sm:text-sm text-slate-600">
             Configure stores, inventory safety rules, VAT/tax defaults, loyalty rates, and new businesses.
@@ -218,6 +233,30 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
         </div>
       )}
 
+      {!business ? (
+        <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-3">
+          <div className="w-12 h-12 rounded-2xl bg-royal-50 text-royal-900 flex items-center justify-center mx-auto">
+            <Store className="w-6 h-6" />
+          </div>
+          <h2 className="font-display text-lg font-bold text-royal-950">
+            No Independent Business Configured Yet
+          </h2>
+          <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
+            Create your first retail shop, pharmacy, hardware store, or restaurant to manage inventory, staff shifts, and POS sales.
+          </p>
+          {canCreateBusiness && (
+            <button
+              type="button"
+              onClick={() => setShowBizModal(true)}
+              className="min-h-[44px] px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Create New Business</span>
+            </button>
+          )}
+        </div>
+      ) : (
+      <>
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Stores List */}
         <div className="lg:col-span-6 bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
@@ -388,9 +427,11 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
           </table>
         </div>
       </div>
+      </>
+      )}
 
       {/* Create Store Modal */}
-      {showStoreModal && (
+      {showStoreModal && business && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
           <form
             onSubmit={handleCreateStore}

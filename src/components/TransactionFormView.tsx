@@ -102,8 +102,28 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
     () => branches.find((b) => b.id === branchId) || branches[0],
     [branches, branchId]
   );
-  const branchBal = balancesByBranch[selectedBranch.id];
+  const branchBal = selectedBranch ? balancesByBranch[selectedBranch.id] : undefined;
   const isFloatTransfer = txType === 'FLOAT_TRANSFER';
+
+  if (!selectedBranch) {
+    return (
+      <div className="max-w-xl mx-auto bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-3">
+        <h1 className="font-display text-lg font-bold text-royal-950">
+          No Agency Branches Available
+        </h1>
+        <p className="text-sm text-slate-600">
+          Please create an agency branch in the Branches section before recording Money Services transactions.
+        </p>
+        <button
+          type="button"
+          onClick={onDone}
+          className="min-h-[42px] px-4 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+        >
+          Back to Dashboard
+        </button>
+      </div>
+    );
+  }
 
   const effectiveStatus: 'CONFIRMED' | 'PENDING' | 'FAILED' = isOffline
     ? 'PENDING'

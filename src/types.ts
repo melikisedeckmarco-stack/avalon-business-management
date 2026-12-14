@@ -194,7 +194,9 @@ export type AuditAction =
   | 'SYNC_FAILED'
   | 'PERMISSION_DENIED'
   | 'REPORT_EXPORTED'
-  | 'BRANCH_CREATED';
+  | 'BRANCH_CREATED'
+  | 'BRANCH_DELETED'
+  | 'STAFF_UPDATED';
 
 export interface AuditLogEntry {
   id: string;

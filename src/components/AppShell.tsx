@@ -62,6 +62,7 @@ interface AppShellProps {
   onTriggerSync: () => void;
   onOpenAdmin?: (tab: 'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS') => void;
   onLogout: () => void;
+  demoModeAllowed?: boolean;
   children: React.ReactNode;
 }
 
@@ -229,6 +230,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onTriggerSync,
   onOpenAdmin,
   onLogout,
+  demoModeAllowed = true,
   children,
 }) => {
   const hasMoneyAccess =
@@ -636,9 +638,15 @@ export const AppShell: React.FC<AppShellProps> = ({
                 </>
               )}
 
-              <span className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded whitespace-nowrap">
-                DEMO DATA
-              </span>
+              {demoModeAllowed ? (
+                <span className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded whitespace-nowrap">
+                  DEMO DATA
+                </span>
+              ) : (
+                <span className="text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded whitespace-nowrap">
+                  LIVE PRODUCTION
+                </span>
+              )}
               {user.role === 'AUDITOR' && (
                 <span className="text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded inline-flex items-center gap-1 whitespace-nowrap">
                   <Eye className="w-3 h-3" />
@@ -727,7 +735,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   : activeModule === 'BUSINESS_MANAGEMENT'
                   ? `${activeBusiness?.name || ''} · ${activeBizBranchName}`
                   : 'Group Executive Overview'}{' '}
-                · DEMO
+                {demoModeAllowed ? ' · DEMO' : ' · LIVE'}
               </div>
             </div>
 
@@ -857,13 +865,27 @@ export const AppShell: React.FC<AppShellProps> = ({
           )}
         </div>
 
-        {/* Honest Demo Data + Sync Banner */}
-        <div className="bg-amber-50 border-b border-amber-200/80 px-4 lg:px-8 py-2 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2 no-print">
-          <span>
-            <strong>DEMO ENVIRONMENT:</strong> Local SQLite persistence via Express
-            API. Money Services floats and Business POS drawers are strictly
-            separated. Live telco/bank APIs are not connected.
-          </span>
+        {/* Environment + Sync Banner */}
+        <div
+          className={`border-b px-4 lg:px-8 py-2 text-xs flex flex-wrap items-center justify-between gap-2 no-print ${
+            demoModeAllowed
+              ? 'bg-amber-50 border-amber-200/80 text-amber-950'
+              : 'bg-slate-50 border-slate-200 text-slate-700'
+          }`}
+        >
+          {demoModeAllowed ? (
+            <span>
+              <strong>DEMO ENVIRONMENT:</strong> Local SQLite persistence via Express
+              API. Money Services floats and Business POS drawers are strictly
+              separated. Live telco/bank APIs are not connected.
+            </span>
+          ) : (
+            <span>
+              <strong>LIVE PRODUCTION:</strong> Encrypted SQLite persistence active.
+              Money Services agency floats and Business POS drawers are strictly
+              separated.
+            </span>
+          )}
           <div className="flex items-center gap-3">
             {pendingSyncCount > 0 && !isOffline && user.role !== 'AUDITOR' && (
               <button

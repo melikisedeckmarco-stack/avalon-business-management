@@ -1545,6 +1545,9 @@ function writeBusinessStateToDb(
 }
 
 function seedIfEmpty(db: DatabaseSync): void {
+  if (process.env.NODE_ENV === 'production') {
+    return;
+  }
   const row = db
     .prepare(`SELECT COUNT(*) AS cnt FROM money_branches`)
     .get() as { cnt: number };
@@ -2538,6 +2541,109 @@ export function getSyncVersions(): {
     businessVersion: bRow?.value ? Number(bRow.value) : 1,
     serverTime: new Date().toISOString(),
   };
+}
+
+export function deleteStoredUser(userId: string): boolean {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const res = db.prepare(`DELETE FROM app_users WHERE id = ?`).run(userId);
+    return Number(res.changes || 0) > 0;
+  });
+}
+
+export function purgeDemoSeedData(actorUserId: string): {
+  removedDemoUsers: number;
+  removedDemoBranches: number;
+  removedDemoBusinesses: number;
+} {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+
+    // 1. Remove seeded demo user accounts (preserve real accounts and current actor)
+    const userRes = db
+      .prepare(`DELETE FROM app_users WHERE is_demo_account = 1 AND id != ?`)
+      .run(actorUserId);
+    const removedDemoUsers = Number(userRes.changes || 0);
+
+    // 2. Remove seeded Money Services demo branches and their sample records
+    const demoBranchIds = INITIAL_DEMO_STATE.branches.map((b) => b.id);
+    let removedDemoBranches = 0;
+    if (demoBranchIds.length > 0) {
+      const ph = demoBranchIds.map(() => '?').join(', ');
+      const brRes = db
+        .prepare(`DELETE FROM money_branches WHERE id IN (${ph})`)
+        .run(...demoBranchIds);
+      removedDemoBranches = Number(brRes.changes || 0);
+
+      db.prepare(`DELETE FROM money_transactions WHERE branch_id IN (${ph})`).run(
+        ...demoBranchIds
+      );
+      db.prepare(`DELETE FROM money_float_adjustments WHERE branch_id IN (${ph})`).run(
+        ...demoBranchIds
+      );
+      db.prepare(`DELETE FROM money_reconciliations WHERE branch_id IN (${ph})`).run(
+        ...demoBranchIds
+      );
+      db.prepare(
+        `DELETE FROM money_audit_logs WHERE branch_id IN (${ph}) OR id LIKE 'aud-seed-%'`
+      ).run(...demoBranchIds);
+    }
+
+    // 3. Remove seeded demo retail/service businesses and their child records
+    const demoBizIds = INITIAL_BUSINESS_STATE.businesses.map((b) => b.id);
+    let removedDemoBusinesses = 0;
+    if (demoBizIds.length > 0) {
+      const ph = demoBizIds.map(() => '?').join(', ');
+      const bizRes = db
+        .prepare(`DELETE FROM biz_businesses WHERE id IN (${ph})`)
+        .run(...demoBizIds);
+      removedDemoBusinesses = Number(bizRes.changes || 0);
+
+      const childTables = [
+        'biz_branches',
+        'biz_terminals',
+        'biz_categories',
+        'biz_products',
+        'biz_inventory',
+        'biz_stock_movements',
+        'biz_stock_transfers',
+        'biz_stock_counts',
+        'biz_suppliers',
+        'biz_purchase_orders',
+        'biz_supplier_payments',
+        'biz_customers',
+        'biz_shifts',
+        'biz_attendance',
+        'biz_expenses',
+        'biz_sales',
+        'biz_audit_logs',
+      ];
+      for (const tbl of childTables) {
+        db.prepare(`DELETE FROM ${tbl} WHERE business_id IN (${ph})`).run(
+          ...demoBizIds
+        );
+      }
+    }
+
+    const mRow = db
+      .prepare(`SELECT value FROM app_meta WHERE key = 'moneyVersion'`)
+      .get() as { value?: string } | undefined;
+    const bRow = db
+      .prepare(`SELECT value FROM app_meta WHERE key = 'businessVersion'`)
+      .get() as { value?: string } | undefined;
+    db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES ('moneyVersion', ?)`).run(
+      String((mRow?.value ? Number(mRow.value) : 0) + 1)
+    );
+    db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES ('businessVersion', ?)`).run(
+      String((bRow?.value ? Number(bRow.value) : 0) + 1)
+    );
+
+    return {
+      removedDemoUsers,
+      removedDemoBranches,
+      removedDemoBusinesses,
+    };
+  });
 }
 
 export function incrementSyncVersion(module: 'MONEY' | 'BUSINESS'): number {

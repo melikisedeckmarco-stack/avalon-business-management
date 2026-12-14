@@ -9,6 +9,7 @@ import {
   archiveOperationalLogsBefore,
   closeDb,
   countNonDemoOwners,
+  deleteStoredUser,
   findAuthSessionBySid,
   findStoredUserById,
   getBusinessState,
@@ -18,6 +19,7 @@ import {
   getSyncVersions,
   listUserAuthSessions,
   pingDatabase,
+  purgeDemoSeedData,
   resetAllDemoStates,
   resolveDbPath,
   revokeAuthSessionBySid,
@@ -1388,6 +1390,85 @@ async function startServer() {
     });
 
     res.json({ ok: true, staff: saved });
+  });
+
+  app.delete('/api/admin/staff/:id', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can delete staff accounts.' });
+      return;
+    }
+    const targetId = asStr(req.params.id).trim();
+    if (!targetId) {
+      res.status(400).json({ error: 'Staff ID is required.' });
+      return;
+    }
+    if (targetId === actor.id) {
+      res.status(400).json({ error: 'You cannot delete your own active Owner account.' });
+      return;
+    }
+    const existing = findStoredUserById(targetId);
+    if (!existing) {
+      res.status(404).json({ error: 'Staff account not found.' });
+      return;
+    }
+    if (
+      existing.profile.role === 'OWNER' &&
+      !existing.isDemoAccount &&
+      existing.profile.active !== false &&
+      countNonDemoOwners() <= 1
+    ) {
+      res.status(400).json({ error: 'Cannot delete the last active production Owner.' });
+      return;
+    }
+
+    revokeAllUserSessions(targetId, 'ADMIN_DELETE_STAFF');
+    const deleted = deleteStoredUser(targetId);
+    if (!deleted) {
+      res.status(404).json({ error: 'Staff account could not be deleted.' });
+      return;
+    }
+
+    withDbTransaction(() => {
+      const state = getMoneyState();
+      appendMoneyAudit(state, {
+        userId: actor.id,
+        userName: actor.name,
+        userRole: actor.role,
+        branchId: existing.profile.branchId || 'ALL',
+        deviceId: req.authDeviceId || actor.deviceId,
+        action: 'STAFF_UPDATED',
+        summary: `Owner permanently deleted staff account ${existing.profile.name} (${existing.profile.email})`,
+        severity: 'WARNING',
+      });
+      saveMoneyState(state);
+    });
+
+    res.json({ ok: true, deletedId: targetId });
+  });
+
+  app.post('/api/admin/purge-demo-data', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can purge demo data.' });
+      return;
+    }
+    const summary = purgeDemoSeedData(actor.id);
+    withDbTransaction(() => {
+      const state = getMoneyState();
+      appendMoneyAudit(state, {
+        userId: actor.id,
+        userName: actor.name,
+        userRole: actor.role,
+        branchId: 'ALL',
+        deviceId: req.authDeviceId || actor.deviceId,
+        action: 'BRANCH_DELETED',
+        summary: `Purged demo sample data (${summary.removedDemoBranches} branches, ${summary.removedDemoUsers} demo staff, ${summary.removedDemoBusinesses} demo businesses)`,
+        severity: 'WARNING',
+      });
+      saveMoneyState(state);
+    });
+    res.json({ ok: true, summary });
   });
 
   // Stage 3I: Lightweight Multi-Branch Revision Pulse
@@ -2863,7 +2944,7 @@ async function startServer() {
           branchId: created.id,
           deviceId: user.deviceId,
           action: 'BRANCH_CREATED',
-          summary: `Created demo branch ${created.name} (${created.code})`,
+          summary: `Created ${isDemoLoginAllowed() ? 'demo ' : ''}branch ${created.name} (${created.code})`,
           severity: 'INFO',
         });
         saveMoneyState(state);
@@ -2873,6 +2954,56 @@ async function startServer() {
     } catch (err: unknown) {
       const e = err as { status?: number; message?: string };
       res.status(e.status || 400).json({ error: e.message || 'Branch creation failed.' });
+    }
+  });
+
+  // Delete branch (Owner only)
+  app.delete('/api/branches/:id', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      withDbTransaction(() => {
+        const state = getMoneyState();
+        logPermissionDenied(state, user, user.branchId || 'ALL', 'Attempted branch deletion');
+        saveMoneyState(state);
+      });
+      res.status(403).json({ error: 'Only Owner can delete branches.' });
+      return;
+    }
+
+    const branchId = asStr(req.params.id).trim();
+    if (!branchId) {
+      res.status(400).json({ error: 'Branch ID is required.' });
+      return;
+    }
+
+    try {
+      const deletedBranch = withDbTransaction(() => {
+        const state = getMoneyState();
+        const target = state.branches.find((b) => b.id === branchId);
+        if (!target) {
+          throw { status: 404, message: 'Branch not found.' };
+        }
+        state.branches = state.branches.filter((b) => b.id !== branchId);
+        state.transactions = state.transactions.filter((tx) => tx.branchId !== branchId);
+        state.floatAdjustments = state.floatAdjustments.filter((adj) => adj.branchId !== branchId);
+        state.reconciliations = state.reconciliations.filter((rec) => rec.branchId !== branchId);
+        appendMoneyAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          branchId: 'ALL',
+          deviceId: user.deviceId,
+          action: 'BRANCH_DELETED',
+          summary: `Deleted branch ${target.name} (${target.code})`,
+          severity: 'WARNING',
+        });
+        saveMoneyState(state);
+        return target;
+      });
+      res.json({ ok: true, deletedId: deletedBranch.id });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Branch deletion failed.' });
     }
   });
 

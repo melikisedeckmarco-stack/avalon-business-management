@@ -27,6 +27,7 @@ interface OwnerConsolidatedViewProps {
   onSwitchToMoney: (route?: AppRoute) => void;
   onSwitchToBusiness: (businessId: string, route?: BusinessRoute) => void;
   onSetModule: (mod: AppModule) => void;
+  demoModeAllowed?: boolean;
 }
 
 export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
@@ -34,6 +35,7 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
   businessState,
   onSwitchToMoney,
   onSwitchToBusiness,
+  demoModeAllowed = true,
 }) => {
   const [datePreset, setDatePreset] = useState<'TODAY' | '7D' | '30D' | 'ALL'>('30D');
 
@@ -78,7 +80,8 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-amber-700">
-            AVALON INVESTMENT · Group Consolidated Executive Overview (DEMO)
+            AVALON INVESTMENT · Group Consolidated Executive Overview
+            {demoModeAllowed ? ' (DEMO)' : ''}
           </p>
           <h1 className="font-display text-2xl font-bold text-royal-950 mt-1">
             Money Services + Multi-Business Command Center

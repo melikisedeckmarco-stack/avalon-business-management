@@ -133,6 +133,8 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   const [stAccessCode, setStAccessCode] = useState('');
   const [resetTarget, setResetTarget] = useState<StaffRecord | null>(null);
   const [resetCodeValue, setResetCodeValue] = useState('');
+  const [confirmDeleteStaffId, setConfirmDeleteStaffId] = useState<string | null>(null);
+  const [confirmPurgeDemo, setConfirmPurgeDemo] = useState(false);
 
   // Backups & Restore Test
   const [backupSummary, setBackupSummary] = useState<BackupSummaryResponse | null>(null);
@@ -404,6 +406,54 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     });
     setResetTarget(null);
     setResetCodeValue('');
+  };
+
+  const handleDeleteStaff = async (emp: StaffRecord) => {
+    setFeedback(null);
+    const res = await authFetch(`/api/admin/staff/${emp.id}`, {
+      method: 'DELETE',
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    setConfirmDeleteStaffId(null);
+    if (!res.ok) {
+      setFeedback({ type: 'err', text: data.error || 'Could not delete staff account.' });
+      return;
+    }
+    setFeedback({
+      type: 'ok',
+      text: `Permanently deleted ${emp.name} (${emp.email}).`,
+    });
+    await loadStaff();
+    await onRefreshStates();
+  };
+
+  const handlePurgeDemoData = async () => {
+    setFeedback(null);
+    const res = await authFetch('/api/admin/purge-demo-data', {
+      method: 'POST',
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      summary?: {
+        removedDemoUsers: number;
+        removedDemoBranches: number;
+        removedDemoBusinesses: number;
+      };
+    };
+    setConfirmPurgeDemo(false);
+    if (!res.ok) {
+      setFeedback({ type: 'err', text: data.error || 'Could not clear demo data.' });
+      return;
+    }
+    const s = data.summary;
+    setFeedback({
+      type: 'ok',
+      text: s
+        ? `Removed ${s.removedDemoBranches} demo branches, ${s.removedDemoUsers} demo staff accounts, and ${s.removedDemoBusinesses} demo businesses.`
+        : 'Cleared all demo sample data cleanly.',
+    });
+    await loadStaff();
+    await onRefreshStates();
   };
 
   const handleCreateBackup = async () => {
@@ -728,14 +778,45 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     Create, update module/branch permissions, reset credentials, or deactivate staff.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={openCreateStaff}
-                  className="min-h-[40px] px-4 rounded-xl bg-royal-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <UserPlus className="w-4 h-4 text-amber-400" />
-                  <span>Add Staff Account</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {staffList.some((emp) => emp.isDemoAccount) && (
+                    confirmPurgeDemo ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handlePurgeDemoData()}
+                          className="min-h-[40px] px-3 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          Confirm Clear Demo
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmPurgeDemo(false)}
+                          className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmPurgeDemo(true)}
+                        className="min-h-[40px] px-3.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Clear Demo Data</span>
+                      </button>
+                    )
+                  )}
+                  <button
+                    type="button"
+                    onClick={openCreateStaff}
+                    className="min-h-[40px] px-4 rounded-xl bg-royal-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <UserPlus className="w-4 h-4 text-amber-400" />
+                    <span>Add Staff Account</span>
+                  </button>
+                </div>
               </div>
 
               {showStaffForm && (
@@ -1016,17 +1097,46 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                         Reset Code
                       </button>
                       {emp.id !== user.id && (
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleStaffActive(emp)}
-                          className={`min-h-[34px] px-2.5 rounded-lg border font-semibold cursor-pointer ${
-                            emp.active === false
-                              ? 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
-                              : 'border-red-200 text-red-700 hover:bg-red-50'
-                          }`}
-                        >
-                          {emp.active === false ? 'Reactivate' : 'Deactivate'}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleStaffActive(emp)}
+                            className={`min-h-[34px] px-2.5 rounded-lg border font-semibold cursor-pointer ${
+                              emp.active === false
+                                ? 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
+                                : 'border-amber-200 text-amber-800 hover:bg-amber-50'
+                            }`}
+                          >
+                            {emp.active === false ? 'Reactivate' : 'Deactivate'}
+                          </button>
+                          {confirmDeleteStaffId === emp.id ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteStaff(emp)}
+                                className="min-h-[34px] px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold cursor-pointer"
+                              >
+                                Confirm Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteStaffId(null)}
+                                className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 text-slate-600 font-semibold cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteStaffId(emp.id)}
+                              className="min-h-[34px] px-2.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Delete</span>
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
