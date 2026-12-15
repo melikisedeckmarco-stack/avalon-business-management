@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
-import { Building2, Plus, RotateCcw, ShieldAlert, Trash2, Users } from 'lucide-react';
+import { Building2, Edit3, Plus, RotateCcw, ShieldAlert, Trash2, Users, X } from 'lucide-react';
 import { DEMO_USERS } from '../data/demoData';
 import type {
   AuditLogEntry,
   Branch,
   BranchCalculatedBalances,
+  ProviderId,
   UserAccount,
 } from '../types';
-import { formatDateTime, formatTzs } from '../utils/formatters';
+import { ALL_PROVIDER_IDS, formatDateTime, formatTzs, PROVIDER_NAMES } from '../utils/formatters';
 
 const DEMO_BRANCH_IDS = new Set([
   'br-kariakoo',
@@ -29,7 +30,19 @@ interface BranchesViewProps {
     address: string;
     managerName: string;
     openingCashTzs: number;
+    openingFloats?: Record<ProviderId, number>;
   }) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateBranch?: (
+    branchId: string,
+    payload: {
+      name?: string;
+      managerName?: string;
+      region?: string;
+      address?: string;
+      openingCashTzs?: number;
+      openingFloats?: Record<ProviderId, number>;
+    }
+  ) => Promise<{ ok: boolean; error?: string }>;
   onDeleteBranch?: (branchId: string) => Promise<{ ok: boolean; error?: string }>;
   onPurgeDemoData?: () => Promise<{ ok: boolean; error?: string }>;
 }
@@ -41,6 +54,7 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
   staffAccounts,
   demoModeAllowed = true,
   onAddBranch,
+  onUpdateBranch,
   onDeleteBranch,
   onPurgeDemoData,
 }) => {
@@ -50,6 +64,26 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
   const [address, setAddress] = useState('');
   const [managerName, setManagerName] = useState('');
   const [openingCash, setOpeningCash] = useState('0');
+  const [openingMpesa, setOpeningMpesa] = useState('0');
+  const [openingAirtel, setOpeningAirtel] = useState('0');
+  const [openingTigo, setOpeningTigo] = useState('0');
+  const [openingHalopesa, setOpeningHalopesa] = useState('0');
+  const [openingCrdb, setOpeningCrdb] = useState('0');
+  const [openingNmb, setOpeningNmb] = useState('0');
+
+  const [editingBranch, setEditingBranch] = useState<Branch | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editManager, setEditManager] = useState('');
+  const [editCash, setEditCash] = useState('0');
+  const [editFloats, setEditFloats] = useState<Record<ProviderId, string>>({
+    M_PESA: '0',
+    AIRTEL_MONEY: '0',
+    YAS_TIGO_PESA: '0',
+    HALOPESA: '0',
+    CRDB: '0',
+    NMB: '0',
+  });
+
   const [showForm, setShowForm] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmPurge, setConfirmPurge] = useState(false);
@@ -77,10 +111,65 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
 
   const hasSampleDemoBranches = branches.some((b) => DEMO_BRANCH_IDS.has(b.id));
 
+  const startEditBranch = (branch: Branch) => {
+    setEditingBranch(branch);
+    setEditName(branch.name);
+    setEditManager(branch.managerName);
+    setEditCash(String(branch.openingCashTzs ?? 0));
+    const currentFloats: Record<ProviderId, string> = {
+      M_PESA: String(branch.openingFloats?.M_PESA ?? 0),
+      AIRTEL_MONEY: String(branch.openingFloats?.AIRTEL_MONEY ?? 0),
+      YAS_TIGO_PESA: String(branch.openingFloats?.YAS_TIGO_PESA ?? 0),
+      HALOPESA: String(branch.openingFloats?.HALOPESA ?? 0),
+      CRDB: String(branch.openingFloats?.CRDB ?? 0),
+      NMB: String(branch.openingFloats?.NMB ?? 0),
+    };
+    setEditFloats(currentFloats);
+  };
+
+  const handleUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingBranch || !onUpdateBranch) return;
+    setActionMsg(null);
+    const floats: Record<ProviderId, number> = {
+      M_PESA: Math.max(0, Number(editFloats.M_PESA) || 0),
+      AIRTEL_MONEY: Math.max(0, Number(editFloats.AIRTEL_MONEY) || 0),
+      YAS_TIGO_PESA: Math.max(0, Number(editFloats.YAS_TIGO_PESA) || 0),
+      HALOPESA: Math.max(0, Number(editFloats.HALOPESA) || 0),
+      CRDB: Math.max(0, Number(editFloats.CRDB) || 0),
+      NMB: Math.max(0, Number(editFloats.NMB) || 0),
+    };
+    const res = await onUpdateBranch(editingBranch.id, {
+      name: editName.trim() || editingBranch.name,
+      managerName: editManager.trim() || editingBranch.managerName,
+      openingCashTzs: Math.max(0, Number(editCash) || 0),
+      openingFloats: floats,
+    });
+    if (res.ok) {
+      setEditingBranch(null);
+      setActionMsg({
+        type: 'ok',
+        text: `Updated branch ${editName} baseline floats and details successfully.`,
+      });
+    } else {
+      setActionMsg({ type: 'err', text: res.error || 'Could not update branch.' });
+    }
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !code.trim()) return;
     setActionMsg(null);
+
+    const floats: Record<ProviderId, number> = {
+      M_PESA: Math.max(0, Number(openingMpesa) || 0),
+      AIRTEL_MONEY: Math.max(0, Number(openingAirtel) || 0),
+      YAS_TIGO_PESA: Math.max(0, Number(openingTigo) || 0),
+      HALOPESA: Math.max(0, Number(openingHalopesa) || 0),
+      CRDB: Math.max(0, Number(openingCrdb) || 0),
+      NMB: Math.max(0, Number(openingNmb) || 0),
+    };
+
     const res = await onAddBranch({
       name: name.trim(),
       code: code.trim().toUpperCase(),
@@ -88,6 +177,7 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
       address: address.trim() || `${region.trim()} Town Center`,
       managerName: managerName.trim() || 'Assigned Manager',
       openingCashTzs: Math.max(0, Number(openingCash) || 0),
+      openingFloats: floats,
     });
     if (res.ok) {
       setName('');
@@ -95,8 +185,14 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
       setAddress('');
       setManagerName('');
       setOpeningCash('0');
+      setOpeningMpesa('0');
+      setOpeningAirtel('0');
+      setOpeningTigo('0');
+      setOpeningHalopesa('0');
+      setOpeningCrdb('0');
+      setOpeningNmb('0');
       setShowForm(false);
-      setActionMsg({ type: 'ok', text: 'Branch created successfully.' });
+      setActionMsg({ type: 'ok', text: 'Branch created successfully with exact floats.' });
     } else if (res.error) {
       setActionMsg({ type: 'err', text: res.error });
     }
@@ -257,16 +353,100 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
               min="0"
               value={openingCash}
               onChange={(e) => setOpeningCash(e.target.value)}
-              placeholder="Opening Cash (TZS)"
+              placeholder="Opening Cash TZS (Default: 0)"
               className="h-10 px-3 rounded-xl border border-slate-300 font-mono text-sm"
             />
           </div>
-          <button
-            type="submit"
-            className="min-h-[42px] px-5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-bold cursor-pointer"
-          >
-            {demoModeAllowed ? 'Create Demo Branch' : 'Create Branch'}
-          </button>
+
+          <div className="pt-2 border-t border-slate-100">
+            <div className="text-xs font-semibold text-slate-700 mb-2">
+              Starting Mobile Float &amp; Bank Balances (TZS) &mdash; Defaults to 0 TZS
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+              <div>
+                <label className="text-[11px] text-slate-500 font-medium block mb-1">M-Pesa Float</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={openingMpesa}
+                  onChange={(e) => setOpeningMpesa(e.target.value)}
+                  placeholder="0 TZS"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-300 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-slate-500 font-medium block mb-1">Airtel Money</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={openingAirtel}
+                  onChange={(e) => setOpeningAirtel(e.target.value)}
+                  placeholder="0 TZS"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-300 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-slate-500 font-medium block mb-1">Tigo Pesa</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={openingTigo}
+                  onChange={(e) => setOpeningTigo(e.target.value)}
+                  placeholder="0 TZS"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-300 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-slate-500 font-medium block mb-1">HaloPesa</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={openingHalopesa}
+                  onChange={(e) => setOpeningHalopesa(e.target.value)}
+                  placeholder="0 TZS"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-300 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-slate-500 font-medium block mb-1">CRDB Wakala</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={openingCrdb}
+                  onChange={(e) => setOpeningCrdb(e.target.value)}
+                  placeholder="0 TZS"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-300 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-slate-500 font-medium block mb-1">NMB Wakala</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={openingNmb}
+                  onChange={(e) => setOpeningNmb(e.target.value)}
+                  placeholder="0 TZS"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-300 font-mono text-xs"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 pt-1">
+            <button
+              type="submit"
+              className="min-h-[42px] px-5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-bold cursor-pointer"
+            >
+              {demoModeAllowed ? 'Create Demo Branch' : 'Create Branch'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowForm(false)}
+              className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
         </form>
       )}
 
@@ -309,6 +489,17 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
                     <span className="font-mono text-xs font-semibold text-royal-900 bg-blue-50 px-2 py-0.5 rounded">
                       {branch.code}
                     </span>
+                    {user.role === 'OWNER' && onUpdateBranch && (
+                      <button
+                        type="button"
+                        onClick={() => startEditBranch(branch)}
+                        aria-label={`Edit branch ${branch.name}`}
+                        title="Rekebisha Float na Taarifa za Tawi"
+                        className="p-1.5 rounded-lg border border-slate-200 text-royal-700 hover:bg-royal-50 cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     {user.role === 'OWNER' && onDeleteBranch && (
                       confirmDeleteId === branch.id ? (
                         <div className="flex items-center gap-1">
@@ -419,6 +610,108 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
           ))}
         </div>
       </section>
+
+      {/* Edit Branch & Baseline Floats Modal */}
+      {editingBranch && (
+        <div className="fixed inset-0 z-50 bg-royal-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div>
+                <h3 className="font-display font-bold text-royal-950 text-base">
+                  Rekebisha Tawi &amp; Float za Msingi
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {editingBranch.name} &bull; <span className="font-mono">{editingBranch.code}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingBranch(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
+                aria-label="Funga"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleUpdate} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="font-medium text-slate-700 block mb-1">Jina la Tawi</label>
+                  <input
+                    type="text"
+                    required
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    className="w-full h-9 px-3 rounded-lg border border-slate-300 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="font-medium text-slate-700 block mb-1">Meneja / Wakala</label>
+                  <input
+                    type="text"
+                    value={editManager}
+                    onChange={(e) => setEditManager(e.target.value)}
+                    className="w-full h-9 px-3 rounded-lg border border-slate-300 text-xs"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="font-medium text-slate-700 block mb-1">
+                    Cash ya Kuanzia Tawi (Opening Cash TZS)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={editCash}
+                    onChange={(e) => setEditCash(e.target.value)}
+                    className="w-full h-9 px-3 rounded-lg border border-slate-300 font-mono text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-100">
+                <div className="text-xs font-semibold text-slate-700 mb-2">
+                  Salio la Float za Msingi (Baseline Floats TZS)
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+                  {ALL_PROVIDER_IDS.map((provId) => (
+                    <div key={provId}>
+                      <label className="text-[11px] text-slate-500 font-medium block mb-1">
+                        {PROVIDER_NAMES[provId]}
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={editFloats[provId] ?? '0'}
+                        onChange={(e) =>
+                          setEditFloats((prev) => ({ ...prev, [provId]: e.target.value }))
+                        }
+                        className="w-full h-9 px-3 rounded-lg border border-slate-300 font-mono text-xs"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setEditingBranch(null)}
+                  className="min-h-[38px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Ghairi
+                </button>
+                <button
+                  type="submit"
+                  className="min-h-[38px] px-5 py-2 rounded-xl bg-royal-900 hover:bg-royal-800 text-white text-xs font-bold cursor-pointer"
+                >
+                  Hifadhi Marekebisho
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -1,5 +1,5 @@
-import type { BusinessAppState } from '../businessTypes.ts';
-import type { AvalonAppState, Transaction, UserAccount } from '../types.ts';
+import type { Business, BusinessAppState, Product } from '../businessTypes.ts';
+import type { AvalonAppState, Branch, Transaction, UserAccount } from '../types.ts';
 import {
   PROVIDER_NAMES,
   SYNC_STATUS_LABELS,
@@ -11,12 +11,40 @@ const OFFLINE_QUEUE_KEY = 'avalon_money_offline_queue_v3';
 const CLIENT_DEVICE_ID_KEY = 'avalon_client_device_id_v1';
 const OFFLINE_SNAPSHOT_KEY = 'avalon_offline_session_snapshot_v1';
 const RUNTIME_MODE_KEY = 'avalon_runtime_mode_v1';
+const COMPANY_RECOVERY_KEY = 'avalon_company_recovery_pack_v1';
+
+const DEMO_BRANCH_ID_SET = new Set([
+  'br-kariakoo',
+  'br-arusha',
+  'br-mwanza',
+  'br-dodoma',
+]);
+
+const DEMO_USER_ID_SET = new Set([
+  'usr-owner-01',
+  'usr-mgr-01',
+  'usr-csh-01',
+  'usr-csh-02',
+  'usr-aud-01',
+  'usr-biz-mgr-dldm',
+  'usr-biz-cashier-dldm',
+  'usr-biz-csh-stat',
+]);
 
 export interface OfflineSessionSnapshot {
   user: UserAccount;
   demoModeAllowed: boolean;
   serverState?: AvalonAppState;
   businessState?: BusinessAppState;
+  savedAt: string;
+}
+
+export interface CompanyRecoveryPack {
+  owner: UserAccount;
+  staffAccounts: UserAccount[];
+  branches: Branch[];
+  businesses: Business[];
+  products: Product[];
   savedAt: string;
 }
 
@@ -57,15 +85,100 @@ export function loadOfflineSnapshot(): OfflineSessionSnapshot | null {
     if (!parsed || !parsed.user || typeof parsed.user.id !== 'string' || typeof parsed.user.role !== 'string') {
       return null;
     }
+    const demoAllowed = Boolean(parsed.demoModeAllowed);
+
+    // If demo mode is not allowed, purge any legacy demo user from offline session
+    if (!demoAllowed && DEMO_USER_ID_SET.has(parsed.user.id)) {
+      window.localStorage.removeItem(OFFLINE_SNAPSHOT_KEY);
+      return null;
+    }
+
+    let serverState = parsed.serverState;
+    if (!demoAllowed && serverState) {
+      serverState = {
+        ...serverState,
+        branches: serverState.branches.filter((b) => !DEMO_BRANCH_ID_SET.has(b.id)),
+        transactions: serverState.transactions.filter((t) => !t.id.startsWith('tx-demo-')),
+      };
+    }
+
+    let businessState = parsed.businessState;
+    if (!demoAllowed && businessState) {
+      businessState = {
+        ...businessState,
+        businesses: businessState.businesses.filter(
+          (b) => b.id !== 'biz-dldm' && b.id !== 'biz-stat' && b.id !== 'biz-hw' && b.id !== 'biz-salon'
+        ),
+      };
+    }
+
     return {
       user: sanitizeUserForSnapshot(parsed.user),
-      demoModeAllowed: Boolean(parsed.demoModeAllowed),
-      serverState: parsed.serverState,
-      businessState: parsed.businessState,
+      demoModeAllowed: demoAllowed,
+      serverState,
+      businessState,
       savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
     };
   } catch {
     return null;
+  }
+}
+
+export function saveCompanyRecoveryPack(pack: CompanyRecoveryPack): void {
+  try {
+    const cleanStaff = pack.staffAccounts
+      .filter((u) => !DEMO_USER_ID_SET.has(u.id) && u.role !== 'OWNER')
+      .map(sanitizeUserForSnapshot);
+    const cleanBranches = pack.branches.filter((b) => !DEMO_BRANCH_ID_SET.has(b.id));
+    const cleanBiz = pack.businesses.filter(
+      (b) => b.id !== 'biz-dldm' && b.id !== 'biz-stat' && b.id !== 'biz-hw' && b.id !== 'biz-salon'
+    );
+    const cleanProds = pack.products.filter(
+      (p) => !p.id.startsWith('prod-dldm-') && !p.id.startsWith('prod-stat-')
+    );
+
+    const payload: CompanyRecoveryPack = {
+      owner: sanitizeUserForSnapshot(pack.owner),
+      staffAccounts: cleanStaff,
+      branches: cleanBranches,
+      businesses: cleanBiz,
+      products: cleanProds,
+      savedAt: new Date().toISOString(),
+    };
+    window.localStorage.setItem(COMPANY_RECOVERY_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota
+  }
+}
+
+export function loadCompanyRecoveryPack(): CompanyRecoveryPack | null {
+  try {
+    const raw = window.localStorage.getItem(COMPANY_RECOVERY_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CompanyRecoveryPack> | null;
+    if (!parsed || !parsed.owner || typeof parsed.owner.email !== 'string') {
+      return null;
+    }
+    return {
+      owner: sanitizeUserForSnapshot(parsed.owner),
+      staffAccounts: Array.isArray(parsed.staffAccounts)
+        ? parsed.staffAccounts.map(sanitizeUserForSnapshot)
+        : [],
+      branches: Array.isArray(parsed.branches) ? parsed.branches : [],
+      businesses: Array.isArray(parsed.businesses) ? parsed.businesses : [],
+      products: Array.isArray(parsed.products) ? parsed.products : [],
+      savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearCompanyRecoveryPack(): void {
+  try {
+    window.localStorage.removeItem(COMPANY_RECOVERY_KEY);
+  } catch {
+    // Ignore storage errors
   }
 }
 

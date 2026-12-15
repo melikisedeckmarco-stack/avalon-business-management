@@ -67,7 +67,7 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
   );
   const [target, setTarget] = useState<ProviderId | 'CASH_VAULT'>('M_PESA');
   const [direction, setDirection] = useState<'TOP_UP' | 'REDUCE'>('TOP_UP');
-  const [amountInput, setAmountInput] = useState('2000000');
+  const [amountInput, setAmountInput] = useState('');
   const [refInput, setRefInput] = useState('');
   const [notesInput, setNotesInput] = useState('');
   const [auditChannelFilter, setAuditChannelFilter] = useState<
@@ -501,10 +501,23 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
                   <input
                     type="number"
                     min="1000"
+                    placeholder="Enter amount (e.g. 200000)"
                     value={amountInput}
                     onChange={(e) => setAmountInput(e.target.value)}
                     className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-sm font-bold"
                   />
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {[50_000, 100_000, 200_000, 500_000, 1_000_000].map((amt) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        onClick={() => setAmountInput(String(amt))}
+                        className="px-2 py-0.5 text-[10px] font-mono font-medium rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+                      >
+                        {formatTzs(amt, true)}
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">

@@ -2,10 +2,13 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Building2,
+  CheckCircle2,
   Eye,
   LockKeyhole,
+  RotateCcw,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Store,
   WifiOff,
 } from 'lucide-react';
@@ -15,8 +18,10 @@ import type { UserAccount } from '../types';
 import { BrandMark } from './BrandMark';
 import { PWAInstallButton } from './PWAControls';
 import {
+  type CompanyRecoveryPack,
   getOrCreateClientDeviceId,
   loadCachedRuntimeMode,
+  loadCompanyRecoveryPack,
   saveCachedRuntimeMode,
 } from '../utils/storage';
 
@@ -58,6 +63,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [demoTab, setDemoTab] = useState<'MONEY' | 'BUSINESS'>('MONEY');
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [recoveryPack] = useState<CompanyRecoveryPack | null>(() =>
+    loadCompanyRecoveryPack()
+  );
+  const [restoreSuccessMsg, setRestoreSuccessMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (recoveryPack?.owner) {
+      setBootName((prev) => prev || recoveryPack.owner.name);
+      setBootEmail((prev) => prev || recoveryPack.owner.email);
+      setBootUsername((prev) => prev || recoveryPack.owner.username || '');
+      setBootPhone((prev) => prev || recoveryPack.owner.phone || '');
+      setBootTitle((prev) => prev || recoveryPack.owner.title || 'Managing Director & Owner');
+    }
+  }, [recoveryPack]);
 
   useEffect(() => {
     if (isOffline) {
@@ -196,6 +215,64 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     }
   };
 
+  const handleRestoreFromPack = async () => {
+    if (!bootToken.trim()) {
+      setError('Tafadhali weka Bootstrap Token kwanza ili kuthibitisha haki ya Owner.');
+      return;
+    }
+    if (!recoveryPack) {
+      setError('Hakuna taarifa za kurejesha zilizopatikana kwenye kifaa hiki.');
+      return;
+    }
+    setError(null);
+    setIsSubmitting(true);
+    try {
+      const deviceId = getOrCreateClientDeviceId();
+      const res = await fetch('/api/auth/bootstrap-restore-company', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Avalon-Client': 'avalon-web',
+          'X-Avalon-Device-Id': deviceId,
+        },
+        body: JSON.stringify({
+          bootstrapToken: bootToken.trim(),
+          owner: recoveryPack.owner,
+          staffAccounts: recoveryPack.staffAccounts,
+          branches: recoveryPack.branches,
+          businesses: recoveryPack.businesses,
+          products: recoveryPack.products,
+        }),
+      });
+      const data = (await res.json()) as {
+        token?: string;
+        user?: UserAccount;
+        error?: string;
+        message?: string;
+        restored?: { staffCount: number; branchCount: number };
+      };
+      if (!res.ok || !data.user) {
+        setError(data.error || 'Urejeshaji wa taarifa za kampuni umeshindikana.');
+        return;
+      }
+      setRestoreSuccessMsg(
+        `Data zote zimerejeshwa kikamilifu! Matawi ${data.restored?.branchCount ?? recoveryPack.branches.length} na wafanyakazi ${data.restored?.staffCount ?? recoveryPack.staffAccounts.length} wapo tayari.`
+      );
+      saveCachedRuntimeMode({
+        demoModeAllowed,
+        bootstrapRequired: false,
+      });
+      setTimeout(() => {
+        onLoginSuccess({ token: data.token ?? null, user: data.user! });
+      }, 1000);
+    } catch {
+      setError('Imeshindikana kuwasiliana na server wakati wa kurejesha data.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     void performLogin(email, accessCode, mfaRequired ? mfaCode : undefined);
@@ -327,120 +404,178 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             )}
 
             {authMode === 'BOOTSTRAP' && bootstrapRequired ? (
-              <form onSubmit={handleBootstrapSubmit} className="mt-6 space-y-3.5 text-sm">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    One-Time Bootstrap Token
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    value={bootToken}
-                    onChange={(e) => setBootToken(e.target.value)}
-                    placeholder="Enter AVALON_BOOTSTRAP_TOKEN"
-                    className="w-full h-11 px-3.5 rounded-xl border border-slate-300 font-mono text-sm"
-                  />
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Owner Full Name *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={bootName}
-                      onChange={(e) => setBootName(e.target.value)}
-                      placeholder="Enter Owner full name"
-                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Owner Email *
-                    </label>
-                    <input
-                      type="email"
-                      required
-                      value={bootEmail}
-                      onChange={(e) => setBootEmail(e.target.value)}
-                      placeholder="owner@yourcompany.com"
-                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Username (optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={bootUsername}
-                      onChange={(e) => setBootUsername(e.target.value)}
-                      placeholder="owner.hq"
-                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 font-mono text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Phone (optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={bootPhone}
-                      onChange={(e) => setBootPhone(e.target.value)}
-                      placeholder="+255 7XX XXX XXX"
-                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Job Title
-                  </label>
-                  <input
-                    type="text"
-                    value={bootTitle}
-                    onChange={(e) => setBootTitle(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Owner Access Code (min 8 characters) *
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    value={bootAccessCode}
-                    onChange={(e) => setBootAccessCode(e.target.value)}
-                    placeholder="Choose strong Owner password"
-                    className="w-full h-11 px-3.5 rounded-xl border border-slate-300 font-mono text-sm"
-                  />
-                </div>
+              <div className="mt-6 space-y-6">
+                {recoveryPack && (
+                  <div className="bg-gradient-to-br from-amber-50 to-blue-50 border-2 border-amber-300 rounded-2xl p-4 sm:p-5 space-y-3.5">
+                    <div className="flex items-start gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-amber-400 text-royal-950 flex items-center justify-center shrink-0 shadow-xs">
+                        <Sparkles className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h3 className="font-display font-bold text-royal-950 text-sm sm:text-base">
+                          ⚡ Rejesha Data Zilizotunzwa Kwenye Kifaa Hiki
+                        </h3>
+                        <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                          Kifaa hiki kilitunza data zako za Owner <strong>{recoveryPack.owner.name}</strong> ({recoveryPack.owner.email}), matawi <strong>{recoveryPack.branches.length}</strong>, na wafanyakazi <strong>{recoveryPack.staffAccounts.length}</strong>. Weka tu Bootstrap Token hapo chini kurejesha kila kitu kwenye server kwa mbofyo mmoja!
+                        </p>
+                      </div>
+                    </div>
 
-                {error && (
-                  <div
-                    role="alert"
-                    className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5"
-                  >
-                    {error}
+                    <div>
+                      <label className="block text-xs font-semibold text-royal-950 mb-1">
+                        One-Time Bootstrap Token
+                      </label>
+                      <input
+                        type="password"
+                        value={bootToken}
+                        onChange={(e) => setBootToken(e.target.value)}
+                        placeholder="Weka AVALON_BOOTSTRAP_TOKEN"
+                        className="w-full h-10 px-3.5 rounded-xl border border-amber-300 bg-white font-mono text-sm focus:outline-hidden focus:ring-2 focus:ring-amber-400"
+                      />
+                    </div>
+
+                    {restoreSuccessMsg ? (
+                      <div className="text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>{restoreSuccessMsg}</span>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isSubmitting || !bootToken.trim()}
+                        onClick={() => void handleRestoreFromPack()}
+                        className="w-full min-h-[44px] bg-royal-950 hover:bg-royal-900 disabled:opacity-50 text-amber-400 font-bold text-xs sm:text-sm rounded-xl px-4 py-2.5 flex items-center justify-center gap-2 cursor-pointer shadow-md transition-all"
+                      >
+                        <RotateCcw className="w-4 h-4" />
+                        <span>
+                          {isSubmitting
+                            ? 'Inarejesha Data Kwenye Server...'
+                            : '⚡ Rejesha Akaunti & Matawi Yote Kwenye Server'}
+                        </span>
+                      </button>
+                    )}
+
+                    <div className="text-[11px] text-center text-slate-500 pt-1">
+                      Au jaza fomu hapa chini kama unataka kuanza upya bila kurejesha data za awali.
+                    </div>
                   </div>
                 )}
 
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="w-full min-h-[48px] bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-royal-950 font-bold text-sm rounded-xl px-5 py-3 flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                >
-                  <span>
-                    {isSubmitting
-                      ? 'Provisioning Owner...'
-                      : 'Create Owner Account & Sign In'}
-                  </span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </form>
+                <form onSubmit={handleBootstrapSubmit} className="space-y-3.5 text-sm">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      One-Time Bootstrap Token
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      value={bootToken}
+                      onChange={(e) => setBootToken(e.target.value)}
+                      placeholder="Enter AVALON_BOOTSTRAP_TOKEN"
+                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 font-mono text-sm"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Owner Full Name *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={bootName}
+                        onChange={(e) => setBootName(e.target.value)}
+                        placeholder="Enter Owner full name"
+                        className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Owner Email *
+                      </label>
+                      <input
+                        type="email"
+                        required
+                        value={bootEmail}
+                        onChange={(e) => setBootEmail(e.target.value)}
+                        placeholder="owner@yourcompany.com"
+                        className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Username (optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={bootUsername}
+                        onChange={(e) => setBootUsername(e.target.value)}
+                        placeholder="owner.hq"
+                        className="w-full h-11 px-3.5 rounded-xl border border-slate-300 font-mono text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Phone (optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={bootPhone}
+                        onChange={(e) => setBootPhone(e.target.value)}
+                        placeholder="+255 7XX XXX XXX"
+                        className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Job Title
+                    </label>
+                    <input
+                      type="text"
+                      value={bootTitle}
+                      onChange={(e) => setBootTitle(e.target.value)}
+                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Owner Access Code (min 8 characters) *
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={bootAccessCode}
+                      onChange={(e) => setBootAccessCode(e.target.value)}
+                      placeholder="Choose strong Owner password"
+                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 font-mono text-sm"
+                    />
+                  </div>
+
+                  {error && (
+                    <div
+                      role="alert"
+                      className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5"
+                    >
+                      {error}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="w-full min-h-[48px] bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-royal-950 font-bold text-sm rounded-xl px-5 py-3 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <span>
+                      {isSubmitting
+                        ? 'Provisioning Owner...'
+                        : 'Create Owner Account & Sign In'}
+                    </span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </form>
+              </div>
             ) : (
               <form onSubmit={handleSubmit} className="mt-6 space-y-4">
                 <div>

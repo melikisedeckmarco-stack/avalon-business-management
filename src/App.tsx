@@ -52,6 +52,7 @@ import {
   loadOfflineQueue,
   loadOfflineSnapshot,
   saveCachedRuntimeMode,
+  saveCompanyRecoveryPack,
   saveOfflineQueue,
   saveOfflineSnapshot,
   type OfflineSessionSnapshot,
@@ -223,14 +224,26 @@ export default function App() {
         return;
       }
       if (res.ok) {
-        const data = (await res.json()) as AvalonAppState;
+        let data = (await res.json()) as AvalonAppState;
+        if (!demoModeAllowed) {
+          const DEMO_BRANCH_IDS = new Set([
+            'br-kariakoo',
+            'br-arusha',
+            'br-mwanza',
+            'br-dodoma',
+          ]);
+          data = {
+            ...data,
+            branches: (data.branches || []).filter((b) => !DEMO_BRANCH_IDS.has(b.id)),
+          };
+        }
         moneyStateReadyRef.current = true;
         setServerState(data);
       }
     } catch {
       // Keep cached state
     }
-  }, [user, authFetch, isOffline, hasMoneyAccess, clearSessionState]);
+  }, [user, authFetch, isOffline, hasMoneyAccess, clearSessionState, demoModeAllowed]);
 
   const refreshBusinessState = useCallback(async () => {
     if (!user || isOffline || !hasBizAccess) return;
@@ -261,13 +274,32 @@ export default function App() {
       if (res.ok) {
         const data = (await res.json()) as { staff?: UserAccount[] };
         if (Array.isArray(data.staff)) {
-          setStaffAccounts(data.staff);
+          let staffList = data.staff;
+          if (!demoModeAllowed) {
+            const DEMO_STAFF_EMAILS = new Set([
+              'owner@avalon.tz',
+              'manager.dar@avalon.tz',
+              'manager.mwanza@avalon.tz',
+              'auditor@avalon.tz',
+              'teller.kariakoo@avalon.tz',
+              'teller.mwanza@avalon.tz',
+              'teller.arusha@avalon.tz',
+              'teller.dodoma@avalon.tz',
+            ]);
+            staffList = staffList.filter(
+              (s) =>
+                !DEMO_STAFF_EMAILS.has(s.email.toLowerCase()) &&
+                !s.id.startsWith('usr-teller-') &&
+                !s.id.startsWith('usr-mngr-')
+            );
+          }
+          setStaffAccounts(staffList);
         }
       }
     } catch {
       // Ignore transient network errors
     }
-  }, [user, authFetch, isOffline]);
+  }, [user, authFetch, isOffline, demoModeAllowed]);
 
   useEffect(() => {
     if (user && !isOffline) {
@@ -558,6 +590,38 @@ export default function App() {
           : sameUserExisting?.businessState,
       savedAt: new Date().toISOString(),
     });
+
+    // Auto-save disaster recovery pack for the Owner so that if Render free tier spins down
+    // or database resets, the Owner can 1-click restore all branches, true floats, and staff.
+    if (user.role === 'OWNER') {
+      const realBranches = (serverState?.branches || []).filter(
+        (b) =>
+          !b.id.startsWith('br-kariakoo') &&
+          !b.id.startsWith('br-arusha') &&
+          !b.id.startsWith('br-mwanza') &&
+          !b.id.startsWith('br-dodoma')
+      );
+      const branchesToSave = demoModeAllowed
+        ? serverState?.branches || []
+        : realBranches;
+      const customStaff = (staffAccounts || []).filter(
+        (s) =>
+          !s.id.startsWith('usr-owner') &&
+          !s.id.startsWith('usr-mngr-') &&
+          !s.id.startsWith('usr-auditor') &&
+          !s.id.startsWith('usr-teller-')
+      );
+      const staffToSave = demoModeAllowed ? staffAccounts || [] : customStaff;
+
+      saveCompanyRecoveryPack({
+        owner: user,
+        staffAccounts: staffToSave,
+        branches: branchesToSave,
+        businesses: businessState?.businesses || [],
+        products: businessState?.products || [],
+        savedAt: new Date().toISOString(),
+      });
+    }
   }, [
     user,
     isHydratingAuth,
@@ -566,6 +630,7 @@ export default function App() {
     hasBizAccess,
     serverState,
     businessState,
+    staffAccounts,
   ]);
 
   // Re-verify session cookie with server once connectivity returns after an offline boot
@@ -1130,6 +1195,7 @@ export default function App() {
     address: string;
     managerName: string;
     openingCashTzs: number;
+    openingFloats?: Record<ProviderId, number>;
   }): Promise<{ ok: boolean; error?: string }> => {
     if (isOffline)
       return {
@@ -1148,6 +1214,36 @@ export default function App() {
       return { ok: true };
     } catch {
       return { ok: false, error: 'Network error creating branch.' };
+    }
+  };
+
+  const handleUpdateBranch = async (
+    branchId: string,
+    payload: {
+      name?: string;
+      managerName?: string;
+      region?: string;
+      address?: string;
+      openingCashTzs?: number;
+      openingFloats?: Record<ProviderId, number>;
+    }
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (isOffline) {
+      return { ok: false, error: 'Updating branches requires online backend.' };
+    }
+    try {
+      const res = await authFetch(`/api/branches/${branchId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Failed to update branch.' };
+      }
+      await refreshServerState();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error updating branch.' };
     }
   };
 
@@ -1596,6 +1692,7 @@ export default function App() {
               staffAccounts={staffAccounts}
               demoModeAllowed={demoModeAllowed}
               onAddBranch={handleAddBranch}
+              onUpdateBranch={handleUpdateBranch}
               onDeleteBranch={handleDeleteBranch}
               onPurgeDemoData={handlePurgeDemoData}
             />

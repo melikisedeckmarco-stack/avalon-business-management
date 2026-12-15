@@ -99,7 +99,7 @@ export interface DbIntegrityReport {
 
 const DEFAULT_DB_PATH = path.resolve(process.cwd(), 'data', 'avalon.sqlite');
 
-const SEEDED_DEMO_USER_IDS = new Set([
+export const SEEDED_DEMO_USER_IDS = new Set([
   ...DEMO_USERS.map((u) => u.id),
   ...BUSINESS_DEMO_USERS.map((u) => u.id),
 ]);

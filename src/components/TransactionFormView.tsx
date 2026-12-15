@@ -89,7 +89,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   const [status, setStatus] = useState<'CONFIRMED' | 'PENDING' | 'FAILED'>(
     isOffline ? 'PENDING' : 'CONFIRMED'
   );
-  const [amountInput, setAmountInput] = useState<string>('250000');
+  const [amountInput, setAmountInput] = useState<string>('');
   const [commissionOverride, setCommissionOverride] = useState<string>('');
   const [reference, setReference] = useState<string>('');
   const [customerIdentifier, setCustomerIdentifier] = useState<string>('');

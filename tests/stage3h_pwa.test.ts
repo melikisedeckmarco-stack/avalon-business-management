@@ -122,8 +122,8 @@ test('Stage 3H: Offline session continuity snapshot sanitization and persistence
   assert.equal(loaded.user.id, 'usr-own-01');
   assert.equal(loaded.demoModeAllowed, false);
   assert.equal((loaded.user as { demoAccessCode?: string }).demoAccessCode, undefined, 'Secrets/demoAccessCode must be stripped');
-  assert.equal(loaded.serverState?.branches.length, INITIAL_DEMO_STATE.branches.length);
-  assert.equal(loaded.businessState?.businesses.length, INITIAL_BUSINESS_STATE.businesses.length);
+  assert.equal(loaded.serverState?.branches.length, 0, 'Demo branches are purged when demoModeAllowed is false');
+  assert.equal(loaded.businessState?.businesses.length, 0, 'Demo businesses are purged when demoModeAllowed is false');
 
   storage.saveCachedRuntimeMode({ demoModeAllowed: false, bootstrapRequired: false });
   const mode = storage.loadCachedRuntimeMode();

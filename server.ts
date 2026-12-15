@@ -23,7 +23,9 @@ import {
   resetAllDemoStates,
   resolveDbPath,
   revokeAuthSessionBySid,
+  saveBusinessState,
   saveMoneyState,
+  SEEDED_DEMO_USER_IDS,
   upsertStoredUser,
   withDbTransaction,
 } from './src/db/sqliteStore.ts';
@@ -65,6 +67,7 @@ import {
   verifyDatabaseBackup,
 } from './src/server/backupManager.ts';
 import { registerBusinessRoutes } from './src/server/businessRoutes.ts';
+import type { Business, Product } from './src/businessTypes.ts';
 import type {
   AuditLogEntry,
   AvalonAppState,
@@ -571,6 +574,187 @@ async function startServer() {
       deviceId,
       expiresAt: new Date(expiresAtMs).toISOString(),
       user: savedOwner,
+    });
+  });
+
+  // Stage 3F-1D: Client-assisted emergency restore when ephemeral server database resets
+  app.post('/api/auth/bootstrap-restore-company', (req, res) => {
+    const csrf = validateCsrfRequest({
+      method: 'POST',
+      originHeader: req.headers.origin,
+      refererHeader: req.headers.referer,
+      hostHeader: req.headers.host,
+      forwardedHostHeader: req.headers['x-forwarded-host'],
+      trustProxy,
+      isHttps: isHttpsRequest(req),
+      customClientHeader: req.headers['x-avalon-client'],
+      requestedWithHeader: req.headers['x-requested-with'],
+      requireOriginForBrowser: false,
+      requireCustomHeader: true,
+    });
+    if (!csrf.valid) {
+      res.status(403).json({ error: csrf.reason || 'CSRF validation failed.' });
+      return;
+    }
+
+    const expectedToken = (process.env.AVALON_BOOTSTRAP_TOKEN || '').trim();
+    if (!expectedToken) {
+      res.status(403).json({
+        error: 'Emergency restore is disabled because AVALON_BOOTSTRAP_TOKEN is not configured.',
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      bootstrapToken?: unknown;
+      owner?: {
+        name?: string;
+        email?: string;
+        username?: string;
+        phone?: string;
+        title?: string;
+        accessCode?: string;
+      };
+      staffAccounts?: UserAccount[];
+      branches?: Branch[];
+      businesses?: Business[];
+      products?: Product[];
+    };
+
+    const suppliedToken = asStr(body.bootstrapToken).trim();
+    const suppliedBuf = Buffer.from(suppliedToken);
+    const expectedBuf = Buffer.from(expectedToken);
+    if (
+      suppliedBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(suppliedBuf, expectedBuf)
+    ) {
+      res.status(403).json({ error: 'Invalid bootstrap token.' });
+      return;
+    }
+
+    if (countNonDemoOwners() > 0) {
+      res.status(409).json({
+        error: 'A production Owner account is already active. Emergency restore is locked.',
+      });
+      return;
+    }
+
+    const ownerData = body.owner || {};
+    const name = asStr(ownerData.name).trim();
+    const email = asStr(ownerData.email).trim().toLowerCase();
+    const accessCode = asStr(ownerData.accessCode);
+
+    if (name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || accessCode.trim().length < 8) {
+      res.status(400).json({ error: 'Valid Owner name, email, and access code (min 8 chars) required.' });
+      return;
+    }
+
+    const clientIp = resolveClientIp(req);
+    const devCtx = resolveSanitizedDeviceContext(
+      req.headers as Record<string, unknown>,
+      'DEV-OWNER-RECOVERY'
+    );
+
+    const DEMO_BRANCH_IDS = new Set(['br-kariakoo', 'br-arusha', 'br-mwanza', 'br-dodoma']);
+
+    const savedOwner = withDbTransaction(() => {
+      // 1. Create Owner
+      const ownerAccount: UserAccount = {
+        id: makeId('usr-owner'),
+        name,
+        email,
+        ...(ownerData.username ? { username: asStr(ownerData.username).trim().toLowerCase() } : {}),
+        ...(ownerData.phone ? { phone: asStr(ownerData.phone).trim() } : {}),
+        role: 'OWNER',
+        branchId: null,
+        branchName: 'All Branches',
+        deviceId: devCtx.hasClientDeviceId ? devCtx.deviceId : 'DEV-OWNER-HQ',
+        title: asStr(ownerData.title).trim() || 'Managing Director & Owner',
+        moduleAccess: 'BOTH',
+        active: true,
+      };
+
+      const owner = upsertStoredUser(ownerAccount, accessCode, {
+        isDemoAccount: false,
+        createdBy: 'EMERGENCY_RESTORE',
+      });
+
+      // 2. Restore staff accounts (skipping demo IDs and duplicate Owner)
+      if (Array.isArray(body.staffAccounts)) {
+        for (const staff of body.staffAccounts) {
+          if (!staff || typeof staff.id !== 'string') continue;
+          if (SEEDED_DEMO_USER_IDS.has(staff.id) || staff.id.startsWith('usr-own-') || staff.role === 'OWNER') continue;
+          upsertStoredUser(staff, 'Staff1234!', {
+            isDemoAccount: false,
+            createdBy: owner.id,
+          });
+        }
+      }
+
+      // 3. Restore custom branches (skipping demo branches)
+      if (Array.isArray(body.branches)) {
+        const moneyState = getMoneyState();
+        for (const b of body.branches) {
+          if (!b || typeof b.id !== 'string' || DEMO_BRANCH_IDS.has(b.id)) continue;
+          if (!moneyState.branches.some((existing) => existing.id === b.id)) {
+            moneyState.branches.push(b);
+          }
+        }
+        appendMoneyAudit(moneyState, {
+          userId: owner.id,
+          userName: owner.name,
+          userRole: owner.role,
+          branchId: 'ALL',
+          deviceId: devCtx.deviceId,
+          action: 'BRANCH_UPDATED',
+          summary: `Emergency disaster recovery restored company state (${moneyState.branches.length} branches)`,
+          severity: 'INFO',
+        });
+        saveMoneyState(moneyState);
+      }
+
+      // 4. Restore custom businesses & products
+      if (Array.isArray(body.businesses)) {
+        const bizState = getBusinessState();
+        for (const biz of body.businesses) {
+          if (!biz || typeof biz.id !== 'string' || biz.id.startsWith('biz-dldm') || biz.id.startsWith('biz-stat')) continue;
+          if (!bizState.businesses.some((existing) => existing.id === biz.id)) {
+            bizState.businesses.push(biz);
+          }
+        }
+        if (Array.isArray(body.products)) {
+          for (const prod of body.products) {
+            if (!prod || typeof prod.id !== 'string') continue;
+            if (!bizState.products.some((p) => p.id === prod.id)) {
+              bizState.products.push(prod);
+            }
+          }
+        }
+        saveBusinessState(bizState);
+      }
+
+      return owner;
+    });
+
+    const { token, sid, deviceId, expiresAtMs } = signSessionToken(savedOwner, {
+      deviceId: savedOwner.deviceId,
+      deviceLabel: devCtx.deviceLabel,
+      ipAddress: clientIp,
+    });
+
+    res.setHeader(
+      'Set-Cookie',
+      buildSessionCookieHeader(token, expiresAtMs, {
+        secure: isHttpsRequest(req),
+      })
+    );
+    res.status(201).json({
+      token,
+      sessionId: sid,
+      deviceId,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      user: savedOwner,
+      restored: true,
     });
   });
 
@@ -2888,6 +3072,8 @@ async function startServer() {
       address?: string;
       managerName?: string;
       openingCashTzs?: number;
+      dailyTargetTzs?: number;
+      openingFloats?: Record<string, number>;
     };
     const name = (typeof body.name === 'string' ? body.name : '').trim();
     const code = normalizeRef(typeof body.code === 'string' ? body.code : '');
@@ -2903,10 +3089,28 @@ async function startServer() {
     }
 
     const rawOpeningCash =
-      body.openingCashTzs === undefined ? 5_000_000 : Number(body.openingCashTzs);
+      body.openingCashTzs === undefined ? 0 : Number(body.openingCashTzs);
     if (!Number.isFinite(rawOpeningCash) || rawOpeningCash < 0) {
       res.status(400).json({ error: 'Opening cash must be a valid non-negative number.' });
       return;
+    }
+
+    const openingFloats: Record<ProviderId, number> = {
+      M_PESA: 0,
+      AIRTEL_MONEY: 0,
+      YAS_TIGO_PESA: 0,
+      HALOPESA: 0,
+      CRDB: 0,
+      NMB: 0,
+    };
+    const rawFloats = (body as { openingFloats?: Record<string, unknown> }).openingFloats;
+    if (rawFloats && typeof rawFloats === 'object') {
+      for (const pid of ALL_PROVIDER_IDS) {
+        const val = Number(rawFloats[pid]);
+        if (Number.isFinite(val) && val >= 0) {
+          openingFloats[pid] = Math.round(val);
+        }
+      }
     }
 
     try {
@@ -2925,16 +3129,9 @@ async function startServer() {
             (typeof body.managerName === 'string' ? body.managerName : '').trim() ||
             'Assigned Manager',
           openingCashTzs: Math.round(rawOpeningCash),
-          dailyTargetTzs: 20_000_000,
-          activeStaffCount: 2,
-          openingFloats: {
-            M_PESA: 5_000_000,
-            AIRTEL_MONEY: 3_000_000,
-            YAS_TIGO_PESA: 2_500_000,
-            HALOPESA: 1_500_000,
-            CRDB: 5_000_000,
-            NMB: 4_000_000,
-          },
+          dailyTargetTzs: Math.max(0, Number(body.dailyTargetTzs) || 0),
+          activeStaffCount: 1,
+          openingFloats,
         };
         state.branches = [...state.branches, created];
         appendMoneyAudit(state, {
@@ -2944,7 +3141,7 @@ async function startServer() {
           branchId: created.id,
           deviceId: user.deviceId,
           action: 'BRANCH_CREATED',
-          summary: `Created ${isDemoLoginAllowed() ? 'demo ' : ''}branch ${created.name} (${created.code})`,
+          summary: `Created branch ${created.name} (${created.code})`,
           severity: 'INFO',
         });
         saveMoneyState(state);
@@ -2954,6 +3151,84 @@ async function startServer() {
     } catch (err: unknown) {
       const e = err as { status?: number; message?: string };
       res.status(e.status || 400).json({ error: e.message || 'Branch creation failed.' });
+    }
+  });
+
+  // Edit branch opening balances and details (Owner only)
+  app.patch('/api/branches/:id', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can edit branch details and balances.' });
+      return;
+    }
+    const branchId = asStr(req.params.id).trim();
+    if (!branchId) {
+      res.status(400).json({ error: 'Branch ID is required.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      name?: unknown;
+      managerName?: unknown;
+      region?: unknown;
+      address?: unknown;
+      openingCashTzs?: unknown;
+      openingFloats?: Record<string, unknown>;
+      dailyTargetTzs?: unknown;
+    };
+
+    try {
+      const updatedBranch = withDbTransaction(() => {
+        const state = getMoneyState();
+        const branch = state.branches.find((b) => b.id === branchId);
+        if (!branch) {
+          throw { status: 404, message: 'Branch not found.' };
+        }
+        if (body.name !== undefined) {
+          const n = asStr(body.name).trim();
+          if (n.length >= 2) branch.name = n;
+        }
+        if (body.managerName !== undefined) {
+          branch.managerName = asStr(body.managerName).trim() || branch.managerName;
+        }
+        if (body.region !== undefined) {
+          branch.region = asStr(body.region).trim() || branch.region;
+        }
+        if (body.address !== undefined) {
+          branch.address = asStr(body.address).trim() || branch.address;
+        }
+        if (body.openingCashTzs !== undefined) {
+          const c = Number(body.openingCashTzs);
+          if (Number.isFinite(c) && c >= 0) branch.openingCashTzs = Math.round(c);
+        }
+        if (body.openingFloats && typeof body.openingFloats === 'object') {
+          for (const pid of ALL_PROVIDER_IDS) {
+            const val = Number(body.openingFloats[pid]);
+            if (Number.isFinite(val) && val >= 0) {
+              branch.openingFloats[pid] = Math.round(val);
+            }
+          }
+        }
+        if (body.dailyTargetTzs !== undefined) {
+          const t = Number(body.dailyTargetTzs);
+          if (Number.isFinite(t) && t >= 0) branch.dailyTargetTzs = Math.round(t);
+        }
+        appendMoneyAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          branchId: branch.id,
+          deviceId: user.deviceId,
+          action: 'BRANCH_UPDATED',
+          summary: `Updated settings and opening balances for branch ${branch.name} (${branch.code})`,
+          severity: 'INFO',
+        });
+        saveMoneyState(state);
+        return branch;
+      });
+      res.json({ branch: updatedBranch });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Failed to update branch.' });
     }
   });
 
