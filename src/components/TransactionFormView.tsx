@@ -527,41 +527,51 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       )}
 
       {successTx && (
-        <div
-          role="status"
-          className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-        >
-          <div className="flex items-start gap-3">
-            <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
-            <div className="text-sm text-emerald-950">
-              <div className="font-bold">
-                Transaction Saved ({successTx.reference}) · {successTx.status}
-              </div>
-              <div className="text-xs text-emerald-800 mt-0.5">
-                {PROVIDER_NAMES[successTx.provider]}
-                {successTx.destinationProvider
-                  ? ` → ${PROVIDER_NAMES[successTx.destinationProvider]}`
-                  : ''}{' '}
-                · {TRANSACTION_TYPE_LABELS[successTx.type]} ·{' '}
-                <span className="font-mono font-semibold">
-                  {formatTzs(successTx.amountTzs)}
-                </span>{' '}
-                ·{' '}
-                {successTx.syncStatus === 'PENDING_SYNC'
-                  ? 'Stored safely on device (Pending Sync)'
-                  : successTx.status === 'CONFIRMED'
-                  ? 'Synced & applied to ledger once'
-                  : 'Synced (No balance impact)'}
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-5 space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+              <div className="text-sm text-emerald-950">
+                <div className="font-bold">
+                  Transaction Saved Successfully ({successTx.reference})
+                </div>
+                <div className="text-xs text-emerald-800 mt-0.5">
+                  {PROVIDER_NAMES[successTx.provider]} · {TRANSACTION_TYPE_LABELS[successTx.type]} · <span className="font-mono font-semibold">{formatTzs(successTx.amountTzs)}</span>
+                </div>
               </div>
             </div>
+            <button
+              type="button"
+              onClick={onDone}
+              className="min-h-[38px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer shrink-0"
+            >
+              Done / Dashboard
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onDone}
-            className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer shrink-0"
-          >
-            View Dashboard
-          </button>
+
+          <div className="pt-3 border-t border-emerald-200/70 flex flex-wrap items-center gap-3 text-xs">
+            <span className="font-semibold text-emerald-900">Tuma Risiti kwa Mteja:</span>
+            <a
+              href={`https://wa.me/?text=${encodeURIComponent(`AVALON MONEY RECEIPT\nRef: ${successTx.reference}\nAina: ${TRANSACTION_TYPE_LABELS[successTx.type]}\nMtandao: ${PROVIDER_NAMES[successTx.provider]}\nKiasi: ${formatTzs(successTx.amountTzs)}\nHali: ${successTx.status}\nAsante kwa kutumia AVALON!`)}`}
+              target="_blank"
+              rel="noreferrer"
+              className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <span>💬 Tuma WhatsApp</span>
+            </a>
+            <a
+              href={`sms:?body=${encodeURIComponent(`AVALON RECEIPT Ref:${successTx.reference} ${TRANSACTION_TYPE_LABELS[successTx.type]} Kiasi:${formatTzs(successTx.amountTzs)}`)}`}
+              className="px-3 py-2 rounded-xl bg-royal-900 hover:bg-royal-800 text-white font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <span>📱 Tuma SMS (SIM)</span>
+            </a>
+            <a
+              href={`mailto:?subject=${encodeURIComponent(`AVALON Money Receipt - ${successTx.reference}`)}&body=${encodeURIComponent(`AVALON MONEY SERVICE RECEIPT\n\nReference: ${successTx.reference}\nType: ${TRANSACTION_TYPE_LABELS[successTx.type]}\nProvider: ${PROVIDER_NAMES[successTx.provider]}\nAmount: ${formatTzs(successTx.amountTzs)}\nStatus: ${successTx.status}\nDate: ${successTx.createdAt}\n\nThank you for doing business with AVALON!`)}`}
+              className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <span>✉️ Tuma Email</span>
+            </a>
+          </div>
         </div>
       )}
 
