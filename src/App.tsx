@@ -19,6 +19,7 @@ import { PosTerminalView } from './components/business/PosTerminalView';
 import { ProductsCatalogView } from './components/business/ProductsCatalogView';
 import { PurchasesAndSuppliersView } from './components/business/PurchasesAndSuppliersView';
 import { StaffAndShiftsView } from './components/business/StaffAndShiftsView';
+import avalonEagleLogo from './assets/avalon-eagle.png';
 import type {
   Business,
   BusinessAppState,
@@ -1373,8 +1374,15 @@ export default function App() {
 
   if (isHydratingAuth && !user) {
     return (
-      <div className="min-h-screen bg-royal-950 text-white flex flex-col items-center justify-center p-6 text-center space-y-3">
-        <div className="w-10 h-10 rounded-full border-2 border-amber-400 border-t-transparent animate-spin" />
+      <div className="min-h-screen bg-royal-950 text-white flex flex-col items-center justify-center p-6 text-center space-y-4">
+        <div className="relative">
+          <img
+            src={avalonEagleLogo}
+            alt="AVALON Eagle Emblem"
+            className="w-20 h-20 rounded-2xl border-2 border-amber-400/70 shadow-lg object-cover"
+          />
+          <div className="w-6 h-6 rounded-full border-2 border-amber-400 border-t-transparent animate-spin absolute -bottom-2 -right-2 bg-royal-950" />
+        </div>
         <div className="font-display font-bold text-base">
           AVALON BUSINESS MANAGEMENT SYSTEM
         </div>

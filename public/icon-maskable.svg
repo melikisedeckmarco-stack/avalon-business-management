@@ -2,65 +2,36 @@
   <defs>
     <linearGradient id="bgGradMask" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#0b2259" />
-      <stop offset="60%" stop-color="#071942" />
+      <stop offset="60%" stop-color="#061b48" />
       <stop offset="100%" stop-color="#030b20" />
     </linearGradient>
-    <linearGradient id="goldGradMask" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#fef08a" />
-      <stop offset="40%" stop-color="#facc15" />
-      <stop offset="100%" stop-color="#ca8a04" />
+    <linearGradient id="featherBlueMask" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2563eb" />
+      <stop offset="55%" stop-color="#1e40af" />
+      <stop offset="100%" stop-color="#0f256e" />
     </linearGradient>
-    <linearGradient id="shieldGradMask" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#1e3a8a" stop-opacity="0.6" />
-      <stop offset="100%" stop-color="#0f172a" stop-opacity="0.9" />
+    <linearGradient id="beakGoldMask" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fde047" />
+      <stop offset="50%" stop-color="#f59e0b" />
+      <stop offset="100%" stop-color="#b45309" />
     </linearGradient>
-    <filter id="glowMask" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="6" stdDeviation="12" flood-color="#000000" flood-opacity="0.5" />
-    </filter>
   </defs>
 
-  <!-- Full-bleed background with zero rounded corners (maskable requires edge-to-edge) -->
   <rect width="512" height="512" fill="url(#bgGradMask)" />
 
-  <!-- Logo scaled down 0.78 and centered at (256, 256) to ensure 15% safe padding -->
   <g transform="translate(56.32, 56.32) scale(0.78)">
-    <!-- Outer Shield Badge -->
-    <g filter="url(#glowMask)">
-      <path
-        d="M 256 72 
-           C 340 72, 396 96, 412 144
-           C 412 280, 348 376, 256 428
-           C 164 376, 100 280, 100 144
-           C 116 96, 172 72, 256 72 Z"
-        fill="url(#shieldGradMask)"
-        stroke="url(#goldGradMask)"
-        stroke-width="12"
-        stroke-linejoin="round"
-      />
-    </g>
+    <path d="M110 294 C135 232, 200 210, 260 238 C312 262, 344 316, 378 362 C340 356, 304 334, 276 306 C290 342, 316 378, 344 404 C300 398, 262 372, 236 336 C248 370, 268 402, 294 426 C248 418, 210 388, 188 348 C196 380, 208 408, 224 428 C178 406, 146 368, 134 328 C122 346, 114 364, 108 380 C98 352, 98 320, 110 294 Z" fill="url(#featherBlueMask)" stroke="#d97706" stroke-width="4" stroke-linejoin="round" />
+    <path d="M292 256 C332 252, 366 280, 362 326 C352 346, 336 358, 316 362 C310 326, 298 292, 276 266 Z" fill="#1d4ed8" stroke="#d97706" stroke-width="4" stroke-linejoin="round" />
 
-    <!-- Stylized Geometric Avalon "A" & Chevron -->
-    <path
-      d="M 256 138 L 174 332 L 210 332 L 234 274 L 278 274 L 302 332 L 338 332 Z
-         M 256 218 L 270 252 L 242 252 Z"
-      fill="url(#goldGradMask)"
-    />
+    <path d="M150 236 C168 158, 224 106, 286 108 C326 110, 354 128, 366 154 C346 164, 326 176, 314 196 C324 204, 334 218, 322 230 C338 254, 348 282, 342 308 C324 282, 306 274, 294 294 C280 274, 266 268, 250 286 C236 254, 200 234, 150 236 Z" fill="#ffffff" />
 
-    <!-- Upward Investment Crest / Chevron -->
-    <path
-      d="M 256 160 L 290 240 L 274 240 L 256 198 L 238 240 L 222 240 Z"
-      fill="#ffffff"
-      opacity="0.95"
-    />
+    <path d="M350 148 C392 150, 418 182, 410 222 C406 238, 398 248, 388 256 C392 232, 384 212, 356 206 C332 200, 312 200, 294 192 C312 178, 332 162, 350 148 Z" fill="url(#beakGoldMask)" stroke="#78350f" stroke-width="4" stroke-linejoin="round" />
+    <path d="M294 192 C320 202, 348 204, 368 214 C350 222, 324 222, 304 214 Z" fill="#d97706" />
 
-    <!-- Crossbar Diamond -->
-    <polygon
-      points="256,268 266,280 256,292 246,280"
-      fill="#ffffff"
-    />
-
-    <!-- Base Pillar Bar -->
-    <rect x="180" y="356" width="152" height="10" rx="5" fill="url(#goldGradMask)" opacity="0.9" />
-    <circle cx="256" cy="386" r="6" fill="#facc15" />
+    <path d="M262 142 C284 140, 310 146, 334 158 C312 160, 292 156, 270 150 Z" fill="#061b48" />
+    <circle cx="300" cy="164" r="19" fill="#facc15" stroke="#061b48" stroke-width="5" />
+    <circle cx="302" cy="164" r="10.5" fill="#2563eb" />
+    <circle cx="302" cy="164" r="4.5" fill="#061b48" />
+    <circle cx="306" cy="160" r="3" fill="#ffffff" />
   </g>
 </svg>

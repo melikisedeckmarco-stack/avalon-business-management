@@ -1,4 +1,5 @@
 import React from 'react';
+import avalonEagleLogo from '../assets/avalon-eagle.png';
 
 interface BrandMarkProps {
   variant?: 'light' | 'dark';
@@ -18,34 +19,20 @@ export const BrandMark: React.FC<BrandMarkProps> = ({
   return (
     <div className="flex items-center gap-3 select-none">
       <div
-        className={`flex items-center justify-center rounded-xl shrink-0 ${
-          compact ? 'w-9 h-9' : 'w-10 h-10'
+        className={`flex items-center justify-center rounded-xl overflow-hidden shrink-0 bg-[#061b48] shadow-sm border ${
+          compact ? 'w-9 h-9' : 'w-11 h-11'
         } ${
           isLight
-            ? 'bg-amber-400 text-royal-950 shadow-sm'
-            : 'bg-royal-900 text-amber-400 shadow-sm'
+            ? 'border-amber-400/60'
+            : 'border-royal-900/20 ring-1 ring-amber-400/40'
         }`}
-        aria-hidden="true"
       >
-        <svg
-          viewBox="0 0 32 32"
-          fill="none"
-          className={compact ? 'w-5 h-5' : 'w-6 h-6'}
-        >
-          <path
-            d="M16 3L27 8.5V16.5C27 22.8 22.2 27.6 16 29.5C9.8 27.6 5 22.8 5 16.5V8.5L16 3Z"
-            stroke="currentColor"
-            strokeWidth="2.2"
-            strokeLinejoin="round"
-          />
-          <path
-            d="M11 21L16 10L21 21M13 17.5H19"
-            stroke={isLight ? '#071942' : '#FACC15'}
-            strokeWidth="2.2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
+        <img
+          src={avalonEagleLogo}
+          alt="AVALON Eagle Emblem"
+          className="w-full h-full object-cover"
+          draggable={false}
+        />
       </div>
       <div className="min-w-0">
         <div
