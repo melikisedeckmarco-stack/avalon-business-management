@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import type { User as FirebaseUser } from 'firebase/auth';
 import {
   Camera,
   CheckCircle2,
+  Cloud,
   Database,
   KeyRound,
   Laptop,
@@ -50,12 +52,12 @@ async function fileToCompressedAvatarDataUrl(file: File): Promise<string> {
 
     if (file.type === 'image/png') {
       const pngUrl = canvas.toDataURL('image/png');
-      if (pngUrl.length <= 360_000) return pngUrl;
+      if (pngUrl.length <= 180_000) return pngUrl;
     }
 
-    for (const q of [0.85, 0.72, 0.58]) {
+    for (const q of [0.82, 0.68, 0.55, 0.42]) {
       const jpegUrl = canvas.toDataURL('image/jpeg', q);
-      if (jpegUrl.length <= 360_000) return jpegUrl;
+      if (jpegUrl.length <= 180_000) return jpegUrl;
     }
     throw new Error('Picha ni kubwa sana hata baada ya kupunguzwa ukubwa. Chagua picha ndogo zaidi.');
   } finally {
@@ -117,6 +119,13 @@ interface RestoreTestResult {
   tableCounts: Record<string, number>;
 }
 
+interface CloudSyncStatus {
+  status: 'DISCONNECTED' | 'SYNCING' | 'SYNCED' | 'ERROR';
+  email: string | null;
+  lastSyncedAt: string | null;
+  error?: string;
+}
+
 interface AccountAndAdminModalProps {
   isOpen: boolean;
   initialTab?: 'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS';
@@ -130,6 +139,11 @@ interface AccountAndAdminModalProps {
   onSelfSessionRevoked: () => void;
   onRefreshStates: () => Promise<void>;
   onUserUpdated?: (updated: UserAccount) => void;
+  firebaseUser?: FirebaseUser | null;
+  cloudSyncStatus?: CloudSyncStatus;
+  onConnectGoogleCloud?: () => Promise<{ ok: boolean; error?: string }>;
+  onManualCloudSync?: () => Promise<{ ok: boolean; error?: string }>;
+  onDisconnectGoogleCloud?: () => Promise<void>;
 }
 
 export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
@@ -145,6 +159,11 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   onSelfSessionRevoked,
   onRefreshStates,
   onUserUpdated,
+  firebaseUser = null,
+  cloudSyncStatus,
+  onConnectGoogleCloud,
+  onManualCloudSync,
+  onDisconnectGoogleCloud,
 }) => {
   const isOwner = user.role === 'OWNER';
   const [tab, setTab] = useState<'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS'>(initialTab);
@@ -366,9 +385,17 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   const handleChangeOwnAccessCode = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
+    let firebaseIdToken: string | undefined;
+    if (!currentCode.trim() && isOwner && firebaseUser) {
+      firebaseIdToken = await firebaseUser.getIdToken();
+    }
     const res = await authFetch('/api/auth/change-access-code', {
       method: 'POST',
-      body: JSON.stringify({ currentAccessCode: currentCode, newAccessCode: newCode }),
+      body: JSON.stringify({
+        currentAccessCode: currentCode,
+        newAccessCode: newCode,
+        ...(firebaseIdToken ? { firebaseIdToken } : {}),
+      }),
     });
     const data = (await res.json().catch(() => ({}))) as { error?: string };
     if (!res.ok) {
@@ -379,7 +406,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     setNewCode('');
     setFeedback({
       type: 'ok',
-      text: 'Access code updated cleanly and other active sessions signed out.',
+      text: 'Access code imesasishwa na kuhifadhiwa kwenye Cloud.',
     });
     await loadMySessions();
   };
@@ -852,6 +879,118 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                 </div>
               </form>
 
+              {isOwner && (
+                <section className="border border-emerald-200 bg-emerald-50/50 rounded-2xl p-4 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-display font-bold text-sm text-royal-950 flex items-center gap-2">
+                        <Cloud className="w-4 h-4 text-emerald-700" />
+                        <span>Hifadhi ya Kudumu (Firebase Cloud Vault)</span>
+                      </h3>
+                      <p className="text-[11px] text-slate-600 mt-0.5">
+                        Akaunti ya Owner, wafanyakazi, matawi, na miamala huhifadhiwa moja kwa moja kwenye Google Cloud Firestore ili zisipotee hata server ikilala.
+                      </p>
+                    </div>
+                    <span
+                      className={`px-2.5 py-1 rounded-lg font-bold text-[11px] ${
+                        cloudSyncStatus?.status === 'SYNCED'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : cloudSyncStatus?.status === 'SYNCING'
+                          ? 'bg-blue-100 text-blue-800'
+                          : cloudSyncStatus?.status === 'ERROR'
+                          ? 'bg-red-100 text-red-800'
+                          : 'bg-amber-100 text-amber-900'
+                      }`}
+                    >
+                      {cloudSyncStatus?.status === 'SYNCED'
+                        ? 'CLOUD ACTIVE'
+                        : cloudSyncStatus?.status === 'SYNCING'
+                        ? 'INASAWANISHA...'
+                        : cloudSyncStatus?.status === 'ERROR'
+                        ? 'HITILAFU YA SYNC'
+                        : 'HAIJAUNGANISHWA'}
+                    </span>
+                  </div>
+
+                  {firebaseUser ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="text-[11px] text-slate-700">
+                        Imeunganishwa na: <strong>{firebaseUser.email}</strong>
+                        {cloudSyncStatus?.lastSyncedAt && (
+                          <span> · Mwisho kuhifadhiwa: {formatDateTime(cloudSyncStatus.lastSyncedAt)}</span>
+                        )}
+                        {cloudSyncStatus?.error && (
+                          <div className="text-red-700 font-semibold mt-0.5">{cloudSyncStatus.error}</div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {onManualCloudSync && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onManualCloudSync().then((res) => {
+                                if (res.ok) {
+                                  setFeedback({
+                                    type: 'ok',
+                                    text: 'Taarifa zote (Owner, wafanyakazi, matawi na miamala) zimehifadhiwa kwenye Cloud.',
+                                  });
+                                } else if (res.error) {
+                                  setFeedback({ type: 'err', text: res.error });
+                                }
+                              })
+                            }
+                            className="min-h-[36px] px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <RefreshCw
+                              className={`w-3.5 h-3.5 ${
+                                cloudSyncStatus?.status === 'SYNCING' ? 'animate-spin' : ''
+                              }`}
+                            />
+                            <span>Hifadhi Cloud Sasa</span>
+                          </button>
+                        )}
+                        {onDisconnectGoogleCloud && (
+                          <button
+                            type="button"
+                            onClick={() => void onDisconnectGoogleCloud()}
+                            className="min-h-[36px] px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+                          >
+                            Ondoa Google
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] text-amber-900">
+                        Unganisha akaunti yako ya Google mara moja ili data zisipotee milele.
+                      </span>
+                      {onConnectGoogleCloud && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void onConnectGoogleCloud().then((res) => {
+                              if (res.ok) {
+                                setFeedback({
+                                  type: 'ok',
+                                  text: 'Google Cloud Vault imeunganishwa! Akaunti zako na data sasa zimehifadhiwa kudumu.',
+                                });
+                              } else if (res.error) {
+                                setFeedback({ type: 'err', text: res.error });
+                              }
+                            })
+                          }
+                          className="min-h-[38px] px-4 rounded-xl bg-royal-900 hover:bg-royal-800 text-white font-semibold inline-flex items-center gap-2 cursor-pointer"
+                        >
+                          <Cloud className="w-4 h-4 text-amber-400" />
+                          <span>Unganisha Google Cloud Backup</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
+
               <section className="border border-slate-200 rounded-2xl p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
@@ -922,10 +1061,14 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                   </h3>
                   <input
                     type="password"
-                    required
+                    required={!(isOwner && Boolean(firebaseUser))}
                     value={currentCode}
                     onChange={(e) => setCurrentCode(e.target.value)}
-                    placeholder="Current access code"
+                    placeholder={
+                      isOwner && firebaseUser
+                        ? 'Current code (optional if Google connected)'
+                        : 'Current access code'
+                    }
                     className="w-full h-10 px-3 rounded-xl border border-slate-200 font-mono"
                   />
                   <input

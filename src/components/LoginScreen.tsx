@@ -1,13 +1,16 @@
 import React, { useEffect, useState } from 'react';
+import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import {
   ArrowRight,
   Building2,
   CheckCircle2,
+  Cloud,
   Eye,
   Globe,
   LockKeyhole,
   Mail,
   Phone,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Smartphone,
@@ -17,6 +20,8 @@ import {
 } from 'lucide-react';
 import { BUSINESS_DEMO_USERS } from '../data/businessDemoData.ts';
 import { DEMO_USERS } from '../data/demoData';
+import { auth, signInWithGoogle, signOutFirebase } from '../firebase';
+import { loadCloudVaultFromFirestore } from '../services/cloudVault';
 import type { UserAccount } from '../types';
 import { BrandMark } from './BrandMark';
 import {
@@ -74,6 +79,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     loadCompanyRecoveryPack()
   );
   const [restoreSuccessMsg, setRestoreSuccessMsg] = useState<string | null>(null);
+  const [hasProductionOwner, setHasProductionOwner] = useState<boolean>(true);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [cloudNotice, setCloudNotice] = useState<string | null>(null);
+  const [isGoogleAuthBusy, setIsGoogleAuthBusy] = useState(false);
 
   const [viewMode, setViewMode] = useState<'PORTAL' | 'COMPANY'>(() => {
     if (typeof window !== 'undefined') {
@@ -120,6 +129,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   }, [recoveryPack]);
 
   useEffect(() => {
+    if (isOffline) return;
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      setFirebaseUser(fbUser);
+    });
+    return () => unsub();
+  }, [isOffline]);
+
+  useEffect(() => {
     if (isOffline) {
       setBootstrapRequired(false);
       setAuthMode('LOGIN');
@@ -133,10 +150,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           data: {
             demoModeAllowed?: boolean;
             bootstrapRequired?: boolean;
+            hasProductionOwner?: boolean;
           } | null
         ) => {
           if (!active || !data) return;
           saveCachedRuntimeMode(data);
+          setHasProductionOwner(Boolean(data.hasProductionOwner));
           if (data.demoModeAllowed === false) {
             setDemoModeAllowed(false);
             setEmail('');
@@ -162,6 +181,56 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       active = false;
     };
   }, [isOffline]);
+
+  // Auto-restore company accounts & data silently in background if server restarted and Firebase Google session is active
+  useEffect(() => {
+    if (isOffline || !firebaseUser || hasProductionOwner) return;
+    let active = true;
+    const autoRestoreFromCloud = async () => {
+      try {
+        const { snapshot } = await loadCloudVaultFromFirestore(firebaseUser);
+        if (!active || !snapshot || snapshot.users.length === 0) return;
+        const idToken = await firebaseUser.getIdToken();
+        const res = await fetch('/api/auth/cloud-restore', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Avalon-Client': 'avalon-web',
+            'X-Avalon-Device-Id': getOrCreateClientDeviceId(),
+          },
+          body: JSON.stringify({
+            idToken,
+            autoLogin: false,
+            snapshot: {
+              users: snapshot.users,
+              moneyState: snapshot.moneyState,
+              businessState: snapshot.businessState,
+            },
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          restoredFromCloud?: boolean;
+        };
+        if (!active || !res.ok || !data.ok) return;
+        setHasProductionOwner(true);
+        const ownerMatch = snapshot.users.find((u) => u.profile.role === 'OWNER');
+        if (ownerMatch && !email) {
+          setEmail(ownerMatch.profile.email);
+        }
+        setCloudNotice(
+          `Akaunti zako za Cloud (${snapshot.users.length} watumiaji, ${snapshot.moneyState.branches.length} matawi ya wakala, ${snapshot.businessState.businesses.length} biashara) zimepakiwa tayari kwenye server.`
+        );
+      } catch {
+        // Silent background attempt; user can click Google button manually
+      }
+    };
+    void autoRestoreFromCloud();
+    return () => {
+      active = false;
+    };
+  }, [isOffline, firebaseUser, hasProductionOwner, email]);
 
   useEffect(() => {
     // Sync canonical & og:url dynamically
@@ -419,6 +488,61 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setMfaCode('');
     setMfaRequired(false);
     void performLogin(user.email, code);
+  };
+
+  const handleGoogleCloudSignIn = async () => {
+    if (isOffline) {
+      setError('Unahitaji intaneti kuingia au kurejesha akaunti kupitia Google Cloud.');
+      return;
+    }
+    setError(null);
+    setCloudNotice(null);
+    setIsGoogleAuthBusy(true);
+    try {
+      const fbUser = firebaseUser ?? (await signInWithGoogle());
+      setFirebaseUser(fbUser);
+      const [{ snapshot }, idToken] = await Promise.all([
+        loadCloudVaultFromFirestore(fbUser),
+        fbUser.getIdToken(),
+      ]);
+      const res = await fetch('/api/auth/cloud-restore', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Avalon-Client': 'avalon-web',
+          'X-Avalon-Device-Id': getOrCreateClientDeviceId(),
+        },
+        body: JSON.stringify({
+          idToken,
+          autoLogin: true,
+          snapshot: snapshot
+            ? {
+                users: snapshot.users,
+                moneyState: snapshot.moneyState,
+                businessState: snapshot.businessState,
+              }
+            : null,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        token?: string;
+        user?: UserAccount;
+        error?: string;
+      };
+      if (!res.ok || !data.user) {
+        setError(data.error || 'Imeshindikana kuingia kupitia Google Cloud.');
+        return;
+      }
+      onLoginSuccess({ token: data.token ?? null, user: data.user });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google Sign-In imeshindwa.';
+      if (!msg.includes('popup-closed-by-user')) {
+        setError(msg);
+      }
+    } finally {
+      setIsGoogleAuthBusy(false);
+    }
   };
 
   const visibleDemoUsers = demoTab === 'MONEY' ? DEMO_USERS : BUSINESS_DEMO_USERS;
@@ -828,7 +952,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
                 <button
                   type="submit"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || isGoogleAuthBusy}
                   className="w-full min-h-[48px] bg-royal-900 hover:bg-royal-800 disabled:opacity-60 text-white font-semibold text-sm rounded-xl px-5 py-3 flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <span>
@@ -838,6 +962,51 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   </span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
+
+                {/* Firebase Google Cloud Owner Persistence & 1-Click Restore */}
+                {!isOffline && (
+                  <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                    {cloudNotice && (
+                      <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900 flex items-start gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                        <span>{cloudNotice}</span>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isSubmitting || isGoogleAuthBusy}
+                      onClick={() => void handleGoogleCloudSignIn()}
+                      className="w-full min-h-[46px] bg-white hover:bg-slate-50 border border-slate-300 text-royal-950 font-semibold text-sm rounded-xl px-4 py-2.5 flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-xs"
+                    >
+                      {isGoogleAuthBusy ? (
+                        <RefreshCw className="w-4 h-4 animate-spin text-royal-800" />
+                      ) : (
+                        <Cloud className="w-4 h-4 text-royal-800" />
+                      )}
+                      <span>
+                        {firebaseUser
+                          ? `Ingia / Rejesha Cloud kama ${firebaseUser.email}`
+                          : 'Ingia na Google (Hifadhi ya Kudumu Cloud)'}
+                      </span>
+                    </button>
+                    {firebaseUser && (
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 px-1">
+                        <span>Google Cloud imeunganishwa: {firebaseUser.email}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void signOutFirebase();
+                            setFirebaseUser(null);
+                            setCloudNotice(null);
+                          }}
+                          className="text-slate-600 hover:text-red-700 underline cursor-pointer"
+                        >
+                          Badili Google
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </form>
             )}
           </div>

@@ -10,6 +10,7 @@ import {
   closeDb,
   countNonDemoOwners,
   deleteStoredUser,
+  exportStoredUsersWithMfa,
   findAuthSessionBySid,
   findStoredUserById,
   getBusinessState,
@@ -22,13 +23,16 @@ import {
   purgeDemoSeedData,
   resetAllDemoStates,
   resolveDbPath,
+  restoreCloudWorkspaceSnapshot,
   revokeAuthSessionBySid,
   saveBusinessState,
   saveMoneyState,
   SEEDED_DEMO_USER_IDS,
   upsertStoredUser,
   withDbTransaction,
+  type StoredUserWithMfa,
 } from './src/db/sqliteStore.ts';
+import { verifyFirebaseIdToken } from './src/server/firebaseTokenVerifier.ts';
 import {
   buildClearSessionCookieHeader,
   buildSessionCookieHeader,
@@ -404,10 +408,12 @@ async function startServer() {
   });
 
   app.get('/api/auth/runtime-mode', (_req, res) => {
+    const nonDemoOwners = countNonDemoOwners();
     res.json({
       productionMode: isProductionRuntime(),
       demoModeAllowed: isDemoLoginAllowed(),
-      bootstrapRequired: countNonDemoOwners() === 0 && Boolean((process.env.AVALON_BOOTSTRAP_TOKEN || '').trim()),
+      hasProductionOwner: nonDemoOwners > 0,
+      bootstrapRequired: nonDemoOwners === 0 && Boolean((process.env.AVALON_BOOTSTRAP_TOKEN || '').trim()),
       bootstrapConfigured: Boolean((process.env.AVALON_BOOTSTRAP_TOKEN || '').trim()),
     });
   });
@@ -846,6 +852,243 @@ async function startServer() {
     });
   });
 
+  // Cloud Vault: Restore workspace from Firestore after container sleep/restart & sign in verified Google Owner
+  app.post('/api/auth/cloud-restore', async (req, res) => {
+    const csrf = validateCsrfRequest({
+      method: 'POST',
+      originHeader: req.headers.origin,
+      refererHeader: req.headers.referer,
+      hostHeader: req.headers.host,
+      forwardedHostHeader: req.headers['x-forwarded-host'],
+      trustProxy,
+      isHttps: isHttpsRequest(req),
+      customClientHeader: req.headers['x-avalon-client'],
+      requestedWithHeader: req.headers['x-requested-with'],
+      requireOriginForBrowser: false,
+      requireCustomHeader: true,
+    });
+    if (!csrf.valid) {
+      res.status(403).json({ error: csrf.reason || 'CSRF validation failed.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      idToken?: unknown;
+      autoLogin?: unknown;
+      snapshot?: {
+        users?: StoredUserWithMfa[];
+        moneyState?: AvalonAppState | null;
+        businessState?: ReturnType<typeof getBusinessState> | null;
+      } | null;
+    };
+
+    const authHeader = asStr(req.headers.authorization);
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const idToken = asStr(body.idToken).trim() || bearerToken;
+    if (!idToken) {
+      res.status(401).json({ error: 'Verified Google Firebase ID token is required.' });
+      return;
+    }
+
+    let verified;
+    try {
+      verified = await verifyFirebaseIdToken(idToken);
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Invalid Firebase ID token.',
+      });
+      return;
+    }
+
+    const existingUsers = getStoredUsers();
+    const nonDemoOwners = existingUsers.filter(
+      (u) => u.profile.role === 'OWNER' && !u.isDemoAccount && u.profile.active !== false
+    );
+    const matchingNonDemoOwner = nonDemoOwners.find(
+      (u) => u.profile.email.toLowerCase() === verified.email
+    );
+    const matchingAnyOwner = existingUsers.find(
+      (u) =>
+        u.profile.role === 'OWNER' &&
+        u.profile.email.toLowerCase() === verified.email &&
+        u.profile.active !== false
+    );
+
+    if (nonDemoOwners.length > 0 && !matchingNonDemoOwner) {
+      res.status(403).json({
+        error: `Another production Owner account is already active on this server. Signed-in Google account (${verified.email}) does not match.`,
+      });
+      return;
+    }
+
+    const snapshot = body.snapshot;
+    const hasSnapshotUsers = Array.isArray(snapshot?.users) && snapshot!.users!.length > 0;
+    let restoredFromCloud = false;
+    let provisionedNewOwner = false;
+    let needsInitialCloudPush = false;
+    let targetOwner: UserAccount | null = null;
+
+    if (hasSnapshotUsers) {
+      const snapUsers = snapshot!.users!;
+      const snapOwner =
+        snapUsers.find(
+          (u) =>
+            u?.profile?.role === 'OWNER' &&
+            u.profile.email?.toLowerCase() === verified.email
+        ) ||
+        snapUsers.find((u) => u?.profile?.role === 'OWNER' && !u.isDemoAccount) ||
+        snapUsers.find((u) => u?.profile?.role === 'OWNER');
+
+      if (!snapOwner) {
+        res.status(400).json({ error: 'Cloud snapshot does not contain an Owner account.' });
+        return;
+      }
+
+      // Restore whenever the server lost the Owner (restarted) or doesn't yet hold the cloud state
+      if (nonDemoOwners.length === 0 || !matchingNonDemoOwner) {
+        const normalizedUsers: StoredUserWithMfa[] = snapUsers.map((u) => {
+          if (
+            u.profile.role === 'OWNER' &&
+            u.profile.email.toLowerCase() === verified.email
+          ) {
+            return { ...u, isDemoAccount: false };
+          }
+          return u;
+        });
+        restoreCloudWorkspaceSnapshot({
+          users: normalizedUsers,
+          moneyState: snapshot?.moneyState ?? null,
+          businessState: snapshot?.businessState ?? null,
+        });
+        restoredFromCloud = true;
+      }
+
+      const refreshedUsers = getStoredUsers();
+      const foundOwner =
+        refreshedUsers.find(
+          (u) =>
+            u.profile.role === 'OWNER' &&
+            u.profile.email.toLowerCase() === verified.email
+        ) ||
+        refreshedUsers.find((u) => u.profile.id === snapOwner.profile.id) ||
+        refreshedUsers.find((u) => u.profile.role === 'OWNER');
+
+      targetOwner = foundOwner ? foundOwner.profile : snapOwner.profile;
+    } else if (matchingAnyOwner) {
+      if (matchingAnyOwner.isDemoAccount) {
+        targetOwner = upsertStoredUser(matchingAnyOwner.profile, undefined, {
+          isDemoAccount: false,
+        });
+      } else {
+        targetOwner = matchingAnyOwner.profile;
+      }
+      needsInitialCloudPush = true;
+    } else {
+      // First-time Google Sign-In on a fresh workspace: provision real Owner account automatically
+      const safeName =
+        (verified.name && verified.name.trim().length >= 2 ? verified.name.trim() : null) ||
+        verified.email.split('@')[0] ||
+        'Avalon Owner';
+      const newOwnerProfile: UserAccount = {
+        id: makeId('usr-owner'),
+        name: safeName,
+        email: verified.email,
+        ...(verified.picture && verified.picture.startsWith('https://')
+          ? { avatarUrl: verified.picture }
+          : {}),
+        role: 'OWNER',
+        branchId: null,
+        branchName: 'All Branches',
+        deviceId: 'DEV-OWNER-CLOUD',
+        title: 'Managing Director & Owner',
+        moduleAccess: 'BOTH',
+        active: true,
+      };
+      const randomPass = crypto.randomBytes(24).toString('base64url');
+      targetOwner = upsertStoredUser(newOwnerProfile, randomPass, {
+        isDemoAccount: false,
+        createdBy: 'GOOGLE_CLOUD_AUTH',
+      });
+      provisionedNewOwner = true;
+      needsInitialCloudPush = true;
+    }
+
+    if (!targetOwner) {
+      res.status(500).json({ error: 'Failed to resolve Owner account from Cloud Vault.' });
+      return;
+    }
+
+    if (body.autoLogin === false) {
+      res.json({
+        ok: true,
+        restoredFromCloud,
+        provisionedNewOwner,
+        needsInitialCloudPush,
+        user: targetOwner,
+      });
+      return;
+    }
+
+    const clientIp = resolveClientIp(req);
+    const devCtx = resolveSanitizedDeviceContext(
+      req.headers as Record<string, unknown>,
+      targetOwner.deviceId || 'DEV-OWNER-CLOUD'
+    );
+    const { token, sid, deviceId, expiresAtMs } = signSessionToken(targetOwner, {
+      deviceId: devCtx.hasClientDeviceId ? devCtx.deviceId : targetOwner.deviceId,
+      deviceLabel: devCtx.deviceLabel,
+      ipAddress: clientIp,
+    });
+
+    withDbTransaction(() => {
+      const state = getMoneyState();
+      appendMoneyAudit(state, {
+        userId: targetOwner!.id,
+        userName: targetOwner!.name,
+        userRole: targetOwner!.role,
+        branchId: 'ALL',
+        deviceId,
+        action: 'LOGIN',
+        summary: restoredFromCloud
+          ? `Restored workspace from Firebase Cloud Vault and signed in (${targetOwner!.email})`
+          : `Signed in via verified Google Cloud account (${targetOwner!.email})`,
+        severity: 'INFO',
+      });
+      saveMoneyState(state);
+    });
+
+    res.setHeader(
+      'Set-Cookie',
+      buildSessionCookieHeader(token, expiresAtMs, {
+        secure: isHttpsRequest(req),
+      })
+    );
+    res.json({
+      ok: true,
+      restoredFromCloud,
+      provisionedNewOwner,
+      needsInitialCloudPush,
+      token,
+      sessionId: sid,
+      deviceId,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      user: targetOwner,
+    });
+  });
+
+  app.get('/api/admin/cloud-vault/export', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can export Cloud Vault snapshot.' });
+      return;
+    }
+    res.json({
+      users: exportStoredUsersWithMfa(),
+      moneyState: getMoneyState(),
+      businessState: getBusinessState(),
+    });
+  });
+
   // Auth: Login with employee email, access code, and optional MFA TOTP code
   app.post('/api/auth/login', (req, res) => {
     // Reject cross-site login requests if Origin/Referer is supplied from an untrusted origin
@@ -1174,22 +1417,42 @@ async function startServer() {
     res.json({ ok: true, unlockedEmail: email });
   });
 
-  app.post('/api/auth/change-access-code', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/auth/change-access-code', requireAuth, async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
       currentAccessCode?: unknown;
       newAccessCode?: unknown;
+      firebaseIdToken?: unknown;
     };
     const currentCode = asStr(body.currentAccessCode);
     const newCode = asStr(body.newAccessCode).trim();
+    const firebaseIdToken = asStr(body.firebaseIdToken).trim();
     if (newCode.length < 8) {
       res.status(400).json({ error: 'New access code must be at least 8 characters.' });
       return;
     }
     const found = findStoredUserById(actor.id);
-    if (!found || !verifyUserAccessCode(found, currentCode)) {
-      res.status(401).json({ error: 'Current access code is incorrect.' });
+    if (!found) {
+      res.status(404).json({ error: 'User account not found.' });
       return;
+    }
+
+    let verifiedViaGoogle = false;
+    if (!verifyUserAccessCode(found, currentCode)) {
+      if (firebaseIdToken) {
+        try {
+          const verified = await verifyFirebaseIdToken(firebaseIdToken);
+          if (verified.email === found.profile.email.toLowerCase()) {
+            verifiedViaGoogle = true;
+          }
+        } catch {
+          verifiedViaGoogle = false;
+        }
+      }
+      if (!verifiedViaGoogle) {
+        res.status(401).json({ error: 'Current access code is incorrect.' });
+        return;
+      }
     }
     upsertStoredUser(found.profile, newCode, { isDemoAccount: false });
     revokeAllUserSessions(actor.id, 'ACCESS_CODE_ROTATED');

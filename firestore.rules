@@ -1,0 +1,398 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Reusable Hardened Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() &&
+        request.auth.token.email == 'melikisedeckmarco@gmail.com' &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwnerWorkspace(workspaceId) {
+      return isVerifiedUser() && workspaceId == request.auth.uid;
+    }
+
+    function parentWorkspaceExistsAfter(workspaceId) {
+      return existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+        getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid == request.auth.uid;
+    }
+
+    function parentWorkspaceExists(workspaceId) {
+      return exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+        get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid == request.auth.uid;
+    }
+
+    // 3. Entity Validation Blueprints (Anti-Update-Gap)
+    function isValidWorkspace(data, workspaceId) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'ownerEmail',
+          'ownerName',
+          'companyName',
+          'syncRevision',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid',
+          'ownerEmail',
+          'ownerName',
+          'ownerPhone',
+          'companyName',
+          'syncRevision',
+          'lastRestoredAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.ownerUid == workspaceId &&
+        data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 160 &&
+        data.ownerName is string && data.ownerName.size() >= 2 && data.ownerName.size() <= 120 &&
+        (!('ownerPhone' in data) || data.ownerPhone == null || (data.ownerPhone is string && data.ownerPhone.size() <= 40)) &&
+        data.companyName is string && data.companyName.size() >= 2 && data.companyName.size() <= 120 &&
+        data.syncRevision is int && data.syncRevision >= 1 &&
+        (!('lastRestoredAt' in data) || data.lastRestoredAt == null || (data.lastRestoredAt is string && data.lastRestoredAt.size() <= 64)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffProfileMap(profile) {
+      return profile is map &&
+        profile.keys().size() >= 6 &&
+        profile.keys().size() <= 20 &&
+        profile.keys().hasAll(['id', 'name', 'email', 'role', 'branchName', 'deviceId']) &&
+        profile.keys().hasOnly([
+          'id',
+          'name',
+          'email',
+          'username',
+          'phone',
+          'avatarUrl',
+          'role',
+          'branchId',
+          'branchName',
+          'deviceId',
+          'title',
+          'moduleAccess',
+          'businessId',
+          'businessName',
+          'assignedBranchIds',
+          'assignedTerminalIds',
+          'assignedCategoryIds',
+          'permissions',
+          'active'
+        ]) &&
+        profile.id is string && profile.id.size() >= 2 && profile.id.size() <= 128 &&
+        profile.name is string && profile.name.size() >= 2 && profile.name.size() <= 120 &&
+        profile.email is string && profile.email.size() >= 3 && profile.email.size() <= 160 &&
+        (!('username' in profile) || profile.username == null || (profile.username is string && profile.username.size() <= 80)) &&
+        (!('phone' in profile) || profile.phone == null || (profile.phone is string && profile.phone.size() <= 40)) &&
+        (!('avatarUrl' in profile) || profile.avatarUrl == null || (profile.avatarUrl is string && profile.avatarUrl.size() <= 220000)) &&
+        profile.role in ['OWNER', 'BUSINESS_MANAGER', 'MANAGER', 'CASHIER', 'AUDITOR'] &&
+        (!('branchId' in profile) || profile.branchId == null || (profile.branchId is string && profile.branchId.size() <= 128)) &&
+        profile.branchName is string && profile.branchName.size() >= 1 && profile.branchName.size() <= 120 &&
+        profile.deviceId is string && profile.deviceId.size() >= 2 && profile.deviceId.size() <= 64 &&
+        (!('title' in profile) || profile.title == null || (profile.title is string && profile.title.size() <= 120)) &&
+        (!('moduleAccess' in profile) || profile.moduleAccess in ['MONEY_SERVICES', 'BUSINESS', 'BOTH']) &&
+        (!('businessId' in profile) || profile.businessId == null || (profile.businessId is string && profile.businessId.size() <= 128)) &&
+        (!('businessName' in profile) || profile.businessName == null || (profile.businessName is string && profile.businessName.size() <= 120)) &&
+        (!('assignedBranchIds' in profile) || profile.assignedBranchIds == null || (profile.assignedBranchIds is list && profile.assignedBranchIds.size() <= 50 && (profile.assignedBranchIds.size() == 0 || profile.assignedBranchIds[0] is string))) &&
+        (!('assignedTerminalIds' in profile) || profile.assignedTerminalIds == null || (profile.assignedTerminalIds is list && profile.assignedTerminalIds.size() <= 50 && (profile.assignedTerminalIds.size() == 0 || profile.assignedTerminalIds[0] is string))) &&
+        (!('assignedCategoryIds' in profile) || profile.assignedCategoryIds == null || (profile.assignedCategoryIds is list && profile.assignedCategoryIds.size() <= 50 && (profile.assignedCategoryIds.size() == 0 || profile.assignedCategoryIds[0] is string))) &&
+        (!('permissions' in profile) || profile.permissions == null || (profile.permissions is map && profile.permissions.keys().size() <= 25)) &&
+        (!('active' in profile) || profile.active is bool);
+    }
+
+    function isValidStaffAccount(data, workspaceId, staffId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerUid',
+          'email',
+          'name',
+          'role',
+          'moduleAccess',
+          'active',
+          'salt',
+          'codeHash',
+          'isDemoAccount',
+          'tokensValidAfterMs',
+          'profile',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'ownerUid',
+          'email',
+          'name',
+          'role',
+          'moduleAccess',
+          'active',
+          'salt',
+          'codeHash',
+          'isDemoAccount',
+          'tokensValidAfterMs',
+          'createdBy',
+          'accountCreatedAt',
+          'profile',
+          'mfa',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == staffId &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.ownerUid == workspaceId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.role in ['OWNER', 'BUSINESS_MANAGER', 'MANAGER', 'CASHIER', 'AUDITOR'] &&
+        data.moduleAccess in ['MONEY_SERVICES', 'BUSINESS', 'BOTH'] &&
+        data.active is bool &&
+        data.salt is string && data.salt.size() >= 8 && data.salt.size() <= 128 &&
+        data.codeHash is string && data.codeHash.size() >= 16 && data.codeHash.size() <= 256 &&
+        data.isDemoAccount is bool &&
+        data.tokensValidAfterMs is int && data.tokensValidAfterMs >= 0 &&
+        (!('createdBy' in data) || data.createdBy == null || (data.createdBy is string && data.createdBy.size() <= 128)) &&
+        (!('accountCreatedAt' in data) || data.accountCreatedAt == null || (data.accountCreatedAt is string && data.accountCreatedAt.size() <= 64)) &&
+        isValidStaffProfileMap(data.profile) &&
+        (!('mfa' in data) || data.mfa == null || (data.mfa is map && data.mfa.keys().size() <= 10)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMoneyRecord(data, workspaceId, recordId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'recordType', 'payload', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerUid', 'recordType', 'payload', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == recordId &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.ownerUid == workspaceId &&
+        data.recordType in ['BRANCH', 'TRANSACTION', 'FLOAT_ADJUSTMENT', 'RECONCILIATION'] &&
+        data.payload is map &&
+        data.payload.keys().size() >= 1 &&
+        data.payload.keys().size() <= 45 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBusinessRecord(data, workspaceId, recordId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'recordType', 'payload', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerUid', 'recordType', 'payload', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == recordId &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.ownerUid == workspaceId &&
+        data.recordType in [
+          'BUSINESS',
+          'BRANCH',
+          'TERMINAL',
+          'CATEGORY',
+          'PRODUCT',
+          'INVENTORY',
+          'STOCK_MOVEMENT',
+          'STOCK_TRANSFER',
+          'STOCK_COUNT',
+          'SUPPLIER',
+          'PURCHASE_ORDER',
+          'SUPPLIER_PAYMENT',
+          'CUSTOMER',
+          'SHIFT',
+          'ATTENDANCE',
+          'EXPENSE',
+          'SALE'
+        ] &&
+        data.payload is map &&
+        data.payload.keys().size() >= 1 &&
+        data.payload.keys().size() <= 55 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // 4. Connection check document
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // 5. Admin registry (read-only by own UID)
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() && isValidId(adminUid) && adminUid == request.auth.uid;
+    }
+
+    // 6. Owner Workspace & Subcollections
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && (
+        (isOwnerWorkspace(workspaceId) && (resource == null || existing().ownerUid == request.auth.uid)) ||
+        isAdmin()
+      );
+      allow list: if isVerifiedUser() && existing().ownerUid == request.auth.uid;
+
+      allow create: if isValidId(workspaceId) &&
+        isOwnerWorkspace(workspaceId) &&
+        isValidWorkspace(incoming(), workspaceId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(workspaceId) &&
+        isOwnerWorkspace(workspaceId) &&
+        isValidWorkspace(incoming(), workspaceId) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'ownerEmail',
+            'ownerName',
+            'ownerPhone',
+            'companyName',
+            'syncRevision',
+            'lastRestoredAt',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if false;
+
+      match /staffAccounts/{staffId} {
+        allow get: if isValidId(workspaceId) && isValidId(staffId) && (
+          (isOwnerWorkspace(workspaceId) && (resource == null || existing().ownerUid == request.auth.uid)) ||
+          isAdmin()
+        );
+        allow list: if isOwnerWorkspace(workspaceId) && existing().ownerUid == request.auth.uid;
+
+        allow create: if isValidId(workspaceId) && isValidId(staffId) &&
+          isOwnerWorkspace(workspaceId) &&
+          isValidStaffAccount(incoming(), workspaceId, staffId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          parentWorkspaceExistsAfter(workspaceId);
+
+        allow update: if isValidId(workspaceId) && isValidId(staffId) &&
+          isOwnerWorkspace(workspaceId) &&
+          isValidStaffAccount(incoming(), workspaceId, staffId) &&
+          incoming().id == existing().id &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          parentWorkspaceExists(workspaceId) &&
+          (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'email',
+              'name',
+              'role',
+              'moduleAccess',
+              'active',
+              'salt',
+              'codeHash',
+              'isDemoAccount',
+              'tokensValidAfterMs',
+              'profile',
+              'mfa',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if isValidId(workspaceId) && isValidId(staffId) &&
+          isOwnerWorkspace(workspaceId) &&
+          existing().ownerUid == request.auth.uid;
+      }
+
+      match /moneyRecords/{recordId} {
+        allow get: if isValidId(workspaceId) && isValidId(recordId) && (
+          (isOwnerWorkspace(workspaceId) && (resource == null || existing().ownerUid == request.auth.uid)) ||
+          isAdmin()
+        );
+        allow list: if isOwnerWorkspace(workspaceId) && existing().ownerUid == request.auth.uid;
+
+        allow create: if isValidId(workspaceId) && isValidId(recordId) &&
+          isOwnerWorkspace(workspaceId) &&
+          isValidMoneyRecord(incoming(), workspaceId, recordId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          parentWorkspaceExistsAfter(workspaceId);
+
+        allow update: if isValidId(workspaceId) && isValidId(recordId) &&
+          isOwnerWorkspace(workspaceId) &&
+          isValidMoneyRecord(incoming(), workspaceId, recordId) &&
+          incoming().id == existing().id &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().recordType == existing().recordType &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          parentWorkspaceExists(workspaceId) &&
+          (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(workspaceId) && isValidId(recordId) &&
+          isOwnerWorkspace(workspaceId) &&
+          existing().ownerUid == request.auth.uid;
+      }
+
+      match /businessRecords/{recordId} {
+        allow get: if isValidId(workspaceId) && isValidId(recordId) && (
+          (isOwnerWorkspace(workspaceId) && (resource == null || existing().ownerUid == request.auth.uid)) ||
+          isAdmin()
+        );
+        allow list: if isOwnerWorkspace(workspaceId) && existing().ownerUid == request.auth.uid;
+
+        allow create: if isValidId(workspaceId) && isValidId(recordId) &&
+          isOwnerWorkspace(workspaceId) &&
+          isValidBusinessRecord(incoming(), workspaceId, recordId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          parentWorkspaceExistsAfter(workspaceId);
+
+        allow update: if isValidId(workspaceId) && isValidId(recordId) &&
+          isOwnerWorkspace(workspaceId) &&
+          isValidBusinessRecord(incoming(), workspaceId, recordId) &&
+          incoming().id == existing().id &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().recordType == existing().recordType &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          parentWorkspaceExists(workspaceId) &&
+          (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(workspaceId) && isValidId(recordId) &&
+          isOwnerWorkspace(workspaceId) &&
+          existing().ownerUid == request.auth.uid;
+      }
+    }
+  }
+}

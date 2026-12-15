@@ -1,0 +1,289 @@
+{
+  "entities": {
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Root cloud workspace metadata belonging to a verified business Owner.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the workspace Owner."
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Verified Owner email address."
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Display name of the Owner."
+        },
+        "ownerPhone": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional Owner phone number."
+        },
+        "companyName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Primary company or group name."
+        },
+        "syncRevision": {
+          "type": "integer",
+          "description": "Monotonically increasing cloud sync revision number."
+        },
+        "lastRestoredAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp of the most recent server restore from cloud."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "ownerEmail",
+        "ownerName",
+        "companyName",
+        "syncRevision",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StaffAccountRecord": {
+      "title": "StaffAccountRecord",
+      "description": "Persisted Owner and employee account record including hashed access code metadata and RBAC profile.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["OWNER", "BUSINESS_MANAGER", "MANAGER", "CASHIER", "AUDITOR"]
+        },
+        "moduleAccess": {
+          "type": "string",
+          "enum": ["MONEY_SERVICES", "BUSINESS", "BOTH"]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "salt": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128
+        },
+        "codeHash": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 256
+        },
+        "isDemoAccount": {
+          "type": "boolean"
+        },
+        "tokensValidAfterMs": {
+          "type": "integer"
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "accountCreatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "profile": {
+          "type": "object",
+          "description": "Native UserAccount map without JSON stringification."
+        },
+        "mfa": {
+          "type": "object",
+          "description": "Optional encrypted MFA configuration map."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "email",
+        "name",
+        "role",
+        "moduleAccess",
+        "active",
+        "salt",
+        "codeHash",
+        "isDemoAccount",
+        "tokensValidAfterMs",
+        "profile",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MoneyRecord": {
+      "title": "MoneyRecord",
+      "description": "Individual Money Services branch, transaction, float adjustment, or reconciliation document.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recordType": {
+          "type": "string",
+          "enum": ["BRANCH", "TRANSACTION", "FLOAT_ADJUSTMENT", "RECONCILIATION"]
+        },
+        "payload": {
+          "type": "object",
+          "description": "Native Firestore map representing the Money Services record."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "recordType",
+        "payload",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BusinessRecord": {
+      "title": "BusinessRecord",
+      "description": "Individual Business POS & inventory record stored as a native Firestore map.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recordType": {
+          "type": "string",
+          "enum": [
+            "BUSINESS",
+            "BRANCH",
+            "TERMINAL",
+            "CATEGORY",
+            "PRODUCT",
+            "INVENTORY",
+            "STOCK_MOVEMENT",
+            "STOCK_TRANSFER",
+            "STOCK_COUNT",
+            "SUPPLIER",
+            "PURCHASE_ORDER",
+            "SUPPLIER_PAYMENT",
+            "CUSTOMER",
+            "SHIFT",
+            "ATTENDANCE",
+            "EXPENSE",
+            "SALE"
+          ]
+        },
+        "payload": {
+          "type": "object",
+          "description": "Native Firestore map representing the Business record."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "recordType",
+        "payload",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Root workspace metadata owned by a verified Firebase user."
+    },
+    "/workspaces/{workspaceId}/staffAccounts/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffAccountRecord" },
+      "description": "Persisted Owner and staff accounts scoped to the workspace Owner."
+    },
+    "/workspaces/{workspaceId}/moneyRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/MoneyRecord" },
+      "description": "Money Services branches, transactions, float adjustments, and reconciliations."
+    },
+    "/workspaces/{workspaceId}/businessRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/BusinessRecord" },
+      "description": "Business POS businesses, branches, products, inventory, shifts, customers, and sales."
+    }
+  }
+}

@@ -2662,3 +2662,131 @@ export function incrementSyncVersion(module: 'MONEY' | 'BUSINESS'): number {
   });
 }
 
+export interface StoredUserWithMfa extends StoredUserAuthRecord {
+  mfa: Omit<UserMfaRecord, 'userId'> | null;
+}
+
+export function exportStoredUsersWithMfa(): StoredUserWithMfa[] {
+  const users = getStoredUsers();
+  return users.map((u) => {
+    const mfa = getUserMfaRecord(u.profile.id);
+    return {
+      ...u,
+      mfa: mfa
+        ? {
+            mfaEnabled: mfa.mfaEnabled,
+            totpSecretEnc: mfa.totpSecretEnc,
+            recoveryCodesHashJson: mfa.recoveryCodesHashJson,
+            verifiedAt: mfa.verifiedAt,
+            updatedAt: mfa.updatedAt,
+          }
+        : null,
+    };
+  });
+}
+
+export function restoreCloudWorkspaceSnapshot(params: {
+  users: StoredUserWithMfa[];
+  moneyState?: AvalonAppState | null;
+  businessState?: BusinessAppState | null;
+}): { restoredUsers: number; restoredBranches: number; restoredBusinesses: number } {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    let restoredUsers = 0;
+
+    for (const rec of params.users) {
+      if (!rec || !rec.profile || typeof rec.profile.id !== 'string') continue;
+      const clean = sanitizeUserProfile(rec.profile);
+      const emailLower = clean.email.trim().toLowerCase();
+      if (!emailLower) continue;
+
+      // Prevent email collision with seeded demo rows if a real account adopted the same email
+      db.prepare(
+        `DELETE FROM app_users WHERE LOWER(email) = ? AND id != ? AND is_demo_account = 1`
+      ).run(emailLower, clean.id);
+
+      const activeInt = clean.active === false ? 0 : 1;
+      const isDemoInt = rec.isDemoAccount ? 1 : 0;
+      const validAfter = Number(rec.tokensValidAfterMs || 0);
+      const nowIso = new Date().toISOString();
+      const createdAt = rec.createdAt || nowIso;
+      const createdBy = rec.createdBy ?? null;
+
+      db.prepare(`
+        INSERT INTO app_users (
+          id, email, role, business_id, salt, code_hash, profile_json,
+          is_demo_account, tokens_valid_after, updated_at, active, created_by, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          email = excluded.email,
+          role = excluded.role,
+          business_id = excluded.business_id,
+          salt = excluded.salt,
+          code_hash = excluded.code_hash,
+          profile_json = excluded.profile_json,
+          is_demo_account = excluded.is_demo_account,
+          tokens_valid_after = excluded.tokens_valid_after,
+          updated_at = excluded.updated_at,
+          active = excluded.active
+      `).run(
+        clean.id,
+        emailLower,
+        clean.role,
+        clean.businessId || null,
+        rec.salt,
+        rec.codeHash,
+        JSON.stringify(clean),
+        isDemoInt,
+        validAfter,
+        nowIso,
+        activeInt,
+        createdBy,
+        createdAt
+      );
+
+      if (rec.mfa) {
+        saveUserMfaRecord({
+          userId: clean.id,
+          mfaEnabled: Boolean(rec.mfa.mfaEnabled),
+          totpSecretEnc: rec.mfa.totpSecretEnc ?? null,
+          recoveryCodesHashJson: rec.mfa.recoveryCodesHashJson ?? null,
+          verifiedAt: rec.mfa.verifiedAt ?? null,
+          updatedAt: rec.mfa.updatedAt || nowIso,
+        });
+      }
+      restoredUsers += 1;
+    }
+
+    let restoredBranches = 0;
+    if (params.moneyState && Array.isArray(params.moneyState.branches) && params.moneyState.branches.length > 0) {
+      const currentMoney = getMoneyState();
+      const mergedAudit =
+        Array.isArray(params.moneyState.auditLogs) && params.moneyState.auditLogs.length > 0
+          ? params.moneyState.auditLogs
+          : currentMoney.auditLogs;
+      writeMoneyStateToDb(db, {
+        ...params.moneyState,
+        auditLogs: mergedAudit,
+      });
+      restoredBranches = params.moneyState.branches.length;
+    }
+
+    let restoredBusinesses = 0;
+    if (params.businessState && Array.isArray(params.businessState.businesses) && params.businessState.businesses.length > 0) {
+      const currentBiz = getBusinessState();
+      const mergedBizAudit =
+        Array.isArray(params.businessState.auditLogs) && params.businessState.auditLogs.length > 0
+          ? params.businessState.auditLogs
+          : currentBiz.auditLogs;
+      writeBusinessStateToDb(db, {
+        ...params.businessState,
+        auditLogs: mergedBizAudit,
+      });
+      restoredBusinesses = params.businessState.businesses.length;
+    }
+
+    return { restoredUsers, restoredBranches, restoredBusinesses };
+  });
+}
+

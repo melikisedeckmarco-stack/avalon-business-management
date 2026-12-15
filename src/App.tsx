@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { AccountAndAdminModal } from './components/AccountAndAdminModal';
 import { AppShell } from './components/AppShell';
 import { AuditLogsView, BranchesView } from './components/BranchesAndAuditView';
@@ -6,6 +7,13 @@ import { DashboardView } from './components/DashboardView';
 import { FloatManagementView } from './components/FloatManagementView';
 import { LedgerView } from './components/LedgerView';
 import { LoginScreen } from './components/LoginScreen';
+import { auth, signInWithGoogle, signOutFirebase } from './firebase';
+import {
+  loadCloudVaultFromFirestore,
+  syncCloudVaultToFirestore,
+  type CloudVaultExportPayload,
+  type RemoteWorkspaceIndex,
+} from './services/cloudVault';
 import { PWAOfflineBanner } from './components/PWAControls';
 import { ReportsView } from './components/ReportsView';
 import { TransactionFormView } from './components/TransactionFormView';
@@ -110,6 +118,22 @@ export default function App() {
   const moneyStateReadyRef = useRef<boolean>(false);
   const bizStateReadyRef = useRef<boolean>(false);
 
+  // Firebase Cloud Vault state
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [firebaseAuthReady, setFirebaseAuthReady] = useState<boolean>(false);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<{
+    status: 'DISCONNECTED' | 'SYNCING' | 'SYNCED' | 'ERROR';
+    email: string | null;
+    lastSyncedAt: string | null;
+    error?: string;
+  }>({
+    status: 'DISCONNECTED',
+    email: null,
+    lastSyncedAt: null,
+  });
+  const remoteCloudIndexRef = useRef<RemoteWorkspaceIndex | null>(null);
+  const cloudSyncInFlightRef = useRef<boolean>(false);
+
   // Active Module
   const [activeModule, setActiveModule] = useState<AppModule>('MONEY_SERVICES');
 
@@ -210,9 +234,117 @@ export default function App() {
     moneyStateReadyRef.current = false;
     bizStateReadyRef.current = false;
     syncVersionsRef.current = null;
+    remoteCloudIndexRef.current = null;
     setServerState(EMPTY_MONEY_STATE);
     setBusinessState(EMPTY_BUSINESS_STATE);
     setSelectedBusinessId('');
+  }, []);
+
+  // Track Firebase Auth readiness & status for permanent Cloud Vault sync
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      setFirebaseUser(fbUser);
+      setFirebaseAuthReady(true);
+      remoteCloudIndexRef.current = null;
+      if (!fbUser) {
+        setCloudSyncStatus({
+          status: 'DISCONNECTED',
+          email: null,
+          lastSyncedAt: null,
+        });
+      } else {
+        setCloudSyncStatus((prev) => ({
+          ...prev,
+          status: prev.status === 'DISCONNECTED' ? 'SYNCED' : prev.status,
+          email: fbUser.email || prev.email,
+          error: undefined,
+        }));
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  const syncToCloudVault = useCallback(
+    async (fbOverride?: FirebaseUser): Promise<{ ok: boolean; error?: string }> => {
+      const targetFbUser = fbOverride || firebaseUser;
+      if (!user || user.role !== 'OWNER' || isOffline || !targetFbUser) {
+        return { ok: false, error: 'Cloud Vault requires Owner online session and Google sign-in.' };
+      }
+      if (cloudSyncInFlightRef.current) {
+        return { ok: true };
+      }
+      cloudSyncInFlightRef.current = true;
+      setCloudSyncStatus((prev) => ({
+        ...prev,
+        status: 'SYNCING',
+        email: targetFbUser.email || prev.email,
+        error: undefined,
+      }));
+      try {
+        const exportRes = await authFetch('/api/admin/cloud-vault/export');
+        if (!exportRes.ok) {
+          throw new Error('Imeshindikana kupata nakala ya data kutoka server.');
+        }
+        const exportPayload = (await exportRes.json()) as CloudVaultExportPayload;
+
+        if (!remoteCloudIndexRef.current) {
+          const loaded = await loadCloudVaultFromFirestore(targetFbUser);
+          remoteCloudIndexRef.current = loaded.index;
+        }
+
+        const result = await syncCloudVaultToFirestore({
+          firebaseUser: targetFbUser,
+          exportPayload,
+          remoteIndex: remoteCloudIndexRef.current,
+        });
+        remoteCloudIndexRef.current = result.index;
+        const nowIso = new Date().toISOString();
+        setCloudSyncStatus({
+          status: 'SYNCED',
+          email: targetFbUser.email || null,
+          lastSyncedAt: nowIso,
+        });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Cloud sync imeshindwa.';
+        setCloudSyncStatus((prev) => ({
+          ...prev,
+          status: 'ERROR',
+          email: targetFbUser.email || prev.email,
+          error: msg,
+        }));
+        return { ok: false, error: msg };
+      } finally {
+        cloudSyncInFlightRef.current = false;
+      }
+    },
+    [user, isOffline, firebaseUser, authFetch]
+  );
+
+  const handleConnectGoogleCloud = useCallback(async (): Promise<{
+    ok: boolean;
+    error?: string;
+  }> => {
+    try {
+      const fbUser = await signInWithGoogle();
+      setFirebaseUser(fbUser);
+      remoteCloudIndexRef.current = null;
+      return await syncToCloudVault(fbUser);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google Sign-In imeshindwa.';
+      return { ok: false, error: msg };
+    }
+  }, [syncToCloudVault]);
+
+  const handleDisconnectGoogleCloud = useCallback(async () => {
+    await signOutFirebase();
+    remoteCloudIndexRef.current = null;
+    setFirebaseUser(null);
+    setCloudSyncStatus({
+      status: 'DISCONNECTED',
+      email: null,
+      lastSyncedAt: null,
+    });
   }, []);
 
   const refreshServerState = useCallback(async () => {
@@ -606,7 +738,7 @@ export default function App() {
         : realBranches;
       const customStaff = (staffAccounts || []).filter(
         (s) =>
-          !s.id.startsWith('usr-owner') &&
+          s.id !== 'usr-owner-01' &&
           !s.id.startsWith('usr-mngr-') &&
           !s.id.startsWith('usr-auditor') &&
           !s.id.startsWith('usr-teller-')
@@ -631,6 +763,35 @@ export default function App() {
     serverState,
     businessState,
     staffAccounts,
+  ]);
+
+  // Debounced automatic Cloud Vault sync to Firestore whenever Owner's workspace changes
+  useEffect(() => {
+    if (
+      !user ||
+      user.role !== 'OWNER' ||
+      isHydratingAuth ||
+      isOffline ||
+      !firebaseAuthReady ||
+      !firebaseUser
+    ) {
+      return;
+    }
+    if (!moneyStateReadyRef.current && !bizStateReadyRef.current) return;
+    const timer = window.setTimeout(() => {
+      void syncToCloudVault();
+    }, 2400);
+    return () => window.clearTimeout(timer);
+  }, [
+    user,
+    isHydratingAuth,
+    isOffline,
+    firebaseAuthReady,
+    firebaseUser,
+    staffAccounts,
+    serverState,
+    businessState,
+    syncToCloudVault,
   ]);
 
   // Re-verify session cookie with server once connectivity returns after an offline boot
@@ -1997,6 +2158,11 @@ export default function App() {
           ]);
         }}
         onUserUpdated={(updated) => setUser(updated)}
+        firebaseUser={firebaseUser}
+        cloudSyncStatus={cloudSyncStatus}
+        onConnectGoogleCloud={handleConnectGoogleCloud}
+        onManualCloudSync={() => syncToCloudVault()}
+        onDisconnectGoogleCloud={handleDisconnectGoogleCloud}
       />
       <PWAOfflineBanner isOffline={isOffline} />
     </AppShell>
