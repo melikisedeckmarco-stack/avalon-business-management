@@ -73,4 +73,63 @@ test('Stage 3H: PWA assets and manifest configuration verification', async () =>
   assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 3, 'Manifest must have at least 3 icons');
   const hasMaskable = manifest.icons.some((i: { purpose?: string }) => i.purpose === 'maskable');
   assert.ok(hasMaskable, 'Manifest must include maskable icon');
+  assert.ok(fs.existsSync(path.join(distDir, 'sw.js')), 'dist/sw.js must exist');
+  assert.ok(fs.existsSync(path.join(distDir, 'registerSW.js')), 'dist/registerSW.js must exist');
+  const builtHtml = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8');
+  assert.ok(builtHtml.includes('registerSW.js'), 'dist/index.html must inject registerSW.js');
 });
+
+test('Stage 3H: Offline session continuity snapshot sanitization and persistence', async () => {
+  const store = new Map<string, string>();
+  const mockWindow = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    },
+  };
+  (globalThis as unknown as { window: typeof mockWindow }).window = mockWindow;
+
+  const storage = await import('../src/utils/storage.ts');
+  const { INITIAL_DEMO_STATE } = await import('../src/data/demoData.ts');
+  const { INITIAL_BUSINESS_STATE } = await import('../src/data/businessDemoData.ts');
+
+  storage.saveOfflineSnapshot({
+    user: {
+      id: 'usr-own-01',
+      name: 'Owner Test',
+      email: 'owner@test.co.tz',
+      title: 'Managing Director & Owner',
+      role: 'OWNER',
+      moduleAccess: 'BOTH',
+      branchId: 'ALL',
+      branchName: 'All Branches',
+      deviceId: 'DEV-WEB-TEST01',
+      demoAccessCode: 'SECRET-CODE-SHOULD-STRIP',
+    },
+    demoModeAllowed: false,
+    serverState: INITIAL_DEMO_STATE,
+    businessState: INITIAL_BUSINESS_STATE,
+    savedAt: '2026-12-14T12:00:00.000Z',
+  });
+
+  const loaded = storage.loadOfflineSnapshot();
+  assert.ok(loaded, 'Snapshot should load from localStorage');
+  assert.equal(loaded.user.id, 'usr-own-01');
+  assert.equal(loaded.demoModeAllowed, false);
+  assert.equal((loaded.user as { demoAccessCode?: string }).demoAccessCode, undefined, 'Secrets/demoAccessCode must be stripped');
+  assert.equal(loaded.serverState?.branches.length, INITIAL_DEMO_STATE.branches.length);
+  assert.equal(loaded.businessState?.businesses.length, INITIAL_BUSINESS_STATE.businesses.length);
+
+  storage.saveCachedRuntimeMode({ demoModeAllowed: false, bootstrapRequired: false });
+  const mode = storage.loadCachedRuntimeMode();
+  assert.deepEqual(mode, { demoModeAllowed: false, bootstrapRequired: false });
+
+  storage.clearOfflineSnapshot();
+  assert.equal(storage.loadOfflineSnapshot(), null, 'Snapshot must clear cleanly on logout/401');
+});
+

@@ -1,4 +1,5 @@
-import type { Transaction } from '../types.ts';
+import type { BusinessAppState } from '../businessTypes.ts';
+import type { AvalonAppState, Transaction, UserAccount } from '../types.ts';
 import {
   PROVIDER_NAMES,
   SYNC_STATUS_LABELS,
@@ -8,6 +9,131 @@ import {
 
 const OFFLINE_QUEUE_KEY = 'avalon_money_offline_queue_v3';
 const CLIENT_DEVICE_ID_KEY = 'avalon_client_device_id_v1';
+const OFFLINE_SNAPSHOT_KEY = 'avalon_offline_session_snapshot_v1';
+const RUNTIME_MODE_KEY = 'avalon_runtime_mode_v1';
+
+export interface OfflineSessionSnapshot {
+  user: UserAccount;
+  demoModeAllowed: boolean;
+  serverState?: AvalonAppState;
+  businessState?: BusinessAppState;
+  savedAt: string;
+}
+
+export function sanitizeUserForSnapshot(user: UserAccount): UserAccount {
+  const { demoAccessCode: _ignored, ...safeUser } = user;
+  return safeUser;
+}
+
+function compactMoneyStateForSnapshot(
+  state: AvalonAppState,
+  maxTransactions = 500,
+  maxAuditLogs = 120
+): AvalonAppState {
+  return {
+    ...state,
+    transactions: state.transactions.slice(0, maxTransactions),
+    auditLogs: state.auditLogs.slice(0, maxAuditLogs),
+  };
+}
+
+function compactBusinessStateForSnapshot(
+  state: BusinessAppState,
+  maxSales = 500,
+  maxAuditLogs = 120
+): BusinessAppState {
+  return {
+    ...state,
+    sales: state.sales.slice(0, maxSales),
+    auditLogs: state.auditLogs.slice(0, maxAuditLogs),
+  };
+}
+
+export function loadOfflineSnapshot(): OfflineSessionSnapshot | null {
+  try {
+    const raw = window.localStorage.getItem(OFFLINE_SNAPSHOT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<OfflineSessionSnapshot> | null;
+    if (!parsed || !parsed.user || typeof parsed.user.id !== 'string' || typeof parsed.user.role !== 'string') {
+      return null;
+    }
+    return {
+      user: sanitizeUserForSnapshot(parsed.user),
+      demoModeAllowed: Boolean(parsed.demoModeAllowed),
+      serverState: parsed.serverState,
+      businessState: parsed.businessState,
+      savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveOfflineSnapshot(snapshot: OfflineSessionSnapshot): void {
+  try {
+    const payload: OfflineSessionSnapshot = {
+      user: sanitizeUserForSnapshot(snapshot.user),
+      demoModeAllowed: Boolean(snapshot.demoModeAllowed),
+      serverState: snapshot.serverState
+        ? compactMoneyStateForSnapshot(snapshot.serverState)
+        : undefined,
+      businessState: snapshot.businessState
+        ? compactBusinessStateForSnapshot(snapshot.businessState)
+        : undefined,
+      savedAt: snapshot.savedAt,
+    };
+    window.localStorage.setItem(OFFLINE_SNAPSHOT_KEY, JSON.stringify(payload));
+  } catch {
+    // Fallback with smaller history slice if localStorage quota is tight
+    try {
+      const minimalPayload: OfflineSessionSnapshot = {
+        user: sanitizeUserForSnapshot(snapshot.user),
+        demoModeAllowed: Boolean(snapshot.demoModeAllowed),
+        serverState: snapshot.serverState
+          ? compactMoneyStateForSnapshot(snapshot.serverState, 100, 30)
+          : undefined,
+        businessState: snapshot.businessState
+          ? compactBusinessStateForSnapshot(snapshot.businessState, 100, 30)
+          : undefined,
+        savedAt: snapshot.savedAt,
+      };
+      window.localStorage.setItem(OFFLINE_SNAPSHOT_KEY, JSON.stringify(minimalPayload));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+}
+
+export function clearOfflineSnapshot(): void {
+  try {
+    window.localStorage.removeItem(OFFLINE_SNAPSHOT_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadCachedRuntimeMode(): { demoModeAllowed?: boolean; bootstrapRequired?: boolean } | null {
+  try {
+    const raw = window.localStorage.getItem(RUNTIME_MODE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { demoModeAllowed?: unknown; bootstrapRequired?: unknown } | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      demoModeAllowed: typeof parsed.demoModeAllowed === 'boolean' ? parsed.demoModeAllowed : undefined,
+      bootstrapRequired: typeof parsed.bootstrapRequired === 'boolean' ? parsed.bootstrapRequired : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedRuntimeMode(mode: { demoModeAllowed?: boolean; bootstrapRequired?: boolean }): void {
+  try {
+    window.localStorage.setItem(RUNTIME_MODE_KEY, JSON.stringify(mode));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export function getOrCreateClientDeviceId(): string {
   try {

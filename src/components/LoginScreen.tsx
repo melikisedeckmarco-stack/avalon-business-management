@@ -14,21 +14,37 @@ import { DEMO_USERS } from '../data/demoData';
 import type { UserAccount } from '../types';
 import { BrandMark } from './BrandMark';
 import { PWAInstallButton } from './PWAControls';
-import { getOrCreateClientDeviceId } from '../utils/storage';
+import {
+  getOrCreateClientDeviceId,
+  loadCachedRuntimeMode,
+  saveCachedRuntimeMode,
+} from '../utils/storage';
 
 interface LoginScreenProps {
   onLoginSuccess: (payload: { token: string | null; user: UserAccount }) => void;
+  isOffline?: boolean;
 }
 
-export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
-  const [demoModeAllowed, setDemoModeAllowed] = useState(true);
-  const [bootstrapRequired, setBootstrapRequired] = useState(false);
+export const LoginScreen: React.FC<LoginScreenProps> = ({
+  onLoginSuccess,
+  isOffline = false,
+}) => {
+  const initialCachedMode = loadCachedRuntimeMode();
+  const initialDemoAllowed =
+    typeof initialCachedMode?.demoModeAllowed === 'boolean'
+      ? initialCachedMode.demoModeAllowed
+      : true;
+
+  const [demoModeAllowed, setDemoModeAllowed] = useState(initialDemoAllowed);
+  const [bootstrapRequired, setBootstrapRequired] = useState(
+    Boolean(initialCachedMode?.bootstrapRequired)
+  );
   const [authMode, setAuthMode] = useState<'LOGIN' | 'BOOTSTRAP'>('LOGIN');
 
   // Login fields
-  const [email, setEmail] = useState(DEMO_USERS[0].email);
+  const [email, setEmail] = useState(initialDemoAllowed ? DEMO_USERS[0].email : '');
   const [accessCode, setAccessCode] = useState(
-    DEMO_USERS[0].demoAccessCode || ''
+    initialDemoAllowed ? DEMO_USERS[0].demoAccessCode || '' : ''
   );
   const [mfaCode, setMfaCode] = useState('');
   const [mfaRequired, setMfaRequired] = useState(false);
@@ -47,6 +63,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
+    if (isOffline) return;
     let active = true;
     fetch('/api/auth/runtime-mode', { credentials: 'include' })
       .then((res) => (res.ok ? res.json() : null))
@@ -58,24 +75,29 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
           } | null
         ) => {
           if (!active || !data) return;
+          saveCachedRuntimeMode(data);
           if (data.demoModeAllowed === false) {
             setDemoModeAllowed(false);
             setEmail('');
             setAccessCode('');
+          } else if (data.demoModeAllowed === true) {
+            setDemoModeAllowed(true);
           }
           if (data.bootstrapRequired) {
             setBootstrapRequired(true);
             setAuthMode('BOOTSTRAP');
+          } else if (data.bootstrapRequired === false) {
+            setBootstrapRequired(false);
           }
         }
       )
       .catch(() => {
-        // Fallback keeps demo UI only in non-production preview
+        // Keep cached or preview runtime mode
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [isOffline]);
 
   const performLogin = async (
     loginEmail: string,
@@ -286,6 +308,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
                 </span>
               )}
             </div>
+
+            {isOffline && (
+              <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                <WifiOff className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-semibold">Device Offline:</span> Connect to the internet once to sign in on this device. Once signed in, AVALON opens and saves transactions offline automatically.
+                </div>
+              </div>
+            )}
 
             {authMode === 'BOOTSTRAP' && bootstrapRequired ? (
               <form onSubmit={handleBootstrapSubmit} className="mt-6 space-y-3.5 text-sm">

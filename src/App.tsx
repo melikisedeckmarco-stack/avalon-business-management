@@ -46,24 +46,36 @@ import {
 } from './utils/posStorage';
 import {
   buildIdempotencyKey,
+  clearOfflineSnapshot,
   getOrCreateClientDeviceId,
   isDuplicateTransaction,
+  loadCachedRuntimeMode,
   loadOfflineQueue,
+  loadOfflineSnapshot,
+  saveCachedRuntimeMode,
   saveOfflineQueue,
+  saveOfflineSnapshot,
+  type OfflineSessionSnapshot,
 } from './utils/storage';
 
 export default function App() {
-  // Keep auth Bearer token (if any) & user profile strictly in React memory (never localStorage)
+  // Keep auth Bearer token (if any) in React memory only (never localStorage)
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserAccount | null>(null);
   const [isHydratingAuth, setIsHydratingAuth] = useState<boolean>(true);
-  const [demoModeAllowed, setDemoModeAllowed] = useState<boolean>(true);
+  const [bootedOfflineSnapshot, setBootedOfflineSnapshot] = useState<boolean>(false);
+  const [demoModeAllowed, setDemoModeAllowed] = useState<boolean>(() => {
+    const cached = loadCachedRuntimeMode();
+    return typeof cached?.demoModeAllowed === 'boolean' ? cached.demoModeAllowed : true;
+  });
   const [staffAccounts, setStaffAccounts] = useState<UserAccount[]>([]);
   const [adminModalState, setAdminModalState] = useState<{
     open: boolean;
     tab: 'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS';
   }>({ open: false, tab: 'DEVICES' });
   const syncVersionsRef = useRef<{ moneyVersion: number; businessVersion: number } | null>(null);
+  const moneyStateReadyRef = useRef<boolean>(false);
+  const bizStateReadyRef = useRef<boolean>(false);
 
   // Active Module
   const [activeModule, setActiveModule] = useState<AppModule>('MONEY_SERVICES');
@@ -159,41 +171,51 @@ export default function App() {
     [user]
   );
 
+  const clearSessionState = useCallback(() => {
+    clearOfflineSnapshot();
+    setAuthToken(null);
+    setUser(null);
+    setBootedOfflineSnapshot(false);
+    moneyStateReadyRef.current = false;
+    bizStateReadyRef.current = false;
+    syncVersionsRef.current = null;
+  }, []);
+
   const refreshServerState = useCallback(async () => {
     if (!user || isOffline || !hasMoneyAccess) return;
     try {
       const res = await authFetch('/api/state');
       if (res.status === 401) {
-        setAuthToken(null);
-        setUser(null);
+        clearSessionState();
         return;
       }
       if (res.ok) {
         const data = (await res.json()) as AvalonAppState;
+        moneyStateReadyRef.current = true;
         setServerState(data);
       }
     } catch {
       // Keep cached state
     }
-  }, [user, authFetch, isOffline, hasMoneyAccess]);
+  }, [user, authFetch, isOffline, hasMoneyAccess, clearSessionState]);
 
   const refreshBusinessState = useCallback(async () => {
     if (!user || isOffline || !hasBizAccess) return;
     try {
       const res = await authFetch('/api/business/state');
       if (res.status === 401) {
-        setAuthToken(null);
-        setUser(null);
+        clearSessionState();
         return;
       }
       if (res.ok) {
         const data = (await res.json()) as BusinessAppState;
+        bizStateReadyRef.current = true;
         setBusinessState(data);
       }
     } catch {
       // Keep cached state
     }
-  }, [user, authFetch, isOffline, hasBizAccess]);
+  }, [user, authFetch, isOffline, hasBizAccess, clearSessionState]);
 
   const refreshStaffAccounts = useCallback(async () => {
     if (!user || isOffline) return;
@@ -241,8 +263,7 @@ export default function App() {
       try {
         const res = await authFetch('/api/sync/pulse');
         if (res.status === 401) {
-          setAuthToken(null);
-          setUser(null);
+          clearSessionState();
           return;
         }
         if (!res.ok) return;
@@ -292,6 +313,7 @@ export default function App() {
     hasBizAccess,
     refreshServerState,
     refreshBusinessState,
+    clearSessionState,
   ]);
 
   // Combine Money Services ledger with local offline queue (scoped by role)
@@ -378,36 +400,103 @@ export default function App() {
     );
   }, []);
 
-  // Hydrate HttpOnly cookie session & runtime mode on initial load
+  // Hydrate HttpOnly cookie session & runtime mode on initial load, with true offline continuity fallback
   useEffect(() => {
     let active = true;
+    const restoreFromOfflineSnapshot = (snap: OfflineSessionSnapshot) => {
+      setDemoModeAllowed(snap.demoModeAllowed);
+      if (snap.serverState) {
+        moneyStateReadyRef.current = true;
+        setServerState(snap.serverState);
+      }
+      if (snap.businessState) {
+        bizStateReadyRef.current = true;
+        setBusinessState(snap.businessState);
+      }
+      applyAuthenticatedUser(snap.user);
+      setBootedOfflineSnapshot(true);
+      setIsOffline(true);
+    };
+
     const hydrateSession = async () => {
+      const snapshot = loadOfflineSnapshot();
+      const cachedMode = loadCachedRuntimeMode();
+      if (cachedMode && typeof cachedMode.demoModeAllowed === 'boolean') {
+        setDemoModeAllowed(cachedMode.demoModeAllowed);
+      }
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (snapshot?.user && active) {
+          restoreFromOfflineSnapshot(snapshot);
+        }
+        if (active) setIsHydratingAuth(false);
+        return;
+      }
+
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 6000);
       try {
         const [meRes, modeRes] = await Promise.all([
           fetch('/api/auth/me', {
             credentials: 'include',
+            signal: controller.signal,
             headers: {
               'X-Avalon-Client': 'avalon-web',
               'X-Avalon-Device-Id': getOrCreateClientDeviceId(),
             },
           }),
-          fetch('/api/auth/runtime-mode'),
+          fetch('/api/auth/runtime-mode', {
+            credentials: 'include',
+            signal: controller.signal,
+          }).catch(() => null),
         ]);
+        window.clearTimeout(timeoutId);
         if (!active) return;
-        if (modeRes.ok) {
-          const modeData = (await modeRes.json()) as { demoModeAllowed?: boolean };
+
+        if (modeRes && modeRes.ok) {
+          const modeData = (await modeRes.json()) as {
+            demoModeAllowed?: boolean;
+            bootstrapRequired?: boolean;
+          };
+          saveCachedRuntimeMode(modeData);
           if (typeof modeData.demoModeAllowed === 'boolean') {
             setDemoModeAllowed(modeData.demoModeAllowed);
           }
         }
+
+        if (meRes.status === 401) {
+          clearSessionState();
+          return;
+        }
+
         if (meRes.ok) {
           const data = (await meRes.json()) as { user?: UserAccount };
           if (data.user) {
+            if (snapshot?.user?.id === data.user.id) {
+              if (snapshot.serverState) {
+                moneyStateReadyRef.current = true;
+                setServerState(snapshot.serverState);
+              }
+              if (snapshot.businessState) {
+                bizStateReadyRef.current = true;
+                setBusinessState(snapshot.businessState);
+              }
+            }
             applyAuthenticatedUser(data.user);
+            setBootedOfflineSnapshot(false);
+            return;
           }
         }
+
+        if (!meRes.ok && snapshot?.user) {
+          restoreFromOfflineSnapshot(snapshot);
+        }
       } catch {
-        // Offline or no active cookie session
+        window.clearTimeout(timeoutId);
+        if (!active) return;
+        if (snapshot?.user) {
+          restoreFromOfflineSnapshot(snapshot);
+        }
       } finally {
         if (active) setIsHydratingAuth(false);
       }
@@ -416,13 +505,87 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [applyAuthenticatedUser]);
+  }, [applyAuthenticatedUser, clearSessionState]);
+
+  // Persist non-secret offline continuity snapshot so installed PWA works when opened completely offline
+  useEffect(() => {
+    if (!user || isHydratingAuth) return;
+    const existing = loadOfflineSnapshot();
+    const sameUserExisting = existing && existing.user.id === user.id ? existing : null;
+    saveOfflineSnapshot({
+      user,
+      demoModeAllowed,
+      serverState:
+        hasMoneyAccess && moneyStateReadyRef.current
+          ? serverState
+          : sameUserExisting?.serverState,
+      businessState:
+        hasBizAccess && bizStateReadyRef.current
+          ? businessState
+          : sameUserExisting?.businessState,
+      savedAt: new Date().toISOString(),
+    });
+  }, [
+    user,
+    isHydratingAuth,
+    demoModeAllowed,
+    hasMoneyAccess,
+    hasBizAccess,
+    serverState,
+    businessState,
+  ]);
+
+  // Re-verify session cookie with server once connectivity returns after an offline boot
+  useEffect(() => {
+    if (!user || isOffline || !bootedOfflineSnapshot) return;
+    let active = true;
+    const revalidateAfterOfflineBoot = async () => {
+      try {
+        const [meRes, modeRes] = await Promise.all([
+          authFetch('/api/auth/me'),
+          fetch('/api/auth/runtime-mode', { credentials: 'include' }).catch(() => null),
+        ]);
+        if (!active) return;
+        if (modeRes && modeRes.ok) {
+          const modeData = (await modeRes.json()) as {
+            demoModeAllowed?: boolean;
+            bootstrapRequired?: boolean;
+          };
+          saveCachedRuntimeMode(modeData);
+          if (typeof modeData.demoModeAllowed === 'boolean') {
+            setDemoModeAllowed(modeData.demoModeAllowed);
+          }
+        }
+        if (meRes.status === 401) {
+          clearSessionState();
+          return;
+        }
+        if (meRes.ok) {
+          const data = (await meRes.json()) as { user?: UserAccount };
+          if (data.user) {
+            setUser(data.user);
+          }
+          setBootedOfflineSnapshot(false);
+        }
+      } catch {
+        // Server still unreachable; keep offline queueing active until reachable
+        if (active) setIsOffline(true);
+      }
+    };
+    void revalidateAfterOfflineBoot();
+    return () => {
+      active = false;
+    };
+  }, [user, isOffline, bootedOfflineSnapshot, authFetch, clearSessionState]);
 
   const handleLoginSuccess = (payload: {
     token: string | null;
     user: UserAccount;
   }) => {
     setAuthToken(payload.token);
+    setBootedOfflineSnapshot(false);
+    moneyStateReadyRef.current = false;
+    bizStateReadyRef.current = false;
     applyAuthenticatedUser(payload.user);
   };
 
@@ -434,10 +597,8 @@ export default function App() {
         // Ignore network errors on logout
       }
     }
-    setAuthToken(null);
-    setUser(null);
+    clearSessionState();
     setAdminModalState({ open: false, tab: 'DEVICES' });
-    syncVersionsRef.current = null;
     setActiveRoute('DASHBOARD');
   };
 
@@ -487,6 +648,7 @@ export default function App() {
           ];
         })
       );
+      moneyStateReadyRef.current = true;
       setServerState(data.state);
     } catch {
       // Keep items safely in PENDING_SYNC
@@ -538,6 +700,7 @@ export default function App() {
           ];
         })
       );
+      bizStateReadyRef.current = true;
       setBusinessState(data.state);
     } catch {
       // Keep queued safely
@@ -741,6 +904,7 @@ export default function App() {
       }
 
       setOfflineQueue((prev) => prev.filter((item) => item.id !== txId));
+      moneyStateReadyRef.current = true;
       setServerState(data.state);
       return { ok: true };
     } catch {
@@ -1015,6 +1179,7 @@ export default function App() {
     const res = await authFetch('/api/demo/reset', { method: 'POST' });
     if (res.ok) {
       const data = (await res.json()) as AvalonAppState;
+      moneyStateReadyRef.current = true;
       setServerState(data);
       setOfflineQueue([]);
       setOfflinePosQueue([]);
@@ -1162,6 +1327,7 @@ export default function App() {
         return { ok: false, error: err };
       }
       setOfflinePosQueue((prev) => prev.filter((q) => q.id !== queueId));
+      bizStateReadyRef.current = true;
       setBusinessState(data.state);
       return { ok: true };
     } catch {
@@ -1184,7 +1350,7 @@ export default function App() {
   if (!user) {
     return (
       <>
-        <LoginScreen onLoginSuccess={handleLoginSuccess} />
+        <LoginScreen onLoginSuccess={handleLoginSuccess} isOffline={isOffline} />
         <PWAOfflineBanner isOffline={isOffline} />
       </>
     );
@@ -1678,8 +1844,7 @@ export default function App() {
         businessBranches={businessState.branches}
         terminals={businessState.terminals}
         onSelfSessionRevoked={() => {
-          setAuthToken(null);
-          setUser(null);
+          clearSessionState();
           setAdminModalState({ open: false, tab: 'DEVICES' });
         }}
         onRefreshStates={async () => {
