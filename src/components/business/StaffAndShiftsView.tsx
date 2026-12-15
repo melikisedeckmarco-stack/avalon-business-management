@@ -1,13 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Calculator,
   Clock,
   DollarSign,
   LockKeyhole,
   LogIn,
   LogOut,
+  MessageCircle,
   Plus,
   Receipt,
   ShieldCheck,
+  Smartphone,
   UserPlus,
   Users,
   Wallet,
@@ -16,7 +19,13 @@ import {
 import type { Business, BusinessAppState, BusinessBranch } from '../../businessTypes.ts';
 import { getDefaultPermissionsForRole } from '../../data/businessDemoData.ts';
 import type { BusinessPermissionSet, UserAccount, UserRole } from '../../types.ts';
-import { formatDateTime, formatTzs } from '../../utils/formatters.ts';
+import {
+  formatDateTime,
+  formatPhoneForSms,
+  formatPhoneForWhatsApp,
+  formatTzs,
+} from '../../utils/formatters.ts';
+import { CashDenominationCalculator } from '../CashDenominationCalculator.tsx';
 
 interface StaffAndShiftsViewProps {
   user: UserAccount;
@@ -131,6 +140,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
   const [showCloseModal, setShowCloseModal] = useState(false);
   const [countedCash, setCountedCash] = useState('');
   const [closeReason, setCloseReason] = useState('');
+  const [showShiftCounter, setShowShiftCounter] = useState(false);
 
   // Clock In/Out
   const [shiftLabel, setShiftLabel] = useState('Morning Shift');
@@ -913,70 +923,216 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
         </div>
       )}
 
-      {/* Close Shift Modal */}
-      {showCloseModal && activeShift && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleCloseShift}
-            className="bg-white rounded-2xl border border-slate-200 w-full max-w-md p-6 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-lg font-bold text-royal-950">
-                Close POS Shift &amp; Count Cash
-              </h2>
-              <button type="button" onClick={() => setShowCloseModal(false)} className="cursor-pointer">
-                <X className="w-5 h-5 text-slate-400" />
-              </button>
-            </div>
-            <div className="bg-slate-50 rounded-xl p-3 text-xs">
-              Expected Drawer Cash:{' '}
-              <strong className="font-mono text-royal-950">
-                {formatTzs(activeShift.expectedCashTzs)}
-              </strong>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Actual Counted Drawer Cash (TZS)
-              </label>
-              <input
-                type="number"
-                min={0}
-                required
-                value={countedCash}
-                onChange={(e) => setCountedCash(e.target.value)}
-                className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Variance Explanation (mandatory if counted differs from expected)
-              </label>
-              <textarea
-                rows={3}
-                value={closeReason}
-                onChange={(e) => setCloseReason(e.target.value)}
-                placeholder="Explain any shortage or excess..."
-                className="w-full p-3 rounded-xl border border-slate-200 text-xs"
-              />
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowCloseModal(false)}
-                className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
-              >
-                Confirm Close Shift
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      {/* Close Shift Modal + End-of-Day Z-Report */}
+      {showCloseModal && activeShift && (() => {
+        const numericCounted = Number(countedCash || 0);
+        const shiftVariance = numericCounted - activeShift.expectedCashTzs;
+        const waPhone = formatPhoneForWhatsApp(user.phone);
+        const smsPhone = formatPhoneForSms(user.phone);
+        const zReportText = [
+          `AVALON POS Z-REPORT · ${business.name}`,
+          `Duka: ${branchMap.get(activeShift.branchId) || activeShift.branchId}${activeShift.terminalName ? ` (${activeShift.terminalName})` : ''}`,
+          `Keshia: ${user.name}`,
+          `Muda wa Kufunga: ${new Date().toLocaleString('en-GB')}`,
+          `---`,
+          `Opening Cash: ${formatTzs(activeShift.openingCashTzs)}`,
+          `Cash Sales: +${formatTzs(activeShift.cashSalesTzs)}`,
+          `Cash In: +${formatTzs(activeShift.cashInTotalTzs)}`,
+          `Cash Out/Refunds: -${formatTzs(activeShift.cashOutTotalTzs + activeShift.cashRefundsTzs)}`,
+          `Other Payments (Bank/Mobile): ${formatTzs(activeShift.otherPaymentsTotalTzs)}`,
+          `---`,
+          `Expected Cash: ${formatTzs(activeShift.expectedCashTzs)}`,
+          `Counted Cash: ${formatTzs(numericCounted)}`,
+          `Variance: ${shiftVariance === 0 ? 'BALANCED (TZS 0)' : `${shiftVariance > 0 ? '+' : ''}${formatTzs(shiftVariance)}`}`,
+          ...(closeReason.trim() ? [`Maelezo: ${closeReason.trim()}`] : []),
+        ].join('\n');
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+            <form
+              onSubmit={handleCloseShift}
+              className="bg-white rounded-2xl border border-slate-200 w-full max-w-xl max-h-[92vh] overflow-y-auto p-6 space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-royal-950">
+                    Z-Report · Funga Shift &amp; Hesabu Fedha
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    {branchMap.get(activeShift.branchId)}
+                    {activeShift.terminalName ? ` · ${activeShift.terminalName}` : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCloseModal(false);
+                    setShowShiftCounter(false);
+                  }}
+                  className="cursor-pointer"
+                >
+                  <X className="w-5 h-5 text-slate-400" />
+                </button>
+              </div>
+
+              {/* Live Z-Report Summary */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs tabular-nums">
+                <div>
+                  <div className="text-[11px] text-slate-500">Opening Cash</div>
+                  <div className="font-mono font-bold text-royal-950">
+                    {formatTzs(activeShift.openingCashTzs)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">Cash Sales</div>
+                  <div className="font-mono font-bold text-emerald-700">
+                    +{formatTzs(activeShift.cashSalesTzs)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">Cash In</div>
+                  <div className="font-mono font-bold text-emerald-700">
+                    +{formatTzs(activeShift.cashInTotalTzs)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">Cash Out / Refunds</div>
+                  <div className="font-mono font-bold text-red-700">
+                    -{formatTzs(activeShift.cashOutTotalTzs + activeShift.cashRefundsTzs)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">Other (Bank/Mobile)</div>
+                  <div className="font-mono font-bold text-slate-700">
+                    {formatTzs(activeShift.otherPaymentsTotalTzs)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">Expected Drawer</div>
+                  <div className="font-mono font-bold text-royal-950">
+                    {formatTzs(activeShift.expectedCashTzs)}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Actual Counted Drawer Cash (TZS)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowShiftCounter((prev) => !prev)}
+                    className="text-xs font-bold text-royal-900 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Calculator className="w-3.5 h-3.5" />
+                    <span>{showShiftCounter ? 'Funga Kikokotoo' : 'Kokotoa Noti (Cash Counter)'}</span>
+                  </button>
+                </div>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={countedCash}
+                  onChange={(e) => setCountedCash(e.target.value)}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono font-bold"
+                />
+                <div
+                  className={`mt-1.5 text-xs font-mono font-bold ${
+                    shiftVariance === 0
+                      ? 'text-emerald-700'
+                      : shiftVariance < 0
+                      ? 'text-red-700'
+                      : 'text-amber-800'
+                  }`}
+                >
+                  {shiftVariance === 0
+                    ? 'Tofauti (Variance): BALANCED (TZS 0)'
+                    : shiftVariance < 0
+                    ? `Upungufu (Shortage): ${formatTzs(shiftVariance)}`
+                    : `Ziada (Excess): +${formatTzs(shiftVariance)}`}
+                </div>
+              </div>
+
+              {showShiftCounter && (
+                <CashDenominationCalculator
+                  compact
+                  expectedCashTzs={activeShift.expectedCashTzs}
+                  onApplyTotal={(totalTzs, breakdown) => {
+                    setCountedCash(String(totalTzs));
+                    if (breakdown && !closeReason.trim()) {
+                      setCloseReason(`Noti: ${breakdown}`);
+                    }
+                    setShowShiftCounter(false);
+                  }}
+                />
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Variance Explanation (mandatory if counted differs from expected)
+                </label>
+                <textarea
+                  rows={2}
+                  value={closeReason}
+                  onChange={(e) => setCloseReason(e.target.value)}
+                  placeholder="Explain any shortage or excess..."
+                  className="w-full p-3 rounded-xl border border-slate-200 text-xs"
+                />
+              </div>
+
+              {/* Z-Report Dispatch via WhatsApp / SMS using Profile Phone */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <div className="flex flex-wrap items-center gap-2">
+                  {waPhone ? (
+                    <a
+                      href={`https://wa.me/${waPhone}?text=${encodeURIComponent(zReportText)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[38px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>Tuma Z-Report WhatsApp</span>
+                    </a>
+                  ) : (
+                    <span className="text-[11px] text-slate-500">
+                      Weka namba yako kwenye Profile ili kutuma Z-Report WhatsApp/SMS
+                    </span>
+                  )}
+                  {smsPhone && (
+                    <a
+                      href={`sms:${smsPhone}?body=${encodeURIComponent(zReportText)}`}
+                      className="min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-royal-950 inline-flex items-center gap-1.5"
+                    >
+                      <Smartphone className="w-3.5 h-3.5 text-royal-800" />
+                      <span>Tuma SMS</span>
+                    </a>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCloseModal(false);
+                      setShowShiftCounter(false);
+                    }}
+                    className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="min-h-[42px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Confirm Close Shift
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* Create Employee Modal */}
       {showEmpModal && (

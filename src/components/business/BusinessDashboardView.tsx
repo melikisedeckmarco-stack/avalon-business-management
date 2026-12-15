@@ -2,16 +2,22 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
+  MessageCircle,
   Package,
   Plus,
   Receipt,
   ShoppingCart,
+  Smartphone,
   TrendingUp,
   Wallet,
 } from 'lucide-react';
 import type { Business, BusinessAppState, BusinessRoute } from '../../businessTypes.ts';
 import type { UserAccount } from '../../types.ts';
-import { formatTzs } from '../../utils/formatters.ts';
+import {
+  formatPhoneForSms,
+  formatPhoneForWhatsApp,
+  formatTzs,
+} from '../../utils/formatters.ts';
 import {
   computeBusinessMetrics,
   getDateRangeBounds,
@@ -177,6 +183,22 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
     });
   }, [bizBranches, filteredSales]);
 
+  const waPhone = formatPhoneForWhatsApp(user.phone);
+  const smsPhone = formatPhoneForSms(user.phone);
+  const bizDigestText = [
+    `AVALON POS · ${business.name} (${preset})`,
+    `Mauzo Halisi (Net Sales): ${formatTzs(metrics.netSalesTzs)}`,
+    `Risiti: ${metrics.receiptCount} · Wastani: ${formatTzs(metrics.avgTicketTzs)}`,
+    ...(canViewCost
+      ? [
+          `Faida Ghafi: ${formatTzs(metrics.grossProfitTzs)}`,
+          `Matumizi: ${formatTzs(metrics.expensesTotalTzs)}`,
+          `Faida Halisi (Est.): ${formatTzs(metrics.estimatedNetProfitTzs)}`,
+        ]
+      : [`Fedha za Shift Wazi: ${formatTzs(metrics.openPosCashTzs)}`]),
+    `Tahadhari za Stoo: ${metrics.outOfStockCount} Zimeisha · ${metrics.lowStockCount} Chini`,
+  ].join('\n');
+
   return (
     <div className="space-y-6">
       {/* Header & Controls */}
@@ -213,6 +235,36 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
               </button>
             ))}
           </div>
+
+          {waPhone ? (
+            <a
+              href={`https://wa.me/${waPhone}?text=${encodeURIComponent(bizDigestText)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[42px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>WhatsApp</span>
+            </a>
+          ) : (
+            <span
+              title="Weka namba yako kwenye Profile ili upokee ripoti WhatsApp na SMS"
+              className="min-h-[42px] px-3 rounded-xl border border-slate-200 bg-white text-[11px] text-slate-500 inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              <span>Weka simu Profile (WA/SMS)</span>
+            </span>
+          )}
+
+          {smsPhone && (
+            <a
+              href={`sms:${smsPhone}?body=${encodeURIComponent(bizDigestText)}`}
+              className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-royal-950 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Smartphone className="w-4 h-4 text-royal-800" />
+              <span>SMS</span>
+            </a>
+          )}
 
           {user.role !== 'AUDITOR' && (
             <button

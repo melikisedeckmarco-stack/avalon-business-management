@@ -1,15 +1,19 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Camera,
   CheckCircle2,
   Database,
   KeyRound,
   Laptop,
   LockKeyhole,
+  Phone,
   Plus,
   RefreshCw,
   ShieldCheck,
   Smartphone,
   Trash2,
+  Upload,
+  User,
   UserCheck,
   UserPlus,
   Users,
@@ -18,6 +22,46 @@ import {
 import type { Business, BusinessBranch, PosTerminal } from '../businessTypes.ts';
 import type { Branch, UserAccount, UserRole } from '../types.ts';
 import { formatDateTime } from '../utils/formatters.ts';
+
+async function fileToCompressedAvatarDataUrl(file: File): Promise<string> {
+  if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type)) {
+    throw new Error('Tafadhali chagua picha ya JPG, PNG au WebP.');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Imeshindwa kusoma picha uliyochagua.'));
+      el.src = objectUrl;
+    });
+
+    const maxDim = 256;
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const width = Math.max(1, Math.round((img.width || maxDim) * scale));
+    const height = Math.max(1, Math.round((img.height || maxDim) * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Browser haiwezi kuchakata picha.');
+    ctx.drawImage(img, 0, 0, width, height);
+
+    if (file.type === 'image/png') {
+      const pngUrl = canvas.toDataURL('image/png');
+      if (pngUrl.length <= 360_000) return pngUrl;
+    }
+
+    for (const q of [0.85, 0.72, 0.58]) {
+      const jpegUrl = canvas.toDataURL('image/jpeg', q);
+      if (jpegUrl.length <= 360_000) return jpegUrl;
+    }
+    throw new Error('Picha ni kubwa sana hata baada ya kupunguzwa ukubwa. Chagua picha ndogo zaidi.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
 interface AuthSessionRecord {
   sid: string;
@@ -85,6 +129,7 @@ interface AccountAndAdminModalProps {
   terminals: PosTerminal[];
   onSelfSessionRevoked: () => void;
   onRefreshStates: () => Promise<void>;
+  onUserUpdated?: (updated: UserAccount) => void;
 }
 
 export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
@@ -99,11 +144,19 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   terminals,
   onSelfSessionRevoked,
   onRefreshStates,
+  onUserUpdated,
 }) => {
   const isOwner = user.role === 'OWNER';
   const [tab, setTab] = useState<'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS'>(initialTab);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [loading, setLoading] = useState(false);
+
+  // Self Profile (Photo + Phone for WhatsApp/SMS Digests)
+  const [profileName, setProfileName] = useState(user.name);
+  const [profilePhone, setProfilePhone] = useState(user.phone || '');
+  const [profileAvatarUrl, setProfileAvatarUrl] = useState(user.avatarUrl || '');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   // My devices & security
   const [mySessions, setMySessions] = useState<AuthSessionRecord[]>([]);
@@ -144,8 +197,11 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     if (isOpen) {
       setTab(initialTab);
       setFeedback(null);
+      setProfileName(user.name);
+      setProfilePhone(user.phone || '');
+      setProfileAvatarUrl(user.avatarUrl || '');
     }
-  }, [isOpen, initialTab]);
+  }, [isOpen, initialTab, user]);
 
   const loadMySessions = useCallback(async () => {
     setLoading(true);
@@ -218,6 +274,77 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   }, [isOpen, tab, loadMySessions, loadFleetSessions, loadStaff, loadBackups]);
 
   if (!isOpen) return null;
+
+  const handleSelfAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingPhoto(true);
+    setFeedback(null);
+    try {
+      const dataUrl = await fileToCompressedAvatarDataUrl(file);
+      setProfileAvatarUrl(dataUrl);
+      setFeedback({ type: 'ok', text: 'Picha imepakiwa. Bonyeza "Hifadhi Wasifu (Save Profile)" kuhifadhi.' });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Imeshindwa kupakia picha.',
+      });
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handleStaffAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingPhoto(true);
+    setFeedback(null);
+    try {
+      const dataUrl = await fileToCompressedAvatarDataUrl(file);
+      setStAvatarUrl(dataUrl);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Imeshindwa kupakia picha ya mfanyakazi.',
+      });
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handleSaveOwnProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingProfile(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/admin/staff/${user.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: profileName.trim() || user.name,
+          phone: profilePhone.trim(),
+          avatarUrl: profileAvatarUrl.trim(),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        staff?: UserAccount;
+        error?: string;
+      };
+      if (!res.ok || !data.staff) {
+        setFeedback({ type: 'err', text: data.error || 'Imeshindwa kuhifadhi wasifu wako.' });
+        return;
+      }
+      onUserUpdated?.(data.staff);
+      setFeedback({
+        type: 'ok',
+        text: 'Wasifu wako, picha na namba ya simu (WhatsApp/SMS) zimehifadhiwa.',
+      });
+      await onRefreshStates();
+    } finally {
+      setSavingProfile(false);
+    }
+  };
 
   const handleRevokeSession = async (sid: string, isCurrent: boolean, scope: 'SELF' | 'FLEET') => {
     setFeedback(null);
@@ -333,7 +460,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
       email: stEmail.trim(),
       username: stUsername.trim() || undefined,
       phone: stPhone.trim() || undefined,
-      avatarUrl: stAvatarUrl.trim() || undefined,
+      avatarUrl: stAvatarUrl.trim(),
       title: stTitle.trim() || undefined,
       role: stRole,
       moduleAccess: stModule,
@@ -351,10 +478,16 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
         body: JSON.stringify(payload),
       }
     );
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    const data = (await res.json().catch(() => ({}))) as {
+      staff?: UserAccount;
+      error?: string;
+    };
     if (!res.ok) {
       setFeedback({ type: 'err', text: data.error || 'Could not save staff account.' });
       return;
+    }
+    if (editingStaff?.id === user.id && data.staff) {
+      onUserUpdated?.(data.staff);
     }
     setShowStaffForm(false);
     setEditingStaff(null);
@@ -618,9 +751,107 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
             </div>
           )}
 
-          {/* TAB 1: MY DEVICES & SECURITY */}
+          {/* TAB 1: MY PROFILE, DEVICES & SECURITY */}
           {tab === 'DEVICES' && (
             <div className="space-y-5">
+              {/* Self Profile: Photo (JPG/PNG) & WhatsApp/SMS Phone */}
+              <form
+                onSubmit={handleSaveOwnProfile}
+                className="border border-blue-200 bg-blue-50/40 rounded-2xl p-4 space-y-3 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display font-bold text-sm text-royal-950 flex items-center gap-2">
+                      <User className="w-4 h-4 text-royal-800" />
+                      <span>Wasifu Wangu, Picha (JPG/PNG) &amp; Namba ya WhatsApp/SMS</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-600 mt-0.5">
+                      {isOwner
+                        ? 'Weka picha yako na namba ya simu kwa ajili ya kupokea muhtasari wa mauzo kila siku kwa WhatsApp au SMS.'
+                        : 'Unaweza kubadilisha picha yako na namba yako binafsi pekee (huwezi kubadilisha taarifa za mfanyakazi mwingine).'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                  <div className="flex items-center gap-3 shrink-0">
+                    {profileAvatarUrl ? (
+                      <img
+                        src={profileAvatarUrl}
+                        alt={profileName || user.name}
+                        referrerPolicy="no-referrer"
+                        className="w-16 h-16 rounded-2xl object-cover border-2 border-royal-900/20 bg-white"
+                      />
+                    ) : (
+                      <div className="w-16 h-16 rounded-2xl bg-royal-900 text-amber-400 font-display font-bold text-lg flex items-center justify-center">
+                        {(profileName || user.name).slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="flex flex-col gap-1.5">
+                      <label className="min-h-[34px] px-3 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 font-semibold text-royal-950 inline-flex items-center gap-1.5 cursor-pointer">
+                        <Camera className="w-3.5 h-3.5 text-royal-800" />
+                        <span>{uploadingPhoto ? 'Inapakia...' : 'Pakia JPG / PNG'}</span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={(e) => void handleSelfAvatarUpload(e)}
+                          className="hidden"
+                        />
+                      </label>
+                      {profileAvatarUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setProfileAvatarUrl('')}
+                          className="text-[11px] text-red-700 hover:underline text-left cursor-pointer"
+                        >
+                          Ondoa picha
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Jina Kamili
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={profileName}
+                        onChange={(e) => setProfileName(e.target.value)}
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Namba ya Simu (WhatsApp / SMS)
+                      </label>
+                      <div className="relative">
+                        <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="tel"
+                          value={profilePhone}
+                          onChange={(e) => setProfilePhone(e.target.value)}
+                          placeholder="+255 7XX XXX XXX"
+                          className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 bg-white font-mono"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingProfile || uploadingPhoto}
+                    className="min-h-[38px] px-4 rounded-xl bg-royal-900 hover:bg-royal-800 disabled:opacity-60 text-white font-semibold cursor-pointer"
+                  >
+                    {savingProfile ? 'Inahifadhi...' : 'Hifadhi Wasifu (Save Profile)'}
+                  </button>
+                </div>
+              </form>
+
               <section className="border border-slate-200 rounded-2xl p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
@@ -874,13 +1105,35 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                       placeholder="Job Title"
                       className="h-10 px-3 rounded-xl border border-slate-200 bg-white"
                     />
-                    <input
-                      type="url"
-                      value={stAvatarUrl}
-                      onChange={(e) => setStAvatarUrl(e.target.value)}
-                      placeholder="Photo URL (https://... optional)"
-                      className="h-10 px-3 rounded-xl border border-slate-200 bg-white"
-                    />
+                    <div className="flex items-center gap-1.5">
+                      {stAvatarUrl && (
+                        <img
+                          src={stAvatarUrl}
+                          alt="Preview"
+                          className="w-10 h-10 rounded-xl object-cover border border-slate-200 shrink-0"
+                        />
+                      )}
+                      <input
+                        type="text"
+                        value={stAvatarUrl}
+                        onChange={(e) => setStAvatarUrl(e.target.value)}
+                        placeholder="Photo URL au pakia JPG/PNG"
+                        className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-slate-200 bg-white"
+                      />
+                      <label
+                        title="Pakia Picha (JPG/PNG)"
+                        className="h-10 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-royal-950 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-royal-800" />
+                        <span>JPG/PNG</span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={(e) => void handleStaffAvatarUpload(e)}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
                     <select
                       value={stRole}
                       disabled={editingStaff?.role === 'OWNER'}

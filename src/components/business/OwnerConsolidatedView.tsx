@@ -5,15 +5,21 @@ import {
   Coins,
   Landmark,
   Layers,
+  MessageCircle,
   ShieldCheck,
+  Smartphone,
   Store,
   TrendingUp,
   Users,
   Wallet,
 } from 'lucide-react';
 import type { BusinessAppState, BusinessRoute } from '../../businessTypes.ts';
-import type { AppModule, AppRoute, AvalonAppState } from '../../types.ts';
-import { formatTzs } from '../../utils/formatters.ts';
+import type { AppModule, AppRoute, AvalonAppState, UserAccount } from '../../types.ts';
+import {
+  formatPhoneForSms,
+  formatPhoneForWhatsApp,
+  formatTzs,
+} from '../../utils/formatters.ts';
 import {
   computeConsolidatedOverview,
   getDateRangeBounds,
@@ -22,6 +28,7 @@ import {
 } from '../../utils/posStorage.ts';
 
 interface OwnerConsolidatedViewProps {
+  user: UserAccount;
   moneyState: AvalonAppState;
   businessState: BusinessAppState;
   onSwitchToMoney: (route?: AppRoute) => void;
@@ -31,6 +38,7 @@ interface OwnerConsolidatedViewProps {
 }
 
 export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
+  user,
   moneyState,
   businessState,
   onSwitchToMoney,
@@ -74,6 +82,22 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
     return [...map.values()].sort((a, b) => b.netSalesTzs - a.netSalesTzs).slice(0, 6);
   }, [businessState, bounds]);
 
+  const waPhone = formatPhoneForWhatsApp(user.phone);
+  const smsPhone = formatPhoneForSms(user.phone);
+  const consolidatedDigestText = [
+    `AVALON INVESTMENT · RIPOTI KUU (${datePreset})`,
+    `-- MONEY SERVICES (${moneyState.branches.length} Matawi) --`,
+    `Cash Vault: ${formatTzs(overview.moneyServices.totalCashTzs)}`,
+    `Mobile Float: ${formatTzs(overview.moneyServices.totalMobileFloatTzs)}`,
+    `Bank Float: ${formatTzs(overview.moneyServices.totalBankBalanceTzs)}`,
+    `Kamisheni Iliyothibitishwa: ${formatTzs(overview.moneyServices.confirmedCommissionTzs)}`,
+    `-- BIASHARA & POS (${businessState.businesses.length}) --`,
+    `Mauzo Halisi (Net Sales): ${formatTzs(overview.totals.posNetSalesTzs)}`,
+    `Faida Ghafi (Gross Profit): ${formatTzs(overview.totals.posGrossProfitTzs)}`,
+    `Matumizi: ${formatTzs(overview.totals.posExpensesTzs)}`,
+    `Cash Shift Wazi: ${formatTzs(overview.totals.posOpenCashTzs)}`,
+  ].join('\n');
+
   return (
     <div className="space-y-6">
       {/* Executive Header + Date Filter */}
@@ -91,27 +115,58 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
           </p>
         </div>
 
-        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 self-start">
-          {(['TODAY', '7D', '30D', 'ALL'] as const).map((p) => (
-            <button
-              key={p}
-              type="button"
-              onClick={() => setDatePreset(p)}
-              className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                datePreset === p
-                  ? 'bg-royal-900 text-white'
-                  : 'text-slate-600 hover:bg-slate-50'
-              }`}
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1">
+            {(['TODAY', '7D', '30D', 'ALL'] as const).map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => setDatePreset(p)}
+                className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  datePreset === p
+                    ? 'bg-royal-900 text-white'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {p === 'TODAY'
+                  ? 'Today'
+                  : p === '7D'
+                  ? '7 Days'
+                  : p === '30D'
+                  ? '30 Days'
+                  : 'All Time'}
+              </button>
+            ))}
+          </div>
+
+          {waPhone ? (
+            <a
+              href={`https://wa.me/${waPhone}?text=${encodeURIComponent(consolidatedDigestText)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[42px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
             >
-              {p === 'TODAY'
-                ? 'Today'
-                : p === '7D'
-                ? '7 Days'
-                : p === '30D'
-                ? '30 Days'
-                : 'All Time'}
-            </button>
-          ))}
+              <MessageCircle className="w-4 h-4" />
+              <span>Ripoti Kuu WhatsApp</span>
+            </a>
+          ) : (
+            <span
+              title="Weka namba yako kwenye Profile ili upokee Ripoti Kuu WhatsApp na SMS"
+              className="min-h-[42px] px-3 rounded-xl border border-slate-200 bg-white text-[11px] text-slate-500 inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              <span>Weka simu Profile (WA/SMS)</span>
+            </span>
+          )}
+          {smsPhone && (
+            <a
+              href={`sms:${smsPhone}?body=${encodeURIComponent(consolidatedDigestText)}`}
+              className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-royal-950 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Smartphone className="w-4 h-4 text-royal-800" />
+              <span>SMS</span>
+            </a>
+          )}
         </div>
       </div>
 

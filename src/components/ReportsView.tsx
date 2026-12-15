@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Download, Printer } from 'lucide-react';
+import { Calculator, CheckCircle2, Download, MessageCircle, Printer, Smartphone } from 'lucide-react';
 import { PROVIDERS } from '../data/demoData';
 import type {
   Branch,
@@ -14,11 +14,14 @@ import type {
 import {
   ALL_PROVIDER_IDS,
   formatDateTime,
+  formatPhoneForSms,
+  formatPhoneForWhatsApp,
   formatTzs,
   PROVIDER_NAMES,
   TRANSACTION_TYPE_LABELS,
 } from '../utils/formatters';
 import { exportGenericCsv, exportTransactionsCsv } from '../utils/storage';
+import { CashDenominationCalculator } from './CashDenominationCalculator';
 
 type ReportPeriod = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'ALL';
 type ReportTab = 'RECONCILIATION' | 'MOVEMENTS' | 'COMMISSIONS' | 'BRANCHES';
@@ -96,6 +99,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const reconBal = reconBranch ? balancesByBranch[reconBranch.id] : undefined;
 
   const [actualCashInput, setActualCashInput] = useState<string>('');
+  const [showCashCounter, setShowCashCounter] = useState(false);
   const [actualChannelInputs, setActualChannelInputs] = useState<
     Partial<Record<ProviderId, string>>
   >({});
@@ -365,6 +369,50 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     onExportAudit(reconciliations.length, 'Reconciliation History');
   };
 
+  const ownerWaPhone = formatPhoneForWhatsApp(user.phone);
+  const ownerSmsPhone = formatPhoneForSms(user.phone);
+  const reportSummaryText = useMemo(() => {
+    const scopeLabel = reconBranch ? reconBranch.name : 'All Branches';
+    const totalVol = activeConfirmedTx.reduce((a, t) => a + t.amountTzs, 0);
+    const totalCashScope = scopedBranches.reduce(
+      (a, b) => a + (balancesByBranch[b.id]?.currentCashTzs ?? 0),
+      0
+    );
+    const totalFloatScope = scopedBranches.reduce(
+      (a, b) =>
+        a +
+        (balancesByBranch[b.id]?.totalMobileFloatTzs ?? 0) +
+        (balancesByBranch[b.id]?.totalBankBalanceTzs ?? 0),
+      0
+    );
+    return [
+      `AVALON MONEY SERVICES · RIPOTI (${period})`,
+      `Tawi: ${scopeLabel}`,
+      `Miamala Iliyothibitishwa: ${activeConfirmedTx.length}`,
+      `Jumla ya Miamala (Volume): ${formatTzs(totalVol)}`,
+      `Fedha Taslimu (Cash): ${formatTzs(totalCashScope)}`,
+      `Float & Benki: ${formatTzs(totalFloatScope)}`,
+      `Kamisheni Kadiriwa: ${formatTzs(totalEstCommission)}`,
+      `Faida Iliyothibitishwa: ${formatTzs(totalConfCommission)}`,
+      ...(reconBranch
+        ? [
+            `Recon Diff (${reconBranch.code}): ${
+              totalReconDiff === 0 ? 'BALANCED (0)' : formatTzs(totalReconDiff)
+            }`,
+          ]
+        : []),
+    ].join('\n');
+  }, [
+    reconBranch,
+    period,
+    activeConfirmedTx,
+    scopedBranches,
+    balancesByBranch,
+    totalEstCommission,
+    totalConfCommission,
+    totalReconDiff,
+  ]);
+
   return (
     <div className="space-y-6">
       {/* Header & Controls */}
@@ -380,6 +428,34 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 no-print">
+          {ownerWaPhone ? (
+            <a
+              href={`https://wa.me/${ownerWaPhone}?text=${encodeURIComponent(reportSummaryText)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>Tuma WhatsApp</span>
+            </a>
+          ) : (
+            <span
+              title="Weka namba yako ya simu kwenye Profile ili utume ripoti moja kwa moja"
+              className="min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-[11px] text-slate-500 flex items-center gap-1"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              <span>Weka simu Profile kwa WhatsApp/SMS</span>
+            </span>
+          )}
+          {ownerSmsPhone && (
+            <a
+              href={`sms:${ownerSmsPhone}?body=${encodeURIComponent(reportSummaryText)}`}
+              className="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-royal-950 flex items-center gap-1.5"
+            >
+              <Smartphone className="w-4 h-4 text-royal-800" />
+              <span>Tuma SMS</span>
+            </a>
+          )}
           <button
             type="button"
             onClick={() => window.print()}
@@ -506,53 +582,80 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
 
             {/* Physical Cash Line */}
-            <div className="p-4 rounded-xl bg-blue-50/50 border border-blue-200/80 grid grid-cols-1 md:grid-cols-4 gap-4 items-center">
-              <div>
-                <div className="text-xs font-bold text-royal-950">
-                  Physical Cash Drawer
+            <div className="p-4 rounded-xl bg-blue-50/50 border border-blue-200/80 space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-center">
+                <div>
+                  <div className="text-xs font-bold text-royal-950">
+                    Physical Cash Drawer
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-500 mt-0.5 tabular-nums">
+                    Opening: {formatTzs(reconBal?.openingCashTzs ?? 0)}
+                  </div>
                 </div>
-                <div className="text-[11px] font-mono text-slate-500 mt-0.5 tabular-nums">
-                  Opening: {formatTzs(reconBal?.openingCashTzs ?? 0)}
+                <div>
+                  <div className="text-[11px] text-slate-500">
+                    Expected Closing
+                  </div>
+                  <div className="font-mono text-sm font-bold text-slate-900 tabular-nums">
+                    {formatTzs(expectedCash)}
+                  </div>
+                </div>
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-[11px] text-slate-600">
+                      Actual Counted Cash (TZS)
+                    </label>
+                    {canEditRecon && (
+                      <button
+                        type="button"
+                        onClick={() => setShowCashCounter((prev) => !prev)}
+                        className="text-[11px] font-bold text-royal-900 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Calculator className="w-3 h-3" />
+                        <span>{showCashCounter ? 'Funga Kikokotoo' : 'Kokotoa Noti'}</span>
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="number"
+                    disabled={!canEditRecon}
+                    value={actualCashInput}
+                    onChange={(e) => setActualCashInput(e.target.value)}
+                    placeholder={String(expectedCash)}
+                    className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white font-mono text-xs font-bold tabular-nums"
+                  />
+                </div>
+                <div className="text-right font-mono text-xs font-bold tabular-nums">
+                  <div className="text-slate-500 font-sans font-normal text-[11px]">
+                    Difference
+                  </div>
+                  <span
+                    className={
+                      cashDiff === 0
+                        ? 'text-emerald-700'
+                        : cashDiff < 0
+                        ? 'text-red-700'
+                        : 'text-amber-800'
+                    }
+                  >
+                    {cashDiff > 0 ? '+' : ''}
+                    {formatTzs(cashDiff)}
+                  </span>
                 </div>
               </div>
-              <div>
-                <div className="text-[11px] text-slate-500">
-                  Expected Closing
-                </div>
-                <div className="font-mono text-sm font-bold text-slate-900 tabular-nums">
-                  {formatTzs(expectedCash)}
-                </div>
-              </div>
-              <div>
-                <label className="block text-[11px] text-slate-600 mb-1">
-                  Actual Counted Cash (TZS)
-                </label>
-                <input
-                  type="number"
-                  disabled={!canEditRecon}
-                  value={actualCashInput}
-                  onChange={(e) => setActualCashInput(e.target.value)}
-                  placeholder={String(expectedCash)}
-                  className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white font-mono text-xs font-bold tabular-nums"
+
+              {showCashCounter && canEditRecon && (
+                <CashDenominationCalculator
+                  expectedCashTzs={expectedCash}
+                  onApplyTotal={(totalTzs, breakdown) => {
+                    setActualCashInput(String(totalTzs));
+                    if (breakdown && !reconExplanation.trim()) {
+                      setReconExplanation(`Noti zilizohisabiwa: ${breakdown}`);
+                    }
+                    setShowCashCounter(false);
+                  }}
                 />
-              </div>
-              <div className="text-right font-mono text-xs font-bold tabular-nums">
-                <div className="text-slate-500 font-sans font-normal text-[11px]">
-                  Difference
-                </div>
-                <span
-                  className={
-                    cashDiff === 0
-                      ? 'text-emerald-700'
-                      : cashDiff < 0
-                      ? 'text-red-700'
-                      : 'text-amber-800'
-                  }
-                >
-                  {cashDiff > 0 ? '+' : ''}
-                  {formatTzs(cashDiff)}
-                </span>
-              </div>
+              )}
             </div>
 
             {/* Mobile & Bank Channels Grid */}

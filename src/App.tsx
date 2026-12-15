@@ -1593,6 +1593,7 @@ export default function App() {
       {/* EXECUTIVE CONSOLIDATED OVERVIEW */}
       {safeModule === 'OWNER_CONSOLIDATED' && (
         <OwnerConsolidatedView
+          user={user}
           moneyState={serverState}
           businessState={businessState}
           demoModeAllowed={demoModeAllowed}
@@ -1995,6 +1996,7 @@ export default function App() {
             refreshStaffAccounts(),
           ]);
         }}
+        onUserUpdated={(updated) => setUser(updated)}
       />
       <PWAOfflineBanner isOffline={isOffline} />
     </AppShell>

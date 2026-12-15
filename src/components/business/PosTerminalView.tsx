@@ -4,6 +4,8 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  Mail,
+  MessageCircle,
   Minus,
   PauseCircle,
   Plus,
@@ -12,6 +14,7 @@ import {
   ScanBarcode,
   Search,
   ShoppingCart,
+  Smartphone,
   Trash2,
   UserCheck,
   WifiOff,
@@ -30,7 +33,12 @@ import type {
   QueuedPosSalePayload,
 } from '../../businessTypes.ts';
 import type { UserAccount } from '../../types.ts';
-import { formatDateTime, formatTzs } from '../../utils/formatters.ts';
+import {
+  formatDateTime,
+  formatPhoneForSms,
+  formatPhoneForWhatsApp,
+  formatTzs,
+} from '../../utils/formatters.ts';
 
 interface CartLine {
   key: string;
@@ -169,9 +177,11 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
   const [scannerError, setScannerError] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
-  // Receipt Print/Share Modal
+  // Receipt Print/Share Modal & Optional Customer Contact
   const [receiptModalSale, setReceiptModalSale] = useState<PosSale | null>(null);
   const [copiedReceipt, setCopiedReceipt] = useState(false);
+  const [receiptCustomerPhone, setReceiptCustomerPhone] = useState('');
+  const [receiptCustomerEmail, setReceiptCustomerEmail] = useState('');
 
   // Refund Modal
   const [refundTarget, setRefundTarget] = useState<PosSale | null>(null);
@@ -217,6 +227,22 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
   );
 
   const selectedCustomer = bizCustomers.find((c) => c.id === customerId) || null;
+
+  useEffect(() => {
+    if (selectedCustomer) {
+      setReceiptCustomerPhone(selectedCustomer.phone || '');
+      setReceiptCustomerEmail(selectedCustomer.email || '');
+    }
+  }, [selectedCustomer]);
+
+  useEffect(() => {
+    if (!receiptModalSale) return;
+    const cust = bizCustomers.find((c) => c.id === receiptModalSale.customerId);
+    if (cust) {
+      setReceiptCustomerPhone((prev) => prev || cust.phone || '');
+      setReceiptCustomerEmail((prev) => prev || cust.email || '');
+    }
+  }, [receiptModalSale, bizCustomers]);
 
   const getBranchQty = (productId: string, variantId: string | null): number => {
     const inv = state.inventory.find(
@@ -628,7 +654,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
     });
   };
 
-  const copyReceiptText = async (sale: PosSale) => {
+  const buildReceiptShareText = (sale: PosSale): string => {
     const lines = [
       `AVALON BUSINESS SYSTEM · ${business.name}`,
       `${branches.find((b) => b.id === sale.branchId)?.name || ''}`,
@@ -648,10 +674,14 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
       `TOTAL: ${formatTzs(sale.totalTzs)}`,
       ...sale.payments.map((p) => `Paid (${p.method}): ${formatTzs(p.amountTzs)}`),
       ...(sale.changeDueTzs > 0 ? [`Change: ${formatTzs(sale.changeDueTzs)}`] : []),
-      'DEMO RECEIPT · Thank you for choosing AVALON',
+      'Asante kwa kununua nasi!',
     ];
+    return lines.join('\n');
+  };
+
+  const copyReceiptText = async (sale: PosSale) => {
     try {
-      await navigator.clipboard.writeText(lines.join('\n'));
+      await navigator.clipboard.writeText(buildReceiptShareText(sale));
       setCopiedReceipt(true);
       window.setTimeout(() => setCopiedReceipt(false), 2000);
     } catch {
@@ -1695,6 +1725,23 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
               </div>
             </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                type="tel"
+                value={receiptCustomerPhone}
+                onChange={(e) => setReceiptCustomerPhone(e.target.value)}
+                placeholder="Simu ya Mteja (SMS / WhatsApp)"
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs font-mono"
+              />
+              <input
+                type="email"
+                value={receiptCustomerEmail}
+                onChange={(e) => setReceiptCustomerEmail(e.target.value)}
+                placeholder="Email ya Mteja (Risiti ya Email)"
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs"
+              />
+            </div>
+
             <input
               type="text"
               value={notes}
@@ -1872,24 +1919,84 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 no-print">
-              <button
-                type="button"
-                onClick={() => void copyReceiptText(receiptModalSale)}
-                className="min-h-[44px] px-3 rounded-xl border border-slate-200 text-xs font-semibold text-royal-900 flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <ClipboardCheck className="w-4 h-4" />
-                <span>{copiedReceipt ? 'Copied Text!' : 'Copy Share Text'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="min-h-[44px] px-3 rounded-xl bg-royal-900 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Printer className="w-4 h-4 text-amber-400" />
-                <span>Print Receipt</span>
-              </button>
-            </div>
+            {(() => {
+              const shareText = buildReceiptShareText(receiptModalSale);
+              const waNum = formatPhoneForWhatsApp(receiptCustomerPhone);
+              const smsNum = formatPhoneForSms(receiptCustomerPhone);
+              const mailTo = receiptCustomerEmail.trim();
+              const mailSubject = `Risiti ${receiptModalSale.receiptNumber} · ${business.name}`;
+              return (
+                <div className="space-y-2.5 no-print">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="tel"
+                      value={receiptCustomerPhone}
+                      onChange={(e) => setReceiptCustomerPhone(e.target.value)}
+                      placeholder="Simu ya mteja (+255...)"
+                      className="h-9 px-3 rounded-lg border border-slate-200 text-xs font-mono"
+                    />
+                    <input
+                      type="email"
+                      value={receiptCustomerEmail}
+                      onChange={(e) => setReceiptCustomerEmail(e.target.value)}
+                      placeholder="Email ya mteja (hiari)"
+                      className="h-9 px-3 rounded-lg border border-slate-200 text-xs"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <a
+                      href={
+                        waNum
+                          ? `https://wa.me/${waNum}?text=${encodeURIComponent(shareText)}`
+                          : `https://wa.me/?text=${encodeURIComponent(shareText)}`
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[40px] px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>WhatsApp</span>
+                    </a>
+                    <a
+                      href={`sms:${smsNum}?body=${encodeURIComponent(shareText)}`}
+                      className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-royal-950 flex items-center justify-center gap-1"
+                    >
+                      <Smartphone className="w-3.5 h-3.5 text-royal-800" />
+                      <span>SMS (SIM)</span>
+                    </a>
+                    <a
+                      href={`mailto:${encodeURIComponent(mailTo)}?subject=${encodeURIComponent(
+                        mailSubject
+                      )}&body=${encodeURIComponent(shareText)}`}
+                      className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-royal-950 flex items-center justify-center gap-1"
+                    >
+                      <Mail className="w-3.5 h-3.5 text-royal-800" />
+                      <span>Email</span>
+                    </a>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void copyReceiptText(receiptModalSale)}
+                      className="min-h-[44px] px-3 rounded-xl border border-slate-200 text-xs font-semibold text-royal-900 flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <ClipboardCheck className="w-4 h-4" />
+                      <span>{copiedReceipt ? 'Copied Text!' : 'Copy Share Text'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="min-h-[44px] px-3 rounded-xl bg-royal-900 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Printer className="w-4 h-4 text-amber-400" />
+                      <span>Print Receipt</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}

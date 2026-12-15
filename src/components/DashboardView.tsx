@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   Building2,
   Coins,
+  MessageCircle,
   PlusCircle,
   Smartphone,
   Wallet,
@@ -21,6 +22,8 @@ import type {
 } from '../types';
 import {
   BANK_AGENCY_PROVIDERS,
+  formatPhoneForSms,
+  formatPhoneForWhatsApp,
   formatTimeShort,
   formatTzs,
   MOBILE_MONEY_PROVIDERS,
@@ -133,6 +136,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const recentTx = scopedTransactions.slice(0, 6);
   const branchNameMap = Object.fromEntries(branches.map((b) => [b.id, b.name]));
 
+  const waPhone = formatPhoneForWhatsApp(user.phone);
+  const smsPhone = formatPhoneForSms(user.phone);
+  const scopeTitle =
+    selectedBranchId === 'ALL' && isOwnerOrAuditor
+      ? `Matawi Yote (${branches.length})`
+      : scopedBranches[0]?.name || 'Tawi';
+  const digestText = [
+    `AVALON MONEY SERVICES · MUHTASARI WA SIKU`,
+    `Eneo: ${scopeTitle}`,
+    `Jumla ya Mtaji (Liquidity): ${formatTzs(totalCash + totalFloat)}`,
+    `Fedha Taslimu (Cash): ${formatTzs(totalCash)}`,
+    `Float ya Simu: ${formatTzs(totalMobileFloat)}`,
+    `Salio la Benki: ${formatTzs(totalBankBalance)}`,
+    `Miamala Iliyothibitishwa: ${activeConfirmedTx.length} (${formatTzs(confirmedVolume)})`,
+    `Kamisheni Kadiriwa: ${formatTzs(estimatedCommission)}`,
+    `Faida Iliyothibitishwa: ${formatTzs(confirmedProfit)}`,
+  ].join('\n');
+
   return (
     <div className="space-y-6">
       {/* Executive Royal Blue Summary Banner */}
@@ -180,6 +201,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <span>Reports &amp; Recon</span>
               <ArrowRight className="w-4 h-4" />
             </button>
+            {waPhone ? (
+              <a
+                href={`https://wa.me/${waPhone}?text=${encodeURIComponent(digestText)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>WhatsApp</span>
+              </a>
+            ) : (
+              <span
+                title="Weka namba yako kwenye Profile ili upokee ripoti WhatsApp na SMS"
+                className="min-h-[44px] px-3 py-2 rounded-xl bg-white/10 text-blue-200 text-[11px] flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>Weka simu Profile (WA/SMS)</span>
+              </span>
+            )}
+            {smsPhone && (
+              <a
+                href={`sms:${smsPhone}?body=${encodeURIComponent(digestText)}`}
+                className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <Smartphone className="w-4 h-4 text-amber-300" />
+                <span>SMS</span>
+              </a>
+            )}
           </div>
         </div>
 

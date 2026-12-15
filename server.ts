@@ -1358,11 +1358,12 @@ async function startServer() {
 
   app.patch('/api/admin/staff/:id', requireAuth, (req: AuthedRequest, res) => {
     const actor = req.authUser!;
-    if (actor.role !== 'OWNER') {
-      res.status(403).json({ error: 'Only Owner can modify staff accounts.' });
+    const targetId = asStr(req.params.id).trim();
+    const isSelfUpdate = actor.id === targetId;
+    if (actor.role !== 'OWNER' && !isSelfUpdate) {
+      res.status(403).json({ error: 'Only Owner can modify other staff accounts.' });
       return;
     }
-    const targetId = asStr(req.params.id).trim();
     const existing = findStoredUserById(targetId);
     if (!existing) {
       res.status(404).json({ error: 'Staff account not found.' });
@@ -1426,7 +1427,9 @@ async function startServer() {
     }
 
     const nextRole =
-      body.role !== undefined
+      isSelfUpdate && actor.role !== 'OWNER'
+        ? existing.profile.role
+        : body.role !== undefined
         ? (asStr(body.role).trim().toUpperCase() as UserRole)
         : existing.profile.role;
     if (
@@ -1441,7 +1444,9 @@ async function startServer() {
     }
 
     const nextModule =
-      body.moduleAccess !== undefined
+      isSelfUpdate && actor.role !== 'OWNER'
+        ? existing.profile.moduleAccess || 'MONEY_SERVICES'
+        : body.moduleAccess !== undefined
         ? (asStr(body.moduleAccess).trim().toUpperCase() as 'MONEY_SERVICES' | 'BUSINESS' | 'BOTH')
         : existing.profile.moduleAccess || 'MONEY_SERVICES';
     if (nextModule !== 'MONEY_SERVICES' && nextModule !== 'BUSINESS' && nextModule !== 'BOTH') {
@@ -1452,11 +1457,15 @@ async function startServer() {
     const moneyState = getMoneyState();
     const bizState = getBusinessState();
     const nextBranchId =
-      body.branchId !== undefined
+      isSelfUpdate && actor.role !== 'OWNER'
+        ? existing.profile.branchId
+        : body.branchId !== undefined
         ? asStr(body.branchId).trim() || null
         : existing.profile.branchId;
     const nextBusinessId =
-      body.businessId !== undefined
+      isSelfUpdate && actor.role !== 'OWNER'
+        ? existing.profile.businessId ?? null
+        : body.businessId !== undefined
         ? asStr(body.businessId).trim() || null
         : existing.profile.businessId ?? null;
 
@@ -1476,7 +1485,11 @@ async function startServer() {
       (nextRole === 'OWNER' || nextRole === 'AUDITOR' ? 'All Branches' : 'Unassigned Branch');
 
     const nextActive =
-      typeof body.active === 'boolean' ? body.active : existing.profile.active !== false;
+      isSelfUpdate && actor.role !== 'OWNER'
+        ? existing.profile.active !== false
+        : typeof body.active === 'boolean'
+        ? body.active
+        : existing.profile.active !== false;
 
     const updatedProfile: UserAccount = {
       ...existing.profile,

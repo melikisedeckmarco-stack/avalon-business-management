@@ -208,3 +208,25 @@ export function getTransactionProviderDeltas(tx: Pick<Transaction, 'type' | 'pro
     },
   ];
 }
+
+export function formatPhoneForWhatsApp(rawPhone?: string | null): string {
+  if (!rawPhone) return '';
+  const digits = rawPhone.replace(/\D+/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0') && digits.length >= 9) {
+    return `255${digits.slice(1)}`;
+  }
+  if (digits.startsWith('255')) {
+    return digits;
+  }
+  if (digits.length === 9 && (digits.startsWith('6') || digits.startsWith('7'))) {
+    return `255${digits}`;
+  }
+  return digits;
+}
+
+export function formatPhoneForSms(rawPhone?: string | null): string {
+  if (!rawPhone) return '';
+  const cleaned = rawPhone.trim().replace(/[^\d+]/g, '');
+  return cleaned;
+}
