@@ -4,7 +4,10 @@ import {
   Building2,
   CheckCircle2,
   Eye,
+  Globe,
   LockKeyhole,
+  Mail,
+  Phone,
   RotateCcw,
   ShieldCheck,
   Smartphone,
@@ -16,6 +19,10 @@ import { BUSINESS_DEMO_USERS } from '../data/businessDemoData.ts';
 import { DEMO_USERS } from '../data/demoData';
 import type { UserAccount } from '../types';
 import { BrandMark } from './BrandMark';
+import {
+  type PublicCompanyProfile,
+  PublicCompanyShowcase,
+} from './PublicCompanyShowcase';
 import { PWAInstallButton } from './PWAControls';
 import {
   type CompanyRecoveryPack,
@@ -68,6 +75,40 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   );
   const [restoreSuccessMsg, setRestoreSuccessMsg] = useState<string | null>(null);
 
+  const [viewMode, setViewMode] = useState<'PORTAL' | 'COMPANY'>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('view') === 'company' || window.location.hash === '#company') {
+        return 'COMPANY';
+      }
+    }
+    return 'PORTAL';
+  });
+
+  const [publicProfile, setPublicProfile] = useState<PublicCompanyProfile>({
+    companyName: 'AVALON INVESTMENT',
+    tagline:
+      'Huduma za Wakala wa Fedha (M-Pesa, Airtel Money, Yas/Tigo Pesa, HaloPesa, CRDB & NMB) na Biashara Tanzania',
+    services: [
+      'M-Pesa (Vodacom)',
+      'Airtel Money',
+      'Yas / Tigo Pesa',
+      'HaloPesa',
+      'CRDB Wakala',
+      'NMB Wakala',
+    ],
+    agencyBranches: [],
+    businesses: [],
+    ownerContact: recoveryPack?.owner
+      ? {
+          name: recoveryPack.owner.name,
+          title: recoveryPack.owner.title || 'Managing Director & Owner',
+          email: recoveryPack.owner.email,
+          phone: recoveryPack.owner.phone || null,
+        }
+      : null,
+  });
+
   useEffect(() => {
     if (recoveryPack?.owner) {
       setBootName((prev) => prev || recoveryPack.owner.name);
@@ -116,6 +157,98 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       )
       .catch(() => {
         // Keep cached safe production defaults
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOffline]);
+
+  useEffect(() => {
+    // Sync canonical & og:url dynamically
+    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      const currentUrl = `${window.location.origin}${window.location.pathname}`;
+      let canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+      if (!canonical) {
+        canonical = document.createElement('link');
+        canonical.rel = 'canonical';
+        document.head.appendChild(canonical);
+      }
+      canonical.href = currentUrl;
+
+      let ogUrl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
+      if (!ogUrl) {
+        ogUrl = document.createElement('meta');
+        ogUrl.setAttribute('property', 'og:url');
+        document.head.appendChild(ogUrl);
+      }
+      ogUrl.content = currentUrl;
+    }
+
+    if (isOffline) return;
+    let active = true;
+    fetch('/api/public/company-profile')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: PublicCompanyProfile | null) => {
+        if (!active || !data) return;
+        setPublicProfile(data);
+
+        // Update JSON-LD structured data dynamically with live businesses & owner contact
+        const scriptEl = document.getElementById('avalon-jsonld');
+        if (scriptEl) {
+          const currentUrl = `${window.location.origin}${window.location.pathname}`;
+          const orgSchema: Record<string, unknown> = {
+            '@type': 'Organization',
+            name: data.companyName,
+            alternateName: 'AVALON',
+            url: currentUrl,
+            description: data.tagline,
+            areaServed: { '@type': 'Country', name: 'Tanzania' },
+            ...(data.ownerContact
+              ? {
+                  founder: {
+                    '@type': 'Person',
+                    name: data.ownerContact.name,
+                    jobTitle: data.ownerContact.title,
+                  },
+                  contactPoint: {
+                    '@type': 'ContactPoint',
+                    contactType: 'customer service',
+                    ...(data.ownerContact.phone ? { telephone: data.ownerContact.phone } : {}),
+                    email: data.ownerContact.email,
+                    areaServed: 'TZ',
+                    availableLanguage: ['sw', 'en'],
+                  },
+                }
+              : {}),
+            ...(data.businesses.length > 0
+              ? {
+                  subOrganization: data.businesses.map((b) => ({
+                    '@type': 'LocalBusiness',
+                    name: b.name,
+                    description: b.description,
+                  })),
+                }
+              : {}),
+          };
+
+          scriptEl.textContent = JSON.stringify({
+            '@context': 'https://schema.org',
+            '@graph': [
+              orgSchema,
+              {
+                '@type': 'WebApplication',
+                name: 'AVALON BUSINESS MANAGEMENT SYSTEM',
+                url: currentUrl,
+                applicationCategory: 'BusinessApplication',
+                operatingSystem: 'All',
+                description: data.tagline,
+              },
+            ],
+          });
+        }
+      })
+      .catch(() => {
+        // Keep default public profile
       });
     return () => {
       active = false;
@@ -290,6 +423,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
   const visibleDemoUsers = demoTab === 'MONEY' ? DEMO_USERS : BUSINESS_DEMO_USERS;
 
+  if (viewMode === 'COMPANY') {
+    return (
+      <PublicCompanyShowcase
+        profile={publicProfile}
+        onGoToSignIn={() => setViewMode('PORTAL')}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col lg:grid lg:grid-cols-12">
       {/* Royal Blue Executive Brand Panel */}
@@ -316,10 +458,45 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               agency floats alongside independent retail, pharmacy (DLDM),
               stationery, hardware, and salon POS operations.
             </p>
+            <div className="mt-5">
+              <button
+                type="button"
+                onClick={() => setViewMode('COMPANY')}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
+              >
+                <Globe className="w-4 h-4" />
+                <span>Kuhusu AVALON, Biashara Zetu &amp; Mawasiliano ya Owner</span>
+              </button>
+            </div>
           </div>
         </div>
 
         <div className="mt-8 pt-6 border-t border-white/10 space-y-3 text-xs text-blue-100/80">
+          {publicProfile.ownerContact && (
+            <div className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-1">
+              <div className="font-semibold text-amber-300">
+                Mawasiliano ya Mmiliki · {publicProfile.ownerContact.name}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-blue-100">
+                {publicProfile.ownerContact.phone && (
+                  <a
+                    href={`tel:${publicProfile.ownerContact.phone}`}
+                    className="inline-flex items-center gap-1 hover:underline"
+                  >
+                    <Phone className="w-3 h-3 text-amber-400" />
+                    <span>{publicProfile.ownerContact.phone}</span>
+                  </a>
+                )}
+                <a
+                  href={`mailto:${publicProfile.ownerContact.email}`}
+                  className="inline-flex items-center gap-1 hover:underline"
+                >
+                  <Mail className="w-3 h-3 text-amber-400" />
+                  <span>{publicProfile.ownerContact.email}</span>
+                </a>
+              </div>
+            </div>
+          )}
           <div className="flex items-start gap-2.5">
             <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
             <span>

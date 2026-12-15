@@ -412,6 +412,94 @@ async function startServer() {
     });
   });
 
+  app.get('/robots.txt', (req, res) => {
+    const baseUrl =
+      (process.env.APP_URL || '').trim().replace(/\/+$/, '') ||
+      `${isHttpsRequest(req) ? 'https' : 'http'}://${req.headers.host || 'localhost:3000'}`;
+    res.type('text/plain').send(
+      [
+        'User-agent: *',
+        'Allow: /',
+        'Disallow: /api/',
+        `Sitemap: ${baseUrl}/sitemap.xml`,
+      ].join('\n')
+    );
+  });
+
+  app.get('/sitemap.xml', (req, res) => {
+    const baseUrl =
+      (process.env.APP_URL || '').trim().replace(/\/+$/, '') ||
+      `${isHttpsRequest(req) ? 'https' : 'http'}://${req.headers.host || 'localhost:3000'}`;
+    const today = new Date().toISOString().slice(0, 10);
+    res.type('application/xml').send(
+      `<?xml version="1.0" encoding="UTF-8"?>\n` +
+        `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
+        `  <url>\n    <loc>${baseUrl}/</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>1.0</priority>\n  </url>\n` +
+        `  <url>\n    <loc>${baseUrl}/?view=company</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.9</priority>\n  </url>\n` +
+        `</urlset>`
+    );
+  });
+
+  app.get('/api/public/company-profile', (_req, res) => {
+    const demoAllowed = isDemoLoginAllowed();
+    const moneyState = getMoneyState();
+    const bizState = getBusinessState();
+    const allUsers = getStoredUsers();
+
+    // Prefer non-demo active Owner; fall back to any active Owner
+    const ownerUser =
+      allUsers.find((u) => u.profile.role === 'OWNER' && u.profile.active !== false && !u.isDemoAccount) ||
+      allUsers.find((u) => u.profile.role === 'OWNER' && u.profile.active !== false) ||
+      null;
+
+    const publicAgencyBranches = moneyState.branches
+      .filter((b) => demoAllowed || !b.id.startsWith('br-'))
+      .map((b) => ({
+        name: b.name,
+        region: b.region,
+        address: b.address,
+      }));
+
+    const publicBusinesses = bizState.businesses
+      .filter((biz) => demoAllowed || !biz.id.startsWith('biz-'))
+      .map((biz) => ({
+        name: biz.name,
+        industry: biz.industry,
+        description: biz.description,
+        branches: bizState.branches
+          .filter((br) => br.businessId === biz.id)
+          .map((br) => ({
+            name: br.name,
+            region: br.region,
+            address: br.address,
+          })),
+      }));
+
+    res.json({
+      companyName: 'AVALON INVESTMENT',
+      tagline:
+        'Huduma za Wakala wa Fedha (M-Pesa, Airtel Money, Yas/Tigo Pesa, HaloPesa, CRDB & NMB) na Biashara Tanzania',
+      services: [
+        'M-Pesa (Vodacom)',
+        'Airtel Money',
+        'Yas / Tigo Pesa',
+        'HaloPesa',
+        'CRDB Wakala',
+        'NMB Wakala',
+      ],
+      agencyBranches: publicAgencyBranches,
+      businesses: publicBusinesses,
+      ownerContact: ownerUser
+        ? {
+            name: ownerUser.profile.name,
+            title: ownerUser.profile.title || 'Managing Director & Owner',
+            email: ownerUser.profile.email,
+            phone: ownerUser.profile.phone || null,
+          }
+        : null,
+    });
+  });
+
   // Stage 3F-1C: First-time Production Owner Bootstrap
   app.post('/api/auth/bootstrap-owner', (req, res) => {
     const csrf = validateCsrfRequest({
