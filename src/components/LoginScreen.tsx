@@ -30,14 +30,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   isOffline = false,
 }) => {
   const initialCachedMode = loadCachedRuntimeMode();
-  const initialDemoAllowed =
-    typeof initialCachedMode?.demoModeAllowed === 'boolean'
-      ? initialCachedMode.demoModeAllowed
-      : true;
+  const initialDemoAllowed = initialCachedMode?.demoModeAllowed === true;
 
   const [demoModeAllowed, setDemoModeAllowed] = useState(initialDemoAllowed);
   const [bootstrapRequired, setBootstrapRequired] = useState(
-    Boolean(initialCachedMode?.bootstrapRequired)
+    !isOffline && Boolean(initialCachedMode?.bootstrapRequired)
   );
   const [authMode, setAuthMode] = useState<'LOGIN' | 'BOOTSTRAP'>('LOGIN');
 
@@ -63,7 +60,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
-    if (isOffline) return;
+    if (isOffline) {
+      setBootstrapRequired(false);
+      setAuthMode('LOGIN');
+      return;
+    }
     let active = true;
     fetch('/api/auth/runtime-mode', { credentials: 'include' })
       .then((res) => (res.ok ? res.json() : null))
@@ -82,17 +83,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             setAccessCode('');
           } else if (data.demoModeAllowed === true) {
             setDemoModeAllowed(true);
+            setEmail((prev) => prev || DEMO_USERS[0].email);
+            setAccessCode((prev) => prev || DEMO_USERS[0].demoAccessCode || '');
           }
           if (data.bootstrapRequired) {
             setBootstrapRequired(true);
             setAuthMode('BOOTSTRAP');
           } else if (data.bootstrapRequired === false) {
             setBootstrapRequired(false);
+            setAuthMode('LOGIN');
           }
         }
       )
       .catch(() => {
-        // Keep cached or preview runtime mode
+        // Keep cached safe production defaults
       });
     return () => {
       active = false;
@@ -180,6 +184,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       }
       setBootToken('');
       setBootAccessCode('');
+      saveCachedRuntimeMode({
+        demoModeAllowed,
+        bootstrapRequired: false,
+      });
       onLoginSuccess({ token: data.token ?? null, user: data.user });
     } catch {
       setError('Unable to reach AVALON server during Owner bootstrap.');
@@ -343,7 +351,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       required
                       value={bootName}
                       onChange={(e) => setBootName(e.target.value)}
-                      placeholder="Amina Marco"
+                      placeholder="Enter Owner full name"
                       className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm"
                     />
                   </div>
@@ -356,7 +364,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       required
                       value={bootEmail}
                       onChange={(e) => setBootEmail(e.target.value)}
-                      placeholder="owner@avaloninvestment.co.tz"
+                      placeholder="owner@yourcompany.com"
                       className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm"
                     />
                   </div>
@@ -449,7 +457,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     onChange={(e) => setEmail(e.target.value)}
                     required
                     className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-royal-700 focus:border-royal-700"
-                    placeholder="name@avalonmoney.co.tz or username"
+                    placeholder="staff@yourcompany.com or username"
                   />
                 </div>
 
@@ -522,8 +530,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             )}
           </div>
 
-          {/* Instant Demo Role Cards (Hidden in production mode) */}
-          {demoModeAllowed && (
+          {/* Instant Demo Role Cards (Hidden in production mode or during Owner bootstrap) */}
+          {demoModeAllowed && !bootstrapRequired && !isOffline && (
             <div>
               <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <h3 className="text-sm font-semibold text-slate-800">

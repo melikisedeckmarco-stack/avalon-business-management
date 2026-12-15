@@ -19,8 +19,6 @@ import { PosTerminalView } from './components/business/PosTerminalView';
 import { ProductsCatalogView } from './components/business/ProductsCatalogView';
 import { PurchasesAndSuppliersView } from './components/business/PurchasesAndSuppliersView';
 import { StaffAndShiftsView } from './components/business/StaffAndShiftsView';
-import { INITIAL_BUSINESS_STATE } from './data/businessDemoData';
-import { INITIAL_DEMO_STATE } from './data/demoData';
 import type {
   Business,
   BusinessAppState,
@@ -58,6 +56,39 @@ import {
   type OfflineSessionSnapshot,
 } from './utils/storage';
 
+const EMPTY_MONEY_STATE: AvalonAppState = {
+  branches: [],
+  transactions: [],
+  floatAdjustments: [],
+  reconciliations: [],
+  auditLogs: [],
+  lastSimulatedSyncAt: null,
+  dataSourceMode: 'DEMO_BACKEND',
+};
+
+const EMPTY_BUSINESS_STATE: BusinessAppState = {
+  businesses: [],
+  branches: [],
+  terminals: [],
+  categories: [],
+  products: [],
+  inventory: [],
+  stockMovements: [],
+  stockTransfers: [],
+  stockCounts: [],
+  suppliers: [],
+  purchaseOrders: [],
+  supplierPayments: [],
+  customers: [],
+  shifts: [],
+  attendance: [],
+  expenses: [],
+  employees: [],
+  sales: [],
+  auditLogs: [],
+  lastPosSyncAt: null,
+};
+
 export default function App() {
   // Keep auth Bearer token (if any) in React memory only (never localStorage)
   const [authToken, setAuthToken] = useState<string | null>(null);
@@ -66,7 +97,7 @@ export default function App() {
   const [bootedOfflineSnapshot, setBootedOfflineSnapshot] = useState<boolean>(false);
   const [demoModeAllowed, setDemoModeAllowed] = useState<boolean>(() => {
     const cached = loadCachedRuntimeMode();
-    return typeof cached?.demoModeAllowed === 'boolean' ? cached.demoModeAllowed : true;
+    return cached?.demoModeAllowed === true;
   });
   const [staffAccounts, setStaffAccounts] = useState<UserAccount[]>([]);
   const [adminModalState, setAdminModalState] = useState<{
@@ -82,7 +113,7 @@ export default function App() {
 
   // Module 1: Money Services state
   const [serverState, setServerState] =
-    useState<AvalonAppState>(INITIAL_DEMO_STATE);
+    useState<AvalonAppState>(EMPTY_MONEY_STATE);
   const [offlineQueue, setOfflineQueue] = useState<Transaction[]>(() =>
     loadOfflineQueue()
   );
@@ -92,16 +123,14 @@ export default function App() {
 
   // Module 2: Business Management state
   const [businessState, setBusinessState] = useState<BusinessAppState>(
-    INITIAL_BUSINESS_STATE
+    EMPTY_BUSINESS_STATE
   );
   const [offlinePosQueue, setOfflinePosQueue] = useState<QueuedPosSalePayload[]>(
     () => loadPosOfflineQueue()
   );
   const [activeBizRoute, setActiveBizRoute] =
     useState<BusinessRoute>('BIZ_DASHBOARD');
-  const [selectedBusinessId, setSelectedBusinessId] = useState<string>(
-    INITIAL_BUSINESS_STATE.businesses[0]?.id || 'biz-dldm'
-  );
+  const [selectedBusinessId, setSelectedBusinessId] = useState<string>('');
   const [selectedBizBranchId, setSelectedBizBranchId] = useState<string>('ALL');
 
   // Connectivity & Sync flags
@@ -179,6 +208,9 @@ export default function App() {
     moneyStateReadyRef.current = false;
     bizStateReadyRef.current = false;
     syncVersionsRef.current = null;
+    setServerState(EMPTY_MONEY_STATE);
+    setBusinessState(EMPTY_BUSINESS_STATE);
+    setSelectedBusinessId('');
   }, []);
 
   const refreshServerState = useCallback(async () => {
@@ -387,7 +419,7 @@ export default function App() {
     setSelectedBranchId(
       u.role === 'OWNER' || u.role === 'AUDITOR'
         ? 'ALL'
-        : u.branchId || 'br-kariakoo'
+        : u.branchId || 'ALL'
     );
 
     if (u.businessId) {
@@ -582,6 +614,10 @@ export default function App() {
     token: string | null;
     user: UserAccount;
   }) => {
+    saveCachedRuntimeMode({
+      demoModeAllowed,
+      bootstrapRequired: false,
+    });
     setAuthToken(payload.token);
     setBootedOfflineSnapshot(false);
     moneyStateReadyRef.current = false;
