@@ -93,7 +93,7 @@ function getAllowedBusinessIds(user: UserAccount, state: BusinessAppState): stri
     return [user.businessId];
   }
 
-  if (user.role === 'BUSINESS_MANAGER') {
+  if (user.businessId === 'ALL' || user.role === 'BUSINESS_MANAGER' || user.role === 'MANAGER') {
     return state.businesses.map((b) => b.id);
   }
 
@@ -102,7 +102,7 @@ function getAllowedBusinessIds(user: UserAccount, state: BusinessAppState): stri
 
 function isBusinessUserAllowed(user: UserAccount): boolean {
   if (user.role === 'OWNER' || user.role === 'AUDITOR') return true;
-  if (user.role === 'BUSINESS_MANAGER') return true;
+  if (user.role === 'BUSINESS_MANAGER' || user.role === 'MANAGER') return true;
   return Boolean(
     user.moduleAccess !== 'MONEY_SERVICES' &&
       (user.businessId || user.branchId || (user.assignedBranchIds && user.assignedBranchIds.length > 0))
@@ -1493,6 +1493,29 @@ export function registerBusinessRoutes(
           throw { status: 403, message: 'Cannot modify product of another business.' };
         }
         if (typeof body.name === 'string' && body.name.trim()) prod.name = body.name.trim();
+        if (typeof body.sku === 'string' && body.sku.trim()) {
+          const nextSku = normCode(body.sku);
+          if (nextSku && nextSku !== normCode(prod.sku)) {
+            const biz = state.businesses.find((b) => b.id === prod.businessId);
+            if (
+              state.products.some(
+                (p) =>
+                  p.businessId === prod.businessId &&
+                  p.id !== prod.id &&
+                  normCode(p.sku) === nextSku
+              )
+            ) {
+              throw {
+                status: 409,
+                message: `SKU ${nextSku} already exists in ${biz?.name || 'this business'}.`,
+              };
+            }
+            if (prod.barcode === prod.sku) {
+              prod.barcode = nextSku;
+            }
+            prod.sku = nextSku;
+          }
+        }
         if (typeof body.categoryId === 'string') prod.categoryId = body.categoryId;
         if (typeof body.subcategory === 'string') prod.subcategory = body.subcategory.trim();
         if (typeof body.barcode === 'string') prod.barcode = body.barcode.trim();

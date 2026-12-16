@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   Archive,
   CheckSquare,
@@ -9,6 +9,8 @@ import {
   HelpCircle,
   Layers,
   PackagePlus,
+  RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
   Trash2,
@@ -101,9 +103,11 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   const [catFilter, setCatFilter] = useState<string>('ALL');
   const [showArchived, setShowArchived] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [confirmDeleteProdId, setConfirmDeleteProdId] = useState<string | null>(null);
+  const [productToDelete, setProductToDelete] = useState<Product | null>(null);
+  const [isDeletingProduct, setIsDeletingProduct] = useState(false);
   const [confirmDeleteCatId, setConfirmDeleteCatId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   // Category quick modal
   const [showCategoryModal, setShowCategoryModal] = useState(false);
@@ -215,10 +219,36 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
       .reduce((acc, i) => acc + i.quantityOnHand, 0);
   };
 
+  const generateNextAvailableSku = useCallback(() => {
+    const rawCode = (business.code || '').replace(/^BIZ-/i, '').trim();
+    const prefix = rawCode.length > 0 ? rawCode.toUpperCase() : 'BIZ';
+    const bizAllProducts = state.products.filter((p) => p.businessId === business.id);
+    const existingSkus = new Set(
+      bizAllProducts.map((p) => (p.sku || '').trim().toUpperCase())
+    );
+
+    let maxNum = 100;
+    for (const p of bizAllProducts) {
+      const match = (p.sku || '').trim().match(new RegExp(`^${prefix}-(\\d+)$`, 'i'));
+      if (match) {
+        const n = parseInt(match[1], 10);
+        if (!isNaN(n) && n > maxNum) {
+          maxNum = n;
+        }
+      }
+    }
+    let candidate = maxNum + 1;
+    while (existingSkus.has(`${prefix}-${candidate}`.toUpperCase())) {
+      candidate++;
+    }
+    return `${prefix}-${candidate}`;
+  }, [business.code, business.id, state.products]);
+
   const openCreateModal = () => {
     setEditingProduct(null);
+    setModalError(null);
     setPName('');
-    setPSku(`${business.code.replace('BIZ-', '')}-${String(bizProducts.length + 101)}`);
+    setPSku(generateNextAvailableSku());
     setPBarcode('');
     setPCatId(bizCategories[0]?.id || '');
     setPSubcat('');
@@ -242,6 +272,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
 
   const openEditModal = (prod: Product) => {
     setEditingProduct(prod);
+    setModalError(null);
     setPName(prod.name);
     setPSku(prod.sku);
     setPBarcode(prod.barcode);
@@ -293,7 +324,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     setSubmitting(false);
 
     if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Could not save product.' });
+      setModalError(res.error || 'Imeshindikana kuhifadhi bidhaa.');
       return;
     }
     setShowProductModal(false);
@@ -307,14 +338,18 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   };
 
   const handleToggleArchive = async (prod: Product) => {
+    setFeedback(null);
     const res = await onUpdateProduct(prod.id, { archived: !prod.archived });
     if (!res.ok) {
       setFeedback({ type: 'err', text: res.error || 'Failed to update status.' });
     } else {
       setFeedback({
         type: 'ok',
-        text: `${prod.name} ${prod.archived ? 'restored' : 'archived'}.`,
+        text: prod.archived
+          ? t(`Bidhaa "${prod.name}" imerejeshwa iwe hai. Sasa inaonekana kwenye mauzo ya POS na stoo!`, `Product "${prod.name}" restored to active. Now visible in POS and inventory!`)
+          : t(`Bidhaa "${prod.name}" imehifadhiwa kwenye kumbukumbu (Archived).`, `Product "${prod.name}" archived.`),
       });
+      if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
@@ -359,23 +394,27 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     });
   };
 
-  const handleDeleteProductClick = async (prod: Product) => {
+  const handleDeleteProductConfirm = async (prod: Product) => {
     if (!onDeleteProduct) return;
+    setIsDeletingProduct(true);
     setFeedback(null);
     const res = await onDeleteProduct(prod.id);
-    setConfirmDeleteProdId(null);
+    setIsDeletingProduct(false);
+    setProductToDelete(null);
     if (!res.ok) {
       setFeedback({
         type: 'err',
         text: res.error || t('Imeshindikana kufuta bidhaa.', 'Could not delete product.'),
       });
+      if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
     setSelectedIds((prev) => prev.filter((id) => id !== prod.id));
     setFeedback({
       type: 'ok',
-      text: t(`Bidhaa "${prod.name}" imefutwa kabisa.`, `Product "${prod.name}" deleted.`),
+      text: t(`Bidhaa "${prod.name}" imefutwa kabisa kwenye mfumo na SKU (${prod.sku}) ipo huru.`, `Product "${prod.name}" permanently deleted and SKU (${prod.sku}) released.`),
     });
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleBulkSubmit = async (e: React.FormEvent) => {
@@ -787,7 +826,11 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                   return (
                     <tr
                       key={p.id}
-                      className={`hover:bg-slate-50/70 ${p.archived ? 'opacity-60' : ''}`}
+                      className={`transition-colors ${
+                        p.archived
+                          ? 'bg-amber-50/40 hover:bg-amber-50/70 border-l-4 border-amber-400'
+                          : 'hover:bg-slate-50/70'
+                      }`}
                     >
                       {canManage && (
                         <td className="py-3 px-4">
@@ -801,7 +844,14 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                         </td>
                       )}
                       <td className="py-3 px-4">
-                        <div className="font-semibold text-royal-950">{p.name}</div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-semibold text-royal-950">{p.name}</span>
+                          {p.archived && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 shadow-2xs">
+                              ⚠️ Imehifadhiwa (Archived)
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11px] font-mono text-slate-500">
                           {p.sku} · {p.barcode} · {p.unitOfMeasure}
                         </div>
@@ -853,55 +903,48 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                       </td>
                       {canManage && (
                         <td className="py-3 px-4 text-right whitespace-nowrap">
-                          {confirmDeleteProdId === p.id ? (
-                            <div className="inline-flex items-center gap-1.5">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(p)}
+                              className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-medium text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span>{t('Hariri', 'Edit')}</span>
+                            </button>
+                            {p.archived ? (
                               <button
                                 type="button"
-                                onClick={() => void handleDeleteProductClick(p)}
-                                className="min-h-[34px] px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+                                onClick={() => void handleToggleArchive(p)}
+                                className="min-h-[36px] px-3 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-xs font-bold text-emerald-800 inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
+                                title={t('Rejesha bidhaa iwe hai kwenye mauzo na stoo', 'Restore product to active in POS and stock')}
                               >
-                                {t('Thibitisha Futa', 'Confirm Delete')}
+                                <RotateCcw className="w-3.5 h-3.5 text-emerald-600" />
+                                <span>{t('Rejesha', 'Restore')}</span>
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteProdId(null)}
-                                className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 cursor-pointer"
-                              >
-                                {t('Ghairi', 'Cancel')}
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => openEditModal(p)}
-                                className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-medium text-slate-700 inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                                <span>{t('Hariri', 'Edit')}</span>
-                              </button>
+                            ) : (
                               <button
                                 type="button"
                                 onClick={() => void handleToggleArchive(p)}
                                 className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-medium text-slate-600 inline-flex items-center gap-1 cursor-pointer"
-                                title={p.archived ? 'Restore product' : 'Archive product'}
+                                title={t('Weka kwenye kumbukumbu (haitatokea POS)', 'Archive product')}
                               >
-                                <Archive className="w-3.5 h-3.5" />
-                                <span>{p.archived ? t('Rejesha', 'Restore') : t('Hifadhi', 'Archive')}</span>
+                                <Archive className="w-3.5 h-3.5 text-slate-500" />
+                                <span>{t('Hifadhi', 'Archive')}</span>
                               </button>
-                              {onDeleteProduct && (
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteProdId(p.id)}
-                                  className="min-h-[36px] px-2.5 rounded-lg border border-red-200 hover:bg-red-50 text-xs font-medium text-red-700 inline-flex items-center gap-1 cursor-pointer"
-                                  title={t('Futa bidhaa kabisa', 'Delete product permanently')}
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  <span>{t('Futa', 'Delete')}</span>
-                                </button>
-                              )}
-                            </div>
-                          )}
+                            )}
+                            {onDeleteProduct && (
+                              <button
+                                type="button"
+                                onClick={() => setProductToDelete(p)}
+                                className="min-h-[36px] px-2.5 rounded-lg border border-red-200 hover:bg-red-50 text-xs font-medium text-red-700 inline-flex items-center gap-1 cursor-pointer"
+                                title={t('Futa bidhaa kabisa', 'Delete product permanently')}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>{t('Futa', 'Delete')}</span>
+                              </button>
+                            )}
+                          </div>
                         </td>
                       )}
                     </tr>
@@ -995,6 +1038,22 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
               </button>
             </div>
 
+            {modalError && (
+              <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700 flex items-start justify-between gap-2">
+                <div className="flex items-start gap-1.5">
+                  <span className="font-bold">⚠️</span>
+                  <span>{modalError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setModalError(null)}
+                  className="text-red-500 hover:text-red-700 text-sm font-bold cursor-pointer"
+                >
+                  ×
+                </button>
+              </div>
+            )}
+
             <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 text-[11px] text-royal-950 flex items-start gap-2">
               <HelpCircle className="w-4 h-4 text-royal-800 shrink-0 mt-0.5" />
               <div>
@@ -1023,16 +1082,27 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  SKU *
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    SKU *
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setPSku(generateNextAvailableSku())}
+                    className="text-[11px] text-royal-700 hover:text-royal-900 font-semibold flex items-center gap-1 cursor-pointer"
+                    title="Tengeneza SKU mpya inayofuata"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>{t('Tengeneza SKU Mpya', 'Generate Next SKU')}</span>
+                  </button>
+                </div>
                 <input
                   type="text"
                   required
-                  disabled={Boolean(editingProduct)}
                   value={pSku}
-                  onChange={(e) => setPSku(e.target.value)}
-                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono disabled:bg-slate-100"
+                  onChange={(e) => setPSku(e.target.value.toUpperCase())}
+                  placeholder="Mfano: A04-107"
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono focus:border-royal-500"
                 />
               </div>
 
@@ -1633,6 +1703,96 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Permanent Delete & Restore Confirmation Modal */}
+      {productToDelete && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center gap-3 text-red-600 border-b border-slate-100 pb-3">
+              <div className="w-10 h-10 rounded-xl bg-red-100 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5 text-red-600" />
+              </div>
+              <div>
+                <h3 className="font-bold text-base text-slate-900">
+                  {t('Futa Bidhaa Kabisa?', 'Delete Product Permanently?')}
+                </h3>
+                <p className="text-xs font-mono text-slate-500">
+                  {productToDelete.name} ({productToDelete.sku})
+                </p>
+              </div>
+            </div>
+
+            {productToDelete.archived ? (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 space-y-2">
+                <div className="font-bold flex items-center gap-1.5">
+                  <span>⚠️ Bidhaa Hii Imehifadhiwa (Archived)</span>
+                </div>
+                <p className="leading-relaxed">
+                  Bidhaa hii kwa sasa haionekani kwenye mauzo ya POS wala stoo. Ukichagua{' '}
+                  <strong>&quot;Futa Kabisa&quot;</strong>, itaondolewa kabisa kwenye mfumo na namba yake ya SKU ({productToDelete.sku}) itakuwa huru.
+                </p>
+                <p className="leading-relaxed">
+                  Kama ulitaka kuitumia dukani, bofya kitufe cha kijani cha{' '}
+                  <strong>&quot;Rejesha iwe Hai&quot;</strong> hapa chini ili irudi mara moja kwenye POS na stoo.
+                </p>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 space-y-1">
+                <p>
+                  Unakaribia kuifuta kabisa{' '}
+                  <strong>{productToDelete.name}</strong> yenye bei ya{' '}
+                  <strong>TZS {productToDelete.sellingPriceTzs.toLocaleString()}</strong>.
+                </p>
+                <p className="text-slate-500 text-[11px]">
+                  Ukifuta, itaondolewa kabisa kwenye stoo na ripoti zake zote za bidhaa.
+                </p>
+              </div>
+            )}
+
+            <div className="flex flex-col gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isDeletingProduct}
+                onClick={() => void handleDeleteProductConfirm(productToDelete)}
+                className="w-full h-11 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer shadow-sm disabled:opacity-50"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>
+                  {isDeletingProduct
+                    ? t('Inafuta...', 'Deleting...')
+                    : t('Ndio, Futa Kabisa Kwenye Mfumo', 'Yes, Delete Permanently')}
+                </span>
+              </button>
+
+              {productToDelete.archived && (
+                <button
+                  type="button"
+                  disabled={isDeletingProduct}
+                  onClick={async () => {
+                    await handleToggleArchive(productToDelete);
+                    setProductToDelete(null);
+                  }}
+                  className="w-full h-11 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                >
+                  <RotateCcw className="w-4 h-4 text-emerald-600" />
+                  <span>
+                    {t('Rejesha iwe Hai Badala ya Kufuta', 'Restore to Active Instead')}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={isDeletingProduct}
+                onClick={() => setProductToDelete(null)}
+                className="w-full h-10 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                {t('Ghairi (Usifute)', 'Cancel')}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
