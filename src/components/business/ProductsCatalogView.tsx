@@ -64,6 +64,7 @@ interface ProductsCatalogViewProps {
       openingQty?: number;
     }>;
   }) => Promise<{ ok: boolean; importedCount?: number; error?: string }>;
+  onAiAutoCatalog?: (payload: { businessId: string; branchId: string }) => Promise<{ ok: boolean; addedCategories?: number; addedProducts?: number; error?: string }>;
 }
 
 const SAMPLE_CSV = `name,sku,barcode,category,purchaseCostTzs,sellingPriceTzs,wholesalePriceTzs,unitOfMeasure,minStockLevel,openingQty
@@ -83,6 +84,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   onDeleteProduct,
   onBulkUpdateProducts,
   onImportCsvProducts,
+  onAiAutoCatalog,
 }) => {
   const { t } = useLanguage();
   const canManage =
@@ -142,6 +144,31 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   const [showCsvModal, setShowCsvModal] = useState(false);
   const [csvText, setCsvText] = useState(SAMPLE_CSV);
   const [csvBranchId, setCsvBranchId] = useState(branches[0]?.id || '');
+  const [isAiGeneratingCatalog, setIsAiGeneratingCatalog] = useState(false);
+
+  const handleAiAutoCatalogClick = async () => {
+    if (!onAiAutoCatalog) return;
+    setIsAiGeneratingCatalog(true);
+    setFeedback(null);
+    try {
+      const res = await onAiAutoCatalog({
+        businessId: business.id,
+        branchId: selectedBranchId !== 'ALL' ? selectedBranchId : branches[0]?.id || '',
+      });
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Imeshindwa kuzalisha katalogi ya AI.' });
+        return;
+      }
+      setFeedback({
+        type: 'ok',
+        text: `SUCCESSFUL: AI imejaza makundi ${res.addedCategories ?? 0} na bidhaa ${res.addedProducts ?? 0} za ${business.name} kupitia Google Search!`,
+      });
+    } catch {
+      setFeedback({ type: 'err', text: 'Hitilafu ya mtandao wakati wa kuzalisha katalogi ya AI.' });
+    } finally {
+      setIsAiGeneratingCatalog(false);
+    }
+  };
 
   const bizCategories = useMemo(
     () => state.categories.filter((c) => c.businessId === business.id && !c.archived),
@@ -518,6 +545,21 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
 
           {canManage && (
             <>
+              {onAiAutoCatalog && (
+                <button
+                  type="button"
+                  onClick={() => void handleAiAutoCatalogClick()}
+                  disabled={isAiGeneratingCatalog}
+                  className="min-h-[44px] px-3.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 disabled:opacity-60 text-royal-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-sm transition-colors"
+                >
+                  <Sparkles className="w-4 h-4 text-royal-950 shrink-0" />
+                  <span>
+                    {isAiGeneratingCatalog
+                      ? '🤖 AI Inatafuta Google...'
+                      : '🤖 Jaza AI Catalog (Google)'}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowCsvModal(true)}

@@ -2081,6 +2081,19 @@ export default function App() {
                   error: res.error,
                 };
               }}
+              onAiAutoCatalog={async (p) => {
+                const res = await bizRequest<{ addedCategories: number; addedProducts: number }>(
+                  '/api/business/ai-auto-catalog',
+                  'POST',
+                  p
+                );
+                return {
+                  ok: res.ok,
+                  addedCategories: res.data?.addedCategories,
+                  addedProducts: res.data?.addedProducts,
+                  error: res.error,
+                };
+              }}
             />
           )}
 

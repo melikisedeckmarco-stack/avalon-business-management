@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { GoogleGenAI } from '@google/genai';
 import type express from 'express';
 import type {
   BranchInventory,
@@ -1810,6 +1811,253 @@ export function registerBusinessRoutes(
     } catch (err: unknown) {
       const e = err as { status?: number; message?: string };
       res.status(e.status || 400).json({ error: e.message || 'CSV import failed.' });
+    }
+  });
+
+  // AI Auto-Catalog Generator (Google Search Grounding for Stationery, Hardware, Salon, Pharmacy, etc.)
+  app.post('/api/business/ai-auto-catalog', requireAuth, async (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageProducts')) {
+      res.status(403).json({ error: 'Permission denied: cannot generate AI catalog.' });
+      return;
+    }
+    const body = req.body as { businessId?: unknown; branchId?: unknown };
+    const businessId = user.role === 'OWNER' ? asStr(body.businessId) : user.businessId || '';
+    if (!canAccessBusiness(user, businessId)) {
+      res.status(403).json({ error: 'Cross-business catalog generation denied.' });
+      return;
+    }
+
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      res.status(503).json({ error: 'Gemini API key is not configured on the server. Configure GEMINI_API_KEY in Secrets.' });
+      return;
+    }
+
+    try {
+      const state = getBusinessState();
+      const biz = state.businesses.find((b) => b.id === businessId);
+      if (!biz) {
+        res.status(404).json({ error: 'Business not found.' });
+        return;
+      }
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const prompt = `Search the web for popular real-world Tanzanian products, items, and categories for a business named "${biz.name}" in the industry type "${biz.industry}" (e.g. Stationery, Salon, Hardware / Vifaa vya Ujenzi, Pharmacy / Madawa ya Binadamu, Grocery, Supermarket, Spare Parts).
+Provide comprehensive categories (with name and colorHex e.g. #1849ab) and products (with name, sku, categoryName, purchaseCostTzs, sellingPriceTzs, wholesalePriceTzs, unitOfMeasure e.g. Piece, Pack, Carton, Bottle, Box, Kg, Dozen, minStockLevel, openingQty).
+All prices must be realistic Tanzanian Shillings (TZS) in current market rates. Include Swahili and English familiar naming commonly used in Tanzania. Return valid JSON only.`;
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-4-hydrogen',
+        input: prompt,
+        tools: [{ type: 'google_search' }],
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              categories: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    name: { type: 'string' },
+                    colorHex: { type: 'string' },
+                  },
+                  required: ['name', 'colorHex'],
+                },
+              },
+              products: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    name: { type: 'string' },
+                    sku: { type: 'string' },
+                    categoryName: { type: 'string' },
+                    purchaseCostTzs: { type: 'number' },
+                    sellingPriceTzs: { type: 'number' },
+                    wholesalePriceTzs: { type: 'number' },
+                    unitOfMeasure: { type: 'string' },
+                    minStockLevel: { type: 'number' },
+                    openingQty: { type: 'number' },
+                  },
+                  required: ['name', 'sku', 'categoryName', 'sellingPriceTzs'],
+                },
+              },
+            },
+            required: ['categories', 'products'],
+          },
+        },
+        store: false,
+      });
+
+      const jsonText = interaction.output_text?.trim();
+      if (!jsonText) {
+        res.status(502).json({ error: 'AI returned empty catalog data.' });
+        return;
+      }
+
+      const catalogData = JSON.parse(jsonText) as {
+        categories?: Array<{ name: string; colorHex?: string }>;
+        products?: Array<{
+          name: string;
+          sku: string;
+          categoryName: string;
+          purchaseCostTzs?: number;
+          sellingPriceTzs: number;
+          wholesalePriceTzs?: number;
+          unitOfMeasure?: string;
+          minStockLevel?: number;
+          openingQty?: number;
+        }>;
+      };
+
+      const branchId = asStr(body.branchId) || state.branches.find((b) => b.businessId === businessId)?.id || '';
+      const now = new Date().toISOString();
+
+      const resultStats = withDbTransaction(() => {
+        const freshState = getBusinessState();
+        let addedCategories = 0;
+        let addedProducts = 0;
+
+        const categoryNameToId = new Map<string, string>();
+        for (const cat of freshState.categories) {
+          if (cat.businessId === businessId) {
+            categoryNameToId.set(cat.name.toLowerCase(), cat.id);
+          }
+        }
+
+        if (Array.isArray(catalogData.categories)) {
+          for (const c of catalogData.categories) {
+            const cName = asStr(c.name).trim();
+            if (!cName) continue;
+            const lowerKey = cName.toLowerCase();
+            if (!categoryNameToId.has(lowerKey)) {
+              const newCatId = `cat-${crypto.randomUUID()}`;
+              freshState.categories.push({
+                id: newCatId,
+                businessId,
+                name: cName,
+                parentCategoryId: null,
+                colorHex: asStr(c.colorHex).trim() || '#1849ab',
+                archived: false,
+              });
+              categoryNameToId.set(lowerKey, newCatId);
+              addedCategories += 1;
+            }
+          }
+        }
+
+        const fallbackCatId =
+          Array.from(categoryNameToId.values())[0] ||
+          (() => {
+            const cid = `cat-${crypto.randomUUID()}`;
+            freshState.categories.push({
+              id: cid,
+              businessId,
+              name: 'General Items',
+              parentCategoryId: null,
+              colorHex: '#1849ab',
+              archived: false,
+            });
+            categoryNameToId.set('general items', cid);
+            addedCategories += 1;
+            return cid;
+          })();
+
+        if (Array.isArray(catalogData.products)) {
+          for (const p of catalogData.products) {
+            const pName = asStr(p.name).trim();
+            const sku = normCode(p.sku || `AI-${Math.floor(10000 + Math.random() * 90000)}`);
+            if (!pName || !sku) continue;
+            if (freshState.products.some((prod) => prod.businessId === businessId && normCode(prod.sku) === sku)) {
+              continue;
+            }
+
+            const catKey = asStr(p.categoryName).trim().toLowerCase();
+            const categoryId = categoryNameToId.get(catKey) || fallbackCatId;
+
+            const cost = Number(p.purchaseCostTzs ?? 0);
+            const price = Number(p.sellingPriceTzs ?? 0);
+            const wholesale = Number(p.wholesalePriceTzs ?? price);
+            const minStock = Number(p.minStockLevel ?? 5);
+            const openQty = Number(p.openingQty ?? 20);
+
+            const productId = `prod-${crypto.randomUUID()}`;
+            const newProd: Product = {
+              id: productId,
+              businessId,
+              categoryId,
+              subcategory: '',
+              name: pName,
+              sku,
+              barcode: sku,
+              imageUrl: '',
+              purchaseCostTzs: Math.max(0, Math.round(cost)),
+              sellingPriceTzs: Math.max(0, Math.round(price)),
+              wholesalePriceTzs: Math.max(0, Math.round(wholesale)),
+              unitOfMeasure: asStr(p.unitOfMeasure).trim() || 'Unit',
+              variants: [],
+              modifiers: [],
+              taxable: biz.defaultTaxRatePct > 0,
+              taxRatePct: biz.defaultTaxRatePct,
+              trackStock: true,
+              minStockLevel: Math.max(0, Math.round(minStock)),
+              preferredSupplierId: null,
+              archived: false,
+              createdAt: now,
+              updatedAt: now,
+            };
+            freshState.products.push(newProd);
+
+            if (branchId && openQty > 0) {
+              adjustBranchStock(freshState, {
+                businessId,
+                branchId,
+                productId,
+                variantId: null,
+                productName: pName,
+                sku,
+                delta: openQty,
+                unitCostTzs: Math.max(0, Math.round(cost)),
+                type: 'OPENING_STOCK',
+                referenceId: productId,
+                referenceCode: sku,
+                reason: 'AI Google Search Auto-Catalog opening stock',
+                user,
+                allowNegativeStock: biz.allowNegativeStock,
+              });
+            }
+            addedProducts += 1;
+          }
+        }
+
+        appendBizAudit(freshState, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId,
+          branchId: branchId || 'ALL',
+          deviceId: user.deviceId,
+          action: 'PRODUCT_CSV_IMPORTED',
+          summary: `AI Google Search Auto-Catalog added ${addedCategories} categories and ${addedProducts} products for ${biz.name}`,
+          severity: 'INFO',
+        });
+
+        saveBusinessState(freshState);
+        return { addedCategories, addedProducts };
+      });
+
+      res.json({ ok: true, ...resultStats });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 502).json({ error: e.message || 'AI Auto-Catalog generation failed.' });
     }
   });
 
