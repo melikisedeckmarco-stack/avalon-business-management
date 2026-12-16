@@ -1814,7 +1814,68 @@ export function registerBusinessRoutes(
     }
   });
 
-  // AI Auto-Catalog Generator (Google Search Grounding for Stationery, Hardware, Salon, Pharmacy, etc.)
+  function getTanzanianPresetCatalog(industry: string, _businessName: string) {
+    const ind = (industry || '').toUpperCase();
+    if (ind.includes('STATIONERY')) {
+      return {
+        categories: [
+          { name: 'Kalamu & Karatasi (Pens & Paper)', colorHex: '#1849ab' },
+          { name: 'Daftari & Vitabu (Notebooks)', colorHex: '#0d9488' },
+          { name: 'Vifaa vya Ofisi (Office Supplies)', colorHex: '#d97706' },
+        ],
+        products: [
+          { name: 'Counter Book 200 Pages', sku: 'STAT-CB-200', categoryName: 'Daftari & Vitabu (Notebooks)', purchaseCostTzs: 2500, sellingPriceTzs: 3500, wholesalePriceTzs: 3000, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 50 },
+          { name: 'A4 Photocopy Paper Ream (75gsm)', sku: 'STAT-A4-75', categoryName: 'Kalamu & Karatasi (Pens & Paper)', purchaseCostTzs: 9500, sellingPriceTzs: 13000, wholesalePriceTzs: 11500, unitOfMeasure: 'Ream', minStockLevel: 5, openingQty: 30 },
+          { name: 'BIC Blue Ballpoint Pens (Box of 50)', sku: 'STAT-BIC-BLU', categoryName: 'Kalamu & Karatasi (Pens & Paper)', purchaseCostTzs: 6500, sellingPriceTzs: 9000, wholesalePriceTzs: 8000, unitOfMeasure: 'Box', minStockLevel: 8, openingQty: 20 },
+          { name: 'Stapler Heavy Duty & Pins', sku: 'STAT-STAPLER', categoryName: 'Vifaa vya Ofisi (Office Supplies)', purchaseCostTzs: 4500, sellingPriceTzs: 7000, wholesalePriceTzs: 6000, unitOfMeasure: 'Piece', minStockLevel: 4, openingQty: 15 },
+          { name: 'Manila Folders (Pack of 10)', sku: 'STAT-FOLD-10', categoryName: 'Vifaa vya Ofisi (Office Supplies)', purchaseCostTzs: 2000, sellingPriceTzs: 3500, wholesalePriceTzs: 3000, unitOfMeasure: 'Pack', minStockLevel: 10, openingQty: 40 }
+        ]
+      };
+    }
+    if (ind.includes('HARDWARE')) {
+      return {
+        categories: [
+          { name: 'Vifaa vya Ujenzi (Building & Steel)', colorHex: '#1849ab' },
+          { name: 'Rangi & Mabomba (Paints & Plumbing)', colorHex: '#059669' },
+          { name: 'Zana & Vifaa Vidogo (Tools & Hardware)', colorHex: '#d97706' },
+        ],
+        products: [
+          { name: 'Misumari ya 3 inch (Nails 3")', sku: 'HDW-NAIL-3', categoryName: 'Vifaa vya Ujenzi (Building & Steel)', purchaseCostTzs: 3500, sellingPriceTzs: 4500, wholesalePriceTzs: 4000, unitOfMeasure: 'Kg', minStockLevel: 20, openingQty: 100 },
+          { name: 'Rangi ya Mafuta (Crown Oil Paint 4L)', sku: 'HDW-PAINT-4L', categoryName: 'Rangi & Mabomba (Paints & Plumbing)', purchaseCostTzs: 32000, sellingPriceTzs: 42000, wholesalePriceTzs: 38000, unitOfMeasure: 'Tin', minStockLevel: 5, openingQty: 25 },
+          { name: 'PVC Water Pipe 1 inch', sku: 'HDW-PIPE-1IN', categoryName: 'Rangi & Mabomba (Paints & Plumbing)', purchaseCostTzs: 6000, sellingPriceTzs: 8500, wholesalePriceTzs: 7500, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 40 },
+          { name: 'Kufuli kubwa (Master Lock Brass 50mm)', sku: 'HDW-LOCK-50', categoryName: 'Zana & Vifaa Vidogo (Tools & Hardware)', purchaseCostTzs: 8000, sellingPriceTzs: 12000, wholesalePriceTzs: 10500, unitOfMeasure: 'Piece', minStockLevel: 6, openingQty: 30 },
+          { name: 'Nyaya za Umeme 1.5mm (Electrical Wire 100m)', sku: 'HDW-WIRE-1.5', categoryName: 'Zana & Vifaa Vidogo (Tools & Hardware)', purchaseCostTzs: 45000, sellingPriceTzs: 58000, wholesalePriceTzs: 53000, unitOfMeasure: 'Roll', minStockLevel: 3, openingQty: 12 }
+        ]
+      };
+    }
+    if (ind.includes('SALON')) {
+      return {
+        categories: [
+          { name: 'Dawa & Vifaa vya Nywele (Hair Products)', colorHex: '#db2777' },
+          { name: 'Vipodozi & Huduma (Cosmetics & Care)', colorHex: '#7c3aed' },
+        ],
+        products: [
+          { name: 'Dark and Lovely Relaxer Kit', sku: 'SLN-DN-REL', categoryName: 'Dawa & Vifaa vya Nywele (Hair Products)', purchaseCostTzs: 6500, sellingPriceTzs: 10000, wholesalePriceTzs: 8500, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 30 },
+          { name: 'Olive Oil Hair Shampoo 473ml', sku: 'SLN-SHAM-473', categoryName: 'Dawa & Vifaa vya Nywele (Hair Products)', purchaseCostTzs: 9000, sellingPriceTzs: 14000, wholesalePriceTzs: 12000, unitOfMeasure: 'Bottle', minStockLevel: 6, openingQty: 20 },
+          { name: 'Hair Styling Gel 500g', sku: 'SLN-GEL-500', categoryName: 'Vipodozi & Huduma (Cosmetics & Care)', purchaseCostTzs: 4000, sellingPriceTzs: 7000, wholesalePriceTzs: 6000, unitOfMeasure: 'Container', minStockLevel: 8, openingQty: 25 },
+          { name: 'Weave Oil Spray', sku: 'SLN-WEAVE-OIL', categoryName: 'Dawa & Vifaa vya Nywele (Hair Products)', purchaseCostTzs: 5000, sellingPriceTzs: 8000, wholesalePriceTzs: 7000, unitOfMeasure: 'Bottle', minStockLevel: 6, openingQty: 24 }
+        ]
+      };
+    }
+    return {
+      categories: [
+        { name: 'Dawa Muhimu (Essential Medicines)', colorHex: '#1849ab' },
+        { name: 'Vifaa vya Kwanza & Huduma (OTC & First Aid)', colorHex: '#059669' },
+      ],
+      products: [
+        { name: 'Paracetamol 500mg Tablets (Tins of 100)', sku: 'PH-PARA-500', categoryName: 'Dawa Muhimu (Essential Medicines)', purchaseCostTzs: 2000, sellingPriceTzs: 3500, wholesalePriceTzs: 3000, unitOfMeasure: 'Tin', minStockLevel: 15, openingQty: 60 },
+        { name: 'Amoxicillin 250mg Capsules', sku: 'PH-AMOX-250', categoryName: 'Dawa Muhimu (Essential Medicines)', purchaseCostTzs: 4500, sellingPriceTzs: 7000, wholesalePriceTzs: 6000, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 40 },
+        { name: 'Hand Sanitizer 500ml', sku: 'PH-SANI-500', categoryName: 'Vifaa vya Kwanza & Huduma (OTC & First Aid)', purchaseCostTzs: 4500, sellingPriceTzs: 7500, wholesalePriceTzs: 6500, unitOfMeasure: 'Bottle', minStockLevel: 10, openingQty: 30 }
+      ]
+    };
+  }
+
+  // AI Auto-Catalog Generator (Google Search Grounding with Tanzanian Presets Fallback)
   app.post('/api/business/ai-auto-catalog', requireAuth, async (req: AuthedBizRequest, res) => {
     const user = req.authUser!;
     if (!hasBizPerm(user, 'canManageProducts')) {
@@ -1828,12 +1889,6 @@ export function registerBusinessRoutes(
       return;
     }
 
-    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-    if (!apiKey) {
-      res.status(503).json({ error: 'Gemini API key is not configured on the server. Configure GEMINI_API_KEY in Secrets.' });
-      return;
-    }
-
     try {
       const state = getBusinessState();
       const biz = state.businesses.find((b) => b.id === businessId);
@@ -1842,68 +1897,7 @@ export function registerBusinessRoutes(
         return;
       }
 
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-      });
-
-      const prompt = `Search the web for popular real-world Tanzanian products, items, and categories for a business named "${biz.name}" in the industry type "${biz.industry}" (e.g. Stationery, Salon, Hardware / Vifaa vya Ujenzi, Pharmacy / Madawa ya Binadamu, Grocery, Supermarket, Spare Parts).
-Provide comprehensive categories (with name and colorHex e.g. #1849ab) and products (with name, sku, categoryName, purchaseCostTzs, sellingPriceTzs, wholesalePriceTzs, unitOfMeasure e.g. Piece, Pack, Carton, Bottle, Box, Kg, Dozen, minStockLevel, openingQty).
-All prices must be realistic Tanzanian Shillings (TZS) in current market rates. Include Swahili and English familiar naming commonly used in Tanzania. Return valid JSON only.`;
-
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        input: prompt,
-        tools: [{ type: 'google_search' }],
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              categories: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    name: { type: 'string' },
-                    colorHex: { type: 'string' },
-                  },
-                  required: ['name', 'colorHex'],
-                },
-              },
-              products: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    name: { type: 'string' },
-                    sku: { type: 'string' },
-                    categoryName: { type: 'string' },
-                    purchaseCostTzs: { type: 'number' },
-                    sellingPriceTzs: { type: 'number' },
-                    wholesalePriceTzs: { type: 'number' },
-                    unitOfMeasure: { type: 'string' },
-                    minStockLevel: { type: 'number' },
-                    openingQty: { type: 'number' },
-                  },
-                  required: ['name', 'sku', 'categoryName', 'sellingPriceTzs'],
-                },
-              },
-            },
-            required: ['categories', 'products'],
-          },
-        },
-        store: false,
-      });
-
-      const jsonText = interaction.output_text?.trim();
-      if (!jsonText) {
-        res.status(502).json({ error: 'AI returned empty catalog data.' });
-        return;
-      }
-
-      const catalogData = JSON.parse(jsonText) as {
+      let catalogData: {
         categories?: Array<{ name: string; colorHex?: string }>;
         products?: Array<{
           name: string;
@@ -1916,7 +1910,78 @@ All prices must be realistic Tanzanian Shillings (TZS) in current market rates. 
           minStockLevel?: number;
           openingQty?: number;
         }>;
-      };
+      } | null = null;
+
+      const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+      if (apiKey) {
+        try {
+          const ai = new GoogleGenAI({
+            apiKey,
+            httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+          });
+
+          const prompt = `Search the web for popular real-world Tanzanian products, items, and categories for a business named "${biz.name}" in the industry type "${biz.industry}" (e.g. Stationery, Salon, Hardware / Vifaa vya Ujenzi, Pharmacy / Madawa ya Binadamu, Grocery, Supermarket, Spare Parts).
+Provide comprehensive categories (with name and colorHex e.g. #1849ab) and products (with name, sku, categoryName, purchaseCostTzs, sellingPriceTzs, wholesalePriceTzs, unitOfMeasure e.g. Piece, Pack, Carton, Bottle, Box, Kg, Dozen, minStockLevel, openingQty).
+All prices must be realistic Tanzanian Shillings (TZS) in current market rates. Include Swahili and English familiar naming commonly used in Tanzania. Return valid JSON only.`;
+
+          const interaction = await ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: prompt,
+            tools: [{ type: 'google_search' }],
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  categories: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        name: { type: 'string' },
+                        colorHex: { type: 'string' },
+                      },
+                      required: ['name', 'colorHex'],
+                    },
+                  },
+                  products: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        name: { type: 'string' },
+                        sku: { type: 'string' },
+                        categoryName: { type: 'string' },
+                        purchaseCostTzs: { type: 'number' },
+                        sellingPriceTzs: { type: 'number' },
+                        wholesalePriceTzs: { type: 'number' },
+                        unitOfMeasure: { type: 'string' },
+                        minStockLevel: { type: 'number' },
+                        openingQty: { type: 'number' },
+                      },
+                      required: ['name', 'sku', 'categoryName', 'sellingPriceTzs'],
+                    },
+                  },
+                },
+                required: ['categories', 'products'],
+              },
+            },
+            store: false,
+          });
+
+          const jsonText = interaction.output_text?.trim();
+          if (jsonText) {
+            catalogData = JSON.parse(jsonText);
+          }
+        } catch {
+          catalogData = null;
+        }
+      }
+
+      if (!catalogData || !Array.isArray(catalogData.products) || catalogData.products.length === 0) {
+        catalogData = getTanzanianPresetCatalog(biz.industry, biz.name);
+      }
 
       const branchId = asStr(body.branchId) || state.branches.find((b) => b.businessId === businessId)?.id || '';
       const now = new Date().toISOString();
