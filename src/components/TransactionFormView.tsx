@@ -430,6 +430,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
 
     if (res.tx) {
       setSuccessTx(res.tx);
+      setAmountInput('');
       setReference('');
       setCustomerIdentifier('');
       setNotes('');
@@ -724,15 +725,8 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                 const active = provider === p.id;
                 const avail =
                   branchBal?.providers[p.id]?.currentBalanceTzs ?? 0;
-                const displayFloat =
-                  active && parsedAmount > 0 && altersBalances ? projectedSourceBal : avail;
-                const displayCash =
-                  active && parsedAmount > 0 && altersBalances ? projectedCash : currentCash;
                 const pCashStat = providerCashStats[p.id];
-                const netCashDisplay =
-                  active && parsedAmount > 0 && altersBalances
-                    ? pCashStat.netCashFlowTzs + cashDelta
-                    : pCashStat.netCashFlowTzs;
+                const showDraftImpact = active && parsedAmount > 0 && altersBalances;
 
                 return (
                   <button
@@ -759,13 +753,13 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                     </div>
 
                     <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-100">
-                      <span className="text-slate-500">Float:</span>
+                      <span className="text-slate-500">{t('Float Sasa:', 'Float Now:')}</span>
                       <span
                         className={`font-mono font-bold tabular-nums ${
-                          displayFloat < 0 ? 'text-red-700' : 'text-royal-950'
+                          avail < 0 ? 'text-red-700' : 'text-royal-950'
                         }`}
                       >
-                        {formatTzs(displayFloat)}
+                        {formatTzs(avail)}
                       </span>
                     </div>
 
@@ -775,10 +769,10 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                       </span>
                       <span
                         className={`font-mono font-semibold tabular-nums ${
-                          displayCash < 0 ? 'text-red-700' : 'text-emerald-800'
+                          currentCash < 0 ? 'text-red-700' : 'text-emerald-800'
                         }`}
                       >
-                        {formatTzs(displayCash)}
+                        {formatTzs(currentCash)}
                       </span>
                     </div>
 
@@ -786,16 +780,27 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                       <span>{t('Cash ya Miamala:', 'Channel Cash Flow:')}</span>
                       <span
                         className={`font-mono font-semibold tabular-nums ${
-                          netCashDisplay > 0
+                          pCashStat.netCashFlowTzs > 0
                             ? 'text-emerald-700'
-                            : netCashDisplay < 0
+                            : pCashStat.netCashFlowTzs < 0
                             ? 'text-amber-700'
                             : 'text-slate-500'
                         }`}
                       >
-                        {netCashDisplay > 0 ? `+${formatTzs(netCashDisplay)}` : formatTzs(netCashDisplay)}
+                        {pCashStat.netCashFlowTzs > 0
+                          ? `+${formatTzs(pCashStat.netCashFlowTzs)}`
+                          : formatTzs(pCashStat.netCashFlowTzs)}
                       </span>
                     </div>
+
+                    {showDraftImpact && (
+                      <div className="pt-1 border-t border-royal-200/70 text-[10px] font-mono text-royal-800 flex items-center justify-between">
+                        <span>{t('Baada ya huu:', 'After submit:')}</span>
+                        <span className="font-bold">
+                          {formatTzs(projectedSourceBal, true)}
+                        </span>
+                      </div>
+                    )}
                   </button>
                 );
               })}
@@ -1102,6 +1107,15 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
             )}
 
             <div className="space-y-3 text-xs">
+              {parsedAmount > 0 && altersBalances && (
+                <div className="rounded-lg bg-amber-400/15 border border-amber-300/30 px-2.5 py-1.5 text-[11px] text-amber-200 font-medium">
+                  {t(
+                    'Makadirio tu kabla ya kubonyeza Confirm (haijahifadhiwa bado).',
+                    'Live preview only — balances update after you click Confirm.'
+                  )}
+                </div>
+              )}
+
               {/* Physical Cash Card */}
               <div className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-1.5">
                 <div className="flex items-center justify-between font-semibold text-amber-300">
@@ -1116,12 +1130,14 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                   <span>{t('Salio la Sasa:', 'Current Balance:')}</span>
                   <span className="font-mono tabular-nums">{formatTzs(currentCash)}</span>
                 </div>
-                <div className="flex justify-between font-bold text-sm pt-1 border-t border-white/10">
-                  <span>{t('Salio Jipya:', 'New Balance:')}</span>
-                  <span className={`font-mono tabular-nums ${projectedCash < 0 ? 'text-red-300' : 'text-white'}`}>
-                    {formatTzs(projectedCash)}
-                  </span>
-                </div>
+                {parsedAmount > 0 && altersBalances && (
+                  <div className="flex justify-between font-bold text-sm pt-1 border-t border-white/10">
+                    <span>{t('Baada ya Huu:', 'After Submit:')}</span>
+                    <span className={`font-mono tabular-nums ${projectedCash < 0 ? 'text-red-300' : 'text-white'}`}>
+                      {formatTzs(projectedCash)}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Source Network Card */}
@@ -1142,12 +1158,14 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                   <span>{t('Salio la Sasa:', 'Current Float:')}</span>
                   <span className="font-mono tabular-nums">{formatTzs(currentSourceBal)}</span>
                 </div>
-                <div className="flex justify-between font-bold text-sm pt-1 border-t border-white/10">
-                  <span>{t('Salio Jipya:', 'New Float:')}</span>
-                  <span className={`font-mono tabular-nums ${projectedSourceBal < 0 ? 'text-red-300' : 'text-amber-300'}`}>
-                    {formatTzs(projectedSourceBal)}
-                  </span>
-                </div>
+                {parsedAmount > 0 && altersBalances && (
+                  <div className="flex justify-between font-bold text-sm pt-1 border-t border-white/10">
+                    <span>{t('Baada ya Huu:', 'After Submit:')}</span>
+                    <span className={`font-mono tabular-nums ${projectedSourceBal < 0 ? 'text-red-300' : 'text-amber-300'}`}>
+                      {formatTzs(projectedSourceBal)}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {isFloatTransfer && (
@@ -1164,12 +1182,14 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                     <span>{t('Salio la Sasa:', 'Current Float:')}</span>
                     <span className="font-mono tabular-nums">{formatTzs(currentDestBal)}</span>
                   </div>
-                  <div className="flex justify-between font-bold text-sm pt-1 border-t border-white/10">
-                    <span>{t('Salio Jipya:', 'New Float:')}</span>
-                    <span className="font-mono tabular-nums text-emerald-300">
-                      {formatTzs(projectedDestBal)}
-                    </span>
-                  </div>
+                  {parsedAmount > 0 && altersBalances && (
+                    <div className="flex justify-between font-bold text-sm pt-1 border-t border-white/10">
+                      <span>{t('Baada ya Huu:', 'After Submit:')}</span>
+                      <span className="font-mono tabular-nums text-emerald-300">
+                        {formatTzs(projectedDestBal)}
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1184,11 +1204,11 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
             </div>
           </div>
 
-          {/* All Networks + Physical Cash Self-Contained Breakdown */}
+          {/* All Networks + Physical Cash Actual Saved Ledger Breakdown */}
           <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3 text-xs">
             <div className="flex items-center justify-between border-b border-slate-100 pb-2">
               <span className="font-display font-bold text-sm text-royal-950">
-                {t('Kila Mtandao (Float & Cash in Hand)', 'Each Network (Float & Cash in Hand)')}
+                {t('Salio Halisi Sasa (Cash & Mitandao)', 'Current Saved Balances (Cash & Channels)')}
               </span>
               <span className="font-mono text-[11px] font-semibold text-royal-800">
                 {selectedBranch?.name}
@@ -1199,7 +1219,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
               <div className="flex items-center justify-between p-2.5 rounded-xl bg-amber-50 border border-amber-200 font-semibold text-royal-950">
                 <span>{t('Cash in Hand ya Tawi (Physical Cash)', 'Branch Physical Cash in Hand')}</span>
                 <span className="font-mono tabular-nums">
-                  {formatTzs(projectedCash)}
+                  {formatTzs(currentCash)}
                 </span>
               </div>
 
@@ -1211,20 +1231,14 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                     : isFloatTransfer && p.id === destinationProvider
                     ? projectedDestBal
                     : cur;
-                const changed = proj !== cur;
-                const activeCard = p.id === provider || (isFloatTransfer && p.id === destinationProvider);
-                const cashShown = activeCard ? projectedCash : currentCash;
+                const hasPreviewChange = parsedAmount > 0 && altersBalances && proj !== cur;
                 const pCashStat = providerCashStats[p.id];
-                const netCashShown =
-                  p.id === provider && altersBalances
-                    ? pCashStat.netCashFlowTzs + cashDelta
-                    : pCashStat.netCashFlowTzs;
 
                 return (
                   <div
                     key={p.id}
                     className={`p-2.5 rounded-xl border space-y-1 ${
-                      changed || p.id === provider
+                      p.id === provider
                         ? 'border-royal-300 bg-blue-50/70'
                         : 'border-slate-100 bg-slate-50/60'
                     }`}
@@ -1240,29 +1254,31 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                     </div>
 
                     <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-600">{t('Float Iliyopo:', 'Float Balance:')}</span>
-                      <span className={`font-mono font-bold tabular-nums ${proj < 0 ? 'text-red-700' : 'text-royal-950'}`}>
-                        {formatTzs(proj)}
+                      <span className="text-slate-600">{t('Float Iliyopo Sasa:', 'Current Float:')}</span>
+                      <span className={`font-mono font-bold tabular-nums ${cur < 0 ? 'text-red-700' : 'text-royal-950'}`}>
+                        {formatTzs(cur)}
                       </span>
                     </div>
 
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="text-slate-600">{t('Cash in Hand:', 'Cash in Hand:')}</span>
-                      <span className={`font-mono font-semibold tabular-nums ${cashShown < 0 ? 'text-red-700' : 'text-emerald-800'}`}>
-                        {formatTzs(cashShown)}
+                      <span className={`font-mono font-semibold tabular-nums ${currentCash < 0 ? 'text-red-700' : 'text-emerald-800'}`}>
+                        {formatTzs(currentCash)}
                       </span>
                     </div>
 
                     <div className="flex items-center justify-between text-[10px] text-slate-500">
                       <span>{t(`Mtiririko Cash (${p.shortName}):`, `${p.shortName} Net Cash:`)}</span>
                       <span className="font-mono tabular-nums">
-                        {netCashShown > 0 ? `+${formatTzs(netCashShown)}` : formatTzs(netCashShown)}
+                        {pCashStat.netCashFlowTzs > 0
+                          ? `+${formatTzs(pCashStat.netCashFlowTzs)}`
+                          : formatTzs(pCashStat.netCashFlowTzs)}
                       </span>
                     </div>
 
-                    {changed && (
+                    {hasPreviewChange && (
                       <div className="text-[10px] text-royal-800 font-mono text-right pt-0.5 border-t border-royal-100">
-                        {t('Float Kabla', 'Float Was')}: {formatTzs(cur)}
+                        {t('Kadirio baada ya kuthibitisha', 'Preview after confirm')}: {formatTzs(proj)}
                       </div>
                     )}
                   </div>
@@ -1272,15 +1288,8 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
               <div className="flex items-center justify-between pt-2 mt-1 border-t border-slate-200 font-bold text-royal-950">
                 <span>{t('Mtaji Wote (Cash + Float)', 'Total Liquidity (Cash + Float)')}</span>
                 <span className="font-mono tabular-nums">
-                  {formatTzs(projectedCash + ALL_PROVIDER_IDS.reduce((s, pid) => {
-                    const cur = branchBal?.providers[pid]?.currentBalanceTzs ?? 0;
-                    const proj =
-                      pid === provider
-                        ? projectedSourceBal
-                        : isFloatTransfer && pid === destinationProvider
-                        ? projectedDestBal
-                        : cur;
-                    return s + proj;
+                  {formatTzs(currentCash + ALL_PROVIDER_IDS.reduce((s, pid) => {
+                    return s + (branchBal?.providers[pid]?.currentBalanceTzs ?? 0);
                   }, 0))}
                 </span>
               </div>
