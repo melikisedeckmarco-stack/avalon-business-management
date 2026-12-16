@@ -31,6 +31,7 @@ import type {
   BusinessRoute,
 } from '../businessTypes.ts';
 import type { AppModule, AppRoute, Branch, UserAccount } from '../types';
+import { LanguageToggle, useLanguage } from '../i18n';
 import { BrandMark } from './BrandMark';
 import { PWAInstallButton } from './PWAControls';
 
@@ -233,6 +234,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   demoModeAllowed = true,
   children,
 }) => {
+  const { t } = useLanguage();
   const hasMoneyAccess =
     user.moduleAccess !== 'BUSINESS' && user.role !== 'BUSINESS_MANAGER';
   const hasBizAccess =
@@ -335,7 +337,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 }`}
               >
                 <Layers className="w-4 h-4 shrink-0" />
-                <span>Executive Overview</span>
+                <span>{t('Muhtasari Mkuu', 'Executive Overview')}</span>
               </button>
             )}
             {hasMoneyAccess && (
@@ -349,7 +351,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 }`}
               >
                 <Wallet className="w-4 h-4 shrink-0" />
-                <span>Money Services</span>
+                <span>{t('Wakala wa Fedha', 'Money Services')}</span>
               </button>
             )}
             {hasBizAccess && (
@@ -363,7 +365,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 }`}
               >
                 <Store className="w-4 h-4 shrink-0" />
-                <span>Business &amp; POS</span>
+                <span>{t('Biashara & POS', 'Business & POS')}</span>
               </button>
             )}
           </div>
@@ -378,6 +380,20 @@ export const AppShell: React.FC<AppShellProps> = ({
             allowedMoneyNav.map((item) => {
               const Icon = item.icon;
               const active = activeRoute === item.id;
+              const navLabel =
+                item.id === 'DASHBOARD'
+                  ? t('Dashibodi', 'Dashboard')
+                  : item.id === 'RECORD'
+                  ? t('Muamala Mpya', 'New Transaction')
+                  : item.id === 'LEDGER'
+                  ? t('Miamala (Ledger)', 'Transactions')
+                  : item.id === 'FLOATS'
+                  ? t('Cash & Float', 'Cash & Floats')
+                  : item.id === 'REPORTS'
+                  ? t('Ripoti & Hesabu', 'Reports & Recon')
+                  : item.id === 'BRANCHES'
+                  ? t('Matawi', 'Branches')
+                  : t('Kumbukumbu (Audit)', 'Audit Logs');
               return (
                 <button
                   key={item.id}
@@ -390,7 +406,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span>{item.label}</span>
+                  <span>{navLabel}</span>
                 </button>
               );
             })}
@@ -399,6 +415,24 @@ export const AppShell: React.FC<AppShellProps> = ({
             allowedBizNav.map((item) => {
               const Icon = item.icon;
               const active = activeBizRoute === item.id;
+              const bizLabel =
+                item.id === 'BIZ_DASHBOARD'
+                  ? t('Dashibodi ya Biashara', 'Business Dashboard')
+                  : item.id === 'POS'
+                  ? t('Keshia (POS Register)', 'POS Register')
+                  : item.id === 'PRODUCTS'
+                  ? t('Bidhaa & Bei', 'Products & Prices')
+                  : item.id === 'INVENTORY'
+                  ? t('Stoki & Uhamisho', 'Inventory & Transfers')
+                  : item.id === 'PURCHASES'
+                  ? t('Manunuzi & Wasambazaji', 'Purchases & Suppliers')
+                  : item.id === 'CUSTOMERS'
+                  ? t('Wateja & Pointi', 'Customers & Loyalty')
+                  : item.id === 'STAFF_SHIFTS'
+                  ? t('Zamu, Wafanyakazi & Matumizi', 'Shifts, Staff & Expenses')
+                  : item.id === 'BIZ_REPORTS'
+                  ? t('Ripoti za Biashara', 'Business Reports')
+                  : t('Maduka & Mipangilio', 'Stores & Settings');
               return (
                 <button
                   key={item.id}
@@ -411,7 +445,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span>{item.label}</span>
+                  <span>{bizLabel}</span>
                 </button>
               );
             })}
@@ -657,6 +691,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <LanguageToggle compact />
             <PWAInstallButton compact />
             <button
               type="button"

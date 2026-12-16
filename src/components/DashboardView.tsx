@@ -11,6 +11,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { PROVIDERS } from '../data/demoData';
+import { getTxTypeLabel, useLanguage } from '../i18n';
 import type {
   AppRoute,
   Branch,
@@ -53,6 +54,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   onQuickStartTx,
 }) => {
+  const { lang, t } = useLanguage();
   const isOwnerOrAuditor = user.role === 'OWNER' || user.role === 'AUDITOR';
   const canRecord = user.role !== 'AUDITOR';
 
@@ -177,8 +179,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               {formatTzs(totalCash + totalFloat)}
             </h1>
             <p className="mt-1 text-xs sm:text-sm text-blue-100/80">
-              Available Liquidity (Derived from Opening Balances + Confirmed
-              Transactions · Excludes Estimated Commissions)
+              {t(
+                'Mtaji Wote Uliopo (Fedha Taslimu + Float ya Simu na Benki · Bila Kamisheni Kadiriwa)',
+                'Available Liquidity (Derived from Opening Balances + Confirmed Transactions · Excludes Estimated Commissions)'
+              )}
             </p>
           </div>
 
@@ -190,7 +194,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 className="min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 font-semibold text-sm flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <PlusCircle className="w-4 h-4" />
-                <span>Record Transaction</span>
+                <span>{t('Rekodi Muamala', 'Record Transaction')}</span>
               </button>
             )}
             <button
@@ -198,7 +202,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               onClick={() => onNavigate('REPORTS')}
               className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-medium text-sm flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <span>Reports &amp; Recon</span>
+              <span>{t('Ripoti & Hesabu', 'Reports & Recon')}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
             {waPhone ? (
@@ -217,7 +221,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 className="min-h-[44px] px-3 py-2 rounded-xl bg-white/10 text-blue-200 text-[11px] flex items-center gap-1.5 whitespace-nowrap"
               >
                 <MessageCircle className="w-3.5 h-3.5" />
-                <span>Weka simu Profile (WA/SMS)</span>
+                <span>{t('Weka simu Profile (WA/SMS)', 'Add phone in Profile (WA/SMS)')}</span>
               </span>
             )}
             {smsPhone && (
@@ -235,7 +239,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         {/* 5-Column KPI Strip */}
         <div className="mt-6 pt-5 border-t border-white/10 grid grid-cols-2 lg:grid-cols-5 gap-4 sm:gap-5">
           <div>
-            <div className="text-xs text-blue-200/80">Physical Cash</div>
+            <div className="text-xs text-blue-200/80">
+              {t('Fedha Taslimu (Physical Cash)', 'Physical Cash')}
+            </div>
             <div className="mt-1 font-display text-lg sm:text-xl font-bold text-white tabular-nums">
               {formatTzs(totalCash, true)}
             </div>
@@ -245,17 +251,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           <div>
-            <div className="text-xs text-blue-200/80">Mobile Money Float</div>
+            <div className="text-xs text-blue-200/80">
+              {t('Float ya Simu (Mitandao 4)', 'Mobile Money Float')}
+            </div>
             <div className="mt-1 font-display text-lg sm:text-xl font-bold text-white tabular-nums">
               {formatTzs(totalMobileFloat, true)}
             </div>
             <div className="text-[11px] font-mono text-blue-200/70 tabular-nums mt-0.5">
-              4 mobile channels
+              {t('M-Pesa, Airtel, Yas/Tigo, HaloPesa', '4 mobile channels')}
             </div>
           </div>
 
           <div>
-            <div className="text-xs text-blue-200/80">Bank Agency Balance</div>
+            <div className="text-xs text-blue-200/80">
+              {t('Salio la Benki (Wakala)', 'Bank Agency Balance')}
+            </div>
             <div className="mt-1 font-display text-lg sm:text-xl font-bold text-white tabular-nums">
               {formatTzs(totalBankBalance, true)}
             </div>
@@ -265,7 +275,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           <div>
-            <div className="text-xs text-blue-200/80">Confirmed Volume</div>
+            <div className="text-xs text-blue-200/80">
+              {t('Miamala Iliyothibitishwa', 'Confirmed Volume')}
+            </div>
             <div className="mt-1 font-display text-lg sm:text-xl font-bold text-white tabular-nums">
               {formatTzs(confirmedVolume, true)}
             </div>
@@ -277,13 +289,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           <div className="col-span-2 lg:col-span-1">
             <div className="text-xs text-blue-200/80">
-              Confirmed Profit / Est. Comm
+              {t('Faida Halisi / Kamisheni', 'Confirmed Profit / Est. Comm')}
             </div>
             <div className="mt-1 font-display text-lg sm:text-xl font-bold text-emerald-300 tabular-nums">
               {formatTzs(confirmedProfit)}
             </div>
             <div className="text-[11px] font-mono text-amber-300 tabular-nums mt-0.5">
-              Est. (Unconfirmed): {formatTzs(estimatedCommission)}
+              {t('Kadiriwa', 'Est.')}: {formatTzs(estimatedCommission)}
             </div>
           </div>
         </div>
@@ -318,7 +330,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 className="min-h-[48px] px-3 py-2.5 rounded-xl border border-slate-200 hover:border-royal-700 hover:bg-blue-50/60 text-left transition-colors cursor-pointer"
               >
                 <div className="text-xs font-semibold text-royal-950">
-                  {TRANSACTION_TYPE_LABELS[txType]}
+                  {getTxTypeLabel(txType, lang)}
                 </div>
                 <div className="text-[11px] text-slate-500 mt-0.5">
                   {txType === 'FLOAT_TRANSFER'
@@ -340,11 +352,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
               <div>
                 <h2 className="font-display text-base font-bold text-royal-950">
-                  Provider &amp; Bank Balances
+                  {t('Cash & Salio la Kila Mtandao / Benki', 'Physical Cash & Provider/Bank Balances')}
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Derived automatically from opening balances and confirmed
-                  entries
+                  {t(
+                    'Inakokotolewa moja kwa moja kutoka salio la mwanzo na miamala iliyothibitishwa',
+                    'Derived automatically from opening balances and confirmed entries'
+                  )}
                 </p>
               </div>
               <button
@@ -352,13 +366,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 onClick={() => onNavigate('FLOATS')}
                 className="text-xs font-semibold text-royal-800 hover:text-royal-950 whitespace-nowrap cursor-pointer min-h-[36px] px-2"
               >
-                Branch Breakdown &amp; Audit
+                {t('Mgawanyo wa Matawi', 'Branch Breakdown & Audit')}
               </button>
             </div>
 
             <div className="space-y-3">
+              <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50/70 flex items-center justify-between gap-3">
+                <div>
+                  <span className="text-xs font-bold text-royal-950">
+                    {t('Fedha Taslimu Mkononi (Physical Cash)', 'Physical Cash on Hand')}
+                  </span>
+                  <div className="text-[11px] text-slate-600">
+                    {t('Droo ya fedha taslimu tawi husika', 'Branch physical cash drawer')}
+                  </div>
+                </div>
+                <div className="font-mono text-base font-bold text-royal-950 tabular-nums">
+                  {formatTzs(totalCash)}
+                </div>
+              </div>
+
               <div className="text-xs font-semibold text-slate-500">
-                Mobile Money Floats ({formatTzs(totalMobileFloat)})
+                {t('Float za Mitandao ya Simu', 'Mobile Money Floats')} ({formatTzs(totalMobileFloat)})
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {MOBILE_MONEY_PROVIDERS.map((pid) => {

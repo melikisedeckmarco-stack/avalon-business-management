@@ -9,6 +9,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { PROVIDERS } from '../data/demoData';
+import { getTxTypeLabel, useLanguage } from '../i18n';
 import type {
   Branch,
   BranchCalculatedBalances,
@@ -75,6 +76,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   onRecordTransaction,
   onDone,
 }) => {
+  const { lang, t } = useLanguage();
   const defaultBranchId = user.branchId || branches[0]?.id || 'br-kariakoo';
   const safeInitialType = RECORDABLE_TYPES.includes(initialType)
     ? initialType
@@ -228,16 +230,47 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
     branchBal?.providers[destinationProvider]?.currentBalanceTzs ?? 0;
 
   const altersBalances = effectiveStatus === 'CONFIRMED';
-  const projectedCash = altersBalances
-    ? currentCash + getCashImpact(txType, parsedAmount)
-    : currentCash;
-  const projectedSourceBal = altersBalances
-    ? currentSourceBal + getFloatImpact(txType, parsedAmount)
-    : currentSourceBal;
-  const projectedDestBal =
-    altersBalances && isFloatTransfer
-      ? currentDestBal + parsedAmount
-      : currentDestBal;
+  const cashDelta = altersBalances ? getCashImpact(txType, parsedAmount) : 0;
+  const sourceDelta = altersBalances ? getFloatImpact(txType, parsedAmount) : 0;
+  const destDelta = altersBalances && isFloatTransfer ? parsedAmount : 0;
+
+  const projectedCash = currentCash + cashDelta;
+  const projectedSourceBal = currentSourceBal + sourceDelta;
+  const projectedDestBal = currentDestBal + destDelta;
+
+  const totalBranchFloat = ALL_PROVIDER_IDS.reduce(
+    (sum, pid) => sum + (branchBal?.providers[pid]?.currentBalanceTzs ?? 0),
+    0
+  );
+
+  const txDirectionHint = (() => {
+    switch (txType) {
+      case 'CASH_IN':
+      case 'BANK_DEPOSIT':
+        return t(
+          'Mteja anakupa Fedha Taslimu (Cash +), na Float ya mtandao/benki inapungua (-).',
+          'Customer hands you Physical Cash (+), and network/bank float goes down (-).'
+        );
+      case 'CASH_OUT':
+      case 'BANK_WITHDRAWAL':
+        return t(
+          'Unampa mteja Fedha Taslimu (Cash -), na Float ya mtandao/benki inaongezeka (+).',
+          'You pay out Physical Cash (-), and network/bank float goes up (+).'
+        );
+      case 'MONEY_TRANSFER':
+        return t(
+          'Unapokea Fedha Taslimu (Cash +), na Float ya mtandao inapungua (-).',
+          'You receive Physical Cash (+), and mobile network float goes down (-).'
+        );
+      case 'FLOAT_TRANSFER':
+        return t(
+          'Mtaji unahama kutoka chanzo kwenda mtandao/benki lengwa. Fedha Taslimu haibadiliki (0).',
+          'Liquidity moves from Source channel to Destination channel. Physical Cash stays unchanged (0).'
+        );
+      default:
+        return '';
+    }
+  })();
 
   const duplicateDetected =
     reference.trim().length >= 3 &&
@@ -614,8 +647,15 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
 
           {/* 2. Transaction Type (including Provider / Bank Float Transfer) */}
           <div>
-            <div className="text-xs font-semibold text-slate-700 mb-2">
-              Transaction Type
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <span className="text-xs font-semibold text-slate-700">
+                {t('Aina ya Muamala', 'Transaction Type')}
+              </span>
+              {txDirectionHint && (
+                <span className="text-[11px] font-medium text-royal-800">
+                  {txDirectionHint}
+                </span>
+              )}
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {RECORDABLE_TYPES.map((typeKey) => {
@@ -631,7 +671,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                         : 'bg-white border-slate-200 text-slate-700 hover:border-royal-700'
                     }`}
                   >
-                    {TRANSACTION_TYPE_LABELS[typeKey]}
+                    {getTxTypeLabel(typeKey, lang)}
                   </button>
                 );
               })}
@@ -967,85 +1007,170 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           </button>
         </div>
 
-        {/* Live Balance Impact Preview */}
+        {/* Live Balance Impact Preview + Full Physical Cash & All-Network Float Table */}
         <aside className="lg:col-span-4 space-y-4">
           <div className="bg-royal-950 text-white rounded-2xl p-5 space-y-4">
-            <div className="text-xs font-semibold text-amber-300 uppercase tracking-wider">
-              Live Drawer &amp; Channel Impact
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-amber-300 uppercase tracking-wider">
+                {t('Hesabu ya Muamala Huu', 'Transaction Math Preview')}
+              </span>
+              <span className="text-[11px] font-mono text-blue-200">
+                {selectedBranch?.code}
+              </span>
             </div>
 
             {!altersBalances && (
               <div className="rounded-xl bg-amber-400/15 border border-amber-300/30 px-3 py-2 text-xs text-amber-200">
-                {effectiveStatus} transactions do not alter available cash or
-                provider/bank balances.
+                {t(
+                  `Hali ya ${effectiveStatus} haibadilishi Fedha Taslimu wala Float.`,
+                  `${effectiveStatus} transactions do not alter Physical Cash or Floats.`
+                )}
               </div>
             )}
 
-            <div className="space-y-3 text-sm">
-              <div className="pb-3 border-b border-white/10">
-                <div className="text-xs text-blue-200/80">
-                  {selectedBranch?.name} Physical Cash
+            <div className="space-y-3 text-xs">
+              {/* Physical Cash Card */}
+              <div className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-1.5">
+                <div className="flex items-center justify-between font-semibold text-amber-300">
+                  <span>{t('Fedha Taslimu (Physical Cash)', 'Physical Cash')}</span>
+                  {cashDelta !== 0 && (
+                    <span className={`font-mono ${cashDelta > 0 ? 'text-emerald-300' : 'text-red-300'}`}>
+                      {cashDelta > 0 ? `+${formatTzs(cashDelta)}` : formatTzs(cashDelta)}
+                    </span>
+                  )}
                 </div>
-                <div className="mt-1 flex items-baseline justify-between gap-2">
-                  <span className="font-mono text-xs text-blue-200/70 tabular-nums">
-                    Now: {formatTzs(currentCash, true)}
-                  </span>
-                  <span
-                    className={`font-mono font-bold tabular-nums ${
-                      projectedCash < 0 ? 'text-red-300' : 'text-white'
-                    }`}
-                  >
-                    After: {formatTzs(projectedCash)}
+                <div className="flex justify-between text-blue-200/80">
+                  <span>{t('Salio la Sasa:', 'Current Balance:')}</span>
+                  <span className="font-mono tabular-nums">{formatTzs(currentCash)}</span>
+                </div>
+                <div className="flex justify-between font-bold text-sm pt-1 border-t border-white/10">
+                  <span>{t('Salio Jipya:', 'New Balance:')}</span>
+                  <span className={`font-mono tabular-nums ${projectedCash < 0 ? 'text-red-300' : 'text-white'}`}>
+                    {formatTzs(projectedCash)}
                   </span>
                 </div>
               </div>
 
-              <div className="pb-3 border-b border-white/10">
-                <div className="text-xs text-blue-200/80">
-                  {isFloatTransfer
-                    ? `Source: ${PROVIDER_NAMES[provider]} (Debit)`
-                    : `${PROVIDER_NAMES[provider]} Balance`}
-                </div>
-                <div className="mt-1 flex items-baseline justify-between gap-2">
-                  <span className="font-mono text-xs text-blue-200/70 tabular-nums">
-                    Now: {formatTzs(currentSourceBal, true)}
+              {/* Source Network Card */}
+              <div className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-1.5">
+                <div className="flex items-center justify-between font-semibold text-amber-300">
+                  <span>
+                    {isFloatTransfer
+                      ? t(`Chanzo: ${PROVIDER_NAMES[provider]}`, `Source: ${PROVIDER_NAMES[provider]}`)
+                      : `${PROVIDER_NAMES[provider]} Float`}
                   </span>
-                  <span
-                    className={`font-mono font-bold tabular-nums ${
-                      projectedSourceBal < 0 ? 'text-red-300' : 'text-amber-300'
-                    }`}
-                  >
-                    After: {formatTzs(projectedSourceBal)}
+                  {sourceDelta !== 0 && (
+                    <span className={`font-mono ${sourceDelta > 0 ? 'text-emerald-300' : 'text-red-300'}`}>
+                      {sourceDelta > 0 ? `+${formatTzs(sourceDelta)}` : formatTzs(sourceDelta)}
+                    </span>
+                  )}
+                </div>
+                <div className="flex justify-between text-blue-200/80">
+                  <span>{t('Salio la Sasa:', 'Current Float:')}</span>
+                  <span className="font-mono tabular-nums">{formatTzs(currentSourceBal)}</span>
+                </div>
+                <div className="flex justify-between font-bold text-sm pt-1 border-t border-white/10">
+                  <span>{t('Salio Jipya:', 'New Float:')}</span>
+                  <span className={`font-mono tabular-nums ${projectedSourceBal < 0 ? 'text-red-300' : 'text-amber-300'}`}>
+                    {formatTzs(projectedSourceBal)}
                   </span>
                 </div>
               </div>
 
               {isFloatTransfer && (
-                <div className="pb-3 border-b border-white/10">
-                  <div className="text-xs text-blue-200/80">
-                    Destination: {PROVIDER_NAMES[destinationProvider]} (Credit)
+                <div className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between font-semibold text-emerald-300">
+                    <span>{t(`Lengwa: ${PROVIDER_NAMES[destinationProvider]}`, `Dest: ${PROVIDER_NAMES[destinationProvider]}`)}</span>
+                    {destDelta !== 0 && (
+                      <span className="font-mono text-emerald-300">
+                        +{formatTzs(destDelta)}
+                      </span>
+                    )}
                   </div>
-                  <div className="mt-1 flex items-baseline justify-between gap-2">
-                    <span className="font-mono text-xs text-blue-200/70 tabular-nums">
-                      Now: {formatTzs(currentDestBal, true)}
-                    </span>
-                    <span className="font-mono font-bold text-emerald-300 tabular-nums">
-                      After: {formatTzs(projectedDestBal)}
+                  <div className="flex justify-between text-blue-200/80">
+                    <span>{t('Salio la Sasa:', 'Current Float:')}</span>
+                    <span className="font-mono tabular-nums">{formatTzs(currentDestBal)}</span>
+                  </div>
+                  <div className="flex justify-between font-bold text-sm pt-1 border-t border-white/10">
+                    <span>{t('Salio Jipya:', 'New Float:')}</span>
+                    <span className="font-mono tabular-nums text-emerald-300">
+                      {formatTzs(projectedDestBal)}
                     </span>
                   </div>
                 </div>
               )}
 
-              <div>
-                <div className="text-xs text-blue-200/80">
-                  Estimated Commission (Unconfirmed)
+              <div className="pt-1">
+                <div className="text-[11px] text-blue-200/80">
+                  {t('Kamisheni Kadiriwa (Haichanganywi na Float)', 'Estimated Commission (Unconfirmed)')}
                 </div>
-                <div className="mt-1 font-mono font-bold text-base text-amber-300 tabular-nums">
+                <div className="mt-0.5 font-mono font-bold text-base text-amber-300 tabular-nums">
                   {formatTzs(finalEstimatedCommission)}
                 </div>
-                <div className="text-[11px] text-blue-200/70 mt-0.5">
-                  Not counted as confirmed profit or spendable float
-                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* All Networks + Physical Cash Live Breakdown */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3 text-xs">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+              <span className="font-display font-bold text-sm text-royal-950">
+                {t('Cash & Float za Mitandao Yote', 'Cash & All Network Floats')}
+              </span>
+              <span className="font-mono text-[11px] font-semibold text-royal-800">
+                {selectedBranch?.name}
+              </span>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between p-2 rounded-lg bg-amber-50 border border-amber-200 font-semibold text-royal-950">
+                <span>{t('Fedha Taslimu (Physical Cash)', 'Physical Cash')}</span>
+                <span className="font-mono tabular-nums">
+                  {formatTzs(projectedCash)}
+                </span>
+              </div>
+
+              {PROVIDERS.map((p) => {
+                const cur = branchBal?.providers[p.id]?.currentBalanceTzs ?? 0;
+                const proj =
+                  p.id === provider
+                    ? projectedSourceBal
+                    : isFloatTransfer && p.id === destinationProvider
+                    ? projectedDestBal
+                    : cur;
+                const changed = proj !== cur;
+                return (
+                  <div
+                    key={p.id}
+                    className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg border ${
+                      changed
+                        ? 'border-royal-300 bg-blue-50/70 font-semibold'
+                        : 'border-slate-100 bg-slate-50/60'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${p.accentBg}`} />
+                      <span className="text-slate-800 truncate">{p.name}</span>
+                    </div>
+                    <div className="text-right font-mono tabular-nums">
+                      <span className={proj < 0 ? 'text-red-700 font-bold' : 'text-slate-900'}>
+                        {formatTzs(proj)}
+                      </span>
+                      {changed && (
+                        <div className="text-[10px] text-slate-500">
+                          {t('Kabla', 'Was')}: {formatTzs(cur)}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              <div className="flex items-center justify-between pt-2 mt-1 border-t border-slate-200 font-bold text-royal-950">
+                <span>{t('Mtaji Wote (Cash + Float)', 'Total Liquidity (Cash + Float)')}</span>
+                <span className="font-mono tabular-nums">
+                  {formatTzs(currentCash + totalBranchFloat)}
+                </span>
               </div>
             </div>
           </div>

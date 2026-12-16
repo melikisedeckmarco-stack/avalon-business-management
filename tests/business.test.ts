@@ -572,3 +572,221 @@ test('B6. SQLite Local Persistence Across Store Reopen', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('B7. Staff With Unassigned/Money Branch Sees DLDM Stock & Can Sell + Category/Product Deletion', async () => {
+  const owner = await login('amina.mwangi@avaloninvestment.co.tz', 'AVALON-OWN');
+  assert.equal(owner.status, 200);
+  const ownerToken = owner.body.token!;
+  await api('/api/demo/reset', ownerToken, { method: 'POST' });
+
+  // Create a DLDM staff account with moduleAccess: 'BOTH' and Money branchId (not a POS store ID)
+  const uniqueEmail = `dldm.cashier.${Date.now()}@avalondldm.co.tz`;
+  const createStaff = await api<{ staff: { id: string } }>('/api/admin/staff', ownerToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'DLDM Unassigned Cashier',
+      email: uniqueEmail,
+      role: 'CASHIER',
+      moduleAccess: 'BOTH',
+      businessId: 'biz-dldm',
+      branchId: 'br-kariakoo',
+      assignedBranchIds: ['br-kariakoo'],
+      accessCode: 'DLDM-TEST-99',
+    }),
+  });
+  assert.equal(createStaff.status, 201);
+
+  const staffLogin = await login(uniqueEmail, 'DLDM-TEST-99');
+  assert.equal(staffLogin.status, 200);
+  const staffToken = staffLogin.body.token!;
+
+  // Staff must still see DLDM store branches & inventory > 0 (not empty/0!)
+  const staffBizState = await api<BusinessAppState>('/api/business/state', staffToken);
+  assert.equal(staffBizState.status, 200);
+  assert.ok(staffBizState.body.branches.some((b) => b.id === 'sb-dldm-krk'));
+  assert.ok(
+    staffBizState.body.inventory.some((i) => i.branchId === 'sb-dldm-krk' && i.quantityOnHand > 0)
+  );
+
+  // Staff can complete a POS sale at DLDM store
+  const saleRes = await api<{ sale: PosSale }>('/api/business/sales', staffToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      mode: 'COMPLETE',
+      idempotencyKey: `pos-dldm-both-${Date.now()}`,
+      businessId: 'biz-dldm',
+      branchId: 'sb-dldm-krk',
+      items: [{ productId: 'prd-dldm-1', variantId: 'var-pcm-10', quantity: 1 }],
+      receiptDiscountType: 'NONE',
+      receiptDiscountValue: 0,
+      payments: [{ method: 'CASH', amountTzs: 2000 }],
+    }),
+  });
+  assert.equal(saleRes.status, 201);
+
+  // Category & Product creation and deletion
+  const catRes = await api<{ category: { id: string } }>('/api/business/categories', ownerToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      businessId: 'biz-dldm',
+      name: 'Temp Mistake Category',
+      colorHex: '#1849ab',
+    }),
+  });
+  assert.equal(catRes.status, 201);
+  const tempCatId = catRes.body.category.id;
+
+  const prodRes = await api<{ product: { id: string } }>('/api/business/products', ownerToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      businessId: 'biz-dldm',
+      categoryId: tempCatId,
+      name: 'Temp Mistake Product',
+      sku: `TMP-DEL-${Date.now()}`,
+      purchaseCostTzs: 500,
+      sellingPriceTzs: 1000,
+      wholesalePriceTzs: 900,
+      unitOfMeasure: 'Pack',
+      trackStock: true,
+      openingBranchId: 'sb-dldm-krk',
+      openingQty: 12,
+    }),
+  });
+  assert.equal(prodRes.status, 201);
+  const tempProdId = prodRes.body.product.id;
+
+  const delProdRes = await api<{ ok: boolean }>(`/api/business/products/${tempProdId}`, ownerToken, {
+    method: 'DELETE',
+  });
+  assert.equal(delProdRes.status, 200);
+  assert.equal(delProdRes.body.ok, true);
+
+  const delCatRes = await api<{ ok: boolean }>(`/api/business/categories/${tempCatId}`, ownerToken, {
+    method: 'DELETE',
+  });
+  assert.equal(delCatRes.status, 200);
+  assert.equal(delCatRes.body.ok, true);
+
+  const afterDelState = await api<BusinessAppState>('/api/business/state', ownerToken);
+  assert.equal(afterDelState.body.products.some((p) => p.id === tempProdId), false);
+  assert.equal(afterDelState.body.inventory.some((i) => i.productId === tempProdId), false);
+  assert.equal(afterDelState.body.categories.some((c) => c.id === tempCatId), false);
+
+  await api('/api/demo/reset', ownerToken, { method: 'POST' });
+});
+
+test('B8. Cross-Store Staff Stock Visibility (Hardware/Stationery/All) & Hardware Fractional kg Nails Sale', async () => {
+  const owner = await login('amina.mwangi@avaloninvestment.co.tz', 'AVALON-OWN');
+  assert.equal(owner.status, 200);
+  const ownerToken = owner.body.token!;
+  await api('/api/demo/reset', ownerToken, { method: 'POST' });
+
+  // 1) Create Hardware staff WITHOUT explicit businessId (only store branch sb-hw-gerezani & moduleAccess BOTH)
+  const hwEmail = `hw.staff.${Date.now()}@avalonhdw.co.tz`;
+  const createHwStaff = await api<{
+    staff: { id: string; businessId?: string | null };
+  }>('/api/admin/staff', ownerToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Hardware Yard Cashier',
+      email: hwEmail,
+      role: 'CASHIER',
+      moduleAccess: 'BOTH',
+      branchId: 'sb-hw-gerezani',
+      assignedBranchIds: ['sb-hw-gerezani'],
+      accessCode: 'HDW-TEST-99',
+    }),
+  });
+  assert.equal(createHwStaff.status, 201);
+  assert.equal(createHwStaff.body.staff.businessId, 'biz-hw');
+
+  // 2) Create Stationery staff with a Money branch & explicit businessId: 'biz-stat'
+  const statEmail = `stat.staff.${Date.now()}@avalonstat.co.tz`;
+  const createStatStaff = await api<{
+    staff: { id: string; businessId?: string | null };
+  }>('/api/admin/staff', ownerToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Stationery Flagship Cashier',
+      email: statEmail,
+      role: 'CASHIER',
+      moduleAccess: 'BUSINESS',
+      businessId: 'biz-stat',
+      branchId: 'br-kariakoo',
+      accessCode: 'STAT-TEST-99',
+    }),
+  });
+  assert.equal(createStatStaff.status, 201);
+
+  const statLogin = await login(statEmail, 'STAT-TEST-99');
+  assert.equal(statLogin.status, 200);
+  const statState = await api<BusinessAppState>('/api/business/state', statLogin.body.token!);
+  assert.equal(statState.status, 200);
+  assert.ok(statState.body.branches.some((b) => b.id === 'sb-stat-posta'));
+  assert.ok(
+    statState.body.inventory.some((i) => i.branchId === 'sb-stat-posta' && i.quantityOnHand > 0)
+  );
+
+  // 3) Owner adds 1 kg nails ("Misumari 3 inch", unitOfMeasure: "kg", 6000 TZS/kg, opening 50 kg) in Hardware
+  const nailProdRes = await api<{ product: { id: string; unitOfMeasure: string } }>(
+    '/api/business/products',
+    ownerToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        businessId: 'biz-hw',
+        name: 'Misumari 3 inch',
+        sku: `HDW-NAIL-${Date.now()}`,
+        purchaseCostTzs: 4500,
+        sellingPriceTzs: 6000,
+        wholesalePriceTzs: 5500,
+        unitOfMeasure: 'kg',
+        taxable: false,
+        taxRatePct: 0,
+        trackStock: true,
+        openingBranchId: 'sb-hw-gerezani',
+        openingQty: 50,
+      }),
+    }
+  );
+  assert.equal(nailProdRes.status, 201);
+  const nailProdId = nailProdRes.body.product.id;
+
+  // 4) Hardware cashier logs in, sees stock = 50 kg, and sells 0.5 kg (half kilo = 3000 TZS)
+  const hwLogin = await login(hwEmail, 'HDW-TEST-99');
+  assert.equal(hwLogin.status, 200);
+  const hwToken = hwLogin.body.token!;
+
+  const hwState = await api<BusinessAppState>('/api/business/state', hwToken);
+  assert.equal(hwState.status, 200);
+  const nailStock = hwState.body.inventory.find(
+    (i) => i.branchId === 'sb-hw-gerezani' && i.productId === nailProdId
+  );
+  assert.equal(nailStock?.quantityOnHand, 50);
+
+  const halfKgSale = await api<{ sale: PosSale }>('/api/business/sales', hwToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      mode: 'COMPLETE',
+      idempotencyKey: `pos-hw-halfkg-${Date.now()}`,
+      businessId: 'biz-hw',
+      branchId: 'sb-hw-gerezani',
+      items: [{ productId: nailProdId, variantId: null, quantity: 0.5 }],
+      receiptDiscountType: 'NONE',
+      receiptDiscountValue: 0,
+      payments: [{ method: 'CASH', amountTzs: 3000 }],
+    }),
+  });
+  assert.equal(halfKgSale.status, 201);
+  assert.equal(halfKgSale.body.sale.totalTzs, 3000);
+
+  const hwStateAfter = await api<BusinessAppState>('/api/business/state', hwToken);
+  const nailStockAfter = hwStateAfter.body.inventory.find(
+    (i) => i.branchId === 'sb-hw-gerezani' && i.productId === nailProdId
+  );
+  assert.equal(nailStockAfter?.quantityOnHand, 49.5);
+
+  await api('/api/demo/reset', ownerToken, { method: 'POST' });
+});
+
+

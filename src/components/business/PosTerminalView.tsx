@@ -33,6 +33,7 @@ import type {
   QueuedPosSalePayload,
 } from '../../businessTypes.ts';
 import type { UserAccount } from '../../types.ts';
+import { useLanguage } from '../../i18n';
 import {
   formatDateTime,
   formatPhoneForSms,
@@ -94,6 +95,57 @@ interface PosTerminalViewProps {
   onRetryOfflineSale?: (saleQueueId: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
+interface QtyInputProps {
+  value: number;
+  unit: string;
+  onCommit: (nextQty: number) => void;
+}
+
+const QtyInput: React.FC<QtyInputProps> = ({ value, unit, onCommit }) => {
+  const [draft, setDraft] = useState(String(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(String(value));
+    }
+  }, [value, focused]);
+
+  return (
+    <input
+      type="number"
+      step="any"
+      min={0.01}
+      aria-label={`Quantity (${unit})`}
+      value={focused ? draft : String(value)}
+      onFocus={() => {
+        setFocused(true);
+        setDraft(String(value));
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          onCommit(Number(parsed.toFixed(4)));
+        }
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const parsed = Number(draft);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          const rounded = Number(parsed.toFixed(4));
+          onCommit(rounded);
+          setDraft(String(rounded));
+        } else {
+          setDraft(String(value));
+        }
+      }}
+      className="w-16 h-9 px-1.5 rounded-lg border border-slate-200 text-center font-mono font-bold tabular-nums text-xs text-royal-950 bg-white focus:outline-none focus:ring-2 focus:ring-royal-700"
+    />
+  );
+};
+
 export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
   user,
   business,
@@ -108,6 +160,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
   onRefundSale,
   onRetryOfflineSale,
 }) => {
+  const { t } = useLanguage();
   const effectiveBranchId =
     activeBranchId !== 'ALL' && branches.some((b) => b.id === activeBranchId)
       ? activeBranchId
@@ -245,14 +298,25 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
   }, [receiptModalSale, bizCustomers]);
 
   const getBranchQty = (productId: string, variantId: string | null): number => {
-    const inv = state.inventory.find(
+    const exact = state.inventory.find(
       (i) =>
         i.branchId === effectiveBranchId &&
         i.productId === productId &&
         (i.variantId || null) === variantId
     );
-    return inv ? inv.quantityOnHand : 0;
+    if (exact) return exact.quantityOnHand;
+    if (variantId === null) {
+      return state.inventory
+        .filter((i) => i.branchId === effectiveBranchId && i.productId === productId)
+        .reduce((sum, i) => sum + i.quantityOnHand, 0);
+    }
+    return 0;
   };
+
+  const getOtherBranchesQty = (productId: string): number =>
+    state.inventory
+      .filter((i) => i.branchId !== effectiveBranchId && i.productId === productId)
+      .reduce((sum, i) => sum + i.quantityOnHand, 0);
 
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -925,6 +989,10 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                       )
                     : getBranchQty(prod.id, defaultVarId)
                   : null;
+                const otherBranchQty =
+                  prod.trackStock && (stockQty ?? 0) <= 0
+                    ? getOtherBranchesQty(prod.id)
+                    : 0;
                 const isOut =
                   prod.trackStock && !business.allowNegativeStock && (stockQty ?? 0) <= 0;
 
@@ -936,7 +1004,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                     disabled={isOut}
                     className={`text-left bg-white border rounded-2xl p-3.5 flex flex-col justify-between gap-2.5 min-h-[120px] transition-colors cursor-pointer ${
                       isOut
-                        ? 'border-slate-200 opacity-55 cursor-not-allowed'
+                        ? 'border-slate-200 opacity-60 cursor-not-allowed'
                         : 'border-slate-200 hover:border-royal-700 active:scale-[0.99]'
                     }`}
                   >
@@ -965,6 +1033,14 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                             : ''}
                         </div>
                       )}
+                      {otherBranchQty > 0 && (
+                        <div className="mt-1 text-[10px] text-amber-700 font-semibold">
+                          {t(
+                            `Stoki (${otherBranchQty}) ipo tawi jingine`,
+                            `${otherBranchQty} in other branch`
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-end justify-between gap-1 pt-1 border-t border-slate-100">
@@ -981,10 +1057,17 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                               : 'text-emerald-700'
                           }`}
                         >
-                          {stockQty} left
+                          {stockQty <= 0
+                            ? t('0 (Imeisha)', '0 (Out)')
+                            : t(
+                                `Zipo ${stockQty} ${prod.unitOfMeasure}`,
+                                `${stockQty} ${prod.unitOfMeasure} left`
+                              )}
                         </span>
                       ) : (
-                        <span className="text-[11px] text-slate-400">Service</span>
+                        <span className="text-[11px] text-slate-400">
+                          {t('Huduma', 'Service')}
+                        </span>
                       )}
                     </div>
                   </button>
@@ -1118,7 +1201,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                             </div>
                           )}
                           <div className="text-[11px] font-mono text-slate-500 tabular-nums">
-                            {formatTzs(unitPrice)} × {line.quantity}
+                            {formatTzs(unitPrice)} / {line.product.unitOfMeasure} × {line.quantity}
                           </div>
                         </div>
                         <div className="font-mono font-bold text-royal-950 tabular-nums shrink-0">
@@ -1132,13 +1215,11 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                             type="button"
                             onClick={() =>
                               setCart((prev) =>
-                                prev.flatMap((c) =>
-                                  c.key !== line.key
-                                    ? [c]
-                                    : c.quantity <= 1
-                                    ? []
-                                    : [{ ...c, quantity: c.quantity - 1 }]
-                                )
+                                prev.flatMap((c) => {
+                                  if (c.key !== line.key) return [c];
+                                  const nextQty = Number((c.quantity - 1).toFixed(4));
+                                  return nextQty <= 0 ? [] : [{ ...c, quantity: nextQty }];
+                                })
                               )
                             }
                             className="w-9 h-9 rounded-lg border border-slate-200 flex items-center justify-center hover:bg-slate-50 cursor-pointer"
@@ -1146,16 +1227,27 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                           >
                             <Minus className="w-3.5 h-3.5" />
                           </button>
-                          <span className="w-8 text-center font-mono font-bold tabular-nums">
-                            {line.quantity}
-                          </span>
+                          <QtyInput
+                            value={line.quantity}
+                            unit={line.product.unitOfMeasure}
+                            onCommit={(nextQty) =>
+                              setCart((prev) =>
+                                prev.map((c) =>
+                                  c.key === line.key ? { ...c, quantity: nextQty } : c
+                                )
+                              )
+                            }
+                          />
                           <button
                             type="button"
                             onClick={() =>
                               setCart((prev) =>
                                 prev.map((c) =>
                                   c.key === line.key
-                                    ? { ...c, quantity: c.quantity + 1 }
+                                    ? {
+                                        ...c,
+                                        quantity: Number((c.quantity + 1).toFixed(4)),
+                                      }
                                     : c
                                 )
                               )

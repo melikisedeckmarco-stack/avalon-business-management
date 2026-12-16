@@ -6,10 +6,12 @@ import {
   Edit3,
   FileSpreadsheet,
   FolderPlus,
+  HelpCircle,
   Layers,
   PackagePlus,
   Search,
   Sparkles,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -21,6 +23,7 @@ import type {
   ProductModifier,
   ProductVariant,
 } from '../../businessTypes.ts';
+import { useLanguage } from '../../i18n';
 import type { UserAccount } from '../../types.ts';
 import { formatTzs } from '../../utils/formatters.ts';
 import { exportGenericCsv } from '../../utils/storage.ts';
@@ -32,8 +35,10 @@ interface ProductsCatalogViewProps {
   selectedBranchId: string;
   state: BusinessAppState;
   onCreateCategory: (payload: { businessId: string; name: string; colorHex: string }) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteCategory?: (categoryId: string) => Promise<{ ok: boolean; error?: string }>;
   onCreateProduct: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
   onUpdateProduct: (productId: string, payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteProduct?: (productId: string) => Promise<{ ok: boolean; error?: string }>;
   onBulkUpdateProducts: (payload: {
     businessId: string;
     productIds: string[];
@@ -71,11 +76,14 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   selectedBranchId,
   state,
   onCreateCategory,
+  onDeleteCategory,
   onCreateProduct,
   onUpdateProduct,
+  onDeleteProduct,
   onBulkUpdateProducts,
   onImportCsvProducts,
 }) => {
+  const { t } = useLanguage();
   const canManage =
     user.role === 'OWNER' ||
     user.role === 'BUSINESS_MANAGER' ||
@@ -90,6 +98,8 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   const [catFilter, setCatFilter] = useState<string>('ALL');
   const [showArchived, setShowArchived] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [confirmDeleteProdId, setConfirmDeleteProdId] = useState<string | null>(null);
+  const [confirmDeleteCatId, setConfirmDeleteCatId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Category quick modal
@@ -291,7 +301,45 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     }
     setCatName('');
     setShowCategoryModal(false);
-    setFeedback({ type: 'ok', text: 'Category added.' });
+    setFeedback({ type: 'ok', text: t('Kundi jipya limeongezwa.', 'Category added.') });
+  };
+
+  const handleDeleteCategoryClick = async (categoryId: string, categoryName: string) => {
+    if (!onDeleteCategory) return;
+    setFeedback(null);
+    const res = await onDeleteCategory(categoryId);
+    setConfirmDeleteCatId(null);
+    if (!res.ok) {
+      setFeedback({
+        type: 'err',
+        text: res.error || t('Imeshindikana kufuta kundi.', 'Could not delete category.'),
+      });
+      return;
+    }
+    if (catFilter === categoryId) setCatFilter('ALL');
+    setFeedback({
+      type: 'ok',
+      text: t(`Kundi "${categoryName}" limefutwa.`, `Category "${categoryName}" deleted.`),
+    });
+  };
+
+  const handleDeleteProductClick = async (prod: Product) => {
+    if (!onDeleteProduct) return;
+    setFeedback(null);
+    const res = await onDeleteProduct(prod.id);
+    setConfirmDeleteProdId(null);
+    if (!res.ok) {
+      setFeedback({
+        type: 'err',
+        text: res.error || t('Imeshindikana kufuta bidhaa.', 'Could not delete product.'),
+      });
+      return;
+    }
+    setSelectedIds((prev) => prev.filter((id) => id !== prod.id));
+    setFeedback({
+      type: 'ok',
+      text: t(`Bidhaa "${prod.name}" imefutwa kabisa.`, `Product "${prod.name}" deleted.`),
+    });
   };
 
   const handleBulkSubmit = async (e: React.FormEvent) => {
@@ -439,10 +487,13 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-royal-950">
-            Products &amp; Categories · {business.name}
+            {t('Bidhaa na Makundi', 'Products & Categories')} · {business.name}
           </h1>
           <p className="text-xs sm:text-sm text-slate-600">
-            Manage SKUs, barcodes, variants, modifiers, wholesale pricing, and CSV imports.
+            {t(
+              'Simamia bidhaa, bei ya kununua/kuuza/jumla, stoki ya mwanzo, makundi na ufutaji.',
+              'Manage SKUs, barcodes, variants, wholesale pricing, deletions, and CSV imports.'
+            )}
           </p>
         </div>
 
@@ -472,7 +523,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                 className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
                 <FolderPlus className="w-4 h-4" />
-                <span>Category</span>
+                <span>{t('Kundi Jipya', 'Category')}</span>
               </button>
               <button
                 type="button"
@@ -480,7 +531,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                 className="min-h-[44px] px-4 rounded-xl bg-royal-900 hover:bg-royal-800 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
                 <PackagePlus className="w-4 h-4 text-amber-400" />
-                <span>Add Product</span>
+                <span>{t('Ongeza Bidhaa', 'Add Product')}</span>
               </button>
             </>
           )}
@@ -543,6 +594,66 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
             <span>Show Archived</span>
           </label>
         </div>
+
+        {bizCategories.length > 0 && (
+          <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-semibold text-slate-500">
+              {t('Makundi (Categories):', 'Categories:')}
+            </span>
+            {bizCategories.map((c) => {
+              const count = state.products.filter(
+                (p) => p.businessId === business.id && p.categoryId === c.id && !p.archived
+              ).length;
+              const isConfirming = confirmDeleteCatId === c.id;
+              return (
+                <div
+                  key={c.id}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-xs"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setCatFilter(catFilter === c.id ? 'ALL' : c.id)}
+                    className={`font-semibold cursor-pointer ${
+                      catFilter === c.id ? 'text-royal-900 underline' : 'text-slate-700'
+                    }`}
+                  >
+                    {c.name} ({count})
+                  </button>
+                  {canManage && onDeleteCategory && (
+                    isConfirming ? (
+                      <div className="inline-flex items-center gap-1 ml-1">
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteCategoryClick(c.id, c.name)}
+                          className="px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-bold cursor-pointer"
+                        >
+                          {t('Futa', 'Delete')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteCatId(null)}
+                          className="px-1.5 py-0.5 rounded border border-slate-300 bg-white text-slate-600 text-[10px] cursor-pointer"
+                        >
+                          {t('Hapana', 'No')}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteCatId(c.id)}
+                        title={t(`Futa kundi ${c.name}`, `Delete category ${c.name}`)}
+                        aria-label={`Delete category ${c.name}`}
+                        className="p-0.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         {canManage && selectedIds.length > 0 && (
           <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -685,25 +796,55 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                       </td>
                       {canManage && (
                         <td className="py-3 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openEditModal(p)}
-                              className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-medium text-slate-700 inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                              <span>Edit</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleToggleArchive(p)}
-                              className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-medium text-slate-600 inline-flex items-center gap-1 cursor-pointer"
-                              title={p.archived ? 'Restore product' : 'Archive product'}
-                            >
-                              <Archive className="w-3.5 h-3.5" />
-                              <span>{p.archived ? 'Restore' : 'Archive'}</span>
-                            </button>
-                          </div>
+                          {confirmDeleteProdId === p.id ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteProductClick(p)}
+                                className="min-h-[34px] px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+                              >
+                                {t('Thibitisha Futa', 'Confirm Delete')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteProdId(null)}
+                                className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 cursor-pointer"
+                              >
+                                {t('Ghairi', 'Cancel')}
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(p)}
+                                className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-medium text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>{t('Hariri', 'Edit')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleArchive(p)}
+                                className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-medium text-slate-600 inline-flex items-center gap-1 cursor-pointer"
+                                title={p.archived ? 'Restore product' : 'Archive product'}
+                              >
+                                <Archive className="w-3.5 h-3.5" />
+                                <span>{p.archived ? t('Rejesha', 'Restore') : t('Hifadhi', 'Archive')}</span>
+                              </button>
+                              {onDeleteProduct && (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteProdId(p.id)}
+                                  className="min-h-[36px] px-2.5 rounded-lg border border-red-200 hover:bg-red-50 text-xs font-medium text-red-700 inline-flex items-center gap-1 cursor-pointer"
+                                  title={t('Futa bidhaa kabisa', 'Delete product permanently')}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>{t('Futa', 'Delete')}</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </td>
                       )}
                     </tr>
@@ -797,10 +938,23 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
               </button>
             </div>
 
+            <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 text-[11px] text-royal-950 flex items-start gap-2">
+              <HelpCircle className="w-4 h-4 text-royal-800 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold">
+                  {t('Mwongozo Mfupi wa Kujaza Bidhaa:', 'Quick Field Guide:')}
+                </span>{' '}
+                {t(
+                  'Weka "Opening Stock Qty" (> 0) ili bidhaa ionekane dukani na mfanyakazi aweze kuiuza kwenye POS.',
+                  'Set "Opening Stock Qty" (> 0) so the item has shelf stock and staff can sell it in POS.'
+                )}
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Product / Service Name *
+                  {t('Jina la Bidhaa / Huduma *', 'Product / Service Name *')}
                 </label>
                 <input
                   type="text"
@@ -840,7 +994,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Category
+                  {t('Kundi (Category)', 'Category')}
                 </label>
                 <select
                   value={pCatId}
@@ -857,20 +1011,26 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Unit of Measure
+                  {t('Kipimo cha Kuuza (Unit of Measure)', 'Unit of Measure')}
                 </label>
                 <input
                   type="text"
                   value={pUom}
                   onChange={(e) => setPUom(e.target.value)}
-                  placeholder="Unit, Pack, Ream, Bag, Session"
+                  placeholder="kg, 1 kg, Unit, Pack, Bottle, Box"
                   className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm"
                 />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {t(
+                    'Andika jina la kipimo tu (mf. "kg" au "1 kg" kwa misumari, au Chupa/Pakiti). USIWEKE bei hapa — bei ya 1 kg unaweka kwenye Bei ya Kununulia na Bei ya Kuuza hapa chini.',
+                    'Enter the unit name only (e.g. "kg" or "1 kg" for nails, Bottle, Pack). Do NOT enter price here — put the price per 1 kg in Purchase/Selling/Wholesale Price below.'
+                  )}
+                </p>
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Purchase Cost (TZS)
+                  {t('Bei ya Kununulia / Mtaji (Purchase Cost TZS)', 'Purchase Cost (TZS)')}
                 </label>
                 <input
                   type="number"
@@ -879,11 +1039,17 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                   onChange={(e) => setPCost(e.target.value)}
                   className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono"
                 />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {t(
+                    'Bei uliyonunulia kwa msambazaji kwa kipimo 1 — inatumika kupima faida.',
+                    'Cost paid to supplier per 1 unit — used to calculate profit.'
+                  )}
+                </p>
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Selling Price (TZS) *
+                  {t('Bei ya Kuuza Rejareja (Selling Price TZS) *', 'Selling Price (TZS) *')}
                 </label>
                 <input
                   type="number"
@@ -893,11 +1059,17 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                   onChange={(e) => setPPrice(e.target.value)}
                   className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono"
                 />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {t(
+                    'Bei ya kawaida unayomuuzia mteja dukani.',
+                    'Standard retail price charged to walk-in customers.'
+                  )}
+                </p>
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Wholesale Price (TZS)
+                  {t('Bei ya Jumla (Wholesale Price TZS)', 'Wholesale Price (TZS)')}
                 </label>
                 <input
                   type="number"
@@ -906,18 +1078,24 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                   onChange={(e) => setPWholesale(e.target.value)}
                   className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono"
                 />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {t(
+                    'Bei kwa wanunuzi wa jumla (kama huuzi jumla weka sawa na Bei ya Kuuza).',
+                    'Price for bulk buyers (if retail only, set equal to Selling Price).'
+                  )}
+                </p>
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Preferred Supplier
+                  {t('Msambazaji (Preferred Supplier)', 'Preferred Supplier')}
                 </label>
                 <select
                   value={pSupplierId}
                   onChange={(e) => setPSupplierId(e.target.value)}
                   className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm bg-white"
                 >
-                  <option value="">None specified</option>
+                  <option value="">{t('Hajachaguliwa', 'None specified')}</option>
                   {bizSuppliers.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name}
@@ -934,7 +1112,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                     onChange={(e) => setPTrackStock(e.target.checked)}
                     className="w-4 h-4 accent-royal-900"
                   />
-                  <span>Track Inventory</span>
+                  <span>{t('Fuatilia Stoki (Track Stock)', 'Track Inventory')}</span>
                 </label>
                 <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
                   <input
@@ -943,14 +1121,14 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                     onChange={(e) => setPTaxable(e.target.checked)}
                     className="w-4 h-4 accent-royal-900"
                   />
-                  <span>Taxable</span>
+                  <span>{t('Ina Kodi (Taxable)', 'Taxable')}</span>
                 </label>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Min Stock Alert
+                    {t('Kiwango cha Chini cha Tahadhari', 'Min Stock Alert')}
                   </label>
                   <input
                     type="number"
@@ -963,7 +1141,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Tax Rate (%)
+                    {t('Asilimia ya Kodi (%)', 'Tax Rate (%)')}
                   </label>
                   <input
                     type="number"
@@ -981,7 +1159,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                 <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Opening Stock Branch
+                      {t('Duka / Tawi la Stoki ya Mwanzo', 'Opening Stock Branch')}
                     </label>
                     <select
                       value={pOpeningBranchId}
@@ -997,7 +1175,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Opening Stock Qty
+                      {t('Idadi ya Stoki ya Mwanzo (Opening Stock Qty)', 'Opening Stock Qty')}
                     </label>
                     <input
                       type="number"
@@ -1006,6 +1184,12 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                       onChange={(e) => setPOpeningQty(e.target.value)}
                       className="w-full h-10 px-3 rounded-lg border border-slate-200 text-xs font-mono"
                     />
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      {t(
+                        'Idadi halisi iliyopo dukani leo. Ikiwa 0, mfanyakazi hataweza kuuza hadi uongeze stoki.',
+                        'Actual shelf count today. If 0, cashiers cannot sell until stock is added.'
+                      )}
+                    </p>
                   </div>
                 </div>
               )}

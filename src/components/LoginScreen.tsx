@@ -21,6 +21,7 @@ import {
 import { BUSINESS_DEMO_USERS } from '../data/businessDemoData.ts';
 import { DEMO_USERS } from '../data/demoData';
 import { auth, signInWithGoogle, signOutFirebase } from '../firebase';
+import { LanguageToggle, useLanguage } from '../i18n';
 import { loadCloudVaultFromFirestore } from '../services/cloudVault';
 import type { UserAccount } from '../types';
 import { BrandMark } from './BrandMark';
@@ -46,6 +47,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   onLoginSuccess,
   isOffline = false,
 }) => {
+  const { t } = useLanguage();
   const initialCachedMode = loadCachedRuntimeMode();
   const initialDemoAllowed = initialCachedMode?.demoModeAllowed === true;
 
@@ -502,7 +504,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       const fbUser = firebaseUser ?? (await signInWithGoogle());
       setFirebaseUser(fbUser);
       const [{ snapshot }, idToken] = await Promise.all([
-        loadCloudVaultFromFirestore(fbUser),
+        loadCloudVaultFromFirestore(fbUser).catch(() => ({ snapshot: null })),
         fbUser.getIdToken(),
       ]);
       const res = await fetch('/api/auth/cloud-restore', {
@@ -531,13 +533,28 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         error?: string;
       };
       if (!res.ok || !data.user) {
-        setError(data.error || 'Imeshindikana kuingia kupitia Google Cloud.');
+        setError(
+          data.error ||
+            t(
+              'Imeshindikana kuingia kupitia Google Cloud.',
+              'Could not sign in via Google Cloud.'
+            )
+        );
         return;
       }
       onLoginSuccess({ token: data.token ?? null, user: data.user });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google Sign-In imeshindwa.';
-      if (!msg.includes('popup-closed-by-user')) {
+      if (msg.includes('unauthorized-domain')) {
+        const host =
+          typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setError(
+          t(
+            `Domain (${host}) bado haijaruhusiwa kwenye Firebase Authentication. Nenda Firebase Console -> Authentication -> Settings -> Authorized domains, kisha uongeze "${host}".`,
+            `Domain (${host}) is not yet authorized in Firebase Authentication. Go to Firebase Console -> Authentication -> Settings -> Authorized domains and add "${host}".`
+          )
+        );
+      } else if (!msg.includes('popup-closed-by-user')) {
         setError(msg);
       }
     } finally {
@@ -565,9 +582,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             <BrandMark
               variant="light"
               title="AVALON SYSTEM"
-              subtitle="Money Services & Multi-Business POS"
+              subtitle={t('Wakala wa Fedha & Biashara POS', 'Money Services & Multi-Business POS')}
             />
-            <PWAInstallButton compact />
+            <div className="flex items-center gap-2 shrink-0">
+              <LanguageToggle variant="dark" compact />
+              <PWAInstallButton compact />
+            </div>
           </div>
 
           <div className="mt-8 lg:mt-14 max-w-md">
@@ -650,14 +670,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 pb-5 border-b border-slate-100">
               <div>
                 <h2 className="font-display text-xl font-bold text-royal-950">
-                  {authMode === 'BOOTSTRAP' ? 'First-Time Owner Setup' : 'Staff Sign In'}
+                  {authMode === 'BOOTSTRAP'
+                    ? t('Usanidi wa Kwanza wa Mmiliki (Owner)', 'First-Time Owner Setup')
+                    : t('Ingia Kazini (Wafanyakazi & Mmiliki)', 'Staff & Owner Sign In')}
                 </h2>
                 <p className="text-sm text-slate-500 mt-0.5">
                   {authMode === 'BOOTSTRAP'
-                    ? 'Provision the initial Owner account using your one-time bootstrap token'
+                    ? t(
+                        'Unda akaunti ya kwanza ya Mmiliki kwa kutumia token ya usalama',
+                        'Provision the initial Owner account using your one-time bootstrap token'
+                      )
                     : demoModeAllowed
-                    ? 'Demo Environment · Server-verified session per employee device'
-                    : 'Production Environment · Server-verified session per employee device'}
+                    ? t(
+                        'Mazingira ya Demo · Kikao kilichothibitishwa kwa kila kifaa',
+                        'Demo Environment · Server-verified session per employee device'
+                      )
+                    : t(
+                        'Mazingira Halisi (Production) · Kikao kilichothibitishwa kwa kila kifaa',
+                        'Production Environment · Server-verified session per employee device'
+                      )}
                 </p>
               </div>
               {bootstrapRequired && (
@@ -985,8 +1016,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       )}
                       <span>
                         {firebaseUser
-                          ? `Ingia / Rejesha Cloud kama ${firebaseUser.email}`
-                          : 'Ingia na Google (Hifadhi ya Kudumu Cloud)'}
+                          ? t(
+                              `Ingia / Rejesha Cloud kama ${firebaseUser.email}`,
+                              `Sign In / Restore Cloud as ${firebaseUser.email}`
+                            )
+                          : t(
+                              'Ingia na Google (Mmiliki au Mfanyakazi)',
+                              'Sign In with Google (Owner or Staff)'
+                            )}
                       </span>
                     </button>
                     {firebaseUser && (

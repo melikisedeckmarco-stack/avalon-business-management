@@ -915,8 +915,69 @@ async function startServer() {
     );
 
     if (nonDemoOwners.length > 0 && !matchingNonDemoOwner) {
+      const matchingStaff = existingUsers.find(
+        (u) =>
+          u.profile.role !== 'OWNER' &&
+          u.profile.email.toLowerCase() === verified.email
+      );
+
+      if (matchingStaff && body.autoLogin !== false) {
+        if (matchingStaff.profile.active === false) {
+          res.status(403).json({
+            error: `Akaunti yako (${verified.email}) imezimwa. Wasiliana na Mmiliki (Owner).`,
+          });
+          return;
+        }
+        const staffProfile = matchingStaff.profile;
+        const clientIp = resolveClientIp(req);
+        const devCtx = resolveSanitizedDeviceContext(
+          req.headers as Record<string, unknown>,
+          staffProfile.deviceId || 'DEV-STAFF-GOOGLE'
+        );
+        const { token, sid, deviceId, expiresAtMs } = signSessionToken(staffProfile, {
+          deviceId: devCtx.hasClientDeviceId ? devCtx.deviceId : staffProfile.deviceId,
+          deviceLabel: devCtx.deviceLabel,
+          ipAddress: clientIp,
+        });
+
+        withDbTransaction(() => {
+          const state = getMoneyState();
+          appendMoneyAudit(state, {
+            userId: staffProfile.id,
+            userName: staffProfile.name,
+            userRole: staffProfile.role,
+            branchId: staffProfile.branchId || 'ALL',
+            deviceId,
+            action: 'LOGIN',
+            summary: `Staff signed in via verified Google account (${staffProfile.email})`,
+            severity: 'INFO',
+          });
+          saveMoneyState(state);
+        });
+
+        res.setHeader(
+          'Set-Cookie',
+          buildSessionCookieHeader(token, expiresAtMs, {
+            secure: isHttpsRequest(req),
+          })
+        );
+        res.json({
+          ok: true,
+          restoredFromCloud: false,
+          provisionedNewOwner: false,
+          needsInitialCloudPush: false,
+          staffSignIn: true,
+          token,
+          sessionId: sid,
+          deviceId,
+          expiresAt: new Date(expiresAtMs).toISOString(),
+          user: staffProfile,
+        });
+        return;
+      }
+
       res.status(403).json({
-        error: `Another production Owner account is already active on this server. Signed-in Google account (${verified.email}) does not match.`,
+        error: `Akaunti hii ya Google (${verified.email}) haijasajiliwa kwenye mfumo huu. Mmiliki (Owner) anapaswa kuweka email hii kwenye Staff Management kwanza.`,
       });
       return;
     }
@@ -1632,6 +1693,12 @@ async function startServer() {
       return;
     }
 
+    const assignedBranchIdsInput = Array.isArray(body.assignedBranchIds)
+      ? body.assignedBranchIds.filter(
+          (x): x is string => typeof x === 'string' && x.trim().length > 0
+        )
+      : [];
+
     const moneyState = getMoneyState();
     const bizState = getBusinessState();
     const moneyBranch = branchIdInput
@@ -1640,8 +1707,19 @@ async function startServer() {
     const bizBranch = branchIdInput
       ? bizState.branches.find((b) => b.id === branchIdInput)
       : undefined;
-    const biz = businessIdInput
-      ? bizState.businesses.find((b) => b.id === businessIdInput)
+    const assignedBizBranch = assignedBranchIdsInput
+      .map((id) => bizState.branches.find((b) => b.id === id))
+      .find((b) => Boolean(b));
+
+    const resolvedBusinessId =
+      moduleRaw === 'MONEY_SERVICES'
+        ? null
+        : bizBranch
+        ? bizBranch.businessId
+        : businessIdInput || assignedBizBranch?.businessId || null;
+
+    const biz = resolvedBusinessId
+      ? bizState.businesses.find((b) => b.id === resolvedBusinessId)
       : undefined;
 
     const branchName =
@@ -1662,14 +1740,10 @@ async function startServer() {
       deviceId: `DEV-${roleRaw.slice(0, 3)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
       title: asStr(body.title).trim() || roleRaw.replace('_', ' '),
       moduleAccess: moduleRaw,
-      ...(businessIdInput ? { businessId: businessIdInput } : {}),
+      ...(resolvedBusinessId ? { businessId: resolvedBusinessId } : {}),
       ...(biz ? { businessName: biz.name } : {}),
       ...(Array.isArray(body.assignedBranchIds)
-        ? {
-            assignedBranchIds: body.assignedBranchIds.filter(
-              (x): x is string => typeof x === 'string' && x.trim().length > 0
-            ),
-          }
+        ? { assignedBranchIds: assignedBranchIdsInput }
         : {}),
       ...(Array.isArray(body.assignedTerminalIds)
         ? {
@@ -1826,8 +1900,26 @@ async function startServer() {
     const bizBranch = nextBranchId
       ? bizState.branches.find((b) => b.id === nextBranchId)
       : undefined;
-    const biz = nextBusinessId
-      ? bizState.businesses.find((b) => b.id === nextBusinessId)
+    const nextAssignedBranchIds = Array.isArray(body.assignedBranchIds)
+      ? body.assignedBranchIds.filter(
+          (x): x is string => typeof x === 'string' && x.trim().length > 0
+        )
+      : existing.profile.assignedBranchIds || [];
+    const assignedBizBranch = nextAssignedBranchIds
+      .map((id) => bizState.branches.find((b) => b.id === id))
+      .find((b) => Boolean(b));
+
+    const resolvedBusinessId =
+      existing.profile.role === 'OWNER'
+        ? existing.profile.businessId ?? null
+        : nextModule === 'MONEY_SERVICES'
+        ? null
+        : bizBranch
+        ? bizBranch.businessId
+        : nextBusinessId || assignedBizBranch?.businessId || null;
+
+    const biz = resolvedBusinessId
+      ? bizState.businesses.find((b) => b.id === resolvedBusinessId)
       : undefined;
 
     const nextBranchName =
@@ -1853,15 +1945,11 @@ async function startServer() {
       moduleAccess: existing.profile.role === 'OWNER' ? 'BOTH' : nextModule,
       branchId: nextBranchId,
       branchName: nextBranchName,
-      businessId: nextBusinessId,
+      businessId: resolvedBusinessId,
       businessName: biz?.name,
       title: body.title !== undefined ? asStr(body.title).trim() || existing.profile.title : existing.profile.title,
       ...(Array.isArray(body.assignedBranchIds)
-        ? {
-            assignedBranchIds: body.assignedBranchIds.filter(
-              (x): x is string => typeof x === 'string' && x.trim().length > 0
-            ),
-          }
+        ? { assignedBranchIds: nextAssignedBranchIds }
         : {}),
       ...(Array.isArray(body.assignedTerminalIds)
         ? {

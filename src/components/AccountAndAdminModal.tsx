@@ -472,7 +472,10 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     setStTitle(emp.title || '');
     setStRole(emp.role);
     setStModule(emp.moduleAccess || 'MONEY_SERVICES');
-    setStBusinessId(emp.businessId || businesses[0]?.id || '');
+    const empBranchBiz = emp.branchId
+      ? businessBranches.find((b) => b.id === emp.branchId)?.businessId
+      : undefined;
+    setStBusinessId(empBranchBiz || emp.businessId || businesses[0]?.id || '');
     setStBranchId(emp.branchId || '');
     setStTerminalIds(emp.assignedTerminalIds || []);
     setStAccessCode('');
@@ -794,7 +797,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     </h3>
                     <p className="text-[11px] text-slate-600 mt-0.5">
                       {isOwner
-                        ? 'Weka picha yako na namba ya simu kwa ajili ya kupokea muhtasari wa mauzo kila siku kwa WhatsApp au SMS.'
+                        ? 'Weka picha yako (JPG/PNG) na namba ya simu/WhatsApp. Taarifa hizi zinaonekana pia kwenye ukurasa wa umma wa AVALON na zinaleta ripoti za WhatsApp/SMS.'
                         : 'Unaweza kubadilisha picha yako na namba yako binafsi pekee (huwezi kubadilisha taarifa za mfanyakazi mwingine).'}
                     </p>
                   </div>
@@ -1295,7 +1298,23 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                       onChange={(e) => {
                         const mod = e.target.value as 'MONEY_SERVICES' | 'BUSINESS' | 'BOTH';
                         setStModule(mod);
-                        setStBranchId('');
+                        if (mod === 'BUSINESS') {
+                          const bizId = stBusinessId || businesses[0]?.id || '';
+                          setStBusinessId(bizId);
+                          const firstBizStore = businessBranches.find(
+                            (b) => !bizId || b.businessId === bizId
+                          );
+                          setStBranchId(firstBizStore?.id || '');
+                        } else if (mod === 'MONEY_SERVICES') {
+                          setStBranchId(moneyBranches[0]?.id || '');
+                        } else {
+                          const bizId = stBusinessId || businesses[0]?.id || '';
+                          setStBusinessId(bizId);
+                          const firstBizStore = businessBranches.find(
+                            (b) => !bizId || b.businessId === bizId
+                          );
+                          setStBranchId(firstBizStore?.id || moneyBranches[0]?.id || '');
+                        }
                       }}
                       className="h-10 px-3 rounded-xl border border-slate-200 bg-white font-semibold"
                     >
@@ -1306,7 +1325,19 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     {stModule !== 'MONEY_SERVICES' && (
                       <select
                         value={stBusinessId}
-                        onChange={(e) => setStBusinessId(e.target.value)}
+                        onChange={(e) => {
+                          const nextBizId = e.target.value;
+                          setStBusinessId(nextBizId);
+                          const matchesCurrent = businessBranches.some(
+                            (b) => b.id === stBranchId && b.businessId === nextBizId
+                          );
+                          if (!matchesCurrent && stModule === 'BUSINESS') {
+                            const firstStore = businessBranches.find(
+                              (b) => b.businessId === nextBizId
+                            );
+                            setStBranchId(firstStore?.id || '');
+                          }
+                        }}
                         className="h-10 px-3 rounded-xl border border-slate-200 bg-white"
                       >
                         <option value="">Select Business</option>
@@ -1319,10 +1350,21 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     )}
                     <select
                       value={stBranchId}
-                      onChange={(e) => setStBranchId(e.target.value)}
+                      onChange={(e) => {
+                        const nextBrId = e.target.value;
+                        setStBranchId(nextBrId);
+                        const matchedBizBr = businessBranches.find((b) => b.id === nextBrId);
+                        if (matchedBizBr) {
+                          setStBusinessId(matchedBizBr.businessId);
+                        }
+                      }}
                       className="h-10 px-3 rounded-xl border border-slate-200 bg-white"
                     >
-                      <option value="">All / Unassigned Branch</option>
+                      <option value="">
+                        {stModule === 'BUSINESS'
+                          ? 'All Stores in Business / Matawi Yote'
+                          : 'All / Unassigned Branch'}
+                      </option>
                       {branchOptions.map((b) => (
                         <option key={b.id} value={b.id}>
                           {b.label}

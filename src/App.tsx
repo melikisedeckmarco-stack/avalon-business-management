@@ -1487,8 +1487,8 @@ export default function App() {
   const bizRequest = useCallback(
     async <T,>(
       url: string,
-      method: 'POST' | 'PATCH',
-      body: unknown
+      method: 'POST' | 'PATCH' | 'DELETE',
+      body?: unknown
     ): Promise<{ ok: boolean; data?: T; error?: string }> => {
       if (isOffline) {
         return { ok: false, error: 'This operation requires an online backend connection.' };
@@ -1496,7 +1496,7 @@ export default function App() {
       try {
         const res = await authFetch(url, {
           method,
-          body: JSON.stringify(body),
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         });
         const data = (await res.json().catch(() => ({}))) as T & { error?: string };
         if (!res.ok) {
@@ -1694,12 +1694,22 @@ export default function App() {
     ? businessState.branches.filter((br) => br.businessId === activeBusiness.id)
     : [];
 
+  const matchedStaffBizBranchId =
+    (user.branchId && activeBizBranches.some((b) => b.id === user.branchId)
+      ? user.branchId
+      : null) ||
+    user.assignedBranchIds?.find((id) =>
+      activeBizBranches.some((b) => b.id === id)
+    ) ||
+    activeBizBranches[0]?.id ||
+    'ALL';
+
   const safeBizBranchId =
-    user.role === 'CASHIER' || user.role === 'MANAGER'
-      ? user.branchId || activeBizBranches[0]?.id || 'ALL'
-      : selectedBizBranchId !== 'ALL' &&
-        activeBizBranches.some((b) => b.id === selectedBizBranchId)
+    selectedBizBranchId !== 'ALL' &&
+    activeBizBranches.some((b) => b.id === selectedBizBranchId)
       ? selectedBizBranchId
+      : user.role === 'CASHIER' || user.role === 'MANAGER'
+      ? matchedStaffBizBranchId
       : 'ALL';
 
   // Pending & Failed sync counters
@@ -1956,11 +1966,17 @@ export default function App() {
               onCreateCategory={(p) =>
                 bizRequest('/api/business/categories', 'POST', p)
               }
+              onDeleteCategory={(catId) =>
+                bizRequest(`/api/business/categories/${catId}`, 'DELETE')
+              }
               onCreateProduct={(p) =>
                 bizRequest('/api/business/products', 'POST', p)
               }
               onUpdateProduct={(id, p) =>
                 bizRequest(`/api/business/products/${id}`, 'PATCH', p)
+              }
+              onDeleteProduct={(id) =>
+                bizRequest(`/api/business/products/${id}`, 'DELETE')
               }
               onBulkUpdateProducts={async (p) => {
                 const res = await bizRequest<{ updatedCount: number }>(

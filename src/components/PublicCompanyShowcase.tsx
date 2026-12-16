@@ -10,6 +10,7 @@ import {
   Store,
   UserCheck,
 } from 'lucide-react';
+import { LanguageToggle, useLanguage } from '../i18n';
 import { formatPhoneForSms, formatPhoneForWhatsApp } from '../utils/formatters';
 
 export interface PublicCompanyProfile {
@@ -48,6 +49,7 @@ export const PublicCompanyShowcase: React.FC<PublicCompanyShowcaseProps> = ({
   profile,
   onGoToSignIn,
 }) => {
+  const { t } = useLanguage();
   const owner = profile.ownerContact;
   const waPhone = formatPhoneForWhatsApp(owner?.phone);
   const smsPhone = formatPhoneForSms(owner?.phone);
@@ -91,14 +93,17 @@ export const PublicCompanyShowcase: React.FC<PublicCompanyShowcaseProps> = ({
             </a>
           </nav>
 
-          <button
-            type="button"
-            onClick={onGoToSignIn}
-            className="min-h-[40px] px-4 py-2 rounded-xl bg-royal-900 hover:bg-royal-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <span>Ingia Kazini</span>
-            <ArrowRight className="w-3.5 h-3.5 text-amber-400" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <LanguageToggle compact />
+            <button
+              type="button"
+              onClick={onGoToSignIn}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-royal-900 hover:bg-royal-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span>{t('Ingia Kazini', 'Staff Sign In')}</span>
+              <ArrowRight className="w-3.5 h-3.5 text-amber-400" />
+            </button>
+          </div>
         </div>
       </header>
 

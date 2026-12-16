@@ -67,30 +67,74 @@ function makeInventoryId(
   return `${branchId}__${productId}__${variantId || 'DEFAULT'}`;
 }
 
+function getAllowedBusinessIds(user: UserAccount, state: BusinessAppState): string[] {
+  if (user.role === 'OWNER' || user.role === 'AUDITOR') {
+    return state.businesses.map((b) => b.id);
+  }
+  if (user.moduleAccess === 'MONEY_SERVICES') {
+    return [];
+  }
+
+  const branchDerivedBizIds = new Set<string>();
+  const branchIdSet = new Set<string>(user.assignedBranchIds || []);
+  if (user.branchId) branchIdSet.add(user.branchId);
+  for (const br of state.branches) {
+    if (branchIdSet.has(br.id)) {
+      branchDerivedBizIds.add(br.businessId);
+    }
+  }
+
+  if (branchDerivedBizIds.size > 0) {
+    return Array.from(branchDerivedBizIds);
+  }
+
+  if (user.businessId && state.businesses.some((b) => b.id === user.businessId)) {
+    return [user.businessId];
+  }
+
+  if (user.role === 'BUSINESS_MANAGER') {
+    return state.businesses.map((b) => b.id);
+  }
+
+  return [];
+}
+
 function isBusinessUserAllowed(user: UserAccount): boolean {
   if (user.role === 'OWNER' || user.role === 'AUDITOR') return true;
   if (user.role === 'BUSINESS_MANAGER') return true;
-  return Boolean(user.businessId && user.moduleAccess !== 'MONEY_SERVICES');
+  return Boolean(
+    user.moduleAccess !== 'MONEY_SERVICES' &&
+      (user.businessId || user.branchId || (user.assignedBranchIds && user.assignedBranchIds.length > 0))
+  );
 }
 
-function canAccessBusiness(user: UserAccount, businessId: string): boolean {
+function canAccessBusiness(
+  user: UserAccount,
+  businessId: string,
+  state?: BusinessAppState
+): boolean {
   if (!isBusinessUserAllowed(user)) return false;
   if (user.role === 'OWNER' || user.role === 'AUDITOR') return true;
-  return user.businessId === businessId;
+  const st = state || getBusinessState();
+  return getAllowedBusinessIds(user, st).includes(businessId);
 }
 
 function getAllowedBranchIds(user: UserAccount, state: BusinessAppState, businessId: string): string[] {
   const bizBranches = state.branches.filter((b) => b.businessId === businessId).map((b) => b.id);
   if (user.role === 'OWNER' || user.role === 'AUDITOR') return bizBranches;
-  if (user.businessId !== businessId) return [];
+  if (!getAllowedBusinessIds(user, state).includes(businessId)) return [];
   if (user.role === 'BUSINESS_MANAGER') return bizBranches;
   const assigned = new Set<string>(user.assignedBranchIds || []);
   if (user.branchId) assigned.add(user.branchId);
-  return bizBranches.filter((id) => assigned.has(id));
+  const explicitBizMatches = bizBranches.filter((id) => assigned.has(id));
+  if (explicitBizMatches.length === 0) {
+    return bizBranches;
+  }
+  return explicitBizMatches;
 }
 
 function canAccessBranch(user: UserAccount, state: BusinessAppState, businessId: string, branchId: string): boolean {
-  if (!canAccessBusiness(user, businessId)) return false;
+  if (!canAccessBusiness(user, businessId, state)) return false;
   const allowed = getAllowedBranchIds(user, state, businessId);
   return allowed.includes(branchId);
 }
@@ -192,17 +236,22 @@ export function filterBusinessStateForUser(
     return full;
   }
 
-  const bizId = user.businessId || '';
-  const allowedBranches = new Set(getAllowedBranchIds(user, full, bizId));
+  const allowedBizIds = new Set(getAllowedBusinessIds(user, full));
+  const allowedBranches = new Set<string>();
+  for (const bId of allowedBizIds) {
+    for (const brId of getAllowedBranchIds(user, full, bId)) {
+      allowedBranches.add(brId);
+    }
+  }
   const isBizMgr = user.role === 'BUSINESS_MANAGER';
 
   const scoped: BusinessAppState = {
-    businesses: full.businesses.filter((b) => b.id === bizId),
+    businesses: full.businesses.filter((b) => allowedBizIds.has(b.id)),
     branches: full.branches.filter((b) =>
-      b.businessId === bizId && (isBizMgr || allowedBranches.has(b.id))
+      allowedBizIds.has(b.businessId) && (isBizMgr || allowedBranches.has(b.id))
     ),
     terminals: full.terminals.filter((t) => {
-      if (t.businessId !== bizId) return false;
+      if (!allowedBizIds.has(t.businessId)) return false;
       if (isBizMgr) return true;
       if (!allowedBranches.has(t.branchId)) return false;
       if (user.assignedTerminalIds && user.assignedTerminalIds.length > 0) {
@@ -211,69 +260,69 @@ export function filterBusinessStateForUser(
       return true;
     }),
     categories: full.categories.filter((c) => {
-      if (c.businessId !== bizId) return false;
+      if (!allowedBizIds.has(c.businessId)) return false;
       if (user.assignedCategoryIds && user.assignedCategoryIds.length > 0) {
         return user.assignedCategoryIds.includes(c.id);
       }
       return true;
     }),
     products: full.products.filter((p) => {
-      if (p.businessId !== bizId) return false;
+      if (!allowedBizIds.has(p.businessId)) return false;
       if (user.assignedCategoryIds && user.assignedCategoryIds.length > 0) {
         return user.assignedCategoryIds.includes(p.categoryId);
       }
       return true;
     }),
     inventory: full.inventory.filter(
-      (i) => i.businessId === bizId && (isBizMgr || allowedBranches.has(i.branchId))
+      (i) => allowedBizIds.has(i.businessId) && (isBizMgr || allowedBranches.has(i.branchId))
     ),
     stockMovements: full.stockMovements.filter(
-      (m) => m.businessId === bizId && (isBizMgr || allowedBranches.has(m.branchId))
+      (m) => allowedBizIds.has(m.businessId) && (isBizMgr || allowedBranches.has(m.branchId))
     ),
     stockTransfers: full.stockTransfers.filter(
       (t) =>
-        t.businessId === bizId &&
+        allowedBizIds.has(t.businessId) &&
         (isBizMgr ||
           allowedBranches.has(t.fromBranchId) ||
           allowedBranches.has(t.toBranchId))
     ),
     stockCounts: full.stockCounts.filter(
-      (c) => c.businessId === bizId && (isBizMgr || allowedBranches.has(c.branchId))
+      (c) => allowedBizIds.has(c.businessId) && (isBizMgr || allowedBranches.has(c.branchId))
     ),
-    suppliers: full.suppliers.filter((s) => s.businessId === bizId),
+    suppliers: full.suppliers.filter((s) => allowedBizIds.has(s.businessId)),
     purchaseOrders: full.purchaseOrders.filter(
-      (p) => p.businessId === bizId && (isBizMgr || allowedBranches.has(p.branchId))
+      (p) => allowedBizIds.has(p.businessId) && (isBizMgr || allowedBranches.has(p.branchId))
     ),
     supplierPayments: full.supplierPayments.filter(
-      (sp) => sp.businessId === bizId && (isBizMgr || allowedBranches.has(sp.branchId))
+      (sp) => allowedBizIds.has(sp.businessId) && (isBizMgr || allowedBranches.has(sp.branchId))
     ),
-    customers: full.customers.filter((c) => c.businessId === bizId),
+    customers: full.customers.filter((c) => allowedBizIds.has(c.businessId)),
     shifts: full.shifts.filter(
-      (s) => s.businessId === bizId && (isBizMgr || allowedBranches.has(s.branchId))
+      (s) => allowedBizIds.has(s.businessId) && (isBizMgr || allowedBranches.has(s.branchId))
     ),
     attendance: full.attendance.filter(
       (a) =>
-        a.businessId === bizId &&
+        allowedBizIds.has(a.businessId) &&
         (isBizMgr || user.role === 'MANAGER'
           ? allowedBranches.has(a.branchId)
           : a.userId === user.id)
     ),
     expenses: full.expenses.filter(
-      (e) => e.businessId === bizId && (isBizMgr || allowedBranches.has(e.branchId))
+      (e) => allowedBizIds.has(e.businessId) && (isBizMgr || allowedBranches.has(e.branchId))
     ),
     sales: full.sales.filter((s) =>
-      s.businessId === bizId &&
+      allowedBizIds.has(s.businessId) &&
       (isBizMgr || user.role === 'MANAGER'
         ? allowedBranches.has(s.branchId)
         : allowedBranches.has(s.branchId))
     ),
-    employees: full.employees.filter((e) => e.businessId === bizId),
+    employees: full.employees.filter((e) => Boolean(e.businessId && allowedBizIds.has(e.businessId))),
     auditLogs:
       user.role === 'CASHIER'
         ? []
         : full.auditLogs.filter(
             (l) =>
-              l.businessId === bizId &&
+              allowedBizIds.has(l.businessId) &&
               (isBizMgr || l.branchId === 'ALL' || allowedBranches.has(l.branchId))
           ),
     lastPosSyncAt: full.lastPosSyncAt,
@@ -1239,6 +1288,52 @@ export function registerBusinessRoutes(
     res.status(201).json({ category: cat });
   });
 
+  app.delete('/api/business/categories/:id', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageProducts')) {
+      res.status(403).json({ error: 'Permission denied: cannot delete categories.' });
+      return;
+    }
+    try {
+      const deleted = withDbTransaction(() => {
+        const state = getBusinessState();
+        const cat = state.categories.find((c) => c.id === req.params.id);
+        if (!cat) throw { status: 404, message: 'Category not found.' };
+        if (!canAccessBusiness(user, cat.businessId)) {
+          throw { status: 403, message: 'Cannot delete category of another business.' };
+        }
+        state.categories = state.categories.filter((c) => c.id !== cat.id);
+        const fallbackCat = state.categories.find(
+          (c) => c.businessId === cat.businessId && !c.archived
+        );
+        const now = new Date().toISOString();
+        for (const p of state.products) {
+          if (p.businessId === cat.businessId && p.categoryId === cat.id) {
+            p.categoryId = fallbackCat?.id || '';
+            p.updatedAt = now;
+          }
+        }
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: cat.businessId,
+          branchId: 'ALL',
+          deviceId: user.deviceId,
+          action: 'PRODUCT_UPDATED',
+          summary: `Deleted category ${cat.name}`,
+          severity: 'INFO',
+        });
+        saveBusinessState(state);
+        return cat;
+      });
+      res.json({ ok: true, deletedCategoryId: deleted.id });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Failed to delete category.' });
+    }
+  });
+
   // 6. Products CRUD + Bulk + CSV Import
   app.post('/api/business/products', requireAuth, (req: AuthedBizRequest, res) => {
     const user = req.authUser!;
@@ -1452,6 +1547,43 @@ export function registerBusinessRoutes(
     } catch (err: unknown) {
       const e = err as { status?: number; message?: string };
       res.status(e.status || 400).json({ error: e.message || 'Failed to update product.' });
+    }
+  });
+
+  app.delete('/api/business/products/:id', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageProducts')) {
+      res.status(403).json({ error: 'Permission denied: cannot delete products.' });
+      return;
+    }
+    try {
+      const deleted = withDbTransaction(() => {
+        const state = getBusinessState();
+        const prod = state.products.find((p) => p.id === req.params.id);
+        if (!prod) throw { status: 404, message: 'Product not found.' };
+        if (!canAccessBusiness(user, prod.businessId)) {
+          throw { status: 403, message: 'Cannot delete product of another business.' };
+        }
+        state.products = state.products.filter((p) => p.id !== prod.id);
+        state.inventory = state.inventory.filter((inv) => inv.productId !== prod.id);
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: prod.businessId,
+          branchId: 'ALL',
+          deviceId: user.deviceId,
+          action: 'PRODUCT_UPDATED',
+          summary: `Deleted product ${prod.name} (${prod.sku})`,
+          severity: 'INFO',
+        });
+        saveBusinessState(state);
+        return prod;
+      });
+      res.json({ ok: true, deletedProductId: deleted.id });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Failed to delete product.' });
     }
   });
 
