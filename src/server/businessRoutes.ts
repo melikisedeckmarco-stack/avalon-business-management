@@ -1814,25 +1814,24 @@ export function registerBusinessRoutes(
     }
   });
 
-  function getTanzanianPresetCatalog(industry: string, _businessName: string) {
-    const ind = (industry || '').toUpperCase();
-    if (ind.includes('STATIONERY')) {
+  function getTanzanianPresetCatalog(industry: string, businessName: string) {
+    const text = ((industry || '') + ' ' + (businessName || '')).toUpperCase();
+    if (text.includes('PHARMACY') || text.includes('DLDM') || text.includes('DAWA') || text.includes('MEDICAL') || text.includes('DISPENSARY')) {
       return {
         categories: [
-          { name: 'Kalamu & Karatasi (Pens & Paper)', colorHex: '#1849ab' },
-          { name: 'Daftari & Vitabu (Notebooks)', colorHex: '#0d9488' },
-          { name: 'Vifaa vya Ofisi (Office Supplies)', colorHex: '#d97706' },
+          { name: 'Dawa Muhimu (Essential Medicines)', colorHex: '#1849ab' },
+          { name: 'Vifaa vya Kwanza & Huduma (OTC & First Aid)', colorHex: '#059669' },
+          { name: 'Antibiotics & Anti-malarials', colorHex: '#0d9488' },
         ],
         products: [
-          { name: 'Counter Book 200 Pages', sku: 'STAT-CB-200', categoryName: 'Daftari & Vitabu (Notebooks)', purchaseCostTzs: 2500, sellingPriceTzs: 3500, wholesalePriceTzs: 3000, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 50 },
-          { name: 'A4 Photocopy Paper Ream (75gsm)', sku: 'STAT-A4-75', categoryName: 'Kalamu & Karatasi (Pens & Paper)', purchaseCostTzs: 9500, sellingPriceTzs: 13000, wholesalePriceTzs: 11500, unitOfMeasure: 'Ream', minStockLevel: 5, openingQty: 30 },
-          { name: 'BIC Blue Ballpoint Pens (Box of 50)', sku: 'STAT-BIC-BLU', categoryName: 'Kalamu & Karatasi (Pens & Paper)', purchaseCostTzs: 6500, sellingPriceTzs: 9000, wholesalePriceTzs: 8000, unitOfMeasure: 'Box', minStockLevel: 8, openingQty: 20 },
-          { name: 'Stapler Heavy Duty & Pins', sku: 'STAT-STAPLER', categoryName: 'Vifaa vya Ofisi (Office Supplies)', purchaseCostTzs: 4500, sellingPriceTzs: 7000, wholesalePriceTzs: 6000, unitOfMeasure: 'Piece', minStockLevel: 4, openingQty: 15 },
-          { name: 'Manila Folders (Pack of 10)', sku: 'STAT-FOLD-10', categoryName: 'Vifaa vya Ofisi (Office Supplies)', purchaseCostTzs: 2000, sellingPriceTzs: 3500, wholesalePriceTzs: 3000, unitOfMeasure: 'Pack', minStockLevel: 10, openingQty: 40 }
+          { name: 'Paracetamol 500mg Tablets (Tins of 100)', sku: 'PH-PARA-500', categoryName: 'Dawa Muhimu (Essential Medicines)', purchaseCostTzs: 2000, sellingPriceTzs: 3500, wholesalePriceTzs: 3000, unitOfMeasure: 'Tin', minStockLevel: 15, openingQty: 60 },
+          { name: 'Amoxicillin 250mg Capsules', sku: 'PH-AMOX-250', categoryName: 'Antibiotics & Anti-malarials', purchaseCostTzs: 4500, sellingPriceTzs: 7000, wholesalePriceTzs: 6000, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 40 },
+          { name: 'Zinc Sulfate 20mg Blister', sku: 'PH-ZNC-20', categoryName: 'Dawa Muhimu (Essential Medicines)', purchaseCostTzs: 1500, sellingPriceTzs: 2500, wholesalePriceTzs: 2100, unitOfMeasure: 'Pack', minStockLevel: 15, openingQty: 40 },
+          { name: 'Hand Sanitizer 500ml', sku: 'PH-SANI-500', categoryName: 'Vifaa vya Kwanza & Huduma (OTC & First Aid)', purchaseCostTzs: 4500, sellingPriceTzs: 7500, wholesalePriceTzs: 6500, unitOfMeasure: 'Bottle', minStockLevel: 10, openingQty: 30 }
         ]
       };
     }
-    if (ind.includes('HARDWARE')) {
+    if (text.includes('HARDWARE') || text.includes('UJENZI') || text.includes('VYUMA')) {
       return {
         categories: [
           { name: 'Vifaa vya Ujenzi (Building & Steel)', colorHex: '#1849ab' },
@@ -1848,7 +1847,23 @@ export function registerBusinessRoutes(
         ]
       };
     }
-    if (ind.includes('SALON')) {
+    if (text.includes('STATIONERY') || text.includes('VITABU') || text.includes('KALAMU')) {
+      return {
+        categories: [
+          { name: 'Kalamu & Karatasi (Pens & Paper)', colorHex: '#1849ab' },
+          { name: 'Daftari & Vitabu (Notebooks)', colorHex: '#0d9488' },
+          { name: 'Vifaa vya Ofisi (Office Supplies)', colorHex: '#d97706' },
+        ],
+        products: [
+          { name: 'Counter Book 200 Pages', sku: 'STAT-CB-200', categoryName: 'Daftari & Vitabu (Notebooks)', purchaseCostTzs: 2500, sellingPriceTzs: 3500, wholesalePriceTzs: 3000, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 50 },
+          { name: 'A4 Photocopy Paper Ream (75gsm)', sku: 'STAT-A4-75', categoryName: 'Kalamu & Karatasi (Pens & Paper)', purchaseCostTzs: 9500, sellingPriceTzs: 13000, wholesalePriceTzs: 11500, unitOfMeasure: 'Ream', minStockLevel: 5, openingQty: 30 },
+          { name: 'BIC Blue Ballpoint Pens (Box of 50)', sku: 'STAT-BIC-BLU', categoryName: 'Kalamu & Karatasi (Pens & Paper)', purchaseCostTzs: 6500, sellingPriceTzs: 9000, wholesalePriceTzs: 8000, unitOfMeasure: 'Box', minStockLevel: 8, openingQty: 20 },
+          { name: 'Stapler Heavy Duty & Pins', sku: 'STAT-STAPLER', categoryName: 'Vifaa vya Ofisi (Office Supplies)', purchaseCostTzs: 4500, sellingPriceTzs: 7000, wholesalePriceTzs: 6000, unitOfMeasure: 'Piece', minStockLevel: 4, openingQty: 15 },
+          { name: 'Manila Folders (Pack of 10)', sku: 'STAT-FOLD-10', categoryName: 'Vifaa vya Ofisi (Office Supplies)', purchaseCostTzs: 2000, sellingPriceTzs: 3500, wholesalePriceTzs: 3000, unitOfMeasure: 'Pack', minStockLevel: 10, openingQty: 40 }
+        ]
+      };
+    }
+    if (text.includes('SALON') || text.includes('SALUNI') || text.includes('NYWELE') || text.includes('VIPODOZI')) {
       return {
         categories: [
           { name: 'Dawa & Vifaa vya Nywele (Hair Products)', colorHex: '#db2777' },
@@ -1864,13 +1879,10 @@ export function registerBusinessRoutes(
     }
     return {
       categories: [
-        { name: 'Dawa Muhimu (Essential Medicines)', colorHex: '#1849ab' },
-        { name: 'Vifaa vya Kwanza & Huduma (OTC & First Aid)', colorHex: '#059669' },
+        { name: 'Bidhaa za Jumla (General Goods)', colorHex: '#1849ab' },
       ],
       products: [
-        { name: 'Paracetamol 500mg Tablets (Tins of 100)', sku: 'PH-PARA-500', categoryName: 'Dawa Muhimu (Essential Medicines)', purchaseCostTzs: 2000, sellingPriceTzs: 3500, wholesalePriceTzs: 3000, unitOfMeasure: 'Tin', minStockLevel: 15, openingQty: 60 },
-        { name: 'Amoxicillin 250mg Capsules', sku: 'PH-AMOX-250', categoryName: 'Dawa Muhimu (Essential Medicines)', purchaseCostTzs: 4500, sellingPriceTzs: 7000, wholesalePriceTzs: 6000, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 40 },
-        { name: 'Hand Sanitizer 500ml', sku: 'PH-SANI-500', categoryName: 'Vifaa vya Kwanza & Huduma (OTC & First Aid)', purchaseCostTzs: 4500, sellingPriceTzs: 7500, wholesalePriceTzs: 6500, unitOfMeasure: 'Bottle', minStockLevel: 10, openingQty: 30 }
+        { name: 'General Stock Item', sku: 'GEN-ITEM-1', categoryName: 'Bidhaa za Jumla (General Goods)', purchaseCostTzs: 1000, sellingPriceTzs: 1500, wholesalePriceTzs: 1200, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 50 }
       ]
     };
   }

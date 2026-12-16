@@ -26,6 +26,7 @@ import {
   MOBILE_MONEY_PROVIDERS,
   PROVIDER_NAMES,
 } from '../utils/formatters';
+import { SuccessNoticeBanner } from './SuccessNoticeBanner';
 
 interface FloatManagementViewProps {
   user: UserAccount;
@@ -77,6 +78,12 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
     type: 'ok' | 'err';
     msg: string;
   } | null>(null);
+  const [successAdjustment, setSuccessAdjustment] = useState<{
+    target: string;
+    direction: string;
+    amountTzs: number;
+    reference: string;
+  } | null>(null);
 
   const branchNameMap = useMemo(
     () => Object.fromEntries(branches.map((b) => [b.id, b.name])),
@@ -109,25 +116,31 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
       setFeedback({ type: 'err', msg: 'Enter an amount greater than 0 TZS.' });
       return;
     }
+    const refUsed =
+      refInput.trim().toUpperCase() ||
+      `ADJ-${Math.floor(1000 + Math.random() * 8999)}`;
     const res = await onAdjustFloat({
       branchId: branchToUse,
       target,
       direction,
       amountTzs: amount,
-      reference:
-        refInput.trim().toUpperCase() ||
-        `ADJ-${Math.floor(1000 + Math.random() * 8999)}`,
+      reference: refUsed,
       notes: notesInput.trim() || 'Super-agent rebalance (Demo)',
     });
     if (!res.ok) {
       setFeedback({ type: 'err', msg: res.error || 'Adjustment failed.' });
+      setSuccessAdjustment(null);
       return;
     }
+    setSuccessAdjustment({
+      target: target === 'CASH_VAULT' ? 'Physical Cash' : PROVIDER_NAMES[target],
+      direction: direction === 'TOP_UP' ? 'Top Up (+)' : 'Reduce (-)',
+      amountTzs: amount,
+      reference: refUsed,
+    });
     setFeedback({
       type: 'ok',
-      msg: `Updated ${
-        target === 'CASH_VAULT' ? 'Physical Cash' : PROVIDER_NAMES[target]
-      } balance and recorded in backend audit trail.`,
+      msg: `Updated balance successfully.`,
     });
     setRefInput('');
     setNotesInput('');
@@ -135,6 +148,34 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {successAdjustment && (
+        <SuccessNoticeBanner
+          title="SUCCESSFUL"
+          subtitle={`${successAdjustment.target} · ${successAdjustment.direction} (${successAdjustment.reference})`}
+          message={`Float adjustment saved cleanly for ${formatTzs(successAdjustment.amountTzs)}.`}
+          onDismiss={() => setSuccessAdjustment(null)}
+        />
+      )}
+
+      {feedback && feedback.type === 'err' && (
+        <div
+          role="alert"
+          className="rounded-2xl border-2 border-red-500 bg-red-50 p-4 text-xs sm:text-sm text-red-950 flex items-start gap-3 shadow-sm"
+        >
+          <div className="font-display font-extrabold text-red-700 uppercase tracking-wide">
+            FAILED
+          </div>
+          <p className="font-semibold leading-relaxed flex-1">{feedback.msg}</p>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="text-xs font-semibold text-red-700 hover:underline cursor-pointer"
+          >
+            Funga
+          </button>
+        </div>
+      )}
+
       <div>
         <h1 className="font-display text-xl sm:text-2xl font-bold text-royal-950">
           Float, Bank &amp; Cash Balance Engine
