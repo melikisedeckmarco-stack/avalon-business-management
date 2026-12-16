@@ -270,6 +270,35 @@ export async function scanAgentSmsImage(input: {
         ? 'MEDIUM'
         : 'LOW';
 
+    const lowerRaw = rawText.toLowerCase();
+    const hasFinancialCue =
+      lowerRaw.includes('imethibitishwa') ||
+      lowerRaw.includes('confirmed') ||
+      lowerRaw.includes('umepokea') ||
+      lowerRaw.includes('umetuma') ||
+      lowerRaw.includes('umeweka') ||
+      lowerRaw.includes('received') ||
+      lowerRaw.includes('sent') ||
+      lowerRaw.includes('deposit') ||
+      lowerRaw.includes('withdraw') ||
+      lowerRaw.includes('tzs') ||
+      lowerRaw.includes('tsh') ||
+      lowerRaw.includes('ref') ||
+      lowerRaw.includes('rrn');
+
+    if (
+      provider === 'UNKNOWN' ||
+      amountTzs <= 0 ||
+      !reference ||
+      reference.length < 4 ||
+      !hasFinancialCue
+    ) {
+      throw new SmsScannerError(
+        'FAILED: Picha iliyopigwa siyo ujumbe halisi wa SMS ya muamala (M-Pesa, Tigo/Yas, Airtel, HaloPesa, CRDB, NMB). Tafadhali piga picha ya SMS halisi ya muamala.',
+        422
+      );
+    }
+
     return {
       rawText,
       senderLabel,
