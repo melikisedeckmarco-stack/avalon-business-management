@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { SuccessNoticeBanner } from '../SuccessNoticeBanner';
 import {
   Camera,
   CheckCircle2,
@@ -841,23 +842,28 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
       )}
 
       {feedback && (
-        <div
-          role="alert"
-          className={`rounded-xl px-4 py-3 text-xs font-medium flex items-center justify-between gap-2 ${
-            feedback.type === 'ok'
-              ? 'bg-emerald-50 border border-emerald-200 text-emerald-900'
-              : 'bg-red-50 border border-red-200 text-red-800'
-          }`}
-        >
-          <span>{feedback.text}</span>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="p-1 hover:opacity-70 cursor-pointer"
+        feedback.type === 'ok' ? (
+          <SuccessNoticeBanner
+            title="SUCCESSFUL"
+            subtitle={business.name}
+            message={feedback.text}
+            onDismiss={() => setFeedback(null)}
+          />
+        ) : (
+          <div
+            role="alert"
+            className="rounded-xl px-4 py-3 text-xs font-medium flex items-center justify-between gap-2 bg-red-50 border border-red-200 text-red-800"
           >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+            <span>{feedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="p-1 hover:opacity-70 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )
       )}
 
       {/* Offline Queued POS Sales Banner */}
@@ -1921,9 +1927,14 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-5 space-y-4">
             <div className="flex items-center justify-between no-print">
-              <h3 className="font-display font-bold text-base text-royal-950">
-                Receipt Preview
-              </h3>
+              <div className="flex items-center gap-2">
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-display font-extrabold text-sm tracking-wider uppercase">
+                  SUCCESSFUL
+                </span>
+                <h3 className="font-display font-bold text-base text-royal-950">
+                  Receipt Preview
+                </h3>
+              </div>
               <button
                 type="button"
                 onClick={() => setReceiptModalSale(null)}

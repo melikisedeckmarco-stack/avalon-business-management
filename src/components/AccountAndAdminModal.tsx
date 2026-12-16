@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { User as FirebaseUser } from 'firebase/auth';
+import { SuccessNoticeBanner } from './SuccessNoticeBanner';
 import {
   Camera,
   CheckCircle2,
@@ -216,6 +217,13 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   const [backupSummary, setBackupSummary] = useState<BackupSummaryResponse | null>(null);
   const [restoreTestResult, setRestoreTestResult] = useState<RestoreTestResult | null>(null);
   const [freshStartConfirm, setFreshStartConfirm] = useState<'NONE' | 'SELECT'>('NONE');
+  const modalBodyRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (feedback?.type === 'ok' && modalBodyRef.current) {
+      modalBodyRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [feedback]);
 
   useEffect(() => {
     if (isOpen) {
@@ -769,21 +777,25 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+        <div ref={modalBodyRef} className="flex-1 overflow-y-auto p-5 space-y-5">
           {feedback && (
-            <div
-              role="alert"
-              className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 ${
-                feedback.type === 'ok'
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                  : 'bg-red-50 border-red-200 text-red-800'
-              }`}
-            >
-              <span>{feedback.text}</span>
-              <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+            feedback.type === 'ok' ? (
+              <SuccessNoticeBanner
+                title="SUCCESSFUL"
+                message={feedback.text}
+                onDismiss={() => setFeedback(null)}
+              />
+            ) : (
+              <div
+                role="alert"
+                className="px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 bg-red-50 border-red-200 text-red-800"
+              >
+                <span>{feedback.text}</span>
+                <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )
           )}
 
           {/* TAB 1: MY PROFILE, DEVICES & SECURITY */}

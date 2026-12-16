@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { SuccessNoticeBanner } from '../SuccessNoticeBanner';
 import {
   Calculator,
   Clock,
@@ -322,14 +323,16 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
       setFeedback({ type: 'err', text: res.error || 'Failed to create employee.' });
       return;
     }
+    const createdName = empName.trim();
     setShowEmpModal(false);
     setEmpName('');
     setEmpEmail('');
     setEmpTitle('');
     setFeedback({
       type: 'ok',
-      text: `Employee account created and stored in SQLite. They can sign in immediately with code ${empAccessCode}.`,
+      text: `Staff account for "${createdName}" created cleanly. They can sign in immediately with code ${empAccessCode}.`,
     });
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSaveEditedPerms = async (e: React.FormEvent) => {
@@ -397,18 +400,24 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
       </div>
 
       {feedback && (
-        <div
-          className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between ${
-            feedback.type === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-red-50 border-red-200 text-red-800'
-          }`}
-        >
-          <span>{feedback.text}</span>
-          <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+        feedback.type === 'ok' ? (
+          <SuccessNoticeBanner
+            title="SUCCESSFUL"
+            subtitle={business.name}
+            message={feedback.text}
+            onDismiss={() => setFeedback(null)}
+          />
+        ) : (
+          <div
+            role="alert"
+            className="px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between bg-red-50 border-red-200 text-red-800"
+          >
+            <span>{feedback.text}</span>
+            <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )
       )}
 
       {/* Tabs */}

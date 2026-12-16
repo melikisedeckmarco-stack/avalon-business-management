@@ -27,6 +27,7 @@ import { useLanguage } from '../../i18n';
 import type { UserAccount } from '../../types.ts';
 import { formatTzs } from '../../utils/formatters.ts';
 import { exportGenericCsv } from '../../utils/storage.ts';
+import { SuccessNoticeBanner } from '../SuccessNoticeBanner';
 
 interface ProductsCatalogViewProps {
   user: UserAccount;
@@ -271,8 +272,11 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     setShowProductModal(false);
     setFeedback({
       type: 'ok',
-      text: editingProduct ? `Updated ${pName}.` : `Created product ${pName}.`,
+      text: editingProduct
+        ? t(`Bidhaa "${pName}" imesasishwa kikamilifu.`, `Product "${pName}" updated successfully.`)
+        : t(`Bidhaa mpya "${pName}" imeongezwa kikamilifu.`, `New product "${pName}" added successfully.`),
     });
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleToggleArchive = async (prod: Product) => {
@@ -299,9 +303,14 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
       setFeedback({ type: 'err', text: res.error || 'Failed to add category.' });
       return;
     }
+    const addedName = catName.trim();
     setCatName('');
     setShowCategoryModal(false);
-    setFeedback({ type: 'ok', text: t('Kundi jipya limeongezwa.', 'Category added.') });
+    setFeedback({
+      type: 'ok',
+      text: t(`Kundi jipya "${addedName}" limeongezwa kikamilifu.`, `Category "${addedName}" added successfully.`),
+    });
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleDeleteCategoryClick = async (categoryId: string, categoryName: string) => {
@@ -539,23 +548,29 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
       </div>
 
       {feedback && (
-        <div
-          className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between ${
-            feedback.type === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-red-50 border-red-200 text-red-800'
-          }`}
-        >
-          <span>{feedback.text}</span>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="p-1 cursor-pointer"
-            aria-label="Dismiss notice"
+        feedback.type === 'ok' ? (
+          <SuccessNoticeBanner
+            title="SUCCESSFUL"
+            subtitle={business.name}
+            message={feedback.text}
+            onDismiss={() => setFeedback(null)}
+          />
+        ) : (
+          <div
+            role="alert"
+            className="px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between bg-red-50 border-red-200 text-red-800"
           >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+            <span>{feedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="p-1 cursor-pointer"
+              aria-label="Dismiss notice"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )
       )}
 
       {/* Search, Category Filter & Bulk Bar */}

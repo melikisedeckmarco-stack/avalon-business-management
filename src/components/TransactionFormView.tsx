@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { PROVIDERS } from '../data/demoData';
 import { getTxTypeLabel, useLanguage } from '../i18n';
+import { SuccessNoticeBanner } from './SuccessNoticeBanner';
 import type {
   Branch,
   BranchCalculatedBalances,
@@ -265,6 +266,14 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       bucket.netCashFlowTzs += impact;
       if (impact > 0) bucket.cashInTzs += impact;
       if (impact < 0) bucket.cashOutTzs += Math.abs(impact);
+      if (
+        tx.type === 'FLOAT_TRANSFER' &&
+        tx.destinationProvider &&
+        tx.destinationProvider !== tx.provider &&
+        stats[tx.destinationProvider]
+      ) {
+        stats[tx.destinationProvider].txCount += 1;
+      }
     }
     return stats;
   }, [existingTransactions, selectedBranch]);
@@ -435,6 +444,9 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       setCustomerIdentifier('');
       setNotes('');
       setCommissionOverride('');
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     }
   };
 
@@ -587,19 +599,12 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       )}
 
       {successTx && (
-        <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-5 space-y-4">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
-              <div className="text-sm text-emerald-950">
-                <div className="font-bold">
-                  Transaction Saved Successfully ({successTx.reference})
-                </div>
-                <div className="text-xs text-emerald-800 mt-0.5">
-                  {PROVIDER_NAMES[successTx.provider]} · {TRANSACTION_TYPE_LABELS[successTx.type]} · <span className="font-mono font-semibold">{formatTzs(successTx.amountTzs)}</span>
-                </div>
-              </div>
-            </div>
+        <SuccessNoticeBanner
+          title="SUCCESSFUL"
+          subtitle={`${PROVIDER_NAMES[successTx.provider]} · ${TRANSACTION_TYPE_LABELS[successTx.type]} (${successTx.reference})`}
+          message={`${t('Muamala umehifadhiwa vizuri kwa kiasi cha', 'Transaction saved cleanly for')} ${formatTzs(successTx.amountTzs)}.`}
+          onDismiss={() => setSuccessTx(null)}
+          rightAction={
             <button
               type="button"
               onClick={onDone}
@@ -607,8 +612,8 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
             >
               Done / Dashboard
             </button>
-          </div>
-
+          }
+        >
           <div className="pt-3 border-t border-emerald-200/70 flex flex-wrap items-center gap-3 text-xs">
             <span className="font-semibold text-emerald-900">Tuma Risiti kwa Mteja:</span>
             <a
@@ -632,7 +637,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
               <span>✉️ Tuma Email</span>
             </a>
           </div>
-        </div>
+        </SuccessNoticeBanner>
       )}
 
       <form
@@ -820,12 +825,13 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                   <span>{PROVIDER_NAMES[destinationProvider]}</span>
                 </span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                 {PROVIDERS.map((p) => {
                   const isSameAsSource = p.id === provider;
                   const active = destinationProvider === p.id;
                   const avail =
                     branchBal?.providers[p.id]?.currentBalanceTzs ?? 0;
+                  const showDestPreview = active && parsedAmount > 0 && altersBalances;
                   return (
                     <button
                       key={p.id}
@@ -835,25 +841,43 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                         setDestinationProvider(p.id);
                         setFormError(null);
                       }}
-                      className={`min-h-[60px] p-3 rounded-xl border text-left transition-colors ${
+                      className={`p-3 rounded-xl border text-left transition-colors space-y-1.5 ${
                         isSameAsSource
                           ? 'opacity-40 cursor-not-allowed border-slate-200 bg-slate-50'
                           : active
-                          ? 'border-amber-500 bg-amber-50/70 ring-1 ring-amber-500 cursor-pointer'
+                          ? 'border-amber-500 bg-amber-50/70 ring-2 ring-amber-500 cursor-pointer'
                           : 'border-slate-200 bg-white hover:border-slate-300 cursor-pointer'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-1">
-                        <span className="text-xs font-bold text-royal-950">
-                          {p.name}
+                        <span className="text-xs font-bold text-royal-950 flex items-center gap-1.5">
+                          <span className={`w-2 h-2 rounded-full shrink-0 ${p.accentBg}`} />
+                          <span>{p.name}</span>
                         </span>
                         <span className="text-[10px] text-slate-500">
                           {p.category === 'BANK_AGENCY' ? 'Bank' : 'Mobile'}
                         </span>
                       </div>
-                      <div className="mt-1 font-mono text-[11px] font-semibold text-slate-700 tabular-nums">
-                        {formatTzs(avail, true)}
+                      <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-100">
+                        <span className="text-slate-500">{t('Float Sasa:', 'Float Now:')}</span>
+                        <span className="font-mono font-bold text-royal-950 tabular-nums">
+                          {formatTzs(avail)}
+                        </span>
                       </div>
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-slate-500">{t('Cash Mkononi:', 'Cash in Hand:')}</span>
+                        <span className="font-mono font-semibold text-emerald-800 tabular-nums">
+                          {formatTzs(currentCash)}
+                        </span>
+                      </div>
+                      {showDestPreview && (
+                        <div className="pt-1 border-t border-amber-200/70 text-[10px] font-mono text-amber-900 flex items-center justify-between">
+                          <span>{t('Baada ya huu:', 'After submit:')}</span>
+                          <span className="font-bold">
+                            {formatTzs(projectedDestBal, true)}
+                          </span>
+                        </div>
+                      )}
                     </button>
                   );
                 })}
