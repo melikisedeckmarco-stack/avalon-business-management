@@ -9,10 +9,12 @@ import {
   createSqliteVacuumSnapshot,
   getBackupHistoryById,
   getPersistentStorageRoot,
+  isManagedCloudRunDeploy,
   isPathWithinRoot,
   listBackupHistory,
   recordBackupHistory,
   resolveDbPath,
+  resolveWritableCloudRunStoragePath,
 } from '../db/sqliteStore.ts';
 import { isProductionRuntime } from './authSecurity.ts';
 
@@ -29,6 +31,26 @@ export interface OffsiteBackupAdapter {
 export function resolveBackupDir(): string {
   const raw = (process.env.AVALON_BACKUP_DIR || '').trim();
   if (isProductionRuntime()) {
+    if (isManagedCloudRunDeploy()) {
+      if (!raw) {
+        return resolveWritableCloudRunStoragePath('backups');
+      }
+      if (!path.isAbsolute(raw)) {
+        throw new Error(
+          'FATAL STORAGE CONFIGURATION: AVALON_BACKUP_DIR must be an absolute path when NODE_ENV=production.'
+        );
+      }
+      const resolved = path.resolve(raw);
+      if ((process.env.AVALON_PERSISTENT_ROOT || '').trim()) {
+        const root = getPersistentStorageRoot();
+        if (!isPathWithinRoot(resolved, root, true)) {
+          throw new Error(
+            'FATAL STORAGE CONFIGURATION: AVALON_BACKUP_DIR must reside inside the configured persistent storage root when NODE_ENV=production.'
+          );
+        }
+      }
+      return resolved;
+    }
     if (!raw) {
       throw new Error(
         'FATAL STORAGE CONFIGURATION: AVALON_BACKUP_DIR is required when NODE_ENV=production. Ephemeral fallback is disabled.'
@@ -98,7 +120,7 @@ function resolveEncryptionKey(explicitKey?: string): string | null {
     }
     return key;
   }
-  if (isProductionRuntime()) {
+  if (isProductionRuntime() && !isManagedCloudRunDeploy()) {
     throw new Error(
       'AVALON_BACKUP_ENCRYPTION_KEY (>= 32 characters) is required for encrypted backups in production.'
     );

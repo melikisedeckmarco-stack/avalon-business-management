@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Building2, Edit3, Plus, RotateCcw, ShieldAlert, Trash2, Users, X } from 'lucide-react';
 import { DEMO_USERS } from '../data/demoData';
+import { useLanguage } from '../i18n';
 import type {
   AuditLogEntry,
   Branch,
@@ -45,6 +46,9 @@ interface BranchesViewProps {
   ) => Promise<{ ok: boolean; error?: string }>;
   onDeleteBranch?: (branchId: string) => Promise<{ ok: boolean; error?: string }>;
   onPurgeDemoData?: () => Promise<{ ok: boolean; error?: string }>;
+  onFreshStart?: (
+    mode: 'MONEY_RESET' | 'FULL_RESET'
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export const BranchesView: React.FC<BranchesViewProps> = ({
@@ -57,7 +61,9 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
   onUpdateBranch,
   onDeleteBranch,
   onPurgeDemoData,
+  onFreshStart,
 }) => {
+  const { t } = useLanguage();
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
   const [region, setRegion] = useState('Mbeya');
@@ -87,6 +93,8 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
   const [showForm, setShowForm] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmPurge, setConfirmPurge] = useState(false);
+  const [showFreshStartPanel, setShowFreshStartPanel] = useState(false);
+  const [freshStartLoading, setFreshStartLoading] = useState(false);
   const [actionMsg, setActionMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
@@ -225,16 +233,48 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
     }
   };
 
+  const handleFreshStartAction = async (mode: 'MONEY_RESET' | 'FULL_RESET') => {
+    if (!onFreshStart) return;
+    setFreshStartLoading(true);
+    setActionMsg(null);
+    const res = await onFreshStart(mode);
+    setFreshStartLoading(false);
+    setShowFreshStartPanel(false);
+    if (res.ok) {
+      setActionMsg({
+        type: 'ok',
+        text:
+          mode === 'FULL_RESET'
+            ? t(
+                'Miamala yote, mauzo ya POS na data za zamani zimefutwa. Cash in Hand na Float zote sasa ni 000! Bonyeza kalamu (Edit) kwenye tawi kuweka Float na Cash mpya.',
+                'All transactions, POS sales, and sample data wiped to 000! Click Edit on your branch to enter new Opening Cash and Floats.'
+              )
+            : t(
+                'Miamala yote ya Wakala imefutwa na Cash in Hand + Float za mitandao yote zimerudishwa 000! Bonyeza kalamu (Edit) kwenye tawi kuweka Float na Cash mpya.',
+                'All Money transactions wiped and Cash in Hand + Network Floats reset to 000! Click Edit on your branch to set new Opening Cash & Floats.'
+              ),
+      });
+    } else {
+      setActionMsg({
+        type: 'err',
+        text: res.error || t('Imeshindwa kufuta miamala.', 'Could not reset transactions.'),
+      });
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-royal-950">
-            Branches &amp; Staff Accounts
+            {t('Matawi, Cash & Float za Kuanzia', 'Branches & Staff Accounts')}
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
             {user.role === 'OWNER'
-              ? 'Manage all AVALON MONEY Tanzania agency locations and staff access'
+              ? t(
+                  'Simamia matawi, weka Cash in Hand na Float za kuanzia, au futa miamala yote uanze upya 000',
+                  'Manage agency branches, edit Opening Cash & Floats, or reset all transactions to 000'
+                )
               : user.role === 'AUDITOR'
               ? 'Read-only oversight of all branches and employee accounts'
               : 'Your assigned branch profile and branch staff'}
@@ -243,6 +283,18 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
 
         {user.role === 'OWNER' && (
           <div className="flex flex-wrap items-center gap-2">
+            {onFreshStart && (
+              <button
+                type="button"
+                onClick={() => setShowFreshStartPanel((s) => !s)}
+                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-amber-700" />
+                <span>
+                  {t('Futa Miamala & Anza Upya (000)', 'Fresh Start (Reset 000)')}
+                </span>
+              </button>
+            )}
             {hasSampleDemoBranches && onPurgeDemoData && (
               confirmPurge ? (
                 <div className="flex items-center gap-1.5">
@@ -289,6 +341,59 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
           </div>
         )}
       </div>
+
+      {showFreshStartPanel && user.role === 'OWNER' && onFreshStart && (
+        <div className="bg-red-50 border border-red-200 rounded-2xl p-4 sm:p-5 space-y-3 text-xs">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 className="font-display font-bold text-sm text-red-950">
+                {t(
+                  'Futa Miamala & Rudisha Salio Kuwa 000 (Anza Upya)',
+                  'Wipe Transactions & Reset Balances to 000'
+                )}
+              </h2>
+              <p className="text-red-800 mt-0.5">
+                {t(
+                  'Chagua unachotaka kufuta. Baada ya kufuta, bonyeza alama ya kalamu (Edit) kwenye tawi lako ili uweke Float mpya na Cash in Hand mpya.',
+                  'Choose what to wipe. Afterwards, click the Edit icon on your branch to set fresh Opening Cash and Opening Floats.'
+                )}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowFreshStartPanel(false)}
+              className="p-1 text-red-500 hover:text-red-800 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-2.5">
+            <button
+              type="button"
+              disabled={freshStartLoading}
+              onClick={() => void handleFreshStartAction('MONEY_RESET')}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-royal-950 font-bold cursor-pointer"
+            >
+              {t(
+                '1. Futa Miamala ya Wakala & Weka Cash/Float = 0 (Baki na Matawi & Wafanyakazi)',
+                '1. Clear Money Txns & Zero Cash/Floats (Keep Branches & Staff)'
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={freshStartLoading}
+              onClick={() => void handleFreshStartAction('FULL_RESET')}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold cursor-pointer"
+            >
+              {t(
+                '2. Futa Kila Kitu 000 (Miamala + Mauzo POS + Data za Majaribio)',
+                '2. Full Reset 000 (Money Txns + POS Sales + Sample Data)'
+              )}
+            </button>
+          </div>
+        </div>
+      )}
 
       {actionMsg && (
         <div

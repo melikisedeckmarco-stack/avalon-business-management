@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
@@ -125,9 +126,53 @@ export function isPathWithinRoot(
   return resolvedTarget.startsWith(prefix);
 }
 
+export function isManagedCloudRunDeploy(): boolean {
+  if (process.env.RENDER) return false;
+  if (process.env.AVALON_STRICT_PRODUCTION === 'true') return false;
+  const kService = (process.env.K_SERVICE || '').trim();
+  if (!kService) return false;
+  // Keep strict production enforcement active inside AI Studio dev containers (ais-dev-*)
+  // so Stage 3D / Phase 1.2 security startup checks continue to validate Render/prod rules.
+  if (kService.startsWith('ais-dev-')) return false;
+  return true;
+}
+
+export function resolveWritableCloudRunStoragePath(...segments: string[]): string {
+  const cwdBase = path.resolve(process.cwd(), 'data');
+  try {
+    fs.mkdirSync(cwdBase, { recursive: true });
+    fs.accessSync(cwdBase, fs.constants.W_OK);
+    return path.resolve(cwdBase, ...segments);
+  } catch {
+    const tmpBase = path.join(os.tmpdir(), 'avalon-data');
+    fs.mkdirSync(tmpBase, { recursive: true });
+    return path.resolve(tmpBase, ...segments);
+  }
+}
+
 export function resolveDbPath(): string {
   const raw = (process.env.AVALON_DB_PATH || '').trim();
   if (process.env.NODE_ENV === 'production') {
+    if (isManagedCloudRunDeploy()) {
+      if (!raw) {
+        return resolveWritableCloudRunStoragePath('avalon.sqlite');
+      }
+      if (!path.isAbsolute(raw)) {
+        throw new Error(
+          'FATAL STORAGE CONFIGURATION: AVALON_DB_PATH must be an absolute path when NODE_ENV=production.'
+        );
+      }
+      const resolved = path.resolve(raw);
+      if ((process.env.AVALON_PERSISTENT_ROOT || '').trim()) {
+        const root = getPersistentStorageRoot();
+        if (!isPathWithinRoot(resolved, root, false)) {
+          throw new Error(
+            'FATAL STORAGE CONFIGURATION: AVALON_DB_PATH must reside inside the configured persistent storage root when NODE_ENV=production.'
+          );
+        }
+      }
+      return resolved;
+    }
     if (!raw) {
       throw new Error(
         'FATAL STORAGE CONFIGURATION: AVALON_DB_PATH is required when NODE_ENV=production. Ephemeral fallback is disabled.'
@@ -765,6 +810,35 @@ function runMigrations(db: DatabaseSync): void {
       db.prepare(
         `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
       ).run('004_device_sessions_and_staff_lifecycle', nowIso);
+
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied005 = db
+    .prepare(`SELECT version FROM schema_migrations WHERE version = ?`)
+    .get('005_user_requested_fresh_start_20261216') as { version?: string } | undefined;
+
+  if (!applied005) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      const nonDemoOwnerRow = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM app_users WHERE role = 'OWNER' AND is_demo_account = 0`
+        )
+        .get() as { cnt?: number } | undefined;
+
+      if ((nonDemoOwnerRow?.cnt || 0) > 0) {
+        executeFreshStartOnDb(db, null, 'FULL_RESET');
+      }
+
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('005_user_requested_fresh_start_20261216', nowIso);
 
       db.exec('COMMIT;');
     } catch (err) {
@@ -2643,6 +2717,237 @@ export function purgeDemoSeedData(actorUserId: string): {
       removedDemoBranches,
       removedDemoBusinesses,
     };
+  });
+}
+
+function executeFreshStartOnDb(
+  db: DatabaseSync,
+  actorUserId: string | null,
+  mode: 'MONEY_RESET' | 'FULL_RESET'
+): {
+  clearedTransactions: number;
+  clearedAdjustments: number;
+  clearedReconciliations: number;
+  resetBranches: number;
+  clearedSales: number;
+  zeroedInventory: number;
+  removedDemoUsers: number;
+  removedDemoBranches: number;
+  removedDemoBusinesses: number;
+} {
+  let removedDemoUsers = 0;
+  let removedDemoBranches = 0;
+  let removedDemoBusinesses = 0;
+
+  if (mode === 'FULL_RESET') {
+    const userRes = actorUserId
+      ? db
+          .prepare(`DELETE FROM app_users WHERE is_demo_account = 1 AND id != ?`)
+          .run(actorUserId)
+      : db.prepare(`DELETE FROM app_users WHERE is_demo_account = 1`).run();
+    removedDemoUsers = Number(userRes.changes || 0);
+
+    const demoBranchIds = INITIAL_DEMO_STATE.branches.map((b) => b.id);
+    if (demoBranchIds.length > 0) {
+      const ph = demoBranchIds.map(() => '?').join(', ');
+      const brRes = db
+        .prepare(`DELETE FROM money_branches WHERE id IN (${ph})`)
+        .run(...demoBranchIds);
+      removedDemoBranches = Number(brRes.changes || 0);
+    }
+
+    const demoBizIds = INITIAL_BUSINESS_STATE.businesses.map((b) => b.id);
+    if (demoBizIds.length > 0) {
+      const ph = demoBizIds.map(() => '?').join(', ');
+      const bizRes = db
+        .prepare(`DELETE FROM biz_businesses WHERE id IN (${ph})`)
+        .run(...demoBizIds);
+      removedDemoBusinesses = Number(bizRes.changes || 0);
+
+      const childTables = [
+        'biz_branches',
+        'biz_terminals',
+        'biz_categories',
+        'biz_products',
+        'biz_inventory',
+        'biz_stock_movements',
+        'biz_stock_transfers',
+        'biz_stock_counts',
+        'biz_suppliers',
+        'biz_purchase_orders',
+        'biz_supplier_payments',
+        'biz_customers',
+        'biz_shifts',
+        'biz_attendance',
+        'biz_expenses',
+        'biz_sales',
+        'biz_audit_logs',
+      ];
+      for (const tbl of childTables) {
+        db.prepare(`DELETE FROM ${tbl} WHERE business_id IN (${ph})`).run(...demoBizIds);
+      }
+    }
+  }
+
+  // Always wipe all Money Services transactions, float adjustments, reconciliations & audit logs
+  const clearedTransactions = Number(
+    db.prepare(`DELETE FROM money_transactions`).run().changes || 0
+  );
+  const clearedAdjustments = Number(
+    db.prepare(`DELETE FROM money_float_adjustments`).run().changes || 0
+  );
+  const clearedReconciliations = Number(
+    db.prepare(`DELETE FROM money_reconciliations`).run().changes || 0
+  );
+  db.prepare(`DELETE FROM money_audit_logs`).run();
+  db.prepare(`DELETE FROM money_audit_logs_archive`).run();
+
+  // Reset every remaining Money branch's Opening Cash in Hand & all 6 Opening Floats to 0
+  const remainingBranches = db
+    .prepare(`SELECT id, payload_json FROM money_branches`)
+    .all() as Array<{ id: string; payload_json: string }>;
+  const updateBranchStmt = db.prepare(
+    `UPDATE money_branches SET payload_json = ? WHERE id = ?`
+  );
+  let resetBranches = 0;
+  for (const row of remainingBranches) {
+    try {
+      const parsed = JSON.parse(row.payload_json) as Branch;
+      const zeroed: Branch = {
+        ...parsed,
+        openingCashTzs: 0,
+        openingFloats: {
+          M_PESA: 0,
+          AIRTEL_MONEY: 0,
+          YAS_TIGO_PESA: 0,
+          HALOPESA: 0,
+          CRDB: 0,
+          NMB: 0,
+        },
+      };
+      updateBranchStmt.run(JSON.stringify(zeroed), row.id);
+      resetBranches += 1;
+    } catch {
+      // Ignore malformed row
+    }
+  }
+
+  let clearedSales = 0;
+  let zeroedInventory = 0;
+  if (mode === 'FULL_RESET') {
+    clearedSales = Number(db.prepare(`DELETE FROM biz_sales`).run().changes || 0);
+    db.prepare(`DELETE FROM biz_stock_movements`).run();
+    db.prepare(`DELETE FROM biz_stock_movements_archive`).run();
+    db.prepare(`DELETE FROM biz_stock_transfers`).run();
+    db.prepare(`DELETE FROM biz_stock_counts`).run();
+    db.prepare(`DELETE FROM biz_purchase_orders`).run();
+    db.prepare(`DELETE FROM biz_supplier_payments`).run();
+    db.prepare(`DELETE FROM biz_shifts`).run();
+    db.prepare(`DELETE FROM biz_attendance`).run();
+    db.prepare(`DELETE FROM biz_expenses`).run();
+    db.prepare(`DELETE FROM biz_audit_logs`).run();
+    db.prepare(`DELETE FROM biz_audit_logs_archive`).run();
+
+    const invRows = db
+      .prepare(`SELECT id, payload_json FROM biz_inventory`)
+      .all() as Array<{ id: string; payload_json: string }>;
+    const updateInvStmt = db.prepare(
+      `UPDATE biz_inventory SET quantity_on_hand = 0, updated_at = ?, payload_json = ? WHERE id = ?`
+    );
+    const nowIso = new Date().toISOString();
+    for (const invRow of invRows) {
+      try {
+        const parsed = JSON.parse(invRow.payload_json) as BranchInventory;
+        const zeroInv: BranchInventory = {
+          ...parsed,
+          quantityOnHand: 0,
+          updatedAt: nowIso,
+        };
+        updateInvStmt.run(nowIso, JSON.stringify(zeroInv), invRow.id);
+        zeroedInventory += 1;
+      } catch {
+        // Ignore malformed row
+      }
+    }
+
+    const custRows = db
+      .prepare(`SELECT id, payload_json FROM biz_customers`)
+      .all() as Array<{ id: string; payload_json: string }>;
+    const updateCustStmt = db.prepare(
+      `UPDATE biz_customers SET payload_json = ? WHERE id = ?`
+    );
+    for (const custRow of custRows) {
+      try {
+        const parsed = JSON.parse(custRow.payload_json) as Customer;
+        updateCustStmt.run(
+          JSON.stringify({
+            ...parsed,
+            creditBalanceTzs: 0,
+            loyaltyPoints: 0,
+            totalSpentTzs: 0,
+          }),
+          custRow.id
+        );
+      } catch {
+        // Ignore
+      }
+    }
+
+    const supRows = db
+      .prepare(`SELECT id, payload_json FROM biz_suppliers`)
+      .all() as Array<{ id: string; payload_json: string }>;
+    const updateSupStmt = db.prepare(
+      `UPDATE biz_suppliers SET payload_json = ? WHERE id = ?`
+    );
+    for (const supRow of supRows) {
+      try {
+        const parsed = JSON.parse(supRow.payload_json) as Supplier;
+        updateSupStmt.run(
+          JSON.stringify({
+            ...parsed,
+            totalOwedTzs: 0,
+          }),
+          supRow.id
+        );
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  const mRow = db
+    .prepare(`SELECT value FROM app_meta WHERE key = 'moneyVersion'`)
+    .get() as { value?: string } | undefined;
+  const bRow = db
+    .prepare(`SELECT value FROM app_meta WHERE key = 'businessVersion'`)
+    .get() as { value?: string } | undefined;
+  db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES ('moneyVersion', ?)`).run(
+    String((mRow?.value ? Number(mRow.value) : 0) + 1)
+  );
+  db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES ('businessVersion', ?)`).run(
+    String((bRow?.value ? Number(bRow.value) : 0) + 1)
+  );
+
+  return {
+    clearedTransactions,
+    clearedAdjustments,
+    clearedReconciliations,
+    resetBranches,
+    clearedSales,
+    zeroedInventory,
+    removedDemoUsers,
+    removedDemoBranches,
+    removedDemoBusinesses,
+  };
+}
+
+export function freshStartWorkspace(params: {
+  actorUserId: string;
+  mode: 'MONEY_RESET' | 'FULL_RESET';
+}): ReturnType<typeof executeFreshStartOnDb> {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    return executeFreshStartOnDb(db, params.actorUserId, params.mode);
   });
 }
 

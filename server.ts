@@ -20,6 +20,7 @@ import {
   getSyncVersions,
   listUserAuthSessions,
   pingDatabase,
+  freshStartWorkspace,
   purgeDemoSeedData,
   resetAllDemoStates,
   resolveDbPath,
@@ -1022,6 +1023,8 @@ async function startServer() {
           businessState: snapshot?.businessState ?? null,
         });
         restoredFromCloud = true;
+      } else {
+        needsInitialCloudPush = true;
       }
 
       const refreshedUsers = getStoredUsers();
@@ -2105,6 +2108,44 @@ async function startServer() {
       saveMoneyState(state);
     });
     res.json({ ok: true, summary });
+  });
+
+  app.post('/api/admin/fresh-start', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can reset transactions and balances.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      mode?: unknown;
+    };
+    const mode: 'MONEY_RESET' | 'FULL_RESET' =
+      body.mode === 'FULL_RESET' ? 'FULL_RESET' : 'MONEY_RESET';
+
+    const summary = freshStartWorkspace({
+      actorUserId: actor.id,
+      mode,
+    });
+
+    withDbTransaction(() => {
+      const state = getMoneyState();
+      appendMoneyAudit(state, {
+        userId: actor.id,
+        userName: actor.name,
+        userRole: actor.role,
+        branchId: 'ALL',
+        deviceId: req.authDeviceId || actor.deviceId,
+        action: 'SETTINGS_UPDATED',
+        summary:
+          mode === 'FULL_RESET'
+            ? `Owner executed Full Fresh Start (000): cleared ${summary.clearedTransactions} transactions, ${summary.clearedSales} POS sales, and reset ${summary.resetBranches} branches to TZS 0`
+            : `Owner reset Money Services to 000: cleared ${summary.clearedTransactions} transactions, ${summary.clearedAdjustments} float adjustments, and zeroed ${summary.resetBranches} branches`,
+        severity: 'WARNING',
+      });
+      saveMoneyState(state);
+    });
+
+    res.json({ ok: true, mode, summary });
   });
 
   // Stage 3I: Lightweight Multi-Branch Revision Pulse

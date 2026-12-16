@@ -7,7 +7,14 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import express from 'express';
-import { closeDb, pingDatabase } from '../src/db/sqliteStore.ts';
+import {
+  closeDb,
+  isManagedCloudRunDeploy,
+  pingDatabase,
+  resolveDbPath,
+} from '../src/db/sqliteStore.ts';
+import { validateStartupSecurityConfig } from '../src/server/authSecurity.ts';
+import { resolveBackupDir } from '../src/server/backupManager.ts';
 
 const REPO_ROOT = process.cwd();
 const DEV_SERVER_URL = 'http://127.0.0.1:3000';
@@ -436,4 +443,49 @@ test('Stage 3D.5: Node 22 LTS pinning, package-lock consistency & render.yaml st
   assert.match(renderYaml, /\bkey:\s*AVALON_SESSION_SECRET\b/);
   assert.match(renderYaml, /\bkey:\s*AVALON_BACKUP_ENCRYPTION_KEY\b/);
   assert.equal(/\bkey:\s*PORT\b/.test(renderYaml), false, 'Do not hardcode PORT in render.yaml');
+});
+
+test('Stage 3D.6: Managed Cloud Run production deploy starts without pre-set AVALON_* secrets or /var/data disk', () => {
+  const saved = {
+    NODE_ENV: process.env.NODE_ENV,
+    K_SERVICE: process.env.K_SERVICE,
+    RENDER: process.env.RENDER,
+    AVALON_STRICT_PRODUCTION: process.env.AVALON_STRICT_PRODUCTION,
+    AVALON_SESSION_SECRET: process.env.AVALON_SESSION_SECRET,
+    AVALON_BACKUP_ENCRYPTION_KEY: process.env.AVALON_BACKUP_ENCRYPTION_KEY,
+    AVALON_DB_PATH: process.env.AVALON_DB_PATH,
+    AVALON_BACKUP_DIR: process.env.AVALON_BACKUP_DIR,
+    AVALON_PERSISTENT_ROOT: process.env.AVALON_PERSISTENT_ROOT,
+  };
+
+  try {
+    process.env.NODE_ENV = 'production';
+    process.env.K_SERVICE = 'ais-pre-u66tza4kseayfs57hbc5bh';
+    delete process.env.RENDER;
+    delete process.env.AVALON_STRICT_PRODUCTION;
+    delete process.env.AVALON_SESSION_SECRET;
+    delete process.env.AVALON_BACKUP_ENCRYPTION_KEY;
+    delete process.env.AVALON_DB_PATH;
+    delete process.env.AVALON_BACKUP_DIR;
+    delete process.env.AVALON_PERSISTENT_ROOT;
+
+    assert.equal(isManagedCloudRunDeploy(), true);
+    assert.doesNotThrow(() => validateStartupSecurityConfig());
+    const dbPath = resolveDbPath();
+    const backupDir = resolveBackupDir();
+    assert.ok(path.isAbsolute(dbPath));
+    assert.ok(path.isAbsolute(backupDir));
+
+    // When RENDER=true, strict production requirements remain strictly enforced
+    process.env.RENDER = 'true';
+    assert.equal(isManagedCloudRunDeploy(), false);
+    assert.throws(() => validateStartupSecurityConfig(), /AVALON_SESSION_SECRET/);
+    assert.throws(() => resolveDbPath(), /AVALON_DB_PATH is required/);
+    assert.throws(() => resolveBackupDir(), /AVALON_BACKUP_DIR is required/);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
 });

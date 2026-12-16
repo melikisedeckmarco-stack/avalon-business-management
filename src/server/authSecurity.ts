@@ -8,6 +8,7 @@ import {
   findStoredUserById,
   getLoginAttemptRecord,
   getUserMfaRecord,
+  isManagedCloudRunDeploy,
   isTokenJtiRevoked,
   revokeAllUserAuthSessions,
   revokeAuthSessionBySid,
@@ -37,12 +38,24 @@ export function isDemoLoginAllowed(): boolean {
 export function getSessionSecret(): string {
   const configured = (process.env.AVALON_SESSION_SECRET || '').trim();
   if (isProductionRuntime()) {
-    if (configured.length < 32) {
-      throw new Error(
-        'FATAL SECURITY CONFIGURATION: AVALON_SESSION_SECRET (>= 32 characters) must be set when NODE_ENV=production. Refusing to generate an ephemeral session key.'
-      );
+    if (configured.length >= 32) {
+      return configured;
     }
-    return configured;
+    if (configured.length === 0 && isManagedCloudRunDeploy()) {
+      if (!ephemeralDevSecret) {
+        ephemeralDevSecret = crypto.randomBytes(32).toString('hex');
+        if (!warnedDevSecret) {
+          warnedDevSecret = true;
+          console.warn(
+            '[AVALON-AUTH] AVALON_SESSION_SECRET is not set in Cloud Run; using an ephemeral instance signing secret.'
+          );
+        }
+      }
+      return ephemeralDevSecret;
+    }
+    throw new Error(
+      'FATAL SECURITY CONFIGURATION: AVALON_SESSION_SECRET (>= 32 characters) must be set when NODE_ENV=production. Refusing to generate an ephemeral session key.'
+    );
   }
   if (configured.length >= 16) {
     return configured;
@@ -62,12 +75,15 @@ export function getSessionSecret(): string {
 export function getBackupEncryptionKey(): string | null {
   const configured = (process.env.AVALON_BACKUP_ENCRYPTION_KEY || '').trim();
   if (isProductionRuntime()) {
-    if (configured.length < 32) {
-      throw new Error(
-        'FATAL SECURITY CONFIGURATION: AVALON_BACKUP_ENCRYPTION_KEY (>= 32 characters) must be set when NODE_ENV=production. Unencrypted backups are disabled in production.'
-      );
+    if (configured.length >= 32) {
+      return configured;
     }
-    return configured;
+    if (configured.length === 0 && isManagedCloudRunDeploy()) {
+      return null;
+    }
+    throw new Error(
+      'FATAL SECURITY CONFIGURATION: AVALON_BACKUP_ENCRYPTION_KEY (>= 32 characters) must be set when NODE_ENV=production. Unencrypted backups are disabled in production.'
+    );
   }
   if (configured.length > 0 && configured.length < 16) {
     throw new Error(

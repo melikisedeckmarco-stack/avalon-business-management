@@ -789,4 +789,65 @@ test('B8. Cross-Store Staff Stock Visibility (Hardware/Stationery/All) & Hardwar
   await api('/api/demo/reset', ownerToken, { method: 'POST' });
 });
 
+test('B9. Fresh Start (000) Wipes Transactions and Zeroes Opening Cash & All Network Floats', async () => {
+  const owner = await login('amina.mwangi@avaloninvestment.co.tz', 'AVALON-OWN');
+  assert.equal(owner.status, 200);
+  const ownerToken = owner.body.token!;
+  await api('/api/demo/reset', ownerToken, { method: 'POST' });
+
+  // Verify non-zero transactions and balances exist initially
+  const initialMoney = await api<{
+    branches: Array<{ id: string; openingCashTzs: number; openingFloats: Record<string, number> }>;
+    transactions: unknown[];
+  }>('/api/state', ownerToken);
+  assert.equal(initialMoney.status, 200);
+  assert.ok(initialMoney.body.transactions.length > 0);
+  assert.ok(initialMoney.body.branches.some((b) => b.openingCashTzs > 0));
+
+  // Execute MONEY_RESET: wipes all transactions & zeroes all branch cash + floats while preserving branches
+  const resetRes = await api<{
+    ok: boolean;
+    mode: string;
+    summary: { clearedTransactions: number; resetBranches: number };
+  }>('/api/admin/fresh-start', ownerToken, {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'MONEY_RESET' }),
+  });
+  assert.equal(resetRes.status, 200);
+  assert.equal(resetRes.body.ok, true);
+  assert.ok(resetRes.body.summary.clearedTransactions > 0);
+  assert.ok(resetRes.body.summary.resetBranches >= 1);
+
+  const afterMoney = await api<{
+    branches: Array<{ id: string; openingCashTzs: number; openingFloats: Record<string, number> }>;
+    transactions: unknown[];
+    floatAdjustments: unknown[];
+    reconciliations: unknown[];
+  }>('/api/state', ownerToken);
+  assert.equal(afterMoney.status, 200);
+  assert.equal(afterMoney.body.transactions.length, 0);
+  assert.equal(afterMoney.body.floatAdjustments.length, 0);
+  assert.equal(afterMoney.body.reconciliations.length, 0);
+  assert.ok(afterMoney.body.branches.length >= 1);
+  for (const br of afterMoney.body.branches) {
+    assert.equal(br.openingCashTzs, 0);
+    for (const val of Object.values(br.openingFloats)) {
+      assert.equal(val, 0);
+    }
+  }
+
+  // Non-owner cannot trigger fresh-start
+  const cashier = await login('neema.joseph@avalonmoney.co.tz', 'AVALON-CSH1');
+  if (cashier.status === 200 && cashier.body.token) {
+    const blocked = await api('/api/admin/fresh-start', cashier.body.token, {
+      method: 'POST',
+      body: JSON.stringify({ mode: 'MONEY_RESET' }),
+    });
+    assert.equal(blocked.status, 403);
+  }
+
+  await api('/api/demo/reset', ownerToken, { method: 'POST' });
+});
+
+
 

@@ -144,6 +144,9 @@ interface AccountAndAdminModalProps {
   onConnectGoogleCloud?: () => Promise<{ ok: boolean; error?: string }>;
   onManualCloudSync?: () => Promise<{ ok: boolean; error?: string }>;
   onDisconnectGoogleCloud?: () => Promise<void>;
+  onFreshStart?: (
+    mode: 'MONEY_RESET' | 'FULL_RESET'
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
@@ -164,6 +167,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   onConnectGoogleCloud,
   onManualCloudSync,
   onDisconnectGoogleCloud,
+  onFreshStart,
 }) => {
   const isOwner = user.role === 'OWNER';
   const [tab, setTab] = useState<'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS'>(initialTab);
@@ -211,6 +215,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   // Backups & Restore Test
   const [backupSummary, setBackupSummary] = useState<BackupSummaryResponse | null>(null);
   const [restoreTestResult, setRestoreTestResult] = useState<RestoreTestResult | null>(null);
+  const [freshStartConfirm, setFreshStartConfirm] = useState<'NONE' | 'SELECT'>('NONE');
 
   useEffect(() => {
     if (isOpen) {
@@ -1719,6 +1724,81 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                   </div>
                 )}
               </div>
+
+              {onFreshStart && (
+                <div className="border border-red-200 bg-red-50/60 rounded-2xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="font-display font-bold text-sm text-red-950">
+                        Futa Miamala Yote &amp; Anza Upya (000) / Fresh Start
+                      </h4>
+                      <p className="text-[11px] text-red-800 mt-0.5">
+                        Futa miamala yote ya majaribio, rudisha Cash in Hand na Float za mitandao yote kuwa 0, na usawazishe Cloud kiotomatiki ili uanze upya.
+                      </p>
+                    </div>
+                    {freshStartConfirm === 'NONE' ? (
+                      <button
+                        type="button"
+                        onClick={() => setFreshStartConfirm('SELECT')}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold cursor-pointer"
+                      >
+                        Anza Upya (000)
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setFreshStartConfirm('NONE')}
+                        className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-white text-slate-700 font-semibold cursor-pointer"
+                      >
+                        Ghairi
+                      </button>
+                    )}
+                  </div>
+                  {freshStartConfirm === 'SELECT' && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setFeedback(null);
+                          const res = await onFreshStart('MONEY_RESET');
+                          setFreshStartConfirm('NONE');
+                          setFeedback(
+                            res.ok
+                              ? {
+                                  type: 'ok',
+                                  text: 'Miamala yote imefutwa na Cash/Float zote ni 000. Nenda Matawi (Branches) uweke Float na Cash mpya.',
+                                }
+                              : { type: 'err', text: res.error || 'Imeshindwa kufanya reset.' }
+                          );
+                        }}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-royal-950 font-bold cursor-pointer"
+                      >
+                        Futa Miamala ya Wakala &amp; Zero Cash/Float
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setFeedback(null);
+                          const res = await onFreshStart('FULL_RESET');
+                          setFreshStartConfirm('NONE');
+                          setFeedback(
+                            res.ok
+                              ? {
+                                  type: 'ok',
+                                  text: 'Taarifa zote (Miamala + Mauzo POS + Demo) zimefutwa kabisa hadi 000!',
+                                }
+                              : { type: 'err', text: res.error || 'Imeshindwa kufanya full reset.' }
+                          );
+                          await loadStaff();
+                        }}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-red-700 hover:bg-red-800 text-white font-bold cursor-pointer"
+                      >
+                        Futa Kila Kitu 000 (Miamala + POS + Demo)
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>

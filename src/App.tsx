@@ -1459,6 +1459,39 @@ export default function App() {
     }
   };
 
+  const handleFreshStart = async (
+    mode: 'MONEY_RESET' | 'FULL_RESET'
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (isOffline) {
+      return { ok: false, error: 'Resetting transactions & balances requires online connection.' };
+    }
+    try {
+      const res = await authFetch('/api/admin/fresh-start', {
+        method: 'POST',
+        body: JSON.stringify({ mode }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Failed to reset transactions.' };
+      }
+      setSelectedBranchId('ALL');
+      setSelectedBizBranchId('ALL');
+      setOfflineQueue([]);
+      setOfflinePosQueue([]);
+      await Promise.all([
+        hasMoneyAccess ? refreshServerState() : Promise.resolve(),
+        hasBizAccess ? refreshBusinessState() : Promise.resolve(),
+        refreshStaffAccounts(),
+      ]);
+      if (firebaseUser && user?.role === 'OWNER') {
+        void syncToCloudVault();
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error resetting workspace.' };
+    }
+  };
+
   const handleExportAudit = (count: number, reportType = 'CSV') => {
     if (!isOffline && user) {
       void authFetch('/api/audit/export', {
@@ -1867,6 +1900,7 @@ export default function App() {
               onUpdateBranch={handleUpdateBranch}
               onDeleteBranch={handleDeleteBranch}
               onPurgeDemoData={handlePurgeDemoData}
+              onFreshStart={handleFreshStart}
             />
           )}
 
@@ -2179,6 +2213,7 @@ export default function App() {
         onConnectGoogleCloud={handleConnectGoogleCloud}
         onManualCloudSync={() => syncToCloudVault()}
         onDisconnectGoogleCloud={handleDisconnectGoogleCloud}
+        onFreshStart={handleFreshStart}
       />
       <PWAOfflineBanner isOffline={isOffline} />
     </AppShell>
