@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { SuccessNoticeBanner } from '../SuccessNoticeBanner';
 import {
+  Calculator,
   Camera,
   CheckCircle2,
   ClipboardCheck,
@@ -142,7 +143,7 @@ const QtyInput: React.FC<QtyInputProps> = ({ value, unit, onCommit }) => {
           setDraft(String(value));
         }
       }}
-      className="w-16 h-9 px-1.5 rounded-lg border border-slate-200 text-center font-mono font-bold tabular-nums text-xs text-royal-950 bg-white focus:outline-none focus:ring-2 focus:ring-royal-700"
+      className="w-20 h-10 px-2 rounded-xl border-2 border-slate-300 text-center font-mono font-bold tabular-nums text-sm text-royal-950 bg-white focus:outline-none focus:ring-2 focus:ring-royal-700 shadow-xs"
     />
   );
 };
@@ -217,6 +218,19 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
   const [pickerProduct, setPickerProduct] = useState<Product | null>(null);
   const [pickerVariantId, setPickerVariantId] = useState<string | null>(null);
   const [pickerModifiers, setPickerModifiers] = useState<string[]>([]);
+
+  // Dose & Quick Quantity Calculator Modal (DLDM/Pharmacy & All Retail Stores)
+  const [doseModal, setDoseModal] = useState<{
+    product: Product;
+    variant: ProductVariant | null;
+    modifiers: PosSaleLineModifier[];
+    lineKey?: string;
+    unitPrice: number;
+    initialQty: number;
+  } | null>(null);
+  const [doseMode, setDoseMode] = useState<'BY_QTY' | 'BY_AMOUNT'>('BY_QTY');
+  const [doseQtyInput, setDoseQtyInput] = useState('10');
+  const [doseAmountInput, setDoseAmountInput] = useState('1000');
 
   // Checkout Split Payment Modal
   const [checkoutOpen, setCheckoutOpen] = useState(false);
@@ -337,7 +351,8 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
   const addProductToCart = (
     product: Product,
     variant: ProductVariant | null,
-    modifiers: PosSaleLineModifier[]
+    modifiers: PosSaleLineModifier[],
+    quantityToAdd: number = 1
   ) => {
     const modKey = modifiers
       .map((m) => m.id)
@@ -348,7 +363,9 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
       const existing = prev.find((c) => c.key === lineKey);
       if (existing) {
         return prev.map((c) =>
-          c.key === lineKey ? { ...c, quantity: c.quantity + 1 } : c
+          c.key === lineKey
+            ? { ...c, quantity: Number((c.quantity + quantityToAdd).toFixed(4)) }
+            : c
         );
       }
       return [
@@ -358,13 +375,82 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
           product,
           variant,
           modifiers,
-          quantity: 1,
+          quantity: quantityToAdd,
           discountType: 'NONE',
           discountValue: 0,
         },
       ];
     });
     setFeedback(null);
+  };
+
+  const openDoseModalForProduct = (product: Product) => {
+    const variant = product.variants[0] || null;
+    const unitPrice = variant?.priceTzs ?? product.sellingPriceTzs;
+    const existing = cart.find(
+      (c) => c.product.id === product.id && (c.variant?.id || null) === (variant?.id || null)
+    );
+    const initQty = existing ? existing.quantity : 10;
+    setDoseModal({
+      product,
+      variant,
+      modifiers: [],
+      lineKey: existing?.key,
+      unitPrice,
+      initialQty: initQty,
+    });
+    setDoseMode('BY_QTY');
+    setDoseQtyInput(String(initQty));
+    setDoseAmountInput(String(Math.round(initQty * unitPrice)));
+  };
+
+  const openDoseModalForCartLine = (line: CartLine) => {
+    const basePrice = line.variant ? line.variant.priceTzs : line.product.sellingPriceTzs;
+    const modSum = line.modifiers.reduce((s, m) => s + m.priceDeltaTzs, 0);
+    const unitPrice = basePrice + modSum;
+    setDoseModal({
+      product: line.product,
+      variant: line.variant,
+      modifiers: line.modifiers,
+      lineKey: line.key,
+      unitPrice,
+      initialQty: line.quantity,
+    });
+    setDoseMode('BY_QTY');
+    setDoseQtyInput(String(line.quantity));
+    setDoseAmountInput(String(Math.round(line.quantity * unitPrice)));
+  };
+
+  const handleApplyDoseModal = () => {
+    if (!doseModal) return;
+    let finalQty = 1;
+    if (doseMode === 'BY_QTY') {
+      const q = Number(doseQtyInput);
+      finalQty = Number.isFinite(q) && q > 0 ? Number(q.toFixed(4)) : 1;
+    } else {
+      const amt = Number(doseAmountInput);
+      if (Number.isFinite(amt) && amt > 0 && doseModal.unitPrice > 0) {
+        const raw = amt / doseModal.unitPrice;
+        finalQty = Math.max(0.01, Number(raw.toFixed(4)));
+      } else {
+        finalQty = 1;
+      }
+    }
+
+    if (doseModal.lineKey) {
+      setCart((prev) =>
+        prev.map((c) =>
+          c.key === doseModal.lineKey ? { ...c, quantity: finalQty } : c
+        )
+      );
+    } else {
+      addProductToCart(doseModal.product, doseModal.variant, doseModal.modifiers, finalQty);
+    }
+    setFeedback({
+      type: 'ok',
+      text: `Imewekwa: ${finalQty} ${doseModal.product.unitOfMeasure} × ${formatTzs(doseModal.unitPrice)} = ${formatTzs(Math.round(finalQty * doseModal.unitPrice))}`,
+    });
+    setDoseModal(null);
   };
 
   const handleProductClick = (product: Product) => {
@@ -1049,32 +1135,46 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                       )}
                     </div>
 
-                    <div className="flex items-end justify-between gap-1 pt-1 border-t border-slate-100">
-                      <span className="font-mono font-bold text-sm text-royal-900 tabular-nums">
-                        {formatTzs(prod.sellingPriceTzs)}
-                      </span>
-                      {stockQty !== null ? (
-                        <span
-                          className={`text-[11px] font-mono font-semibold tabular-nums ${
-                            stockQty <= 0
-                              ? 'text-red-600'
-                              : stockQty <= prod.minStockLevel
-                              ? 'text-amber-700'
-                              : 'text-emerald-700'
-                          }`}
+                    <div className="flex items-center justify-between gap-1 pt-1.5 border-t border-slate-100">
+                      <div>
+                        <div className="font-mono font-bold text-sm text-royal-900 tabular-nums">
+                          {formatTzs(prod.sellingPriceTzs)}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          / {prod.unitOfMeasure}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openDoseModalForProduct(prod);
+                          }}
+                          className="h-7 px-2 rounded-lg bg-amber-100 hover:bg-amber-200 text-royal-950 text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-xs"
+                          title="Hesabu vidonge au kiasi cha pesa (Dose)"
                         >
-                          {stockQty <= 0
-                            ? t('0 (Imeisha)', '0 (Out)')
-                            : t(
-                                `Zipo ${stockQty} ${prod.unitOfMeasure}`,
-                                `${stockQty} ${prod.unitOfMeasure} left`
-                              )}
-                        </span>
-                      ) : (
-                        <span className="text-[11px] text-slate-400">
-                          {t('Huduma', 'Service')}
-                        </span>
-                      )}
+                          <Calculator className="w-3 h-3 text-royal-900 shrink-0" />
+                          <span>Dose / Idadi</span>
+                        </button>
+
+                        {stockQty !== null ? (
+                          <span
+                            className={`text-[10px] font-mono font-semibold tabular-nums hidden sm:inline ${
+                              stockQty <= 0
+                                ? 'text-red-600'
+                                : stockQty <= prod.minStockLevel
+                                ? 'text-amber-700'
+                                : 'text-emerald-700'
+                            }`}
+                          >
+                            {stockQty <= 0
+                              ? t('0', '0')
+                              : `${stockQty}`}
+                          </span>
+                        ) : null}
+                      </div>
                     </div>
                   </button>
                 );
@@ -1215,8 +1315,8 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() =>
@@ -1228,10 +1328,10 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                                 })
                               )
                             }
-                            className="w-9 h-9 rounded-lg border border-slate-200 flex items-center justify-center hover:bg-slate-50 cursor-pointer"
+                            className="w-10 h-10 rounded-xl border border-slate-200 flex items-center justify-center hover:bg-slate-50 cursor-pointer text-slate-700"
                             aria-label="Decrease quantity"
                           >
-                            <Minus className="w-3.5 h-3.5" />
+                            <Minus className="w-4 h-4" />
                           </button>
                           <QtyInput
                             value={line.quantity}
@@ -1258,10 +1358,20 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                                 )
                               )
                             }
-                            className="w-9 h-9 rounded-lg border border-slate-200 flex items-center justify-center hover:bg-slate-50 cursor-pointer"
+                            className="w-10 h-10 rounded-xl border border-slate-200 flex items-center justify-center hover:bg-slate-50 cursor-pointer text-slate-700"
                             aria-label="Increase quantity"
                           >
-                            <Plus className="w-3.5 h-3.5" />
+                            <Plus className="w-4 h-4" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => openDoseModalForCartLine(line)}
+                            className="h-10 px-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-royal-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors shadow-xs"
+                            title="Hesabu Idadi au Pesa ya Dose"
+                          >
+                            <Calculator className="w-3.5 h-3.5 text-royal-800" />
+                            <span>Dose/Pesa</span>
                           </button>
                         </div>
 
@@ -1688,7 +1798,226 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
         </div>
       )}
 
-      {/* MODAL: SPLIT PAYMENT CHECKOUT */}
+      {/* MODAL: DOSE & QUANTITY CALCULATOR */}
+      {doseModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-5 sm:p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="font-display font-bold text-base sm:text-lg text-royal-950 flex items-center gap-2">
+                  <Calculator className="w-5 h-5 text-amber-600" />
+                  <span>Hesabu Idadi &amp; Dose ya Pesa</span>
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  <strong>{doseModal.product.name}</strong> · Bei:{' '}
+                  <span className="font-mono font-bold text-royal-900">
+                    {formatTzs(doseModal.unitPrice)}
+                  </span>{' '}
+                  kwa kila {doseModal.product.unitOfMeasure}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDoseModal(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Mode Switcher Tabs */}
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setDoseMode('BY_QTY')}
+                className={`min-h-[38px] rounded-lg transition-colors cursor-pointer ${
+                  doseMode === 'BY_QTY'
+                    ? 'bg-white text-royal-950 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                🔢 Weka Idadi ({doseModal.product.unitOfMeasure})
+              </button>
+              <button
+                type="button"
+                onClick={() => setDoseMode('BY_AMOUNT')}
+                className={`min-h-[38px] rounded-lg transition-colors cursor-pointer ${
+                  doseMode === 'BY_AMOUNT'
+                    ? 'bg-white text-royal-950 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                💰 Pesa ya Mteja (Dose TZS)
+              </button>
+            </div>
+
+            {/* TAB 1: KWA IDADI */}
+            {doseMode === 'BY_QTY' && (
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Idadi ya {doseModal.product.unitOfMeasure} anazotaka mteja:
+                  </label>
+                  <input
+                    type="number"
+                    min={0.01}
+                    step="any"
+                    value={doseQtyInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDoseQtyInput(val);
+                      const q = Number(val || 0);
+                      setDoseAmountInput(String(Math.round(q * doseModal.unitPrice)));
+                    }}
+                    autoFocus
+                    placeholder="Mfano: 10 au 20"
+                    className="w-full h-12 px-4 rounded-xl border-2 border-royal-700 font-mono text-xl font-bold text-center text-royal-950 focus:outline-hidden focus:ring-2 focus:ring-royal-900"
+                  />
+                </div>
+
+                <div>
+                  <span className="text-[11px] font-semibold text-slate-500 mb-1.5 block">
+                    Bonyeza Haraka Idadi:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[1, 2, 4, 5, 10, 15, 20, 25, 30, 50, 100].map((num) => (
+                      <button
+                        key={num}
+                        type="button"
+                        onClick={() => {
+                          setDoseQtyInput(String(num));
+                          setDoseAmountInput(String(Math.round(num * doseModal.unitPrice)));
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold border transition-colors cursor-pointer ${
+                          doseQtyInput === String(num)
+                            ? 'bg-royal-900 text-white border-royal-900'
+                            : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-amber-100 hover:border-amber-300'
+                        }`}
+                      >
+                        {num}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 text-xs flex items-center justify-between">
+                  <span className="text-royal-950 font-medium">
+                    Hesabu ya Mfumo:
+                  </span>
+                  <span className="font-mono font-extrabold text-sm text-royal-900">
+                    {doseQtyInput || 0} × {formatTzs(doseModal.unitPrice)} ={' '}
+                    {formatTzs(Math.round(Number(doseQtyInput || 0) * doseModal.unitPrice))}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 2: KWA PESA / DOSE */}
+            {doseMode === 'BY_AMOUNT' && (
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Mteja ana kiasi gani cha pesa taslimu (TZS)?
+                  </label>
+                  <input
+                    type="number"
+                    min={100}
+                    step={100}
+                    value={doseAmountInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDoseAmountInput(val);
+                      const a = Number(val || 0);
+                      const calculatedQty =
+                        doseModal.unitPrice > 0 ? Number((a / doseModal.unitPrice).toFixed(2)) : 0;
+                      setDoseQtyInput(String(calculatedQty));
+                    }}
+                    autoFocus
+                    placeholder="Mfano: 1000 au 3000"
+                    className="w-full h-12 px-4 rounded-xl border-2 border-emerald-600 font-mono text-xl font-bold text-center text-emerald-950 focus:outline-hidden focus:ring-2 focus:ring-emerald-800"
+                  />
+                </div>
+
+                <div>
+                  <span className="text-[11px] font-semibold text-slate-500 mb-1.5 block">
+                    Bonyeza Haraka Pesa ya Dose:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[200, 500, 1000, 1500, 2000, 3000, 4000, 5000, 10000].map((amt) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        onClick={() => {
+                          setDoseAmountInput(String(amt));
+                          const calculatedQty =
+                            doseModal.unitPrice > 0
+                              ? Number((amt / doseModal.unitPrice).toFixed(2))
+                              : 0;
+                          setDoseQtyInput(String(calculatedQty));
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold border transition-colors cursor-pointer ${
+                          doseAmountInput === String(amt)
+                            ? 'bg-emerald-700 text-white border-emerald-700'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-950 hover:bg-emerald-100'
+                        }`}
+                      >
+                        {formatTzs(amt, true)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs flex items-center justify-between">
+                  <span className="text-emerald-950 font-medium">
+                    Idadi Atakayopata:
+                  </span>
+                  <span className="font-mono font-extrabold text-sm text-emerald-900">
+                    {doseQtyInput} {doseModal.product.unitOfMeasure} (TZS{' '}
+                    {Number(doseAmountInput || 0).toLocaleString('en-US')})
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Total Highlight & Confirmation */}
+            <div className="p-3.5 rounded-xl bg-royal-950 text-white text-xs flex items-center justify-between">
+              <div>
+                <div className="text-[11px] text-amber-300 font-semibold uppercase">
+                  Jumla ya Tiketi
+                </div>
+                <div className="font-bold">
+                  {doseMode === 'BY_QTY'
+                    ? `${doseQtyInput || 0} ${doseModal.product.unitOfMeasure}`
+                    : `Dose ya TZS ${Number(doseAmountInput || 0).toLocaleString('en-US')}`}
+                </div>
+              </div>
+              <div className="font-mono font-extrabold text-lg text-amber-400 tabular-nums">
+                {doseMode === 'BY_QTY'
+                  ? formatTzs(Math.round(Number(doseQtyInput || 0) * doseModal.unitPrice))
+                  : formatTzs(Number(doseAmountInput || 0))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setDoseModal(null)}
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Ghairi
+              </button>
+              <button
+                type="button"
+                onClick={handleApplyDoseModal}
+                className="min-h-[42px] px-6 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-bold flex items-center gap-2 cursor-pointer shadow-sm transition-colors"
+              >
+                <CheckCircle2 className="w-4 h-4 text-royal-950" />
+                <span>Weka Kwenye Tiketi (Charge)</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {checkoutOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full p-5 space-y-4">
