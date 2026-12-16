@@ -71,6 +71,7 @@ import {
   testRestoreIsolated,
   verifyDatabaseBackup,
 } from './src/server/backupManager.ts';
+import { scanAgentSmsImage, SmsScannerError } from './src/server/smsScanner.ts';
 import { registerBusinessRoutes } from './src/server/businessRoutes.ts';
 import type { Business, Product } from './src/businessTypes.ts';
 import type {
@@ -380,7 +381,7 @@ async function startServer() {
     }
     next();
   });
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '4mb' }));
 
   app.get('/api/health', (_req, res) => {
     try {
@@ -3962,6 +3963,37 @@ async function startServer() {
     ).toISOString();
     const summary = archiveOperationalLogsBefore(cutoffIso);
     res.json({ cutoffIso, ...summary });
+  });
+
+  // AI-powered Camera / Screenshot SMS OCR Scanner (server-side Gemini Vision)
+  app.post('/api/ai/scan-sms', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Auditor accounts are strictly read-only.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      imageBase64?: unknown;
+      mimeType?: unknown;
+    };
+    const imageBase64 = asStr(body.imageBase64).trim();
+    const mimeType = asStr(body.mimeType).trim() || 'image/jpeg';
+    if (!imageBase64) {
+      res.status(400).json({ error: 'imageBase64 is required.' });
+      return;
+    }
+    try {
+      const scan = await scanAgentSmsImage({ imageBase64, mimeType });
+      res.json({ scan });
+    } catch (err) {
+      if (err instanceof SmsScannerError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(502).json({
+        error: 'Failed to analyze SMS image with AI. Try pasting the SMS text instead.',
+      });
+    }
   });
 
   // Mount MODULE 2: BUSINESS MANAGEMENT & POS routes

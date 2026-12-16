@@ -4,12 +4,15 @@ import {
   ArrowRight,
   Camera,
   CheckCircle2,
+  ClipboardPaste,
+  Loader2,
   ShieldAlert,
   Sparkles,
   WifiOff,
 } from 'lucide-react';
 import { PROVIDERS } from '../data/demoData';
 import { getTxTypeLabel, useLanguage } from '../i18n';
+import { parseAgentSmsText } from '../utils/smsParser';
 import { SuccessNoticeBanner } from './SuccessNoticeBanner';
 import type {
   Branch,
@@ -34,6 +37,19 @@ import {
 } from '../utils/formatters';
 import { isDuplicateTransaction } from '../utils/storage';
 
+export interface SmsImageScanResponse {
+  rawText: string;
+  senderLabel: string;
+  isSuspiciousPersonalSender: boolean;
+  suspiciousReason: string;
+  provider: ProviderId | 'UNKNOWN';
+  txType: TransactionType | 'UNKNOWN';
+  amountTzs: number;
+  reference: string;
+  customerIdentifier: string;
+  confidence: 'HIGH' | 'MEDIUM' | 'LOW';
+}
+
 interface TransactionFormViewProps {
   user: UserAccount;
   branches: Branch[];
@@ -53,7 +69,84 @@ interface TransactionFormViewProps {
     customerIdentifier: string;
     notes: string;
   }) => Promise<{ ok: boolean; error?: string; tx?: Transaction }>;
+  onScanSmsImage?: (payload: {
+    imageBase64: string;
+    mimeType: string;
+  }) => Promise<{ ok: boolean; scan?: SmsImageScanResponse; error?: string }>;
   onDone: () => void;
+}
+
+async function compressImageForOcr(
+  file: File
+): Promise<{ imageBase64: string; mimeType: string }> {
+  const fallbackRead = () =>
+    new Promise<{ imageBase64: string; mimeType: string }>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const commaIdx = result.indexOf(',');
+        const rawBase64 = commaIdx >= 0 ? result.slice(commaIdx + 1) : result;
+        const allowedMime = ['image/jpeg', 'image/png', 'image/webp'].includes(
+          file.type.toLowerCase()
+        )
+          ? file.type.toLowerCase()
+          : 'image/jpeg';
+        if (!rawBase64) {
+          reject(new Error('Could not read selected image.'));
+          return;
+        }
+        resolve({ imageBase64: rawBase64, mimeType: allowedMime });
+      };
+      reader.onerror = () => reject(new Error('Failed to read image file.'));
+      reader.readAsDataURL(file);
+    });
+
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return fallbackRead();
+  }
+
+  return new Promise<{ imageBase64: string; mimeType: string }>((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxDim = 1400;
+        const scale = Math.min(
+          1,
+          maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1)
+        );
+        const width = Math.max(1, Math.round((img.naturalWidth || 800) * scale));
+        const height = Math.max(1, Math.round((img.naturalHeight || 600) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          void fallbackRead().then(resolve);
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        URL.revokeObjectURL(objectUrl);
+        const commaIdx = dataUrl.indexOf(',');
+        resolve({
+          imageBase64: commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl,
+          mimeType: 'image/jpeg',
+        });
+      } catch {
+        URL.revokeObjectURL(objectUrl);
+        void fallbackRead().then(resolve);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      void fallbackRead().then(resolve);
+    };
+    img.src = objectUrl;
+  });
 }
 
 const QUICK_AMOUNTS = [50_000, 100_000, 250_000, 500_000, 1_000_000];
@@ -75,6 +168,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   initialType = 'CASH_IN',
   isOffline,
   onRecordTransaction,
+  onScanSmsImage,
   onDone,
 }) => {
   const { lang, t } = useLanguage();
@@ -104,81 +198,190 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   const [showSmsModal, setShowSmsModal] = useState(false);
   const [smsRawInput, setSmsRawInput] = useState('');
   const [smsParseMsg, setSmsParseMsg] = useState<string | null>(null);
+  const [smsScanError, setSmsScanError] = useState<string | null>(null);
+  const [smsFraudWarning, setSmsFraudWarning] = useState<string | null>(null);
   const [isAiScanning, setIsAiScanning] = useState(false);
 
-  const handleAiCameraScan = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setIsAiScanning(true);
-    setTimeout(() => {
-      setIsAiScanning(false);
-      setSmsRawInput(
-        `M-PESA: Umepokea TZS 250,000 kutoka kwa 0768492011 Ref: RRN${Math.floor(100000 + Math.random() * 900000)}`
+  const applyExtractedSmsFields = (opts: {
+    nextProvider: ProviderId | null;
+    nextType: TransactionType | null;
+    amountTzs: number | null;
+    reference: string;
+    customerIdentifier: string;
+    senderLabel: string;
+    isSuspiciousPersonalSender: boolean;
+    suspiciousReason: string;
+    sourceLabel: string;
+  }) => {
+    const resolvedProvider = opts.nextProvider || provider;
+    const isBank = resolvedProvider === 'CRDB' || resolvedProvider === 'NMB';
+    let resolvedType = opts.nextType || txType;
+    if (!isProviderAllowedForType(resolvedProvider, resolvedType)) {
+      resolvedType = isBank ? 'BANK_DEPOSIT' : 'CASH_IN';
+    }
+
+    setProvider(resolvedProvider);
+    setTxType(resolvedType);
+    if (opts.amountTzs && opts.amountTzs > 0) {
+      setAmountInput(String(opts.amountTzs));
+    }
+    if (opts.reference) {
+      setReference(opts.reference.toUpperCase());
+    }
+    if (opts.customerIdentifier) {
+      setCustomerIdentifier(opts.customerIdentifier);
+    }
+
+    setSmsScanError(null);
+    setFormError(null);
+
+    if (opts.isSuspiciousPersonalSender) {
+      setSmsFraudWarning(
+        opts.suspiciousReason ||
+          `TAHADHARI YA UTAPELI: Ujumbe huu umetumwa na namba ya kawaida (${opts.senderLabel || '07/06'}) badala ya msimbo rasmi wa mtandao! USITOE PESA kabla ya kuhakiki salio lako la Float!`
       );
-      handleParseSms();
-    }, 1200);
+    } else {
+      setSmsFraudWarning(null);
+    }
+
+    const senderBadge = opts.senderLabel ? ` · Mtumaji: ${opts.senderLabel}` : '';
+    const refBadge = opts.reference ? ` · Ref: ${opts.reference}` : '';
+    const amtBadge =
+      opts.amountTzs && opts.amountTzs > 0
+        ? `TZS ${opts.amountTzs.toLocaleString('en-US')}`
+        : t('Weka kiasi', 'Enter amount');
+    setSmsParseMsg(
+      `${opts.sourceLabel}: ${PROVIDER_NAMES[resolvedProvider]} (${getTxTypeLabel(resolvedType, lang)}) · ${amtBadge}${refBadge}${senderBadge}`
+    );
+  };
+
+  const handleParseSmsText = (textToParse: string, sourceLabel = 'SMS imesomwa') => {
+    const clean = textToParse.trim();
+    if (!clean) {
+      setSmsScanError(
+        t(
+          'Hakuna maandishi ya SMS yaliyopatikana. Nakili (Copy) ujumbe wa muamala kisha ubandike hapa.',
+          'No SMS text provided. Copy the transaction SMS and paste it here.'
+        )
+      );
+      return false;
+    }
+
+    const parsed = parseAgentSmsText(clean, provider, txType);
+    applyExtractedSmsFields({
+      nextProvider: parsed.provider,
+      nextType: parsed.txType,
+      amountTzs: parsed.amountTzs,
+      reference: parsed.reference,
+      customerIdentifier: parsed.customerIdentifier,
+      senderLabel: parsed.senderLabel,
+      isSuspiciousPersonalSender: parsed.isSuspiciousPersonalSender,
+      suspiciousReason: parsed.suspiciousReason,
+      sourceLabel,
+    });
+    setShowSmsModal(false);
+    setSmsRawInput('');
+    return true;
+  };
+
+  const handleSmartClipboardPaste = async () => {
+    setSmsScanError(null);
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.clipboard ||
+      typeof navigator.clipboard.readText !== 'function'
+    ) {
+      setShowSmsModal(true);
+      return;
+    }
+    try {
+      const clipText = await navigator.clipboard.readText();
+      if (!clipText || !clipText.trim()) {
+        setSmsScanError(
+          t(
+            'Clipboard ipo wazi. Nakili (Copy) SMS ya muamala kwanza au ubandike hapa chini.',
+            'Clipboard is empty. Copy the transaction SMS first or paste it manually below.'
+          )
+        );
+        setShowSmsModal(true);
+        return;
+      }
+      handleParseSmsText(clipText, 'Clipboard Auto-Fill');
+    } catch {
+      setSmsScanError(
+        t(
+          'Ruhusa ya kusoma Clipboard haikutolewa. Bandika (Paste) SMS kwenye kisanduku hapa chini.',
+          'Clipboard permission was declined. Paste the SMS inside the box below.'
+        )
+      );
+      setShowSmsModal(true);
+    }
+  };
+
+  const handleAiCameraScan = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setSmsScanError(null);
+    setSmsFraudWarning(null);
+
+    if (!onScanSmsImage) {
+      setSmsScanError(
+        t(
+          'Huduma ya AI Camera haijaunganishwa. Tumia Bandika SMS.',
+          'AI Camera service is unavailable. Use Paste SMS instead.'
+        )
+      );
+      return;
+    }
+
+    setIsAiScanning(true);
+    try {
+      const compressed = await compressImageForOcr(file);
+      const res = await onScanSmsImage(compressed);
+      if (!res.ok || !res.scan) {
+        setSmsScanError(
+          res.error ||
+            t(
+              'Imeshindwa kusoma picha ya SMS. Hakikisha mwanga upo vizuri na jaribu tena.',
+              'Could not read SMS photo. Ensure clear focus and try again.'
+            )
+        );
+        return;
+      }
+
+      const scan = res.scan;
+      if (scan.rawText) {
+        setSmsRawInput(scan.rawText);
+      }
+
+      applyExtractedSmsFields({
+        nextProvider: scan.provider === 'UNKNOWN' ? null : scan.provider,
+        nextType: scan.txType === 'UNKNOWN' ? null : scan.txType,
+        amountTzs: scan.amountTzs > 0 ? scan.amountTzs : null,
+        reference: scan.reference,
+        customerIdentifier: scan.customerIdentifier,
+        senderLabel: scan.senderLabel,
+        isSuspiciousPersonalSender: scan.isSuspiciousPersonalSender,
+        suspiciousReason: scan.suspiciousReason,
+        sourceLabel: `AI Camera (${scan.confidence})`,
+      });
+      setShowSmsModal(false);
+    } catch {
+      setSmsScanError(
+        t(
+          'Imeshindwa kuchambua picha. Jaribu kupiga picha iliyo karibu au tumia Bandika SMS.',
+          'Failed to process image. Try a closer shot or use Paste SMS.'
+        )
+      );
+    } finally {
+      setIsAiScanning(false);
+    }
   };
 
   const handleParseSms = () => {
-    if (!smsRawInput.trim()) return;
-    const text = smsRawInput.trim();
-    let detectedProvider: ProviderId = provider;
-    let detectedType: TransactionType = txType;
-    let detectedAmount = '';
-    let detectedRef = '';
-    let detectedPhone = '';
-
-    const lower = text.toLowerCase();
-    if (lower.includes('m-pesa') || lower.includes('mpesa') || lower.includes('vodacom') || lower.includes('umepokea')) {
-      detectedProvider = 'M_PESA';
-    } else if (lower.includes('airtel') || lower.includes('airtel money')) {
-      detectedProvider = 'AIRTEL_MONEY';
-    } else if (lower.includes('tigo') || lower.includes('tigo pesa') || lower.includes('yas')) {
-      detectedProvider = 'YAS_TIGO_PESA';
-    } else if (lower.includes('halo') || lower.includes('halopesa') || lower.includes('halotel')) {
-      detectedProvider = 'HALOPESA';
-    } else if (lower.includes('crdb')) {
-      detectedProvider = 'CRDB';
-    } else if (lower.includes('nmb')) {
-      detectedProvider = 'NMB';
-    }
-
-    const amountMatch = text.match(/(?:TZS|Tsh|shilingi)?\s*([0-9]{1,3}(?:,[0-9]{3})*(\.[0-9]+)?)(?:\/=|[\s])/i) ||
-                        text.match(/(?:kiasi cha|sum of)\s*([0-9,]+)/i) ||
-                        text.match(/\b([0-9]{2,3}(?:,[0-9]{3})+)\b/);
-    if (amountMatch) {
-      const cleanNum = amountMatch[1].replace(/,/g, '');
-      if (Number(cleanNum) > 0) {
-        detectedAmount = cleanNum;
-      }
-    }
-
-    if (lower.includes('umepokea') || lower.includes('wamesajiliwa') || lower.includes('imuingie') || lower.includes('deposit') || lower.includes('kuweka')) {
-      detectedType = (detectedProvider === 'CRDB' || detectedProvider === 'NMB') ? 'BANK_DEPOSIT' : 'CASH_IN';
-    } else if (lower.includes('imetumwa') || lower.includes('kutoa') || lower.includes('withdraw') || lower.includes('kwa namba')) {
-      detectedType = (detectedProvider === 'CRDB' || detectedProvider === 'NMB') ? 'BANK_WITHDRAWAL' : 'CASH_OUT';
-    }
-
-    const refMatch = text.match(/\b([A-Z0-9]{10,14})\b/) || text.match(/RRN[:\s]*([0-9A-Z]+)/i) || text.match(/trans(?:action)?\s*(?:id|no)[:\s]*([0-9A-Z]+)/i);
-    if (refMatch) {
-      detectedRef = refMatch[1] || refMatch[0];
-    }
-
-    const phoneMatch = text.match(/\b(0[67]\d{8})\b/) || text.match(/\b(255\d{9})\b/);
-    if (phoneMatch) {
-      detectedPhone = phoneMatch[1];
-    }
-
-    setProvider(detectedProvider);
-    setTxType(detectedType);
-    if (detectedAmount) setAmountInput(detectedAmount);
-    if (detectedRef) setReference(detectedRef);
-    if (detectedPhone) setCustomerIdentifier(detectedPhone);
-
-    setShowSmsModal(false);
-    setSmsRawInput('');
-    setSmsParseMsg(`SMS imesomwa! Imegundua ${PROVIDER_NAMES[detectedProvider]} · ${detectedAmount ? 'TZS ' + detectedAmount : 'Weka kiasi'}`);
-    setTimeout(() => setSmsParseMsg(null), 6000);
+    handleParseSmsText(smsRawInput, 'SMS imesomwa');
   };
 
   const selectedBranch = useMemo(
@@ -444,6 +647,9 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       setCustomerIdentifier('');
       setNotes('');
       setCommissionOverride('');
+      setSmsParseMsg(null);
+      setSmsFraudWarning(null);
+      setSmsScanError(null);
       if (typeof window !== 'undefined') {
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
@@ -505,34 +711,133 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
         </div>
       </div>
 
-      {smsParseMsg && (
-        <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 text-xs font-semibold text-emerald-900 flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span>{smsParseMsg}</span>
+      {smsFraudWarning && (
+        <div
+          role="alert"
+          className="rounded-2xl border-2 border-red-500 bg-red-50 p-4 text-xs sm:text-sm text-red-950 flex items-start gap-3 shadow-sm"
+        >
+          <ShieldAlert className="w-6 h-6 text-red-600 shrink-0 mt-0.5" />
+          <div className="space-y-1 flex-1">
+            <div className="font-display font-extrabold text-red-700 uppercase tracking-wide">
+              TAHADHARI YA UTAPELI (FAKE SMS ALERT)
+            </div>
+            <p className="font-semibold leading-relaxed">{smsFraudWarning}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSmsFraudWarning(null)}
+            className="text-xs font-semibold text-red-700 hover:underline shrink-0 cursor-pointer"
+          >
+            Funga
+          </button>
         </div>
       )}
 
-      <div className="bg-gradient-to-r from-royal-950 to-royal-900 rounded-2xl p-4 sm:p-5 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-md">
+      {smsScanError && (
+        <div
+          role="alert"
+          className="rounded-xl bg-red-50 border border-red-200 p-3.5 text-xs font-semibold text-red-900 flex items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+            <span>{smsScanError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSmsScanError(null)}
+            className="text-red-700 hover:underline shrink-0 cursor-pointer"
+          >
+            Funga
+          </button>
+        </div>
+      )}
+
+      {smsParseMsg && (
+        <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 text-xs text-emerald-950 space-y-1">
+          <div className="flex items-center justify-between gap-2 font-semibold">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>{smsParseMsg}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSmsParseMsg(null)}
+              className="text-emerald-700 hover:underline shrink-0 cursor-pointer"
+            >
+              Funga
+            </button>
+          </div>
+          <div className="text-[11px] text-emerald-800 pl-6">
+            {t(
+              'Kagua Mtumaji juu ya SMS ni Msimbo Rasmi (mfano M-PESA / Mixx by Yas / AirtelMoney / HaloPesa), siyo namba ya 07/06.',
+              'Verify SMS Sender ID is an official network/bank shortcode, not a personal 07/06 phone number.'
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="bg-gradient-to-r from-royal-950 to-royal-900 rounded-2xl p-4 sm:p-5 text-white flex flex-col gap-4 shadow-md">
         <div className="flex items-start gap-3">
           <div className="w-10 h-10 rounded-xl bg-amber-400 text-royal-950 flex items-center justify-center shrink-0">
             <Sparkles className="w-5 h-5" />
           </div>
           <div>
             <h2 className="font-display font-bold text-sm sm:text-base text-amber-300">
-              ⚡ Smart SMS Auto-Fill (Soma Ujumbe wa Muamala)
+              ⚡ Smart SMS Auto-Fill (Chap &amp; Haraka)
             </h2>
-            <p className="text-xs text-blue-100/85 mt-0.5">
-              Paste au bandika SMS ya M-Pesa, Tigo Pesa, Airtel, CRDB au NMB hapa ili mfumo ujaze kiasi, kumbukumbu na aina ya muamala kiotomatiki!
+            <p className="text-xs text-blue-100/85 mt-0.5 leading-relaxed">
+              Bonyeza <strong>Bandika Haraka</strong> (itatokea ruhusa ya &quot;Allow&quot; na kujaza fomu moja kwa moja) au tumia <strong>Kamera ya AI</strong> kupiga picha skrini ya simu ya pili kusoma M-Pesa, Yas/Tigo, Airtel, HaloPesa, CRDB au NMB!
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowSmsModal(true)}
-          className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-bold shrink-0 cursor-pointer transition-colors"
-        >
-          📥 Bandika SMS Hapa
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => void handleSmartClipboardPaste()}
+            disabled={isAiScanning}
+            className="min-h-[42px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-royal-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <ClipboardPaste className="w-4 h-4 shrink-0" />
+            <span>⚡ Bandika Haraka (Clipboard)</span>
+          </button>
+
+          <label
+            className={`min-h-[42px] px-4 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+              isAiScanning ? 'opacity-70 cursor-wait' : 'cursor-pointer'
+            }`}
+          >
+            {isAiScanning ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0 text-amber-300" />
+            ) : (
+              <Camera className="w-4 h-4 shrink-0 text-amber-300" />
+            )}
+            <span>
+              {isAiScanning
+                ? 'AI Inasoma Picha...'
+                : '📸 Piga Picha / Scan SMS'}
+            </span>
+            <input
+              type="file"
+              accept="image/*"
+              capture="environment"
+              className="hidden"
+              onChange={(e) => void handleAiCameraScan(e)}
+              disabled={isAiScanning}
+            />
+          </label>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSmsScanError(null);
+              setShowSmsModal(true);
+            }}
+            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-blue-100 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <span>📥 Bandika Kwa Mkono</span>
+          </button>
+        </div>
       </div>
 
       {showSmsModal && (
@@ -540,7 +845,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           <div className="bg-white rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <h3 className="font-display font-bold text-royal-950 text-base">
-                Bandika Ujumbe wa Muamala (SMS)
+                Bandika au Scan Ujumbe wa Muamala (SMS)
               </h3>
               <button
                 type="button"
@@ -554,17 +859,25 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
             <div className="space-y-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-slate-600">
-                  Copy ujumbe wote wa SMS au tumia kamera kupiga picha ya ujumbe huo:
+                  Bandika SMS nzima au piga picha ya skrini ya simu ya wakala:
                 </p>
                 <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-royal-900 text-xs font-semibold cursor-pointer border border-blue-200">
-                  <Camera className="w-4 h-4 text-royal-800" />
-                  <span>{isAiScanning ? '🤖 AI Inachambua Picha...' : '📸 Piga Picha / Scan SMS'}</span>
+                  {isAiScanning ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-royal-800" />
+                  ) : (
+                    <Camera className="w-4 h-4 text-royal-800" />
+                  )}
+                  <span>
+                    {isAiScanning
+                      ? '🤖 AI Inachambua Picha...'
+                      : '📸 Piga Picha / Scan SMS'}
+                  </span>
                   <input
                     type="file"
                     accept="image/*"
                     capture="environment"
                     className="hidden"
-                    onChange={handleAiCameraScan}
+                    onChange={(e) => void handleAiCameraScan(e)}
                     disabled={isAiScanning}
                   />
                 </label>
@@ -573,7 +886,8 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                 rows={4}
                 value={smsRawInput}
                 onChange={(e) => setSmsRawInput(e.target.value)}
-                placeholder="Mfano: 72210XYZ Umepokea TZS 50,000 kutoka kwa 0762XXXXXX..."
+                autoFocus
+                placeholder="Mfano: BI94XK812 Imethibitishwa. Umepokea TZS 50,000 kutoka kwa 0762XXXXXX..."
                 className="w-full p-3 rounded-xl border border-slate-300 font-mono text-xs focus:ring-2 focus:ring-royal-900 focus:outline-hidden"
               />
             </div>
@@ -589,7 +903,8 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
               <button
                 type="button"
                 onClick={handleParseSms}
-                className="min-h-[38px] px-5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-bold cursor-pointer"
+                disabled={isAiScanning || !smsRawInput.trim()}
+                className="min-h-[38px] px-5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-royal-950 text-xs font-bold cursor-pointer"
               >
                 Chambua &amp; Jaza Fomu (Auto-Fill)
               </button>

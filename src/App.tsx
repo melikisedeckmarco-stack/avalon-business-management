@@ -16,7 +16,10 @@ import {
 } from './services/cloudVault';
 import { PWAOfflineBanner } from './components/PWAControls';
 import { ReportsView } from './components/ReportsView';
-import { TransactionFormView } from './components/TransactionFormView';
+import {
+  TransactionFormView,
+  type SmsImageScanResponse,
+} from './components/TransactionFormView';
 import { BusinessDashboardView } from './components/business/BusinessDashboardView';
 import { BusinessReportsView } from './components/business/BusinessReportsView';
 import { BusinessSettingsView } from './components/business/BusinessSettingsView';
@@ -1112,6 +1115,47 @@ export default function App() {
     }
   };
 
+  const handleScanSmsImage = useCallback(
+    async (payload: {
+      imageBase64: string;
+      mimeType: string;
+    }): Promise<{ ok: boolean; scan?: SmsImageScanResponse; error?: string }> => {
+      if (isOffline) {
+        return {
+          ok: false,
+          error:
+            'Upo Offline: Kamera ya AI inahitaji mtandao. Tumia Bandika SMS (inafanya kazi hata bila mtandao).',
+        };
+      }
+      try {
+        const res = await authFetch('/api/ai/scan-sms', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          scan?: SmsImageScanResponse;
+          error?: string;
+        };
+        if (!res.ok || !data.scan) {
+          return {
+            ok: false,
+            error:
+              data.error ||
+              'Imeshindwa kusoma picha ya SMS. Jaribu picha iliyo wazi zaidi au tumia Bandika SMS.',
+          };
+        }
+        return { ok: true, scan: data.scan };
+      } catch {
+        return {
+          ok: false,
+          error:
+            'Hitilafu ya mtandao kuwasiliana na server ya AI. Jaribu tena au bandika SMS.',
+        };
+      }
+    },
+    [isOffline, authFetch]
+  );
+
   const handleRetrySyncFailed = async (
     txId: string
   ): Promise<{ ok: boolean; error?: string }> => {
@@ -1843,6 +1887,7 @@ export default function App() {
               initialType={quickTxType}
               isOffline={isOffline}
               onRecordTransaction={handleRecordTransaction}
+              onScanSmsImage={handleScanSmsImage}
               onDone={() => setActiveRoute('DASHBOARD')}
             />
           )}
