@@ -503,19 +503,40 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     try {
       const fbUser = firebaseUser ?? (await signInWithGoogle());
       setFirebaseUser(fbUser);
-      const [{ snapshot }, idToken] = await Promise.all([
-        loadCloudVaultFromFirestore(fbUser).catch(() => ({ snapshot: null })),
-        fbUser.getIdToken(),
-      ]);
-      const res = await fetch('/api/auth/cloud-restore', {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Avalon-Client': 'avalon-web',
-          'X-Avalon-Device-Id': getOrCreateClientDeviceId(),
-        },
-        body: JSON.stringify({
+      const idToken = await fbUser.getIdToken();
+      const postCloudRestore = async (payload: Record<string, unknown>) => {
+        const res = await fetch('/api/auth/cloud-restore', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Avalon-Client': 'avalon-web',
+            'X-Avalon-Device-Id': getOrCreateClientDeviceId(),
+          },
+          body: JSON.stringify(payload),
+        });
+        const body = (await res.json().catch(() => ({}))) as {
+          token?: string;
+          user?: UserAccount;
+          error?: string;
+          needsSnapshot?: boolean;
+        };
+        return { res, body };
+      };
+
+      // Fast path: check if server already holds the live Owner & database before downloading full Firestore vault
+      let { res, body: data } = await postCloudRestore({
+        idToken,
+        autoLogin: true,
+        checkVaultFirst: true,
+        snapshot: null,
+      });
+
+      if (res.ok && data.needsSnapshot) {
+        const { snapshot } = await loadCloudVaultFromFirestore(fbUser).catch(() => ({
+          snapshot: null,
+        }));
+        ({ res, body: data } = await postCloudRestore({
           idToken,
           autoLogin: true,
           snapshot: snapshot
@@ -525,13 +546,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 businessState: snapshot.businessState,
               }
             : null,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        token?: string;
-        user?: UserAccount;
-        error?: string;
-      };
+        }));
+      }
+
       if (!res.ok || !data.user) {
         setError(
           data.error ||

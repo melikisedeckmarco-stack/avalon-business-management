@@ -949,3 +949,65 @@ test('B-G. Full End-to-End Backend API Audit (Auth, RBAC, Transfers, Sync, Rever
     INITIAL_DEMO_STATE.transactions.length
   );
 });
+
+test('F. Security Hardening Regressions (Self-Privilege Lock, Gzip & Sitemap)', async () => {
+  const own = await login('amina.mwangi@avaloninvestment.co.tz', 'AVALON-OWN');
+  assert.equal(own.status, 200);
+  const ownToken = own.body.token!;
+  await api('/api/demo/reset', ownToken, { method: 'POST' });
+
+  // 1. Non-Owner self-update MUST ignore role/email/branch/permission escalation fields
+  const cashier = await login('neema.joseph@avalonmoney.co.tz', 'AVALON-CSH1');
+  assert.equal(cashier.status, 200);
+  const cshToken = cashier.body.token!;
+  const cshId = cashier.body.user!.id;
+
+  const selfEsc = await api(`/api/admin/staff/${cshId}`, cshToken, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      phone: '+255712000999',
+      role: 'OWNER',
+      email: 'hijacked.owner@avalon.co.tz',
+      moduleAccess: 'BOTH',
+      branchId: 'br-arusha',
+      assignedBranchIds: ['br-arusha'],
+      assignedTerminalIds: ['trm-fake'],
+      permissions: { canViewCostAndProfit: true, canManageEmployees: true },
+    }),
+  });
+  assert.equal(selfEsc.status, 200);
+  const updatedStaff = selfEsc.body.staff as {
+    role: string;
+    email: string;
+    moduleAccess?: string;
+    branchId: string | null;
+    phone?: string;
+    permissions?: Record<string, boolean>;
+  };
+  assert.equal(updatedStaff.role, 'CASHIER');
+  assert.equal(updatedStaff.email, 'neema.joseph@avalonmoney.co.tz');
+  assert.equal(updatedStaff.moduleAccess, 'MONEY_SERVICES');
+  assert.equal(updatedStaff.branchId, 'br-kariakoo');
+  assert.equal(updatedStaff.phone, '+255712000999');
+  assert.equal(updatedStaff.permissions?.canViewCostAndProfit, undefined);
+
+  // 2. /api/state returns JSON cleanly with Accept-Encoding: gzip & /sitemap.xml is valid XML
+  const gzRes = await fetch(`${BASE_URL}/api/state`, {
+    headers: {
+      Authorization: `Bearer ${ownToken}`,
+      'Accept-Encoding': 'gzip',
+    },
+  });
+  assert.equal(gzRes.status, 200);
+  const gzBody = (await gzRes.json()) as { branches?: unknown[] };
+  assert.ok(Array.isArray(gzBody.branches) && gzBody.branches.length > 0);
+
+  const sitemapRes = await fetch(`${BASE_URL}/sitemap.xml`);
+  assert.equal(sitemapRes.status, 200);
+  assert.match(sitemapRes.headers.get('content-type') || '', /xml/i);
+  const sitemapText = await sitemapRes.text();
+  assert.match(sitemapText, /<urlset[^>]*>/);
+
+  await api('/api/demo/reset', ownToken, { method: 'POST' });
+});
+

@@ -12,6 +12,7 @@ import {
   resetAllDemoStates,
   upsertStoredUser,
 } from '../src/db/sqliteStore.ts';
+import { DEMO_USERS } from '../src/data/demoData.ts';
 import { resolveSanitizedDeviceContext } from '../src/server/authSecurity.ts';
 import type { UserAccount } from '../src/types.ts';
 
@@ -411,12 +412,14 @@ test('Stage 3F-1B.3: Trusted proxy spoofing guard, device audit sanitization & C
       extraEnv: { AVALON_TRUST_PROXY: 'false' },
     },
     async ({ baseUrl, dbPath }) => {
+      const expectedFallbackDeviceId =
+        DEMO_USERS.find((u) => u.id === 'usr-csh-01')?.deviceId || 'DEV-KRK-02';
       const crlfSanitized = resolveSanitizedDeviceContext(
         { 'x-avalon-device-id': 'DEV-BAD\r\nINJECT<script>' },
-        'DEV-CSH-KRK04'
+        expectedFallbackDeviceId
       );
       assert.equal(crlfSanitized.hasClientDeviceId, false);
-      assert.equal(crlfSanitized.deviceId, 'DEV-CSH-KRK04');
+      assert.equal(crlfSanitized.deviceId, expectedFallbackDeviceId);
 
       const res = await fetch(`${baseUrl}/api/auth/login`, {
         method: 'POST',
@@ -434,7 +437,7 @@ test('Stage 3F-1B.3: Trusted proxy spoofing guard, device audit sanitization & C
       assert.equal(res.status, 200);
       const body = (await res.json()) as { deviceId: string };
       // Falls back cleanly to user's profile deviceId when header fails strict format
-      assert.equal(body.deviceId, 'DEV-CSH-KRK04');
+      assert.equal(body.deviceId, expectedFallbackDeviceId);
 
       const prevDb = process.env.AVALON_DB_PATH;
       process.env.AVALON_DB_PATH = dbPath;
@@ -443,7 +446,7 @@ test('Stage 3F-1B.3: Trusted proxy spoofing guard, device audit sanitization & C
         const sessions = listUserAuthSessions('usr-csh-01');
         assert.equal(sessions.length, 1);
         assert.equal(sessions[0].ipAddress, '127.0.0.1');
-        assert.equal(sessions[0].deviceId, 'DEV-CSH-KRK04');
+        assert.equal(sessions[0].deviceId, expectedFallbackDeviceId);
       } finally {
         closeDb();
         if (prevDb === undefined) delete process.env.AVALON_DB_PATH;

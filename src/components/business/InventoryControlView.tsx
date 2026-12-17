@@ -89,6 +89,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
   const [tab, setTab] = useState<'STOCK' | 'COUNTS' | 'TRANSFERS' | 'MOVEMENTS'>('STOCK');
   const [stockFilter, setStockFilter] = useState<'ALL' | 'LOW' | 'OUT'>('ALL');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   // Adjustment modal
   const [adjTarget, setAdjTarget] = useState<{
@@ -233,27 +234,33 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
 
   const handleAdjustSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!adjTarget) return;
-    const res = await onAdjustStock({
-      businessId: business.id,
-      branchId: effectiveBranchId,
-      productId: adjTarget.productId,
-      variantId: adjTarget.variantId,
-      delta: Number(adjDelta),
-      reason: adjReason.trim(),
-    });
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Adjustment failed.' });
-      return;
+    if (!adjTarget || submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await onAdjustStock({
+        businessId: business.id,
+        branchId: effectiveBranchId,
+        productId: adjTarget.productId,
+        variantId: adjTarget.variantId,
+        delta: Number(adjDelta),
+        reason: adjReason.trim(),
+      });
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Adjustment failed.' });
+        return;
+      }
+      setAdjTarget(null);
+      setAdjDelta('0');
+      setAdjReason('');
+      setFeedback({ type: 'ok', text: 'Stock balance adjusted and logged.' });
+    } finally {
+      setSubmitting(false);
     }
-    setAdjTarget(null);
-    setAdjDelta('0');
-    setAdjReason('');
-    setFeedback({ type: 'ok', text: 'Stock balance adjusted and logged.' });
   };
 
   const handleConfirmStockCount = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const itemsToSubmit = stockRows
       .filter((r) =>
         countScope === 'FULL' ? true : countedMap[r.key] !== undefined && countedMap[r.key] !== ''
@@ -272,52 +279,79 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
       return;
     }
 
-    const res = await onSubmitStockCount({
-      businessId: business.id,
-      branchId: effectiveBranchId,
-      scope: countScope,
-      notes: countNotes.trim(),
-      items: itemsToSubmit,
-    });
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Stock count submission failed.' });
-      return;
+    setSubmitting(true);
+    try {
+      const res = await onSubmitStockCount({
+        businessId: business.id,
+        branchId: effectiveBranchId,
+        scope: countScope,
+        notes: countNotes.trim(),
+        items: itemsToSubmit,
+      });
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Stock count submission failed.' });
+        return;
+      }
+      setCountedMap({});
+      setCountNotes('');
+      setFeedback({ type: 'ok', text: 'Physical stock count confirmed & variances posted.' });
+    } finally {
+      setSubmitting(false);
     }
-    setCountedMap({});
-    setCountNotes('');
-    setFeedback({ type: 'ok', text: 'Physical stock count confirmed & variances posted.' });
   };
 
   const handleCreateTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const chosen = stockRows.find((r) => r.key === trfItemKey) || stockRows[0];
     if (!chosen) return;
-    const res = await onCreateTransfer({
-      businessId: business.id,
-      fromBranchId: trfFromId,
-      toBranchId: trfToId,
-      notes: trfNotes.trim(),
-      dispatchImmediately: trfDispatchNow,
-      items: [
-        {
-          productId: chosen.productId,
-          variantId: chosen.variantId,
-          quantity: Number(trfQty),
-        },
-      ],
-    });
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Transfer failed.' });
-      return;
+    setSubmitting(true);
+    try {
+      const res = await onCreateTransfer({
+        businessId: business.id,
+        fromBranchId: trfFromId,
+        toBranchId: trfToId,
+        notes: trfNotes.trim(),
+        dispatchImmediately: trfDispatchNow,
+        items: [
+          {
+            productId: chosen.productId,
+            variantId: chosen.variantId,
+            quantity: Number(trfQty),
+          },
+        ],
+      });
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Transfer failed.' });
+        return;
+      }
+      setShowTransferModal(false);
+      setTrfNotes('');
+      setFeedback({
+        type: 'ok',
+        text: trfDispatchNow
+          ? 'Transfer dispatched (IN TRANSIT). Destination store must confirm receipt.'
+          : 'Transfer created as PENDING.',
+      });
+    } finally {
+      setSubmitting(false);
     }
-    setShowTransferModal(false);
-    setTrfNotes('');
-    setFeedback({
-      type: 'ok',
-      text: trfDispatchNow
-        ? 'Transfer dispatched (IN TRANSIT). Destination store must confirm receipt.'
-        : 'Transfer created as PENDING.',
-    });
+  };
+
+  const handleTransitionTransferSafe = async (
+    transferId: string,
+    status: 'IN_TRANSIT' | 'RECEIVED' | 'CANCELLED'
+  ) => {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await onTransitionTransfer(transferId, status);
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Transfer update failed.' });
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -641,9 +675,10 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                 />
                 <button
                   type="submit"
-                  className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+                  disabled={submitting}
+                  className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                 >
-                  Confirm Stock Count
+                  {submitting ? 'Submitting...' : 'Confirm Stock Count'}
                 </button>
               </div>
             </form>
@@ -740,15 +775,17 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                         <>
                           <button
                             type="button"
-                            onClick={() => void onTransitionTransfer(trf.id, 'IN_TRANSIT')}
-                            className="min-h-[38px] px-3 rounded-lg bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+                            disabled={submitting}
+                            onClick={() => void handleTransitionTransferSafe(trf.id, 'IN_TRANSIT')}
+                            className="min-h-[38px] px-3 rounded-lg bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                           >
                             Dispatch Now
                           </button>
                           <button
                             type="button"
-                            onClick={() => void onTransitionTransfer(trf.id, 'CANCELLED')}
-                            className="min-h-[38px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+                            disabled={submitting}
+                            onClick={() => void handleTransitionTransferSafe(trf.id, 'CANCELLED')}
+                            className="min-h-[38px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer disabled:opacity-60"
                           >
                             Cancel
                           </button>
@@ -757,8 +794,9 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                       {trf.status === 'IN_TRANSIT' && (
                         <button
                           type="button"
-                          onClick={() => void onTransitionTransfer(trf.id, 'RECEIVED')}
-                          className="min-h-[38px] px-3.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          disabled={submitting}
+                          onClick={() => void handleTransitionTransferSafe(trf.id, 'RECEIVED')}
+                          className="min-h-[38px] px-3.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           <span>Confirm Receipt</span>
@@ -887,9 +925,10 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+                disabled={submitting}
+                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                Confirm Adjustment
+                {submitting ? 'Saving...' : 'Confirm Adjustment'}
               </button>
             </div>
           </form>
@@ -999,9 +1038,10 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+                disabled={submitting}
+                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                Create Transfer
+                {submitting ? 'Creating...' : 'Create Transfer'}
               </button>
             </div>
           </form>

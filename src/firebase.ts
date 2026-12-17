@@ -79,13 +79,19 @@ export async function testConnection(): Promise<void> {
   }
 }
 
-if (typeof window !== 'undefined') {
-  void testConnection();
-}
-
 export async function signInWithGoogle(): Promise<FirebaseUser> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    return result.user;
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code || '';
+    if (code === 'auth/popup-blocked') {
+      throw new Error(
+        'Kivinjari kimezuia popup ya Google. Ruhusu pop-ups kwa tovuti hii kisha jaribu tena.'
+      );
+    }
+    throw err;
+  }
 }
 
 export async function signOutFirebase(): Promise<void> {

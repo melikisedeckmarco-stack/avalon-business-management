@@ -1089,15 +1089,24 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                   prod.trackStock && !business.allowNegativeStock && (stockQty ?? 0) <= 0;
 
                 return (
-                  <button
+                  <div
                     key={prod.id}
-                    type="button"
-                    onClick={() => handleProductClick(prod)}
-                    disabled={isOut}
-                    className={`text-left bg-white border rounded-2xl p-3.5 flex flex-col justify-between gap-2.5 min-h-[120px] transition-colors cursor-pointer ${
+                    role="button"
+                    tabIndex={isOut ? -1 : 0}
+                    aria-disabled={isOut}
+                    onClick={() => {
+                      if (!isOut) handleProductClick(prod);
+                    }}
+                    onKeyDown={(e) => {
+                      if (!isOut && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault();
+                        handleProductClick(prod);
+                      }
+                    }}
+                    className={`text-left bg-white border rounded-2xl p-3.5 flex flex-col justify-between gap-2.5 min-h-[120px] transition-colors ${
                       isOut
                         ? 'border-slate-200 opacity-60 cursor-not-allowed'
-                        : 'border-slate-200 hover:border-royal-700 active:scale-[0.99]'
+                        : 'border-slate-200 hover:border-royal-700 active:scale-[0.99] cursor-pointer'
                     }`}
                   >
                     <div>
@@ -1176,7 +1185,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                         ) : null}
                       </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>

@@ -82,6 +82,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
 
   const [tab, setTab] = useState<'POS' | 'SUPPLIERS' | 'PAYMENTS'>('POS');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   // Create Supplier Modal
   const [showSupplierModal, setShowSupplierModal] = useState(false);
@@ -212,54 +213,65 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
 
   const handleCreateSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await onCreateSupplier({
-      businessId: business.id,
-      name: supName.trim(),
-      contactPerson: supContact.trim(),
-      phone: supPhone.trim(),
-      email: supEmail.trim(),
-      address: supAddress.trim(),
-      notes: supNotes.trim(),
-    });
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Could not add supplier.' });
-      return;
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await onCreateSupplier({
+        businessId: business.id,
+        name: supName.trim(),
+        contactPerson: supContact.trim(),
+        phone: supPhone.trim(),
+        email: supEmail.trim(),
+        address: supAddress.trim(),
+        notes: supNotes.trim(),
+      });
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Could not add supplier.' });
+        return;
+      }
+      setShowSupplierModal(false);
+      setSupName('');
+      setSupContact('');
+      setSupPhone('');
+      setSupEmail('');
+      setSupAddress('');
+      setSupNotes('');
+      setFeedback({ type: 'ok', text: 'Supplier added.' });
+    } finally {
+      setSubmitting(false);
     }
-    setShowSupplierModal(false);
-    setSupName('');
-    setSupContact('');
-    setSupPhone('');
-    setSupEmail('');
-    setSupAddress('');
-    setSupNotes('');
-    setFeedback({ type: 'ok', text: 'Supplier added.' });
   };
 
   const handleCreatePo = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!poSupplierId || poItems.length === 0) return;
-    const res = await onCreatePurchaseOrder({
-      businessId: business.id,
-      branchId: poBranchId,
-      supplierId: poSupplierId,
-      supplierInvoiceRef: poInvoiceRef.trim(),
-      notes: poNotes.trim(),
-      items: poItems,
-    });
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Failed to create Purchase Order.' });
-      return;
+    if (!poSupplierId || poItems.length === 0 || submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await onCreatePurchaseOrder({
+        businessId: business.id,
+        branchId: poBranchId,
+        supplierId: poSupplierId,
+        supplierInvoiceRef: poInvoiceRef.trim(),
+        notes: poNotes.trim(),
+        items: poItems,
+      });
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Failed to create Purchase Order.' });
+        return;
+      }
+      setShowPoModal(false);
+      setFeedback({
+        type: 'ok',
+        text: 'Purchase Order created (stock remains unchanged until confirmed received).',
+      });
+    } finally {
+      setSubmitting(false);
     }
-    setShowPoModal(false);
-    setFeedback({
-      type: 'ok',
-      text: 'Purchase Order created (stock remains unchanged until confirmed received).',
-    });
   };
 
   const handleConfirmReceive = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!receivingPo) return;
+    if (!receivingPo || submitting) return;
     const items = receivingPo.items
       .map((li) => ({
         poItemId: li.id,
@@ -268,42 +280,53 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
       }))
       .filter((x) => x.receiveQty > 0);
 
-    const res = await onReceivePurchaseOrder(receivingPo.id, {
-      supplierInvoiceRef: recvInvoiceRef.trim(),
-      items,
-    });
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'PO receiving failed.' });
-      return;
+    setSubmitting(true);
+    try {
+      const res = await onReceivePurchaseOrder(receivingPo.id, {
+        supplierInvoiceRef: recvInvoiceRef.trim(),
+        items,
+      });
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'PO receiving failed.' });
+        return;
+      }
+      setReceivingPo(null);
+      setFeedback({
+        type: 'ok',
+        text: 'PO stock received, inventory increased, and supplier payable updated.',
+      });
+    } finally {
+      setSubmitting(false);
     }
-    setReceivingPo(null);
-    setFeedback({
-      type: 'ok',
-      text: 'PO stock received, inventory increased, and supplier payable updated.',
-    });
   };
 
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await onRecordSupplierPayment({
-      businessId: business.id,
-      branchId: effectiveBranchId,
-      supplierId: paySupplierId,
-      purchaseOrderId: payPoId || undefined,
-      amountTzs: Number(payAmount),
-      method: payMethod,
-      reference: payRef.trim(),
-      notes: payNotes.trim(),
-    });
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Payment failed.' });
-      return;
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await onRecordSupplierPayment({
+        businessId: business.id,
+        branchId: effectiveBranchId,
+        supplierId: paySupplierId,
+        purchaseOrderId: payPoId || undefined,
+        amountTzs: Number(payAmount),
+        method: payMethod,
+        reference: payRef.trim(),
+        notes: payNotes.trim(),
+      });
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Payment failed.' });
+        return;
+      }
+      setShowPayModal(false);
+      setPayAmount('');
+      setPayRef('');
+      setPayNotes('');
+      setFeedback({ type: 'ok', text: 'Supplier payment recorded.' });
+    } finally {
+      setSubmitting(false);
     }
-    setShowPayModal(false);
-    setPayAmount('');
-    setPayRef('');
-    setPayNotes('');
-    setFeedback({ type: 'ok', text: 'Supplier payment recorded.' });
   };
 
   return (
@@ -633,9 +656,10 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+                disabled={submitting}
+                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                Save Supplier
+                {submitting ? 'Saving...' : 'Save Supplier'}
               </button>
             </div>
           </form>
@@ -807,9 +831,10 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+                  disabled={submitting}
+                  className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                 >
-                  Submit PO
+                  {submitting ? 'Submitting...' : 'Submit PO'}
                 </button>
               </div>
             </div>
@@ -899,10 +924,11 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] px-5 rounded-xl bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                disabled={submitting}
+                className="min-h-[44px] px-5 rounded-xl bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                <span>Confirm Receipt &amp; Update Stock</span>
+                <span>{submitting ? 'Receiving...' : 'Confirm Receipt & Update Stock'}</span>
               </button>
             </div>
           </form>
@@ -995,9 +1021,10 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+                disabled={submitting}
+                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                Record Payment
+                {submitting ? 'Recording...' : 'Record Payment'}
               </button>
             </div>
           </form>

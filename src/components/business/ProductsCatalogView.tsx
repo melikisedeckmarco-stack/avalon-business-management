@@ -227,14 +227,16 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   const generateNextAvailableSku = useCallback(() => {
     const rawCode = (business.code || '').replace(/^BIZ-/i, '').trim();
     const prefix = rawCode.length > 0 ? rawCode.toUpperCase() : 'BIZ';
+    const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const bizAllProducts = state.products.filter((p) => p.businessId === business.id);
     const existingSkus = new Set(
       bizAllProducts.map((p) => (p.sku || '').trim().toUpperCase())
     );
 
     let maxNum = 100;
+    const skuPattern = new RegExp(`^${escapedPrefix}-(\\d+)$`, 'i');
     for (const p of bizAllProducts) {
-      const match = (p.sku || '').trim().match(new RegExp(`^${prefix}-(\\d+)$`, 'i'));
+      const match = (p.sku || '').trim().match(skuPattern);
       if (match) {
         const n = parseInt(match[1], 10);
         if (!isNaN(n) && n > maxNum) {
@@ -316,9 +318,21 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setSubmitting(true);
+    setModalError(null);
     setFeedback(null);
     const isOwner = user.role === 'OWNER';
+    const safeCost = Number(pCost || 0);
+    const safePrice = Number(pPrice || 0);
+    const safeWholesale = Number(pWholesale || pPrice || 0);
+    const safeMinStock = Number(pMinStock || 0);
+    if (!Number.isFinite(safeCost) || !Number.isFinite(safePrice) || !Number.isFinite(safeWholesale) || !Number.isFinite(safeMinStock)) {
+      setSubmitting(false);
+      setModalError('Weka tarakimu sahihi kwa bei, gharama, na kiwango cha chini cha stoo.');
+      return;
+    }
+
     const payload: Record<string, unknown> = {
       businessId: business.id,
       name: pName.trim(),
@@ -326,46 +340,55 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
       barcode: pBarcode.trim() || pSku.trim(),
       categoryId: pCatId,
       subcategory: pSubcat.trim(),
-      purchaseCostTzs: Number(pCost || 0),
-      sellingPriceTzs: Number(pPrice || 0),
-      wholesalePriceTzs: Number(pWholesale || pPrice || 0),
+      purchaseCostTzs: safeCost,
+      sellingPriceTzs: safePrice,
+      wholesalePriceTzs: safeWholesale,
       unitOfMeasure: pUom.trim() || 'Unit',
       taxable: pTaxable,
-      taxRatePct: pTaxable ? Number(pTaxRate || 0) : 0,
+      taxRatePct: pTaxable && Number.isFinite(Number(pTaxRate)) ? Number(pTaxRate || 0) : 0,
       trackStock: pTrackStock,
-      minStockLevel: Number(pMinStock || 0),
+      minStockLevel: safeMinStock,
       preferredSupplierId: pSupplierId || null,
       variants: pVariants,
       modifiers: pModifiers,
       openingBranchId: !editingProduct ? pOpeningBranchId : undefined,
-      openingQty: !editingProduct ? Number(pOpeningQty || 0) : undefined,
+      openingQty: !editingProduct && Number.isFinite(Number(pOpeningQty)) ? Number(pOpeningQty || 0) : undefined,
     };
 
     if (editingProduct && pTrackStock && isOwner && pCurrentStockQty.trim() !== '') {
-      payload.targetStockQty = Number(pCurrentStockQty);
+      const parsedQty = Number(pCurrentStockQty);
+      if (!Number.isFinite(parsedQty) || parsedQty < 0) {
+        setSubmitting(false);
+        setModalError('Kiasi cha stoo lazima kiwe namba sahihi (>= 0).');
+        return;
+      }
+      payload.targetStockQty = parsedQty;
       payload.stockBranchId = pStockBranchId;
       if (pStockEditReason.trim()) {
         payload.stockEditReason = pStockEditReason.trim();
       }
     }
 
-    const res = editingProduct
-      ? await onUpdateProduct(editingProduct.id, payload)
-      : await onCreateProduct(payload);
-    setSubmitting(false);
+    try {
+      const res = editingProduct
+        ? await onUpdateProduct(editingProduct.id, payload)
+        : await onCreateProduct(payload);
 
-    if (!res.ok) {
-      setModalError(res.error || 'Imeshindikana kuhifadhi bidhaa.');
-      return;
+      if (!res.ok) {
+        setModalError(res.error || 'Imeshindikana kuhifadhi bidhaa.');
+        return;
+      }
+      setShowProductModal(false);
+      setFeedback({
+        type: 'ok',
+        text: editingProduct
+          ? t(`Bidhaa "${pName}" imesasishwa kikamilifu.`, `Product "${pName}" updated successfully.`)
+          : t(`Bidhaa mpya "${pName}" imeongezwa kikamilifu.`, `New product "${pName}" added successfully.`),
+      });
+      if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+    } finally {
+      setSubmitting(false);
     }
-    setShowProductModal(false);
-    setFeedback({
-      type: 'ok',
-      text: editingProduct
-        ? t(`Bidhaa "${pName}" imesasishwa kikamilifu.`, `Product "${pName}" updated successfully.`)
-        : t(`Bidhaa mpya "${pName}" imeongezwa kikamilifu.`, `New product "${pName}" added successfully.`),
-    });
-    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleToggleArchive = async (prod: Product) => {
@@ -386,24 +409,29 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
 
   const handleCreateCategory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!catName.trim()) return;
-    const res = await onCreateCategory({
-      businessId: business.id,
-      name: catName.trim(),
-      colorHex: catColor,
-    });
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Failed to add category.' });
-      return;
+    if (!catName.trim() || submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await onCreateCategory({
+        businessId: business.id,
+        name: catName.trim(),
+        colorHex: catColor,
+      });
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Failed to add category.' });
+        return;
+      }
+      const addedName = catName.trim();
+      setCatName('');
+      setShowCategoryModal(false);
+      setFeedback({
+        type: 'ok',
+        text: t(`Kundi jipya "${addedName}" limeongezwa kikamilifu.`, `Category "${addedName}" added successfully.`),
+      });
+      if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+    } finally {
+      setSubmitting(false);
     }
-    const addedName = catName.trim();
-    setCatName('');
-    setShowCategoryModal(false);
-    setFeedback({
-      type: 'ok',
-      text: t(`Kundi jipya "${addedName}" limeongezwa kikamilifu.`, `Category "${addedName}" added successfully.`),
-    });
-    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleDeleteCategoryClick = async (categoryId: string, categoryName: string) => {
@@ -450,32 +478,67 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
 
   const handleBulkSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (selectedIds.length === 0) return;
-    const payload: Parameters<typeof onBulkUpdateProducts>[0] = {
-      businessId: business.id,
-      productIds: selectedIds,
-    };
-    if (bulkPricePct.trim() !== '') payload.priceAdjustmentPct = Number(bulkPricePct);
-    if (bulkMinStock.trim() !== '') payload.minStockLevel = Number(bulkMinStock);
-    if (bulkCategoryId) payload.categoryId = bulkCategoryId;
-    if (bulkArchiveState === 'ARCHIVE') payload.archived = true;
-    if (bulkArchiveState === 'UNARCHIVE') payload.archived = false;
+    if (selectedIds.length === 0 || submitting) return;
+    setSubmitting(true);
+    try {
+      const payload: Parameters<typeof onBulkUpdateProducts>[0] = {
+        businessId: business.id,
+        productIds: selectedIds,
+      };
+      if (bulkPricePct.trim() !== '') payload.priceAdjustmentPct = Number(bulkPricePct);
+      if (bulkMinStock.trim() !== '') payload.minStockLevel = Number(bulkMinStock);
+      if (bulkCategoryId) payload.categoryId = bulkCategoryId;
+      if (bulkArchiveState === 'ARCHIVE') payload.archived = true;
+      if (bulkArchiveState === 'UNARCHIVE') payload.archived = false;
 
-    const res = await onBulkUpdateProducts(payload);
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Bulk update failed.' });
-      return;
+      const res = await onBulkUpdateProducts(payload);
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Bulk update failed.' });
+        return;
+      }
+      setShowBulkModal(false);
+      setSelectedIds([]);
+      setBulkPricePct('');
+      setBulkMinStock('');
+      setBulkCategoryId('');
+      setBulkArchiveState('KEEP');
+      setFeedback({
+        type: 'ok',
+        text: `Bulk updated ${res.updatedCount ?? selectedIds.length} product(s).`,
+      });
+    } finally {
+      setSubmitting(false);
     }
-    setShowBulkModal(false);
-    setSelectedIds([]);
-    setBulkPricePct('');
-    setBulkMinStock('');
-    setBulkCategoryId('');
-    setBulkArchiveState('KEEP');
-    setFeedback({
-      type: 'ok',
-      text: `Bulk updated ${res.updatedCount ?? selectedIds.length} product(s).`,
-    });
+  };
+
+  const splitCsvLine = (line: string): string[] => {
+    const cells: string[] = [];
+    let current = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          current += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === ',' && !inQuotes) {
+        cells.push(current.trim());
+        current = '';
+      } else {
+        current += ch;
+      }
+    }
+    cells.push(current.trim());
+    return cells;
+  };
+
+  const safeCsvNum = (raw: string | undefined, fallback: number): number => {
+    if (!raw) return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
   };
 
   const parseCsvRows = (raw: string) => {
@@ -484,7 +547,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
       .map((l) => l.trim())
       .filter(Boolean);
     if (lines.length < 2) return [];
-    const headers = lines[0].split(',').map((h) => h.trim().toLowerCase());
+    const headers = splitCsvLine(lines[0]).map((h) => h.toLowerCase());
     const idx = (name: string) => headers.indexOf(name.toLowerCase());
     const out: Array<{
       name: string;
@@ -500,22 +563,22 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     }> = [];
 
     for (let i = 1; i < lines.length; i++) {
-      const cols = lines[i].split(',').map((c) => c.trim());
+      const cols = splitCsvLine(lines[i]);
       const name = cols[idx('name')] || '';
       const sku = cols[idx('sku')] || '';
-      const sellingPriceTzs = Number(cols[idx('sellingpricetzs')] || 0);
+      const sellingPriceTzs = safeCsvNum(cols[idx('sellingpricetzs')], 0);
       if (!name || !sku) continue;
       out.push({
         name,
         sku,
         barcode: cols[idx('barcode')] || sku,
         category: cols[idx('category')] || 'General Stock',
-        purchaseCostTzs: Number(cols[idx('purchasecosttzs')] || 0),
+        purchaseCostTzs: safeCsvNum(cols[idx('purchasecosttzs')], 0),
         sellingPriceTzs,
-        wholesalePriceTzs: Number(cols[idx('wholesalepricetzs')] || sellingPriceTzs),
+        wholesalePriceTzs: safeCsvNum(cols[idx('wholesalepricetzs')], sellingPriceTzs),
         unitOfMeasure: cols[idx('unitofmeasure')] || 'Unit',
-        minStockLevel: Number(cols[idx('minstocklevel')] || 5),
-        openingQty: Number(cols[idx('openingqty')] || 0),
+        minStockLevel: safeCsvNum(cols[idx('minstocklevel')], 5),
+        openingQty: safeCsvNum(cols[idx('openingqty')], 0),
       });
     }
     return out;
@@ -523,25 +586,31 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
 
   const handleImportCsv = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const rows = parseCsvRows(csvText);
     if (rows.length === 0) {
       setFeedback({ type: 'err', text: 'No valid CSV rows found. Include header + at least 1 product.' });
       return;
     }
-    const res = await onImportCsvProducts({
-      businessId: business.id,
-      branchId: csvBranchId || undefined,
-      rows,
-    });
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'CSV import failed.' });
-      return;
+    setSubmitting(true);
+    try {
+      const res = await onImportCsvProducts({
+        businessId: business.id,
+        branchId: csvBranchId || undefined,
+        rows,
+      });
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'CSV import failed.' });
+        return;
+      }
+      setShowCsvModal(false);
+      setFeedback({
+        type: 'ok',
+        text: `Imported ${res.importedCount ?? 0} new product(s) from CSV.`,
+      });
+    } finally {
+      setSubmitting(false);
     }
-    setShowCsvModal(false);
-    setFeedback({
-      type: 'ok',
-      text: `Imported ${res.importedCount ?? 0} new product(s) from CSV.`,
-    });
   };
 
   const handleExportProductsCsv = () => {
@@ -1040,9 +1109,10 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+                disabled={submitting}
+                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                Save Category
+                {submitting ? 'Saving...' : 'Save Category'}
               </button>
             </div>
           </form>
@@ -1713,9 +1783,10 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+                disabled={submitting}
+                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                Apply Bulk Changes
+                {submitting ? 'Applying...' : 'Apply Bulk Changes'}
               </button>
             </div>
           </form>
@@ -1812,9 +1883,10 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+                disabled={submitting}
+                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                Import Rows
+                {submitting ? 'Importing...' : 'Import Rows'}
               </button>
             </div>
           </form>

@@ -130,6 +130,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
 
   const [tab, setTab] = useState<'SHIFTS' | 'CLOCK' | 'EMPLOYEES' | 'EXPENSES'>('SHIFTS');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   // Open Shift
   const [openCash, setOpenCash] = useState('200000');
@@ -152,7 +153,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
   const [empEmail, setEmpEmail] = useState('');
   const [empRole, setEmpRole] = useState<UserRole>('CASHIER');
   const [empBranchId, setEmpBranchId] = useState(effectiveBranchId);
-  const [empAccessCode, setEmpAccessCode] = useState('AVALON-POS3');
+  const [empAccessCode, setEmpAccessCode] = useState('');
   const [empTitle, setEmpTitle] = useState('');
   const [empPerms, setEmpPerms] = useState<BusinessPermissionSet>(
     getDefaultPermissionsForRole('CASHIER')
@@ -241,136 +242,181 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
 
   const handleOpenShift = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await onOpenShift({
-      businessId: business.id,
-      branchId: effectiveBranchId,
-      ...(openShiftTerminalId ? { terminalId: openShiftTerminalId } : {}),
-      openingCashTzs: Number(openCash || 0),
-    });
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Could not open shift.' });
-      return;
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await onOpenShift({
+        businessId: business.id,
+        branchId: effectiveBranchId,
+        ...(openShiftTerminalId ? { terminalId: openShiftTerminalId } : {}),
+        openingCashTzs: Number(openCash || 0),
+      });
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Could not open shift.' });
+        return;
+      }
+      setFeedback({ type: 'ok', text: 'POS cash drawer shift opened.' });
+    } finally {
+      setSubmitting(false);
     }
-    setFeedback({ type: 'ok', text: 'POS cash drawer shift opened.' });
   };
 
   const handleDrawerMovement = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeShift) return;
-    const res = await onShiftMovement(activeShift.id, {
-      type: moveType,
-      amountTzs: Number(moveAmount),
-      reason: moveReason.trim(),
-    });
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Movement failed.' });
-      return;
+    if (!activeShift || submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await onShiftMovement(activeShift.id, {
+        type: moveType,
+        amountTzs: Number(moveAmount),
+        reason: moveReason.trim(),
+      });
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Movement failed.' });
+        return;
+      }
+      setMoveAmount('');
+      setMoveReason('');
+      setFeedback({ type: 'ok', text: `POS Drawer ${moveType} recorded.` });
+    } finally {
+      setSubmitting(false);
     }
-    setMoveAmount('');
-    setMoveReason('');
-    setFeedback({ type: 'ok', text: `POS Drawer ${moveType} recorded.` });
   };
 
   const handleCloseShift = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeShift) return;
-    const res = await onCloseShift(activeShift.id, {
-      actualCountedCashTzs: Number(countedCash),
-      varianceExplanation: closeReason.trim(),
-    });
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Close shift failed.' });
-      return;
+    if (!activeShift || submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await onCloseShift(activeShift.id, {
+        actualCountedCashTzs: Number(countedCash),
+        varianceExplanation: closeReason.trim(),
+      });
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Close shift failed.' });
+        return;
+      }
+      setShowCloseModal(false);
+      setCountedCash('');
+      setCloseReason('');
+      setFeedback({ type: 'ok', text: 'POS cash shift closed and reconciled.' });
+    } finally {
+      setSubmitting(false);
     }
-    setShowCloseModal(false);
-    setCountedCash('');
-    setCloseReason('');
-    setFeedback({ type: 'ok', text: 'POS cash shift closed and reconciled.' });
   };
 
   const handleClock = async (action: 'CLOCK_IN' | 'CLOCK_OUT') => {
-    const res = await onClockEvent({
-      action,
-      businessId: business.id,
-      branchId: effectiveBranchId,
-      shiftLabel,
-    });
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Clock action failed.' });
-      return;
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await onClockEvent({
+        action,
+        businessId: business.id,
+        branchId: effectiveBranchId,
+        shiftLabel,
+      });
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Clock action failed.' });
+        return;
+      }
+      setFeedback({
+        type: 'ok',
+        text: action === 'CLOCK_IN' ? 'Clocked in to store shift.' : 'Clocked out cleanly.',
+      });
+    } finally {
+      setSubmitting(false);
     }
-    setFeedback({
-      type: 'ok',
-      text: action === 'CLOCK_IN' ? 'Clocked in to store shift.' : 'Clocked out cleanly.',
-    });
   };
 
   const handleCreateEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await onCreateEmployee({
-      name: empName.trim(),
-      email: empEmail.trim(),
-      role: empRole,
-      businessId: business.id,
-      branchId: empBranchId,
-      assignedBranchIds:
-        empRole === 'BUSINESS_MANAGER' ? branches.map((b) => b.id) : [empBranchId],
-      accessCode: empAccessCode.trim(),
-      title: empTitle.trim() || `${empRole} · ${business.name}`,
-      permissions: empPerms,
-    });
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Failed to create employee.' });
+    if (submitting) return;
+    const trimmedCode = empAccessCode.trim();
+    if (trimmedCode.length < 8) {
+      setFeedback({ type: 'err', text: 'Access code lazima iwe na herufi/namba angalau 8.' });
       return;
     }
-    const createdName = empName.trim();
-    setShowEmpModal(false);
-    setEmpName('');
-    setEmpEmail('');
-    setEmpTitle('');
-    setFeedback({
-      type: 'ok',
-      text: `Staff account for "${createdName}" created cleanly. They can sign in immediately with code ${empAccessCode}.`,
-    });
-    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+    setSubmitting(true);
+    try {
+      const res = await onCreateEmployee({
+        name: empName.trim(),
+        email: empEmail.trim(),
+        role: empRole,
+        businessId: business.id,
+        branchId: empBranchId,
+        assignedBranchIds:
+          empRole === 'BUSINESS_MANAGER' ? branches.map((b) => b.id) : [empBranchId],
+        accessCode: trimmedCode,
+        title: empTitle.trim() || `${empRole} · ${business.name}`,
+        permissions: empPerms,
+      });
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Failed to create employee.' });
+        return;
+      }
+      const createdName = empName.trim();
+      setShowEmpModal(false);
+      setEmpName('');
+      setEmpEmail('');
+      setEmpTitle('');
+      setEmpAccessCode('');
+      setFeedback({
+        type: 'ok',
+        text: `Staff account for "${createdName}" created cleanly. They can sign in immediately with the assigned access code.`,
+      });
+      if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleSaveEditedPerms = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingPermsUser || !editingPermsUser.permissions) return;
-    const res = await onUpdateEmployeePermissions(editingPermsUser.id, {
-      permissions: editingPermsUser.permissions,
-      active: editingPermsUser.active,
-    });
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Could not update permissions.' });
-      return;
+    if (!editingPermsUser || !editingPermsUser.permissions || submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await onUpdateEmployeePermissions(editingPermsUser.id, {
+        permissions: editingPermsUser.permissions,
+        active: editingPermsUser.active,
+      });
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Could not update permissions.' });
+        return;
+      }
+      setEditingPermsUser(null);
+      setFeedback({ type: 'ok', text: 'Employee permissions updated.' });
+    } finally {
+      setSubmitting(false);
     }
-    setEditingPermsUser(null);
-    setFeedback({ type: 'ok', text: 'Employee permissions updated.' });
   };
 
   const handleRecordExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await onRecordExpense({
-      businessId: business.id,
-      branchId: effectiveBranchId,
-      category: expCategory,
-      description: expDesc.trim(),
-      amountTzs: Number(expAmount),
-      paymentMethod: expMethod,
-      reference: expRef.trim(),
-      expenseDate: new Date().toISOString().slice(0, 10),
-    });
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Could not record expense.' });
-      return;
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await onRecordExpense({
+        businessId: business.id,
+        branchId: effectiveBranchId,
+        category: expCategory,
+        description: expDesc.trim(),
+        amountTzs: Number(expAmount),
+        paymentMethod: expMethod,
+        reference: expRef.trim(),
+        expenseDate: new Date().toISOString().slice(0, 10),
+      });
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Could not record expense.' });
+        return;
+      }
+      setShowExpModal(false);
+      setExpDesc('');
+      setExpAmount('');
+      setExpRef('');
+      setFeedback({ type: 'ok', text: 'Business expense recorded.' });
+    } finally {
+      setSubmitting(false);
     }
-    setShowExpModal(false);
-    setExpDesc('');
-    setExpAmount('');
-    setExpRef('');
-    setFeedback({ type: 'ok', text: 'Business expense recorded.' });
   };
 
   return (
@@ -590,9 +636,10 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                   </div>
                   <button
                     type="submit"
-                    className="sm:col-span-2 min-h-[40px] rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+                    disabled={submitting}
+                    className="sm:col-span-2 min-h-[40px] rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                   >
-                    Post
+                    {submitting ? 'Posting...' : 'Post'}
                   </button>
                 </form>
               )}
@@ -627,9 +674,10 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                   </div>
                   <button
                     type="submit"
-                    className="min-h-[44px] px-4 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+                    disabled={submitting}
+                    className="min-h-[44px] px-4 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                   >
-                    Open POS Shift
+                    {submitting ? 'Opening...' : 'Open POS Shift'}
                   </button>
                 </div>
               </form>
@@ -739,8 +787,9 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                     />
                     <button
                       type="button"
+                      disabled={submitting}
                       onClick={() => void handleClock('CLOCK_IN')}
-                      className="min-h-[44px] px-4 rounded-xl bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[44px] px-4 rounded-xl bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                     >
                       <LogIn className="w-4 h-4" />
                       <span>Clock In</span>
@@ -749,8 +798,9 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                 ) : (
                   <button
                     type="button"
+                    disabled={submitting}
                     onClick={() => void handleClock('CLOCK_OUT')}
-                    className="min-h-[44px] px-4 rounded-xl bg-royal-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[44px] px-4 rounded-xl bg-royal-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                   >
                     <LogOut className="w-4 h-4 text-amber-400" />
                     <span>Clock Out</span>
@@ -1132,9 +1182,10 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                   </button>
                   <button
                     type="submit"
-                    className="min-h-[42px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+                    disabled={submitting}
+                    className="min-h-[42px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                   >
-                    Confirm Close Shift
+                    {submitting ? 'Closing...' : 'Confirm Close Shift'}
                   </button>
                 </div>
               </div>
@@ -1207,8 +1258,8 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                 <input
                   type="text"
                   required
-                  minLength={4}
-                  placeholder="Login Access Code *"
+                  minLength={8}
+                  placeholder="Access Code (min 8 chars) *"
                   value={empAccessCode}
                   onChange={(e) => setEmpAccessCode(e.target.value)}
                   className="w-full h-11 pl-9 pr-3 rounded-xl border border-slate-200 text-xs font-mono"
@@ -1252,9 +1303,10 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+                disabled={submitting}
+                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                Create Account
+                {submitting ? 'Creating...' : 'Create Account'}
               </button>
             </div>
           </form>
@@ -1315,9 +1367,10 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+                disabled={submitting}
+                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                Save Permissions
+                {submitting ? 'Saving...' : 'Save Permissions'}
               </button>
             </div>
           </form>
@@ -1399,9 +1452,10 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+                disabled={submitting}
+                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                Save Expense
+                {submitting ? 'Saving...' : 'Save Expense'}
               </button>
             </div>
           </form>

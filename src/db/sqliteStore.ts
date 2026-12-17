@@ -207,6 +207,8 @@ function ensureDb(): DatabaseSync {
   db.exec('PRAGMA synchronous = NORMAL;');
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA busy_timeout = 5000;');
+  db.exec('PRAGMA wal_autocheckpoint = 200;');
+  db.exec('PRAGMA cache_size = -8000;');
   runMigrations(db);
   seedIfEmpty(db);
   dbInstance = db;
@@ -2885,6 +2887,7 @@ function executeFreshStartOnDb(
             creditBalanceTzs: 0,
             loyaltyPoints: 0,
             totalSpentTzs: 0,
+            visitCount: 0,
           }),
           custRow.id
         );
@@ -2905,7 +2908,7 @@ function executeFreshStartOnDb(
         updateSupStmt.run(
           JSON.stringify({
             ...parsed,
-            totalOwedTzs: 0,
+            balanceOwedTzs: 0,
           }),
           supRow.id
         );

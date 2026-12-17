@@ -174,6 +174,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   const [tab, setTab] = useState<'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS'>(initialTab);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   // Self Profile (Photo + Phone for WhatsApp/SMS Digests)
   const [profileName, setProfileName] = useState(user.name);
@@ -397,65 +398,83 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
 
   const handleChangeOwnAccessCode = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
     setFeedback(null);
-    let firebaseIdToken: string | undefined;
-    if (!currentCode.trim() && isOwner && firebaseUser) {
-      firebaseIdToken = await firebaseUser.getIdToken();
+    try {
+      let firebaseIdToken: string | undefined;
+      if (!currentCode.trim() && isOwner && firebaseUser) {
+        firebaseIdToken = await firebaseUser.getIdToken();
+      }
+      const res = await authFetch('/api/auth/change-access-code', {
+        method: 'POST',
+        body: JSON.stringify({
+          currentAccessCode: currentCode,
+          newAccessCode: newCode,
+          ...(firebaseIdToken ? { firebaseIdToken } : {}),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: data.error || 'Could not rotate access code.' });
+        return;
+      }
+      setCurrentCode('');
+      setNewCode('');
+      setFeedback({
+        type: 'ok',
+        text: 'Access code imesasishwa na kuhifadhiwa kwenye Cloud.',
+      });
+      await loadMySessions();
+    } finally {
+      setSubmitting(false);
     }
-    const res = await authFetch('/api/auth/change-access-code', {
-      method: 'POST',
-      body: JSON.stringify({
-        currentAccessCode: currentCode,
-        newAccessCode: newCode,
-        ...(firebaseIdToken ? { firebaseIdToken } : {}),
-      }),
-    });
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: data.error || 'Could not rotate access code.' });
-      return;
-    }
-    setCurrentCode('');
-    setNewCode('');
-    setFeedback({
-      type: 'ok',
-      text: 'Access code imesasishwa na kuhifadhiwa kwenye Cloud.',
-    });
-    await loadMySessions();
   };
 
   const handleSetupMfa = async () => {
+    if (submitting) return;
+    setSubmitting(true);
     setFeedback(null);
-    const res = await authFetch('/api/auth/mfa/setup', { method: 'POST' });
-    const data = (await res.json().catch(() => ({}))) as { secret?: string; error?: string };
-    if (!res.ok || !data.secret) {
-      setFeedback({ type: 'err', text: data.error || 'Could not initialize authenticator setup.' });
-      return;
+    try {
+      const res = await authFetch('/api/auth/mfa/setup', { method: 'POST' });
+      const data = (await res.json().catch(() => ({}))) as { secret?: string; error?: string };
+      if (!res.ok || !data.secret) {
+        setFeedback({ type: 'err', text: data.error || 'Could not initialize authenticator setup.' });
+        return;
+      }
+      setMfaSetupSecret(data.secret);
+    } finally {
+      setSubmitting(false);
     }
-    setMfaSetupSecret(data.secret);
   };
 
   const handleEnableMfa = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
     setFeedback(null);
-    const res = await authFetch('/api/auth/mfa/enable', {
-      method: 'POST',
-      body: JSON.stringify({ code: mfaVerifyCode }),
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      recoveryCodes?: string[];
-      error?: string;
-    };
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: data.error || 'Invalid authenticator code.' });
-      return;
+    try {
+      const res = await authFetch('/api/auth/mfa/enable', {
+        method: 'POST',
+        body: JSON.stringify({ code: mfaVerifyCode }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        recoveryCodes?: string[];
+        error?: string;
+      };
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: data.error || 'Invalid authenticator code.' });
+        return;
+      }
+      setMfaEnabled(true);
+      setMfaSetupSecret(null);
+      setMfaVerifyCode('');
+      setMfaRecoveryCodes(data.recoveryCodes || null);
+      setFeedback({ type: 'ok', text: 'Two-factor authentication enabled.' });
+    } finally {
+      setSubmitting(false);
     }
-    setMfaEnabled(true);
-    setMfaSetupSecret(null);
-    setMfaVerifyCode('');
-    setMfaRecoveryCodes(data.recoveryCodes || null);
-    setFeedback({ type: 'ok', text: 'Two-factor authentication enabled.' });
   };
 
   const openCreateStaff = () => {
@@ -497,176 +516,217 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
 
   const handleSaveStaff = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
     setFeedback(null);
-    const payload = {
-      name: stName.trim(),
-      email: stEmail.trim(),
-      username: stUsername.trim() || undefined,
-      phone: stPhone.trim() || undefined,
-      avatarUrl: stAvatarUrl.trim(),
-      title: stTitle.trim() || undefined,
-      role: stRole,
-      moduleAccess: stModule,
-      businessId: stModule === 'MONEY_SERVICES' ? null : stBusinessId || null,
-      branchId: stBranchId || null,
-      assignedBranchIds: stBranchId ? [stBranchId] : [],
-      assignedTerminalIds: stTerminalIds,
-      ...(editingStaff ? {} : { accessCode: stAccessCode }),
-    };
+    try {
+      const payload = {
+        name: stName.trim(),
+        email: stEmail.trim(),
+        username: stUsername.trim() || undefined,
+        phone: stPhone.trim() || undefined,
+        avatarUrl: stAvatarUrl.trim(),
+        title: stTitle.trim() || undefined,
+        role: stRole,
+        moduleAccess: stModule,
+        businessId: stModule === 'MONEY_SERVICES' ? null : stBusinessId || null,
+        branchId: stBranchId || null,
+        assignedBranchIds: stBranchId ? [stBranchId] : [],
+        assignedTerminalIds: stTerminalIds,
+        ...(editingStaff ? {} : { accessCode: stAccessCode }),
+      };
 
-    const res = await authFetch(
-      editingStaff ? `/api/admin/staff/${editingStaff.id}` : '/api/admin/staff',
-      {
-        method: editingStaff ? 'PATCH' : 'POST',
-        body: JSON.stringify(payload),
+      const res = await authFetch(
+        editingStaff ? `/api/admin/staff/${editingStaff.id}` : '/api/admin/staff',
+        {
+          method: editingStaff ? 'PATCH' : 'POST',
+          body: JSON.stringify(payload),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        staff?: UserAccount;
+        error?: string;
+      };
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: data.error || 'Could not save staff account.' });
+        return;
       }
-    );
-    const data = (await res.json().catch(() => ({}))) as {
-      staff?: UserAccount;
-      error?: string;
-    };
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: data.error || 'Could not save staff account.' });
-      return;
+      if (editingStaff?.id === user.id && data.staff) {
+        onUserUpdated?.(data.staff);
+      }
+      setShowStaffForm(false);
+      setEditingStaff(null);
+      setFeedback({
+        type: 'ok',
+        text: editingStaff ? 'Staff account updated.' : 'Staff account created cleanly.',
+      });
+      await loadStaff();
+      await onRefreshStates();
+    } finally {
+      setSubmitting(false);
     }
-    if (editingStaff?.id === user.id && data.staff) {
-      onUserUpdated?.(data.staff);
-    }
-    setShowStaffForm(false);
-    setEditingStaff(null);
-    setFeedback({
-      type: 'ok',
-      text: editingStaff ? 'Staff account updated.' : 'Staff account created cleanly.',
-    });
-    await loadStaff();
-    await onRefreshStates();
   };
 
   const handleToggleStaffActive = async (emp: StaffRecord) => {
+    if (submitting) return;
+    setSubmitting(true);
     setFeedback(null);
-    const nextActive = emp.active === false;
-    const res = await authFetch(`/api/admin/staff/${emp.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ active: nextActive }),
-    });
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: data.error || 'Could not update staff status.' });
-      return;
+    try {
+      const nextActive = emp.active === false;
+      const res = await authFetch(`/api/admin/staff/${emp.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ active: nextActive }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: data.error || 'Could not update staff status.' });
+        return;
+      }
+      setFeedback({
+        type: 'ok',
+        text: nextActive
+          ? `Reactivated ${emp.name}.`
+          : `Deactivated ${emp.name} and revoked active sessions.`,
+      });
+      await loadStaff();
+    } finally {
+      setSubmitting(false);
     }
-    setFeedback({
-      type: 'ok',
-      text: nextActive
-        ? `Reactivated ${emp.name}.`
-        : `Deactivated ${emp.name} and revoked active sessions.`,
-    });
-    await loadStaff();
   };
 
   const handleResetStaffCode = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!resetTarget) return;
+    if (!resetTarget || submitting) return;
+    setSubmitting(true);
     setFeedback(null);
-    const res = await authFetch(`/api/admin/staff/${resetTarget.id}/reset-access-code`, {
-      method: 'POST',
-      body: JSON.stringify({ newAccessCode: resetCodeValue }),
-    });
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: data.error || 'Could not reset access code.' });
-      return;
+    try {
+      const res = await authFetch(`/api/admin/staff/${resetTarget.id}/reset-access-code`, {
+        method: 'POST',
+        body: JSON.stringify({ newAccessCode: resetCodeValue }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: data.error || 'Could not reset access code.' });
+        return;
+      }
+      setFeedback({
+        type: 'ok',
+        text: `Access code reset for ${resetTarget.name} and previous sessions revoked.`,
+      });
+      setResetTarget(null);
+      setResetCodeValue('');
+    } finally {
+      setSubmitting(false);
     }
-    setFeedback({
-      type: 'ok',
-      text: `Access code reset for ${resetTarget.name} and previous sessions revoked.`,
-    });
-    setResetTarget(null);
-    setResetCodeValue('');
   };
 
   const handleDeleteStaff = async (emp: StaffRecord) => {
+    if (submitting) return;
+    setSubmitting(true);
     setFeedback(null);
-    const res = await authFetch(`/api/admin/staff/${emp.id}`, {
-      method: 'DELETE',
-    });
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    setConfirmDeleteStaffId(null);
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: data.error || 'Could not delete staff account.' });
-      return;
+    try {
+      const res = await authFetch(`/api/admin/staff/${emp.id}`, {
+        method: 'DELETE',
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      setConfirmDeleteStaffId(null);
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: data.error || 'Could not delete staff account.' });
+        return;
+      }
+      setFeedback({
+        type: 'ok',
+        text: `Permanently deleted ${emp.name} (${emp.email}).`,
+      });
+      await loadStaff();
+      await onRefreshStates();
+    } finally {
+      setSubmitting(false);
     }
-    setFeedback({
-      type: 'ok',
-      text: `Permanently deleted ${emp.name} (${emp.email}).`,
-    });
-    await loadStaff();
-    await onRefreshStates();
   };
 
   const handlePurgeDemoData = async () => {
+    if (submitting) return;
+    setSubmitting(true);
     setFeedback(null);
-    const res = await authFetch('/api/admin/purge-demo-data', {
-      method: 'POST',
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      error?: string;
-      summary?: {
-        removedDemoUsers: number;
-        removedDemoBranches: number;
-        removedDemoBusinesses: number;
+    try {
+      const res = await authFetch('/api/admin/purge-demo-data', {
+        method: 'POST',
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        summary?: {
+          removedDemoUsers: number;
+          removedDemoBranches: number;
+          removedDemoBusinesses: number;
+        };
       };
-    };
-    setConfirmPurgeDemo(false);
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: data.error || 'Could not clear demo data.' });
-      return;
+      setConfirmPurgeDemo(false);
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: data.error || 'Could not clear demo data.' });
+        return;
+      }
+      const s = data.summary;
+      setFeedback({
+        type: 'ok',
+        text: s
+          ? `Removed ${s.removedDemoBranches} demo branches, ${s.removedDemoUsers} demo staff accounts, and ${s.removedDemoBusinesses} demo businesses.`
+          : 'Cleared all demo sample data cleanly.',
+      });
+      await loadStaff();
+      await onRefreshStates();
+    } finally {
+      setSubmitting(false);
     }
-    const s = data.summary;
-    setFeedback({
-      type: 'ok',
-      text: s
-        ? `Removed ${s.removedDemoBranches} demo branches, ${s.removedDemoUsers} demo staff accounts, and ${s.removedDemoBusinesses} demo businesses.`
-        : 'Cleared all demo sample data cleanly.',
-    });
-    await loadStaff();
-    await onRefreshStates();
   };
 
   const handleCreateBackup = async () => {
+    if (submitting) return;
+    setSubmitting(true);
     setFeedback(null);
-    const res = await authFetch('/api/admin/backups/run', { method: 'POST' });
-    const data = (await res.json().catch(() => ({}))) as {
-      backup?: BackupRecord;
-      error?: string;
-    };
-    if (!res.ok || !data.backup) {
-      setFeedback({ type: 'err', text: data.error || 'Backup creation failed.' });
-      return;
+    try {
+      const res = await authFetch('/api/admin/backups/run', { method: 'POST' });
+      const data = (await res.json().catch(() => ({}))) as {
+        backup?: BackupRecord;
+        error?: string;
+      };
+      if (!res.ok || !data.backup) {
+        setFeedback({ type: 'err', text: data.error || 'Backup creation failed.' });
+        return;
+      }
+      setFeedback({ type: 'ok', text: `Created verified backup ${data.backup.fileName}.` });
+      await loadBackups();
+    } finally {
+      setSubmitting(false);
     }
-    setFeedback({ type: 'ok', text: `Created verified backup ${data.backup.fileName}.` });
-    await loadBackups();
   };
 
   const handleTestRestore = async (backupId: string) => {
+    if (submitting) return;
+    setSubmitting(true);
     setFeedback(null);
     setRestoreTestResult(null);
-    const res = await authFetch('/api/admin/backups/restore-test', {
-      method: 'POST',
-      body: JSON.stringify({ backupId }),
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      result?: RestoreTestResult;
-      error?: string;
-    };
-    if (!res.ok || !data.result) {
-      setFeedback({ type: 'err', text: data.error || 'Isolated restore test failed.' });
-      return;
+    try {
+      const res = await authFetch('/api/admin/backups/restore-test', {
+        method: 'POST',
+        body: JSON.stringify({ backupId }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        result?: RestoreTestResult;
+        error?: string;
+      };
+      if (!res.ok || !data.result) {
+        setFeedback({ type: 'err', text: data.error || 'Isolated restore test failed.' });
+        return;
+      }
+      setRestoreTestResult(data.result);
+      setFeedback({
+        type: data.result.valid ? 'ok' : 'err',
+        text: `Isolated restore test ${data.result.valid ? 'PASSED' : 'FAILED'} for ${data.result.testedFileName}. Live database remains untouched.`,
+      });
+    } finally {
+      setSubmitting(false);
     }
-    setRestoreTestResult(data.result);
-    setFeedback({
-      type: data.result.valid ? 'ok' : 'err',
-      text: `Isolated restore test ${data.result.valid ? 'PASSED' : 'FAILED'} for ${data.result.testedFileName}. Live database remains untouched.`,
-    });
   };
 
   const branchOptions =
@@ -1102,9 +1162,10 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                   />
                   <button
                     type="submit"
-                    className="min-h-[40px] px-4 rounded-xl bg-royal-900 text-white font-semibold cursor-pointer"
+                    disabled={submitting}
+                    className="min-h-[40px] px-4 rounded-xl bg-royal-900 text-white font-semibold cursor-pointer disabled:opacity-60"
                   >
-                    Update Access Code
+                    {submitting ? 'Updating...' : 'Update Access Code'}
                   </button>
                 </form>
 
@@ -1116,8 +1177,9 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                   {!mfaEnabled && !mfaSetupSecret && (
                     <button
                       type="button"
+                      disabled={submitting}
                       onClick={() => void handleSetupMfa()}
-                      className="min-h-[40px] px-4 rounded-xl border border-slate-200 hover:bg-slate-50 font-semibold text-royal-900 cursor-pointer"
+                      className="min-h-[40px] px-4 rounded-xl border border-slate-200 hover:bg-slate-50 font-semibold text-royal-900 cursor-pointer disabled:opacity-60"
                     >
                       Configure TOTP Authenticator
                     </button>
@@ -1138,7 +1200,8 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                         />
                         <button
                           type="submit"
-                          className="min-h-[40px] px-4 rounded-xl bg-royal-900 text-white font-semibold cursor-pointer"
+                          disabled={submitting}
+                          className="min-h-[40px] px-4 rounded-xl bg-royal-900 text-white font-semibold cursor-pointer disabled:opacity-60"
                         >
                           Verify
                         </button>
@@ -1178,10 +1241,11 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
+                          disabled={submitting}
                           onClick={() => void handlePurgeDemoData()}
-                          className="min-h-[40px] px-3 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+                          className="min-h-[40px] px-3 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                         >
-                          Confirm Clear Demo
+                          {submitting ? 'Clearing...' : 'Confirm Clear Demo'}
                         </button>
                         <button
                           type="button"
@@ -1442,9 +1506,10 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     </button>
                     <button
                       type="submit"
-                      className="min-h-[38px] px-4 rounded-xl bg-royal-900 text-white font-semibold cursor-pointer"
+                      disabled={submitting}
+                      className="min-h-[38px] px-4 rounded-xl bg-royal-900 text-white font-semibold cursor-pointer disabled:opacity-60"
                     >
-                      {editingStaff ? 'Save Changes' : 'Create Staff'}
+                      {submitting ? 'Saving...' : editingStaff ? 'Save Changes' : 'Create Staff'}
                     </button>
                   </div>
                 </form>
@@ -1475,9 +1540,10 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     />
                     <button
                       type="submit"
-                      className="min-h-[40px] px-4 rounded-xl bg-royal-900 text-white font-semibold cursor-pointer"
+                      disabled={submitting}
+                      className="min-h-[40px] px-4 rounded-xl bg-royal-900 text-white font-semibold cursor-pointer disabled:opacity-60"
                     >
-                      Reset
+                      {submitting ? 'Resetting...' : 'Reset'}
                     </button>
                     <button
                       type="button"
@@ -1555,8 +1621,9 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                         <>
                           <button
                             type="button"
+                            disabled={submitting}
                             onClick={() => void handleToggleStaffActive(emp)}
-                            className={`min-h-[34px] px-2.5 rounded-lg border font-semibold cursor-pointer ${
+                            className={`min-h-[34px] px-2.5 rounded-lg border font-semibold cursor-pointer disabled:opacity-60 ${
                               emp.active === false
                                 ? 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
                                 : 'border-amber-200 text-amber-800 hover:bg-amber-50'
@@ -1568,10 +1635,11 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                             <>
                               <button
                                 type="button"
+                                disabled={submitting}
                                 onClick={() => void handleDeleteStaff(emp)}
-                                className="min-h-[34px] px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold cursor-pointer"
+                                className="min-h-[34px] px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold cursor-pointer disabled:opacity-60"
                               >
-                                Confirm Delete
+                                {submitting ? 'Deleting...' : 'Confirm Delete'}
                               </button>
                               <button
                                 type="button"
@@ -1672,11 +1740,12 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                 </div>
                 <button
                   type="button"
+                  disabled={submitting}
                   onClick={() => void handleCreateBackup()}
-                  className="min-h-[40px] px-4 rounded-xl bg-royal-900 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[40px] px-4 rounded-xl bg-royal-900 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   <Plus className="w-4 h-4 text-amber-400" />
-                  <span>Create Backup Snapshot</span>
+                  <span>{submitting ? 'Creating Backup...' : 'Create Backup Snapshot'}</span>
                 </button>
               </div>
 
@@ -1721,8 +1790,9 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     </div>
                     <button
                       type="button"
+                      disabled={submitting}
                       onClick={() => void handleTestRestore(bak.id)}
-                      className="min-h-[36px] px-3 rounded-lg border border-slate-200 hover:bg-slate-50 font-semibold text-royal-900 inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
+                      className="min-h-[36px] px-3 rounded-lg border border-slate-200 hover:bg-slate-50 font-semibold text-royal-900 inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-auto disabled:opacity-60"
                     >
                       <UserCheck className="w-3.5 h-3.5" />
                       <span>Test Isolated Restore</span>
@@ -1770,40 +1840,54 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     <div className="flex flex-wrap gap-2 pt-1">
                       <button
                         type="button"
+                        disabled={submitting}
                         onClick={async () => {
+                          if (submitting) return;
+                          setSubmitting(true);
                           setFeedback(null);
-                          const res = await onFreshStart('MONEY_RESET');
-                          setFreshStartConfirm('NONE');
-                          setFeedback(
-                            res.ok
-                              ? {
-                                  type: 'ok',
-                                  text: 'Miamala yote imefutwa na Cash/Float zote ni 000. Nenda Matawi (Branches) uweke Float na Cash mpya.',
-                                }
-                              : { type: 'err', text: res.error || 'Imeshindwa kufanya reset.' }
-                          );
+                          try {
+                            const res = await onFreshStart('MONEY_RESET');
+                            setFreshStartConfirm('NONE');
+                            setFeedback(
+                              res.ok
+                                ? {
+                                    type: 'ok',
+                                    text: 'Miamala yote imefutwa na Cash/Float zote ni 000. Nenda Matawi (Branches) uweke Float na Cash mpya.',
+                                  }
+                                : { type: 'err', text: res.error || 'Imeshindwa kufanya reset.' }
+                            );
+                          } finally {
+                            setSubmitting(false);
+                          }
                         }}
-                        className="min-h-[38px] px-3.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-royal-950 font-bold cursor-pointer"
+                        className="min-h-[38px] px-3.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-royal-950 font-bold cursor-pointer disabled:opacity-60"
                       >
                         Futa Miamala ya Wakala &amp; Zero Cash/Float
                       </button>
                       <button
                         type="button"
+                        disabled={submitting}
                         onClick={async () => {
+                          if (submitting) return;
+                          setSubmitting(true);
                           setFeedback(null);
-                          const res = await onFreshStart('FULL_RESET');
-                          setFreshStartConfirm('NONE');
-                          setFeedback(
-                            res.ok
-                              ? {
-                                  type: 'ok',
-                                  text: 'Taarifa zote (Miamala + Mauzo POS + Demo) zimefutwa kabisa hadi 000!',
-                                }
-                              : { type: 'err', text: res.error || 'Imeshindwa kufanya full reset.' }
-                          );
-                          await loadStaff();
+                          try {
+                            const res = await onFreshStart('FULL_RESET');
+                            setFreshStartConfirm('NONE');
+                            setFeedback(
+                              res.ok
+                                ? {
+                                    type: 'ok',
+                                    text: 'Taarifa zote (Miamala + Mauzo POS + Demo) zimefutwa kabisa hadi 000!',
+                                  }
+                                : { type: 'err', text: res.error || 'Imeshindwa kufanya full reset.' }
+                            );
+                            await loadStaff();
+                          } finally {
+                            setSubmitting(false);
+                          }
                         }}
-                        className="min-h-[38px] px-3.5 rounded-xl bg-red-700 hover:bg-red-800 text-white font-bold cursor-pointer"
+                        className="min-h-[38px] px-3.5 rounded-xl bg-red-700 hover:bg-red-800 text-white font-bold cursor-pointer disabled:opacity-60"
                       >
                         Futa Kila Kitu 000 (Miamala + POS + Demo)
                       </button>

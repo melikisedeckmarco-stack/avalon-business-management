@@ -18,6 +18,8 @@ import type {
   PosShift,
   Product,
   ProductCategory,
+  ProductModifier,
+  ProductVariant,
   PurchaseOrder,
   QueuedPosSalePayload,
   StockCount,
@@ -30,10 +32,12 @@ import { getDefaultPermissionsForRole } from '../data/businessDemoData.ts';
 import {
   findStoredUserById,
   getBusinessState,
+  getStoredUsers,
   saveBusinessState,
   upsertStoredUser,
   withDbTransaction,
 } from '../db/sqliteStore.ts';
+import { revokeAllUserSessions } from './authSecurity.ts';
 import type { BusinessPermissionSet, UserAccount, UserRole } from '../types.ts';
 import { containsSensitiveSecretPattern, formatTzs } from '../utils/formatters.ts';
 
@@ -51,6 +55,82 @@ function makeId(prefix: string): string {
 
 function normCode(val: unknown): string {
   return asStr(val).trim().toUpperCase().replace(/\s+/g, '');
+}
+
+const BIZ_PERMISSION_KEYS: Array<keyof BusinessPermissionSet> = [
+  'canProcessPosSales',
+  'canApplyDiscounts',
+  'canProcessRefunds',
+  'canManageProducts',
+  'canAdjustStock',
+  'canApproveTransfers',
+  'canManagePurchases',
+  'canManageCustomers',
+  'canManageShifts',
+  'canViewCostAndProfit',
+  'canManageEmployees',
+  'canExportReports',
+];
+
+function sanitizeBizPermOverrides(raw: unknown): Partial<BusinessPermissionSet> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const src = raw as Record<string, unknown>;
+  const out: Partial<BusinessPermissionSet> = {};
+  for (const key of BIZ_PERMISSION_KEYS) {
+    if (typeof src[key] === 'boolean') {
+      out[key] = src[key];
+    }
+  }
+  return out;
+}
+
+function sanitizeProductVariants(raw: unknown, fallbackCost: number, fallbackPrice: number, fallbackWholesale: number): ProductVariant[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ProductVariant[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const v = item as Record<string, unknown>;
+    const name = asStr(v.name).trim();
+    if (!name) continue;
+    const cost = Number(v.costTzs ?? fallbackCost);
+    const price = Number(v.priceTzs ?? fallbackPrice);
+    const wholesale = Number(v.wholesalePriceTzs ?? fallbackWholesale);
+    if (!Number.isFinite(cost) || cost < 0 || !Number.isFinite(price) || price < 0 || !Number.isFinite(wholesale) || wholesale < 0) {
+      throw { status: 400, message: `Invalid price or cost for variant "${name}".` };
+    }
+    const sku = normCode(v.sku) || normCode(name).slice(0, 12) || makeId('VAR');
+    out.push({
+      id: asStr(v.id).trim() || makeId('var'),
+      name,
+      sku,
+      barcode: asStr(v.barcode).trim() || sku,
+      costTzs: Math.round(cost),
+      priceTzs: Math.round(price),
+      wholesalePriceTzs: Math.round(wholesale),
+    });
+  }
+  return out;
+}
+
+function sanitizeProductModifiers(raw: unknown): ProductModifier[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ProductModifier[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const m = item as Record<string, unknown>;
+    const name = asStr(m.name).trim();
+    if (!name) continue;
+    const delta = Number(m.priceDeltaTzs ?? 0);
+    if (!Number.isFinite(delta) || delta < 0) {
+      throw { status: 400, message: `Invalid modifier price for "${name}".` };
+    }
+    out.push({
+      id: asStr(m.id).trim() || makeId('mod'),
+      name,
+      priceDeltaTzs: Math.round(delta),
+    });
+  }
+  return out;
 }
 
 function hasSensitive(values: Array<unknown>): boolean {
@@ -690,9 +770,18 @@ function processPosSaleCore(
 
   const actor = input.cashierUser || user;
   const terminal = input.terminalId
-    ? state.terminals.find((t) => t.id === input.terminalId)
+    ? state.terminals.find(
+        (t) => t.id === input.terminalId && t.businessId === business.id && t.branchId === branch.id
+      )
     : undefined;
-  const assignedTerminalId = terminal?.id || input.terminalId || null;
+  if (input.terminalId && !terminal) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Selected POS terminal does not belong to this store.',
+    };
+  }
+  const assignedTerminalId = terminal?.id || null;
   const assignedTerminalName = terminal?.name || undefined;
 
   let receiptSeq = state.sales.filter((s) => s.businessId === business.id).length + 101;
@@ -1415,8 +1504,8 @@ export function registerBusinessRoutes(
           sellingPriceTzs,
           wholesalePriceTzs,
           unitOfMeasure: (asStr(body.unitOfMeasure) || 'Unit').trim(),
-          variants: Array.isArray(body.variants) ? body.variants : [],
-          modifiers: Array.isArray(body.modifiers) ? body.modifiers : [],
+          variants: sanitizeProductVariants(body.variants, purchaseCostTzs, sellingPriceTzs, wholesalePriceTzs),
+          modifiers: sanitizeProductModifiers(body.modifiers),
           taxable: body.taxable ?? biz.defaultTaxRatePct > 0,
           taxRatePct: rawTax,
           trackStock: body.trackStock ?? true,
@@ -1552,8 +1641,17 @@ export function registerBusinessRoutes(
         }
         if (typeof body.trackStock === 'boolean') prod.trackStock = body.trackStock;
         if (typeof body.archived === 'boolean') prod.archived = body.archived;
-        if (Array.isArray(body.variants)) prod.variants = body.variants;
-        if (Array.isArray(body.modifiers)) prod.modifiers = body.modifiers;
+        if (Array.isArray(body.variants)) {
+          prod.variants = sanitizeProductVariants(
+            body.variants,
+            prod.purchaseCostTzs,
+            prod.sellingPriceTzs,
+            prod.wholesalePriceTzs
+          );
+        }
+        if (Array.isArray(body.modifiers)) {
+          prod.modifiers = sanitizeProductModifiers(body.modifiers);
+        }
         prod.updatedAt = new Date().toISOString();
 
         if (body.targetStockQty !== undefined) {
@@ -1570,10 +1668,19 @@ export function registerBusinessRoutes(
           }
           const targetQty = Number(rawTarget.toFixed(4));
           const targetBranchId =
-            asStr(body.stockBranchId) ||
+            asStr(body.stockBranchId).trim() ||
             state.branches.find((b) => b.businessId === prod.businessId)?.id;
           if (!targetBranchId) {
             throw { status: 400, message: 'Target branch is required to adjust stock.' };
+          }
+          const targetBranch = state.branches.find(
+            (b) => b.id === targetBranchId && b.businessId === prod.businessId
+          );
+          if (!targetBranch) {
+            throw {
+              status: 400,
+              message: 'Selected store branch does not belong to this product business.',
+            };
           }
           const invId = makeInventoryId(targetBranchId, prod.id, null);
           const currentInv = state.inventory.find(
@@ -1694,20 +1801,29 @@ export function registerBusinessRoutes(
 
     const updatedCount = withDbTransaction(() => {
       const state = getBusinessState();
+      const validBulkCategoryId =
+        typeof body.categoryId === 'string' &&
+        body.categoryId.trim() &&
+        state.categories.some((c) => c.id === body.categoryId && c.businessId === businessId)
+          ? body.categoryId
+          : null;
       let count = 0;
       const now = new Date().toISOString();
       for (const p of state.products) {
         if (p.businessId === businessId && ids.has(p.id)) {
           if (body.priceAdjustmentPct !== undefined && Number.isFinite(Number(body.priceAdjustmentPct))) {
-            const factor = 1 + Number(body.priceAdjustmentPct) / 100;
+            const factor = Math.max(0, 1 + Number(body.priceAdjustmentPct) / 100);
             p.sellingPriceTzs = Math.max(0, Math.round(p.sellingPriceTzs * factor));
             p.wholesalePriceTzs = Math.max(0, Math.round(p.wholesalePriceTzs * factor));
           }
           if (body.minStockLevel !== undefined) {
-            p.minStockLevel = Math.max(0, Math.round(Number(body.minStockLevel)));
+            const parsedMin = Number(body.minStockLevel);
+            if (Number.isFinite(parsedMin) && parsedMin >= 0) {
+              p.minStockLevel = Math.round(parsedMin);
+            }
           }
           if (typeof body.archived === 'boolean') p.archived = body.archived;
-          if (body.categoryId) p.categoryId = body.categoryId;
+          if (validBulkCategoryId) p.categoryId = validBulkCategoryId;
           p.updatedAt = now;
           count += 1;
         }
@@ -2015,51 +2131,56 @@ export function registerBusinessRoutes(
 Provide comprehensive categories (with name and colorHex e.g. #1849ab) and products (with name, sku, categoryName, purchaseCostTzs, sellingPriceTzs, wholesalePriceTzs, unitOfMeasure e.g. Piece, Pack, Carton, Bottle, Box, Kg, Dozen, minStockLevel, openingQty).
 All prices must be realistic Tanzanian Shillings (TZS) in current market rates. Include Swahili and English familiar naming commonly used in Tanzania. Return valid JSON only.`;
 
-          const interaction = await ai.interactions.create({
-            model: 'gemini-4-hydrogen',
-            input: prompt,
-            tools: [{ type: 'google_search' }],
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: {
-                type: 'object',
-                properties: {
-                  categories: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        name: { type: 'string' },
-                        colorHex: { type: 'string' },
+          const interaction = await Promise.race([
+            ai.interactions.create({
+              model: 'gemini-4-hydrogen',
+              input: prompt,
+              tools: [{ type: 'google_search' }],
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: {
+                  type: 'object',
+                  properties: {
+                    categories: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          name: { type: 'string' },
+                          colorHex: { type: 'string' },
+                        },
+                        required: ['name', 'colorHex'],
                       },
-                      required: ['name', 'colorHex'],
+                    },
+                    products: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          name: { type: 'string' },
+                          sku: { type: 'string' },
+                          categoryName: { type: 'string' },
+                          purchaseCostTzs: { type: 'number' },
+                          sellingPriceTzs: { type: 'number' },
+                          wholesalePriceTzs: { type: 'number' },
+                          unitOfMeasure: { type: 'string' },
+                          minStockLevel: { type: 'number' },
+                          openingQty: { type: 'number' },
+                        },
+                        required: ['name', 'sku', 'categoryName', 'sellingPriceTzs'],
+                      },
                     },
                   },
-                  products: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        name: { type: 'string' },
-                        sku: { type: 'string' },
-                        categoryName: { type: 'string' },
-                        purchaseCostTzs: { type: 'number' },
-                        sellingPriceTzs: { type: 'number' },
-                        wholesalePriceTzs: { type: 'number' },
-                        unitOfMeasure: { type: 'string' },
-                        minStockLevel: { type: 'number' },
-                        openingQty: { type: 'number' },
-                      },
-                      required: ['name', 'sku', 'categoryName', 'sellingPriceTzs'],
-                    },
-                  },
+                  required: ['categories', 'products'],
                 },
-                required: ['categories', 'products'],
               },
-            },
-            store: false,
-          });
+              store: false,
+            }),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('AI catalog lookup timed out')), 25000)
+            ),
+          ]);
 
           const jsonText = interaction.output_text?.trim();
           if (jsonText) {
@@ -2139,11 +2260,16 @@ All prices must be realistic Tanzanian Shillings (TZS) in current market rates. 
             const catKey = asStr(p.categoryName).trim().toLowerCase();
             const categoryId = categoryNameToId.get(catKey) || fallbackCatId;
 
-            const cost = Number(p.purchaseCostTzs ?? 0);
-            const price = Number(p.sellingPriceTzs ?? 0);
-            const wholesale = Number(p.wholesalePriceTzs ?? price);
-            const minStock = Number(p.minStockLevel ?? 5);
-            const openQty = Number(p.openingQty ?? 20);
+            const rawCost = Number(p.purchaseCostTzs ?? 0);
+            const rawPrice = Number(p.sellingPriceTzs ?? 0);
+            const price = Number.isFinite(rawPrice) && rawPrice >= 0 ? rawPrice : 0;
+            const cost = Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : 0;
+            const rawWholesale = Number(p.wholesalePriceTzs ?? price);
+            const wholesale = Number.isFinite(rawWholesale) && rawWholesale >= 0 ? rawWholesale : price;
+            const rawMinStock = Number(p.minStockLevel ?? 5);
+            const minStock = Number.isFinite(rawMinStock) && rawMinStock >= 0 ? rawMinStock : 5;
+            const rawOpenQty = Number(p.openingQty ?? 20);
+            const openQty = Number.isFinite(rawOpenQty) && rawOpenQty >= 0 ? rawOpenQty : 0;
 
             const productId = `prod-${crypto.randomUUID()}`;
             const newProd: Product = {
@@ -3490,9 +3616,9 @@ All prices must be realistic Tanzanian Shillings (TZS) in current market rates. 
 
     const name = asStr(body.name).trim();
     const email = asStr(body.email).trim().toLowerCase();
-    const accessCode = (asStr(body.accessCode) || 'AVALON-POS').trim();
-    if (!name || !email.includes('@') || accessCode.length < 4) {
-      res.status(400).json({ error: 'Valid name, email, and access code (>= 4 chars) required.' });
+    const accessCode = asStr(body.accessCode).trim();
+    if (name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || accessCode.length < 8) {
+      res.status(400).json({ error: 'Valid name, email, and access code (>= 8 chars) required.' });
       return;
     }
 
@@ -3501,7 +3627,11 @@ All prices must be realistic Tanzanian Shillings (TZS) in current market rates. 
         const state = getBusinessState();
         const biz = state.businesses.find((b) => b.id === businessId);
         if (!biz) throw { status: 404, message: 'Business not found.' };
-        if (state.employees.some((e) => e.email.toLowerCase() === email)) {
+        const allUsers = getStoredUsers();
+        if (
+          state.employees.some((e) => e.email.toLowerCase() === email) ||
+          allUsers.some((u) => u.profile.email.toLowerCase() === email)
+        ) {
           throw { status: 409, message: `Email ${email} already exists.` };
         }
         const bizBranchIds = new Set(
@@ -3524,7 +3654,7 @@ All prices must be realistic Tanzanian Shillings (TZS) in current market rates. 
         const basePerms = getDefaultPermissionsForRole(role);
         const mergedPerms: BusinessPermissionSet = {
           ...basePerms,
-          ...(body.permissions || {}),
+          ...sanitizeBizPermOverrides(body.permissions),
         };
 
         const profile: UserAccount = {
@@ -3534,7 +3664,7 @@ All prices must be realistic Tanzanian Shillings (TZS) in current market rates. 
           role,
           branchId: br.id,
           branchName: role === 'BUSINESS_MANAGER' ? `${biz.name} (All Stores)` : br.name,
-          deviceId: `POS-${role.slice(0, 3)}-${Math.floor(100 + Math.random() * 899)}`,
+          deviceId: `POS-${role.slice(0, 3)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
           title: (asStr(body.title) || `${role.replace('_', ' ')} · ${biz.name}`).trim(),
           moduleAccess: 'BUSINESS',
           businessId: biz.id,
@@ -3544,7 +3674,10 @@ All prices must be realistic Tanzanian Shillings (TZS) in current market rates. 
           active: true,
         };
 
-        const saved = upsertStoredUser(profile, accessCode);
+        const saved = upsertStoredUser(profile, accessCode, {
+          isDemoAccount: false,
+          createdBy: user.id,
+        });
         appendBizAudit(state, {
           userId: user.id,
           userName: user.name,
@@ -3582,8 +3715,20 @@ All prices must be realistic Tanzanian Shillings (TZS) in current market rates. 
       const updated = withDbTransaction(() => {
         const stored = findStoredUserById(req.params.id);
         if (!stored) throw { status: 404, message: 'Employee not found.' };
-        if (user.role !== 'OWNER' && stored.profile.businessId !== user.businessId) {
-          throw { status: 403, message: 'Cannot modify employee of another business.' };
+        if (stored.profile.role === 'OWNER') {
+          throw { status: 403, message: 'Owner permissions cannot be modified here.' };
+        }
+        if (
+          user.role !== 'OWNER' &&
+          (!user.businessId ||
+            stored.profile.businessId !== user.businessId ||
+            stored.profile.role === 'BUSINESS_MANAGER' ||
+            stored.profile.role === 'AUDITOR')
+        ) {
+          throw { status: 403, message: 'Cannot modify permissions for this account.' };
+        }
+        if (stored.profile.id === user.id && body.active === false) {
+          throw { status: 400, message: 'You cannot deactivate your own active account.' };
         }
         const state = getBusinessState();
         let nextAssigned = stored.profile.assignedBranchIds;
@@ -3598,16 +3743,20 @@ All prices must be realistic Tanzanian Shillings (TZS) in current market rates. 
           }
           nextAssigned = validIds;
         }
+        const nextActive = typeof body.active === 'boolean' ? body.active : stored.profile.active;
         const nextProfile: UserAccount = {
           ...stored.profile,
           permissions: {
             ...(stored.profile.permissions || getDefaultPermissionsForRole(stored.profile.role)),
-            ...(body.permissions || {}),
+            ...sanitizeBizPermOverrides(body.permissions),
           },
           assignedBranchIds: nextAssigned,
-          active: typeof body.active === 'boolean' ? body.active : stored.profile.active,
+          active: nextActive,
         };
         const saved = upsertStoredUser(nextProfile);
+        if (nextActive === false) {
+          revokeAllUserSessions(saved.id, 'STAFF_DEACTIVATED');
+        }
         appendBizAudit(state, {
           userId: user.id,
           userName: user.name,
@@ -3715,23 +3864,16 @@ All prices must be realistic Tanzanian Shillings (TZS) in current market rates. 
       return;
     }
     const state = getBusinessState();
+    const scoped = filterBusinessStateForUser(user, state);
     const qBiz = typeof req.query.businessId === 'string' ? req.query.businessId.trim() : '';
     const qBranch = typeof req.query.branchId === 'string' ? req.query.branchId.trim() : '';
 
-    const businessId =
-      user.role === 'OWNER' || user.role === 'AUDITOR' ? qBiz : user.businessId || '';
-    const branchId =
-      qBranch || (user.role === 'OWNER' || user.role === 'AUDITOR' ? '' : user.branchId || '');
-
-    let filtered = state.sales;
-    if (businessId) {
-      filtered = filtered.filter((s) => s.businessId === businessId);
+    let filtered = scoped.sales;
+    if (qBiz) {
+      filtered = filtered.filter((s) => s.businessId === qBiz);
     }
-    if (branchId) {
-      filtered = filtered.filter((s) => s.branchId === branchId);
-    }
-    if (user.role === 'CASHIER' && user.branchId) {
-      filtered = filtered.filter((s) => s.branchId === user.branchId);
+    if (qBranch) {
+      filtered = filtered.filter((s) => s.branchId === qBranch);
     }
 
     const rawLimit = Number(req.query.limit);
@@ -4224,18 +4366,31 @@ All prices must be realistic Tanzanian Shillings (TZS) in current market rates. 
   // 17. Business report export audit
   app.post('/api/business/audit/export', requireAuth, (req: AuthedBizRequest, res) => {
     const user = req.authUser!;
-    const body = req.body as { businessId?: string; reportType?: string; count?: number };
+    if (!isBusinessUserAllowed(user)) {
+      res.status(403).json({ error: 'Access denied: Business module permission required.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      businessId?: string;
+      reportType?: string;
+      count?: number;
+    };
+    const requestedBizId = asStr(body.businessId).trim();
+    if (requestedBizId && user.role !== 'OWNER' && user.role !== 'AUDITOR' && !canAccessBusiness(user, requestedBizId)) {
+      res.status(403).json({ error: 'Cross-business export audit denied.' });
+      return;
+    }
     withDbTransaction(() => {
       const state = getBusinessState();
       appendBizAudit(state, {
         userId: user.id,
         userName: user.name,
         userRole: user.role,
-        businessId: body.businessId || user.businessId || 'ALL',
+        businessId: requestedBizId || user.businessId || 'ALL',
         branchId: user.branchId || 'ALL',
         deviceId: user.deviceId,
         action: 'POS_OFFLINE_SYNC',
-        summary: `Exported Business Report (${body.reportType || 'CSV'}, ${body.count ?? 0} rows)`,
+        summary: `Exported Business Report (${asStr(body.reportType).trim() || 'CSV'}, ${Math.max(0, Math.round(Number(body.count) || 0))} rows)`,
         severity: 'INFO',
       });
       saveBusinessState(state);

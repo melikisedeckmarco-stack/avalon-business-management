@@ -603,7 +603,10 @@ export default function App() {
   // Hydrate HttpOnly cookie session & runtime mode on initial load, with true offline continuity fallback
   useEffect(() => {
     let active = true;
-    const restoreFromOfflineSnapshot = (snap: OfflineSessionSnapshot) => {
+    const restoreFromOfflineSnapshot = (
+      snap: OfflineSessionSnapshot,
+      markOffline = true
+    ) => {
       setDemoModeAllowed(snap.demoModeAllowed);
       if (snap.serverState) {
         moneyStateReadyRef.current = true;
@@ -615,7 +618,7 @@ export default function App() {
       }
       applyAuthenticatedUser(snap.user);
       setBootedOfflineSnapshot(true);
-      setIsOffline(true);
+      setIsOffline(markOffline);
     };
 
     const hydrateSession = async () => {
@@ -627,14 +630,21 @@ export default function App() {
 
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         if (snapshot?.user && active) {
-          restoreFromOfflineSnapshot(snapshot);
+          restoreFromOfflineSnapshot(snapshot, true);
         }
         if (active) setIsHydratingAuth(false);
         return;
       }
 
+      // Render immediately from cached snapshot if available so Android/mobile opens instantaneously
+      const renderedOptimistically = Boolean(snapshot?.user);
+      if (snapshot?.user && active) {
+        restoreFromOfflineSnapshot(snapshot, false);
+        setIsHydratingAuth(false);
+      }
+
       const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 6000);
+      const timeoutId = window.setTimeout(() => controller.abort(), 3500);
       try {
         const [meRes, modeRes] = await Promise.all([
           fetch('/api/auth/me', {
@@ -684,21 +694,24 @@ export default function App() {
             }
             applyAuthenticatedUser(data.user);
             setBootedOfflineSnapshot(false);
+            setIsOffline(false);
             return;
           }
         }
 
         if (!meRes.ok && snapshot?.user) {
-          restoreFromOfflineSnapshot(snapshot);
+          restoreFromOfflineSnapshot(snapshot, true);
         }
       } catch {
         window.clearTimeout(timeoutId);
         if (!active) return;
         if (snapshot?.user) {
-          restoreFromOfflineSnapshot(snapshot);
+          restoreFromOfflineSnapshot(snapshot, true);
         }
       } finally {
-        if (active) setIsHydratingAuth(false);
+        if (active && !renderedOptimistically) {
+          setIsHydratingAuth(false);
+        }
       }
     };
     void hydrateSession();

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import dotenv from 'dotenv';
 import express from 'express';
 import {
@@ -111,6 +112,52 @@ const PORT = Number.isFinite(parsedPort) && parsedPort >= 0 ? parsedPort : 3000;
 
 function asStr(val: unknown): string {
   return typeof val === 'string' ? val : '';
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function sanitizeAvatarUrl(raw: unknown): string | undefined {
+  const val = asStr(raw).trim();
+  if (!val) return undefined;
+  if (/^https:\/\/[^\s"'<>]+$/i.test(val) && val.length <= 512) return val;
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(val) && val.length <= 400_000) {
+    return val;
+  }
+  throw new Error('Profile photo must be an https:// image URL or PNG/JPEG/WebP data image under 300KB.');
+}
+
+const ALLOWED_BIZ_PERM_KEYS = [
+  'canProcessPosSales',
+  'canApplyDiscounts',
+  'canProcessRefunds',
+  'canManageProducts',
+  'canAdjustStock',
+  'canApproveTransfers',
+  'canManagePurchases',
+  'canManageCustomers',
+  'canManageShifts',
+  'canViewCostAndProfit',
+  'canManageEmployees',
+  'canExportReports',
+] as const;
+
+function sanitizePermissionOverrides(raw: unknown): Partial<NonNullable<UserAccount['permissions']>> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const src = raw as Record<string, unknown>;
+  const out: Partial<NonNullable<UserAccount['permissions']>> = {};
+  for (const key of ALLOWED_BIZ_PERM_KEYS) {
+    if (typeof src[key] === 'boolean') {
+      out[key] = src[key];
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function makeId(prefix: string): string {
@@ -354,6 +401,38 @@ async function startServer() {
   app.set('trust proxy', trustProxy);
   app.disable('x-powered-by');
   app.use((req, res, next) => {
+    const acceptEnc = typeof req.headers['accept-encoding'] === 'string' ? req.headers['accept-encoding'] : '';
+    if (!/\bgzip\b/i.test(acceptEnc)) {
+      next();
+      return;
+    }
+    const origJson = res.json.bind(res);
+    res.json = ((body?: unknown) => {
+      try {
+        const jsonStr = JSON.stringify(body);
+        if (!jsonStr || jsonStr.length < 1024 || res.headersSent || res.getHeader('Content-Encoding')) {
+          return origJson(body);
+        }
+        const buf = Buffer.from(jsonStr, 'utf8');
+        zlib.gzip(buf, (err, compressed) => {
+          if (err || res.headersSent) {
+            if (!res.headersSent) origJson(body);
+            return;
+          }
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Vary', 'Accept-Encoding');
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Content-Length', String(compressed.length));
+          res.end(compressed);
+        });
+        return res;
+      } catch {
+        return origJson(body);
+      }
+    }) as express.Response['json'];
+    next();
+  });
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
@@ -381,6 +460,7 @@ async function startServer() {
     }
     next();
   });
+  app.use('/api/auth/cloud-restore', express.json({ limit: '15mb' }));
   app.use(express.json({ limit: '4mb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -438,12 +518,13 @@ async function startServer() {
     const baseUrl =
       (process.env.APP_URL || '').trim().replace(/\/+$/, '') ||
       `${isHttpsRequest(req) ? 'https' : 'http'}://${req.headers.host || 'localhost:3000'}`;
+    const safeBaseUrl = escapeXml(baseUrl);
     const today = new Date().toISOString().slice(0, 10);
     res.type('application/xml').send(
       `<?xml version="1.0" encoding="UTF-8"?>\n` +
         `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
-        `  <url>\n    <loc>${baseUrl}/</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>1.0</priority>\n  </url>\n` +
-        `  <url>\n    <loc>${baseUrl}/?view=company</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.9</priority>\n  </url>\n` +
+        `  <url>\n    <loc>${safeBaseUrl}/</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>1.0</priority>\n  </url>\n` +
+        `  <url>\n    <loc>${safeBaseUrl}/?view=company</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.9</priority>\n  </url>\n` +
         `</urlset>`
     );
   });
@@ -877,6 +958,7 @@ async function startServer() {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
       idToken?: unknown;
       autoLogin?: unknown;
+      checkVaultFirst?: unknown;
       snapshot?: {
         users?: StoredUserWithMfa[];
         moneyState?: AvalonAppState | null;
@@ -1010,13 +1092,26 @@ async function startServer() {
       // Restore whenever the server lost the Owner (restarted) or doesn't yet hold the cloud state
       if (nonDemoOwners.length === 0 || !matchingNonDemoOwner) {
         const normalizedUsers: StoredUserWithMfa[] = snapUsers.map((u) => {
+          let safeAvatar: string | undefined;
+          try {
+            safeAvatar = sanitizeAvatarUrl(u.profile?.avatarUrl);
+          } catch {
+            safeAvatar = undefined;
+          }
+          const baseUser: StoredUserWithMfa = {
+            ...u,
+            profile: {
+              ...u.profile,
+              ...(safeAvatar ? { avatarUrl: safeAvatar } : { avatarUrl: undefined }),
+            },
+          };
           if (
             u.profile.role === 'OWNER' &&
             u.profile.email.toLowerCase() === verified.email
           ) {
-            return { ...u, isDemoAccount: false };
+            return { ...baseUser, isDemoAccount: false };
           }
-          return u;
+          return baseUser;
         });
         restoreCloudWorkspaceSnapshot({
           users: normalizedUsers,
@@ -1048,6 +1143,13 @@ async function startServer() {
         targetOwner = matchingAnyOwner.profile;
       }
       needsInitialCloudPush = true;
+    } else if (body.checkVaultFirst === true) {
+      res.json({
+        ok: true,
+        needsSnapshot: true,
+        message: 'Server has no provisioned Owner yet; check Cloud Vault before provisioning.',
+      });
+      return;
     } else {
       // First-time Google Sign-In on a fresh workspace: provision real Owner account automatically
       const safeName =
@@ -1586,15 +1688,6 @@ async function startServer() {
   });
 
   // Stage 3F-1D: Unified Staff Management (Money Services, Business, Both, Auditor)
-  function sanitizeAvatarUrl(raw: unknown): string | undefined {
-    const val = asStr(raw).trim();
-    if (!val) return undefined;
-    if (/^https:\/\/[^\s"'<>]+$/i.test(val) && val.length <= 512) return val;
-    if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(val) && val.length <= 400_000) {
-      return val;
-    }
-    throw new Error('Profile photo must be an https:// image URL or PNG/JPEG/WebP data image under 300KB.');
-  }
 
   app.get('/api/admin/staff', requireAuth, (req: AuthedRequest, res) => {
     const actor = req.authUser!;
@@ -1756,8 +1849,8 @@ async function startServer() {
             ),
           }
         : {}),
-      ...(body.permissions && typeof body.permissions === 'object'
-        ? { permissions: body.permissions as UserAccount['permissions'] }
+      ...(sanitizePermissionOverrides(body.permissions)
+        ? { permissions: sanitizePermissionOverrides(body.permissions) as UserAccount['permissions'] }
         : {}),
       active: true,
     };
@@ -1831,15 +1924,19 @@ async function startServer() {
       }
     }
 
+    const canModifyAccessScope = actor.role === 'OWNER';
+
     const nextEmail =
-      body.email !== undefined ? asStr(body.email).trim().toLowerCase() : existing.profile.email;
+      canModifyAccessScope && body.email !== undefined
+        ? asStr(body.email).trim().toLowerCase()
+        : existing.profile.email;
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
       res.status(400).json({ error: 'Valid email address is required.' });
       return;
     }
 
     const nextUsername =
-      body.username !== undefined
+      canModifyAccessScope && body.username !== undefined
         ? asStr(body.username).trim().toLowerCase() || undefined
         : existing.profile.username;
 
@@ -1856,7 +1953,7 @@ async function startServer() {
     }
 
     const nextRole =
-      isSelfUpdate && actor.role !== 'OWNER'
+      !canModifyAccessScope
         ? existing.profile.role
         : body.role !== undefined
         ? (asStr(body.role).trim().toUpperCase() as UserRole)
@@ -1873,7 +1970,7 @@ async function startServer() {
     }
 
     const nextModule =
-      isSelfUpdate && actor.role !== 'OWNER'
+      !canModifyAccessScope
         ? existing.profile.moduleAccess || 'MONEY_SERVICES'
         : body.moduleAccess !== undefined
         ? (asStr(body.moduleAccess).trim().toUpperCase() as 'MONEY_SERVICES' | 'BUSINESS' | 'BOTH')
@@ -1886,13 +1983,13 @@ async function startServer() {
     const moneyState = getMoneyState();
     const bizState = getBusinessState();
     const nextBranchId =
-      isSelfUpdate && actor.role !== 'OWNER'
+      !canModifyAccessScope
         ? existing.profile.branchId
         : body.branchId !== undefined
         ? asStr(body.branchId).trim() || null
         : existing.profile.branchId;
     const nextBusinessId =
-      isSelfUpdate && actor.role !== 'OWNER'
+      !canModifyAccessScope
         ? existing.profile.businessId ?? null
         : body.businessId !== undefined
         ? asStr(body.businessId).trim() || null
@@ -1904,11 +2001,12 @@ async function startServer() {
     const bizBranch = nextBranchId
       ? bizState.branches.find((b) => b.id === nextBranchId)
       : undefined;
-    const nextAssignedBranchIds = Array.isArray(body.assignedBranchIds)
-      ? body.assignedBranchIds.filter(
-          (x): x is string => typeof x === 'string' && x.trim().length > 0
-        )
-      : existing.profile.assignedBranchIds || [];
+    const nextAssignedBranchIds =
+      canModifyAccessScope && Array.isArray(body.assignedBranchIds)
+        ? body.assignedBranchIds.filter(
+            (x): x is string => typeof x === 'string' && x.trim().length > 0
+          )
+        : existing.profile.assignedBranchIds || [];
     const assignedBizBranch = nextAssignedBranchIds
       .map((id) => bizState.branches.find((b) => b.id === id))
       .find((b) => Boolean(b));
@@ -1932,11 +2030,15 @@ async function startServer() {
       (nextRole === 'OWNER' || nextRole === 'AUDITOR' ? 'All Branches' : 'Unassigned Branch');
 
     const nextActive =
-      isSelfUpdate && actor.role !== 'OWNER'
+      !canModifyAccessScope
         ? existing.profile.active !== false
         : typeof body.active === 'boolean'
         ? body.active
         : existing.profile.active !== false;
+
+    const sanitizedPerms = canModifyAccessScope
+      ? sanitizePermissionOverrides(body.permissions)
+      : undefined;
 
     const updatedProfile: UserAccount = {
       ...existing.profile,
@@ -1952,18 +2054,18 @@ async function startServer() {
       businessId: resolvedBusinessId,
       businessName: biz?.name,
       title: body.title !== undefined ? asStr(body.title).trim() || existing.profile.title : existing.profile.title,
-      ...(Array.isArray(body.assignedBranchIds)
+      ...(canModifyAccessScope && Array.isArray(body.assignedBranchIds)
         ? { assignedBranchIds: nextAssignedBranchIds }
         : {}),
-      ...(Array.isArray(body.assignedTerminalIds)
+      ...(canModifyAccessScope && Array.isArray(body.assignedTerminalIds)
         ? {
             assignedTerminalIds: body.assignedTerminalIds.filter(
               (x): x is string => typeof x === 'string' && x.trim().length > 0
             ),
           }
         : {}),
-      ...(body.permissions && typeof body.permissions === 'object'
-        ? { permissions: { ...existing.profile.permissions, ...(body.permissions as UserAccount['permissions']) } as UserAccount['permissions'] }
+      ...(sanitizedPerms
+        ? { permissions: { ...existing.profile.permissions, ...sanitizedPerms } as UserAccount['permissions'] }
         : {}),
       active: nextActive,
     };
@@ -4043,6 +4145,95 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     if (fs.existsSync(distDir)) {
+      const gzipCache = new Map<string, { mtimeMs: number; buf: Buffer; mime: string; cacheControl: string }>();
+      const mimeByExt: Record<string, string> = {
+        '.html': 'text/html; charset=utf-8',
+        '.js': 'application/javascript; charset=utf-8',
+        '.css': 'text/css; charset=utf-8',
+        '.svg': 'image/svg+xml; charset=utf-8',
+        '.json': 'application/json; charset=utf-8',
+        '.webmanifest': 'application/manifest+json; charset=utf-8',
+      };
+
+      app.use((req, res, next) => {
+        if ((req.method !== 'GET' && req.method !== 'HEAD') || req.headers.range) {
+          next();
+          return;
+        }
+        const acceptEnc = typeof req.headers['accept-encoding'] === 'string' ? req.headers['accept-encoding'] : '';
+        if (!/\bgzip\b/i.test(acceptEnc)) {
+          next();
+          return;
+        }
+        let decodedPath = '/';
+        try {
+          decodedPath = decodeURIComponent(req.path);
+        } catch {
+          next();
+          return;
+        }
+        const rel = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
+        const resolved = path.resolve(distDir, rel);
+        if (!resolved.startsWith(distDir + path.sep)) {
+          next();
+          return;
+        }
+        const ext = path.extname(resolved).toLowerCase();
+        const mime = mimeByExt[ext];
+        if (!mime) {
+          next();
+          return;
+        }
+        try {
+          const stat = fs.statSync(resolved);
+          if (!stat.isFile() || stat.size < 1024 || stat.size > 5 * 1024 * 1024) {
+            next();
+            return;
+          }
+          const cacheControl =
+            resolved.endsWith('index.html') ||
+            resolved.endsWith('sw.js') ||
+            resolved.endsWith('manifest.webmanifest')
+              ? 'no-cache'
+              : resolved.includes(`${path.sep}assets${path.sep}`)
+              ? 'public, max-age=604800, immutable'
+              : 'public, max-age=3600';
+          const cached = gzipCache.get(resolved);
+          if (cached && cached.mtimeMs === stat.mtimeMs) {
+            res.setHeader('Content-Encoding', 'gzip');
+            res.setHeader('Vary', 'Accept-Encoding');
+            res.setHeader('Content-Type', cached.mime);
+            res.setHeader('Cache-Control', cached.cacheControl);
+            res.setHeader('Content-Length', String(cached.buf.length));
+            if (req.method === 'HEAD') {
+              res.end();
+              return;
+            }
+            res.end(cached.buf);
+            return;
+          }
+          const raw = fs.readFileSync(resolved);
+          const gz = zlib.gzipSync(raw);
+          if (gzipCache.size >= 32) {
+            const firstKey = gzipCache.keys().next().value;
+            if (firstKey) gzipCache.delete(firstKey);
+          }
+          gzipCache.set(resolved, { mtimeMs: stat.mtimeMs, buf: gz, mime, cacheControl });
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Vary', 'Accept-Encoding');
+          res.setHeader('Content-Type', mime);
+          res.setHeader('Cache-Control', cacheControl);
+          res.setHeader('Content-Length', String(gz.length));
+          if (req.method === 'HEAD') {
+            res.end();
+            return;
+          }
+          res.end(gz);
+        } catch {
+          next();
+        }
+      });
+
       app.use(
         express.static(distDir, {
           setHeaders(res, filePath) {

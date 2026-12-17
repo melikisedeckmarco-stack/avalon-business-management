@@ -929,5 +929,93 @@ test('B9. Fresh Start (000) Wipes Transactions and Zeroes Opening Cash & All Net
   await api('/api/demo/reset', ownerToken, { method: 'POST' });
 });
 
+test('B10. Sales Scoping/Cost Redaction, Employee Validation, Stock Branch Guard & Full Reset Integrity', async () => {
+  const owner = await login('amina.mwangi@avaloninvestment.co.tz', 'AVALON-OWN');
+  assert.equal(owner.status, 200);
+  const ownerToken = owner.body.token!;
+  await api('/api/demo/reset', ownerToken, { method: 'POST' });
+
+  // 1. Cashier querying GET /api/business/sales with another businessId sees ZERO cross-business sales,
+  //    and querying own business has totalCostTzs & grossProfitTzs redacted to 0.
+  const cashier = await login('mariam.kassim@avalondldm.co.tz', 'AVALON-POS1');
+  assert.equal(cashier.status, 200);
+  const cshToken = cashier.body.token!;
+
+  const crossSales = await api<{ sales: PosSale[] }>(
+    '/api/business/sales?businessId=biz-stat',
+    cshToken
+  );
+  assert.equal(crossSales.status, 200);
+  assert.equal(crossSales.body.sales.length, 0);
+
+  const ownSales = await api<{ sales: PosSale[] }>(
+    '/api/business/sales?businessId=biz-dldm',
+    cshToken
+  );
+  assert.equal(ownSales.status, 200);
+  assert.ok(ownSales.body.sales.every((s) => s.businessId === 'biz-dldm'));
+  assert.ok(
+    ownSales.body.sales.every(
+      (s) =>
+        s.totalCostTzs === 0 &&
+        s.grossProfitTzs === 0 &&
+        s.items.every((it) => it.unitCostTzs === 0)
+    )
+  );
+
+  // 2. Employee creation rejects <8 char access code (400) and duplicate Money/Owner email (409)
+  const weakEmp = await api('/api/business/employees', ownerToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Short Code Cashier',
+      email: 'short.code@avalondldm.co.tz',
+      role: 'CASHIER',
+      businessId: 'biz-dldm',
+      branchId: 'sb-dldm-krk',
+      accessCode: '1234',
+    }),
+  });
+  assert.equal(weakEmp.status, 400);
+
+  const dupEmp = await api('/api/business/employees', ownerToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Duplicate Email Check',
+      email: 'amina.mwangi@avaloninvestment.co.tz',
+      role: 'CASHIER',
+      businessId: 'biz-dldm',
+      branchId: 'sb-dldm-krk',
+      accessCode: 'AVALON-TEST99',
+    }),
+  });
+  assert.equal(dupEmp.status, 409);
+
+  // 3. Owner updating product stock directly rejects cross-business stockBranchId with 400
+  const crossStockEdit = await api('/api/business/products/prd-dldm-1', ownerToken, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      targetStockQty: 50,
+      stockBranchId: 'sb-stat-posta',
+    }),
+  });
+  assert.equal(crossStockEdit.status, 400);
+
+  // 4. FULL_RESET cleans supplier balanceOwedTzs and customer visitCount cleanly
+  const fullReset = await api<{ ok: boolean }>('/api/admin/fresh-start', ownerToken, {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'FULL_RESET' }),
+  });
+  assert.equal(fullReset.status, 200);
+  assert.equal(fullReset.body.ok, true);
+
+  const bizAfter = await api<BusinessAppState>('/api/business/state', ownerToken);
+  assert.equal(bizAfter.status, 200);
+  assert.ok(bizAfter.body.suppliers.every((s) => s.balanceOwedTzs === 0));
+  assert.ok(bizAfter.body.customers.every((c) => c.visitCount === 0));
+
+  await api('/api/demo/reset', ownerToken, { method: 'POST' });
+});
+
+
 
 

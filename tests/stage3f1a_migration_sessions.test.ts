@@ -21,6 +21,8 @@ import {
   touchAuthSessionLastSeen,
   upsertStoredUser,
 } from '../src/db/sqliteStore.ts';
+import { INITIAL_BUSINESS_STATE } from '../src/data/businessDemoData.ts';
+import { INITIAL_DEMO_STATE } from '../src/data/demoData.ts';
 import type { UserAccount } from '../src/types.ts';
 
 function withIsolatedDb(fn: (dbPath: string) => void): void {
@@ -82,8 +84,8 @@ test('Stage 3F-1A.1: Migration 004 upgrades an existing pre-004 DB non-destructi
       'Migration 004 should be recorded in schema_migrations'
     );
     assert.equal(health.tableCounts.auth_sessions, 0);
-    assert.equal(health.tableCounts.money_transactions, 10);
-    assert.equal(health.tableCounts.biz_sales, 5);
+    assert.equal(health.tableCounts.money_transactions, INITIAL_DEMO_STATE.transactions.length);
+    assert.equal(health.tableCounts.biz_sales, INITIAL_BUSINESS_STATE.sales.length);
 
     const afterRecord = findStoredUserById('usr-legacy-inactive');
     assert.ok(afterRecord);
