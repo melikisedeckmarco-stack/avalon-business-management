@@ -4025,7 +4025,11 @@ async function startServer() {
   let viteServer: { close: () => Promise<void> } | null = null;
 
   // Vite dev middleware or static dist serving
-  if (process.env.NODE_ENV !== 'production') {
+  const distDir = path.resolve(__dirname, 'dist');
+  const shouldServeDist =
+    process.env.NODE_ENV === 'production' ||
+    (process.env.AVALON_SERVE_DIST === 'true' && fs.existsSync(distDir));
+  if (!shouldServeDist) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -4038,10 +4042,24 @@ async function startServer() {
     viteServer = vite;
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir));
+      app.use(
+        express.static(distDir, {
+          setHeaders(res, filePath) {
+            if (
+              filePath.endsWith('index.html') ||
+              filePath.endsWith('sw.js') ||
+              filePath.endsWith('manifest.webmanifest')
+            ) {
+              res.setHeader('Cache-Control', 'no-cache');
+            } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+              res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+            }
+          },
+        })
+      );
       app.get('*', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(path.join(distDir, 'index.html'));
       });
     }
