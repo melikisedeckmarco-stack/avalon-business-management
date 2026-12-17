@@ -1489,7 +1489,15 @@ export default function App() {
     }
   };
 
-  const handlePurgeDemoData = async (): Promise<{ ok: boolean; error?: string }> => {
+  const handlePurgeDemoData = async (): Promise<{
+    ok: boolean;
+    error?: string;
+    summary?: {
+      removedDemoUsers: number;
+      removedDemoBranches: number;
+      removedDemoBusinesses: number;
+    };
+  }> => {
     if (isOffline) {
       return { ok: false, error: 'Clearing demo data requires online backend.' };
     }
@@ -1497,10 +1505,19 @@ export default function App() {
       const res = await authFetch('/api/admin/purge-demo-data', {
         method: 'POST',
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        summary?: {
+          removedDemoUsers: number;
+          removedDemoBranches: number;
+          removedDemoBusinesses: number;
+        };
+      };
       if (!res.ok) {
         return { ok: false, error: data.error || 'Failed to clear demo data.' };
       }
+      setDemoModeAllowed(false);
+      saveCachedRuntimeMode({ demoModeAllowed: false, bootstrapRequired: false });
       setSelectedBranchId('ALL');
       setSelectedBizBranchId('ALL');
       setOfflineQueue([]);
@@ -1510,7 +1527,10 @@ export default function App() {
         hasBizAccess ? refreshBusinessState() : Promise.resolve(),
         refreshStaffAccounts(),
       ]);
-      return { ok: true };
+      if (firebaseUser && user?.role === 'OWNER') {
+        await syncToCloudVault();
+      }
+      return { ok: true, summary: data.summary };
     } catch {
       return { ok: false, error: 'Network error clearing demo data.' };
     }
@@ -1531,6 +1551,10 @@ export default function App() {
       if (!res.ok) {
         return { ok: false, error: data.error || 'Failed to reset transactions.' };
       }
+      if (mode === 'FULL_RESET') {
+        setDemoModeAllowed(false);
+        saveCachedRuntimeMode({ demoModeAllowed: false, bootstrapRequired: false });
+      }
       setSelectedBranchId('ALL');
       setSelectedBizBranchId('ALL');
       setOfflineQueue([]);
@@ -1541,7 +1565,7 @@ export default function App() {
         refreshStaffAccounts(),
       ]);
       if (firebaseUser && user?.role === 'OWNER') {
-        void syncToCloudVault();
+        await syncToCloudVault();
       }
       return { ok: true };
     } catch {
@@ -2285,6 +2309,7 @@ export default function App() {
         onManualCloudSync={() => syncToCloudVault()}
         onDisconnectGoogleCloud={handleDisconnectGoogleCloud}
         onFreshStart={handleFreshStart}
+        onPurgeDemoData={handlePurgeDemoData}
       />
       <PWAOfflineBanner isOffline={isOffline} />
     </AppShell>

@@ -164,8 +164,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             setAccessCode('');
           } else if (data.demoModeAllowed === true) {
             setDemoModeAllowed(true);
-            setEmail((prev) => prev || DEMO_USERS[0].email);
-            setAccessCode((prev) => prev || DEMO_USERS[0].demoAccessCode || '');
+            if (data.hasProductionOwner) {
+              setEmail((prev) => (prev === DEMO_USERS[0].email ? '' : prev));
+              setAccessCode((prev) =>
+                prev === (DEMO_USERS[0].demoAccessCode || '') ? '' : prev
+              );
+            } else {
+              setEmail((prev) => prev || DEMO_USERS[0].email);
+              setAccessCode((prev) => prev || DEMO_USERS[0].demoAccessCode || '');
+            }
           }
           if (data.bootstrapRequired) {
             setBootstrapRequired(true);

@@ -186,7 +186,10 @@ test('A. Balance Engine Unit & Financial Integrity Tests', () => {
   assert.equal(escapeCsvCell('-cmd'), "'-cmd");
 });
 
+import { resetAllDemoStates } from '../src/db/sqliteStore.ts';
+
 test('B-G. Full End-to-End Backend API Audit (Auth, RBAC, Transfers, Sync, Reversals, Recon, Concurrency)', async () => {
+  resetAllDemoStates();
   // 1. Authentication checks
   const unauth = await api('/api/state', '');
   assert.equal(unauth.status, 401);
@@ -1009,5 +1012,44 @@ test('F. Security Hardening Regressions (Self-Privilege Lock, Gzip & Sitemap)', 
   assert.match(sitemapText, /<urlset[^>]*>/);
 
   await api('/api/demo/reset', ownToken, { method: 'POST' });
+});
+
+test('G. Demo Purge Persists Live Mode & Blocks Demo Staff Re-Appearance', async () => {
+  const own = await login('amina.mwangi@avaloninvestment.co.tz', 'AVALON-OWN');
+  assert.equal(own.status, 200);
+  const ownToken = own.body.token!;
+  await api('/api/demo/reset', ownToken, { method: 'POST' });
+
+  const purgeRes = await api('/api/admin/purge-demo-data', ownToken, { method: 'POST' });
+  assert.equal(purgeRes.status, 200);
+  assert.equal(purgeRes.body.ok, true);
+
+  const modeRes = await api('/api/auth/runtime-mode', '');
+  assert.equal(modeRes.status, 200);
+  assert.equal(modeRes.body.demoModeAllowed, false);
+  assert.equal(modeRes.body.demoPurged, true);
+
+  const staffRes = await api('/api/admin/staff', ownToken);
+  assert.equal(staffRes.status, 200);
+  const staffRows = (staffRes.body.staff as Array<{ id: string; isDemoAccount?: boolean }>) || [];
+  const otherDemoStaff = staffRows.filter(
+    (u) => u.isDemoAccount && u.id !== own.body.user?.id
+  );
+  assert.equal(otherDemoStaff.length, 0);
+
+  try {
+    const blockedDemoLogin = await login('neema.joseph@avalonmoney.co.tz', 'AVALON-CSH1');
+    assert.ok(
+      blockedDemoLogin.status === 401 || blockedDemoLogin.status === 403,
+      `Expected 401 or 403 for purged demo user, got ${blockedDemoLogin.status}`
+    );
+  } finally {
+    const resetRes = await api('/api/demo/reset', ownToken, { method: 'POST' });
+    assert.equal(resetRes.status, 200);
+    const modeAfterReset = await api('/api/auth/runtime-mode', '');
+    assert.equal(modeAfterReset.status, 200);
+    assert.equal(modeAfterReset.body.demoModeAllowed, true);
+    assert.equal(modeAfterReset.body.demoPurged, false);
+  }
 });
 

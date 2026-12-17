@@ -331,11 +331,7 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
             >
               <Plus className="w-4 h-4 text-amber-400" />
               <span>
-                {showForm
-                  ? 'Close Form'
-                  : demoModeAllowed
-                  ? 'Add Demo Branch'
-                  : 'Add Branch'}
+                {showForm ? 'Close Form' : 'Add Branch'}
               </span>
             </button>
           </div>
@@ -413,7 +409,7 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
           className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4"
         >
           <h2 className="font-display text-base font-bold text-royal-950">
-            {demoModeAllowed ? 'New Agency Branch (Demo)' : 'New Agency Branch'}
+            New Agency Branch
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <input
@@ -542,7 +538,7 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
               type="submit"
               className="min-h-[42px] px-5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-bold cursor-pointer"
             >
-              {demoModeAllowed ? 'Create Demo Branch' : 'Create Branch'}
+              Create Branch
             </button>
             <button
               type="button"

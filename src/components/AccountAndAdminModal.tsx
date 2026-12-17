@@ -148,6 +148,15 @@ interface AccountAndAdminModalProps {
   onFreshStart?: (
     mode: 'MONEY_RESET' | 'FULL_RESET'
   ) => Promise<{ ok: boolean; error?: string }>;
+  onPurgeDemoData?: () => Promise<{
+    ok: boolean;
+    error?: string;
+    summary?: {
+      removedDemoUsers: number;
+      removedDemoBranches: number;
+      removedDemoBusinesses: number;
+    };
+  }>;
 }
 
 export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
@@ -169,6 +178,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   onManualCloudSync,
   onDisconnectGoogleCloud,
   onFreshStart,
+  onPurgeDemoData,
 }) => {
   const isOwner = user.role === 'OWNER';
   const [tab, setTab] = useState<'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS'>(initialTab);
@@ -650,31 +660,53 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     setSubmitting(true);
     setFeedback(null);
     try {
-      const res = await authFetch('/api/admin/purge-demo-data', {
-        method: 'POST',
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        summary?: {
-          removedDemoUsers: number;
-          removedDemoBranches: number;
-          removedDemoBusinesses: number;
+      let ok = false;
+      let errMsg: string | undefined;
+      let summary:
+        | {
+            removedDemoUsers: number;
+            removedDemoBranches: number;
+            removedDemoBusinesses: number;
+          }
+        | undefined;
+
+      if (onPurgeDemoData) {
+        const result = await onPurgeDemoData();
+        ok = result.ok;
+        errMsg = result.error;
+        summary = result.summary;
+      } else {
+        const res = await authFetch('/api/admin/purge-demo-data', {
+          method: 'POST',
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          summary?: {
+            removedDemoUsers: number;
+            removedDemoBranches: number;
+            removedDemoBusinesses: number;
+          };
         };
-      };
+        ok = res.ok;
+        errMsg = data.error;
+        summary = data.summary;
+        if (ok) {
+          await onRefreshStates();
+        }
+      }
+
       setConfirmPurgeDemo(false);
-      if (!res.ok) {
-        setFeedback({ type: 'err', text: data.error || 'Could not clear demo data.' });
+      if (!ok) {
+        setFeedback({ type: 'err', text: errMsg || 'Could not clear demo data.' });
         return;
       }
-      const s = data.summary;
       setFeedback({
         type: 'ok',
-        text: s
-          ? `Removed ${s.removedDemoBranches} demo branches, ${s.removedDemoUsers} demo staff accounts, and ${s.removedDemoBusinesses} demo businesses.`
+        text: summary
+          ? `Removed ${summary.removedDemoBranches} demo branches, ${summary.removedDemoUsers} demo staff accounts, and ${summary.removedDemoBusinesses} demo businesses.`
           : 'Cleared all demo sample data cleanly.',
       });
       await loadStaff();
-      await onRefreshStates();
     } finally {
       setSubmitting(false);
     }

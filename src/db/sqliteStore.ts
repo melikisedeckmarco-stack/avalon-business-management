@@ -848,6 +848,50 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied006 = db
+    .prepare(`SELECT version FROM schema_migrations WHERE version = ?`)
+    .get('006_persist_demo_purged_state') as { version?: string } | undefined;
+
+  if (!applied006) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      const totalUsers = (
+        db.prepare(`SELECT COUNT(*) AS cnt FROM app_users`).get() as { cnt?: number } | undefined
+      )?.cnt || 0;
+      const nonDemoOwners = (
+        db
+          .prepare(`SELECT COUNT(*) AS cnt FROM app_users WHERE role = 'OWNER' AND is_demo_account = 0`)
+          .get() as { cnt?: number } | undefined
+      )?.cnt || 0;
+      const demoUsersRemaining = (
+        db
+          .prepare(`SELECT COUNT(*) AS cnt FROM app_users WHERE is_demo_account = 1`)
+          .get() as { cnt?: number } | undefined
+      )?.cnt || 0;
+
+      if (totalUsers > 0) {
+        db.prepare(
+          `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('initialSeedDone', 'true')`
+        ).run();
+      }
+      if (nonDemoOwners > 0 && demoUsersRemaining === 0) {
+        db.prepare(
+          `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('demoPurged', 'true')`
+        ).run();
+      }
+
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('006_persist_demo_purged_state', nowIso);
+
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -1624,6 +1668,28 @@ function seedIfEmpty(db: DatabaseSync): void {
   if (process.env.NODE_ENV === 'production') {
     return;
   }
+  const demoPurgedRow = db
+    .prepare(`SELECT value FROM app_meta WHERE key = 'demoPurged'`)
+    .get() as { value?: string } | undefined;
+  if (demoPurgedRow?.value === 'true') {
+    return;
+  }
+  const initialSeedRow = db
+    .prepare(`SELECT value FROM app_meta WHERE key = 'initialSeedDone'`)
+    .get() as { value?: string } | undefined;
+  if (initialSeedRow?.value === 'true') {
+    return;
+  }
+  const existingUsersRow = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM app_users`)
+    .get() as { cnt: number };
+  if (existingUsersRow.cnt > 0) {
+    db.prepare(
+      `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('initialSeedDone', 'true')`
+    ).run();
+    return;
+  }
+
   const row = db
     .prepare(`SELECT COUNT(*) AS cnt FROM money_branches`)
     .get() as { cnt: number };
@@ -1641,6 +1707,9 @@ function seedIfEmpty(db: DatabaseSync): void {
         JSON.parse(JSON.stringify(INITIAL_BUSINESS_STATE)) as BusinessAppState,
         { isDemoReset: true }
       );
+      db.prepare(
+        `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('initialSeedDone', 'true')`
+      ).run();
       db.exec('COMMIT;');
     } catch (err) {
       db.exec('ROLLBACK;');
@@ -1659,6 +1728,9 @@ function seedIfEmpty(db: DatabaseSync): void {
           JSON.parse(JSON.stringify(INITIAL_BUSINESS_STATE)) as BusinessAppState,
           { isDemoReset: true }
         );
+        db.prepare(
+          `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('initialSeedDone', 'true')`
+        ).run();
         db.exec('COMMIT;');
       } catch (err) {
         db.exec('ROLLBACK;');
@@ -2581,6 +2653,14 @@ export function saveBusinessState(state: BusinessAppState): void {
   });
 }
 
+export function isDemoWorkspacePurged(): boolean {
+  const db = ensureDb();
+  const row = db
+    .prepare(`SELECT value FROM app_meta WHERE key = 'demoPurged'`)
+    .get() as { value?: string } | undefined;
+  return row?.value === 'true';
+}
+
 export function resetAllDemoStates(): {
   money: AvalonAppState;
   business: BusinessAppState;
@@ -2596,6 +2676,12 @@ export function resetAllDemoStates(): {
     ) as BusinessAppState;
     writeMoneyStateToDb(db, freshMoney, { isDemoReset: true });
     writeBusinessStateToDb(db, freshBiz, { isDemoReset: true });
+    db.prepare(
+      `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('demoPurged', 'false')`
+    ).run();
+    db.prepare(
+      `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('initialSeedDone', 'true')`
+    ).run();
     return { money: freshMoney, business: freshBiz };
   });
 }
@@ -2713,6 +2799,12 @@ export function purgeDemoSeedData(actorUserId: string): {
     db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES ('businessVersion', ?)`).run(
       String((bRow?.value ? Number(bRow.value) : 0) + 1)
     );
+    db.prepare(
+      `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('demoPurged', 'true')`
+    ).run();
+    db.prepare(
+      `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('initialSeedDone', 'true')`
+    ).run();
 
     return {
       removedDemoUsers,
@@ -2930,6 +3022,14 @@ function executeFreshStartOnDb(
   db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES ('businessVersion', ?)`).run(
     String((bRow?.value ? Number(bRow.value) : 0) + 1)
   );
+  if (mode === 'FULL_RESET') {
+    db.prepare(
+      `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('demoPurged', 'true')`
+    ).run();
+    db.prepare(
+      `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('initialSeedDone', 'true')`
+    ).run();
+  }
 
   return {
     clearedTransactions,
@@ -3092,6 +3192,21 @@ export function restoreCloudWorkspaceSnapshot(params: {
         auditLogs: mergedBizAudit,
       });
       restoredBusinesses = params.businessState.businesses.length;
+    }
+
+    if (restoredUsers > 0) {
+      db.prepare(
+        `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('initialSeedDone', 'true')`
+      ).run();
+      const hasNonDemoOwner = params.users.some(
+        (u) => u?.profile?.role === 'OWNER' && !u.isDemoAccount
+      );
+      const hasDemoUsers = params.users.some((u) => Boolean(u?.isDemoAccount));
+      if (hasNonDemoOwner && !hasDemoUsers) {
+        db.prepare(
+          `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('demoPurged', 'true')`
+        ).run();
+      }
     }
 
     return { restoredUsers, restoredBranches, restoredBusinesses };

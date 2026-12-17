@@ -22,6 +22,7 @@ import {
   listUserAuthSessions,
   pingDatabase,
   freshStartWorkspace,
+  isDemoWorkspacePurged,
   purgeDemoSeedData,
   resetAllDemoStates,
   resolveDbPath,
@@ -491,9 +492,11 @@ async function startServer() {
 
   app.get('/api/auth/runtime-mode', (_req, res) => {
     const nonDemoOwners = countNonDemoOwners();
+    const demoPurged = isDemoWorkspacePurged();
     res.json({
       productionMode: isProductionRuntime(),
-      demoModeAllowed: isDemoLoginAllowed(),
+      demoModeAllowed: isDemoLoginAllowed() && !demoPurged,
+      demoPurged,
       hasProductionOwner: nonDemoOwners > 0,
       bootstrapRequired: nonDemoOwners === 0 && Boolean((process.env.AVALON_BOOTSTRAP_TOKEN || '').trim()),
       bootstrapConfigured: Boolean((process.env.AVALON_BOOTSTRAP_TOKEN || '').trim()),
@@ -530,7 +533,7 @@ async function startServer() {
   });
 
   app.get('/api/public/company-profile', (_req, res) => {
-    const demoAllowed = isDemoLoginAllowed();
+    const demoAllowed = isDemoLoginAllowed() && !isDemoWorkspacePurged();
     const moneyState = getMoneyState();
     const bizState = getBusinessState();
     const allUsers = getStoredUsers();
@@ -1311,7 +1314,7 @@ async function startServer() {
         (u.profile.username && u.profile.username.toLowerCase() === email)
     );
 
-    if (found && found.isDemoAccount && !isDemoLoginAllowed()) {
+    if (found && found.isDemoAccount && (!isDemoLoginAllowed() || isDemoWorkspacePurged())) {
       res.status(403).json({
         error:
           'Demo credentials are disabled in production. Sign in with a provisioned production employee account.',
