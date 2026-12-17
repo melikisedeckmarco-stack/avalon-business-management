@@ -8,10 +8,12 @@ import {
   FolderPlus,
   HelpCircle,
   Layers,
+  Lock,
   PackagePlus,
   RefreshCw,
   RotateCcw,
   Search,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
@@ -133,6 +135,9 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   const [pSupplierId, setPSupplierId] = useState('');
   const [pOpeningBranchId, setPOpeningBranchId] = useState(branches[0]?.id || '');
   const [pOpeningQty, setPOpeningQty] = useState('0');
+  const [pStockBranchId, setPStockBranchId] = useState(branches[0]?.id || '');
+  const [pCurrentStockQty, setPCurrentStockQty] = useState('0');
+  const [pStockEditReason, setPStockEditReason] = useState('');
   const [pVariants, setPVariants] = useState<ProductVariant[]>([]);
   const [pModifiers, setPModifiers] = useState<ProductModifier[]>([]);
   const [submitting, setSubmitting] = useState(false);
@@ -289,14 +294,32 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     setPSupplierId(prod.preferredSupplierId || '');
     setPVariants(prod.variants);
     setPModifiers(prod.modifiers);
+    const initBranchId = selectedBranchId !== 'ALL' ? selectedBranchId : branches[0]?.id || '';
+    setPStockBranchId(initBranchId);
+    const curInv = state.inventory.find(
+      (i) => i.branchId === initBranchId && i.productId === prod.id && !i.variantId
+    );
+    setPCurrentStockQty(String(curInv ? curInv.quantityOnHand : 0));
+    setPStockEditReason('');
     setShowProductModal(true);
+  };
+
+  const handleStockBranchChange = (branchId: string) => {
+    setPStockBranchId(branchId);
+    if (editingProduct) {
+      const curInv = state.inventory.find(
+        (i) => i.branchId === branchId && i.productId === editingProduct.id && !i.variantId
+      );
+      setPCurrentStockQty(String(curInv ? curInv.quantityOnHand : 0));
+    }
   };
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
     setFeedback(null);
-    const payload = {
+    const isOwner = user.role === 'OWNER';
+    const payload: Record<string, unknown> = {
       businessId: business.id,
       name: pName.trim(),
       sku: pSku.trim(),
@@ -317,6 +340,14 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
       openingBranchId: !editingProduct ? pOpeningBranchId : undefined,
       openingQty: !editingProduct ? Number(pOpeningQty || 0) : undefined,
     };
+
+    if (editingProduct && pTrackStock && isOwner && pCurrentStockQty.trim() !== '') {
+      payload.targetStockQty = Number(pCurrentStockQty);
+      payload.stockBranchId = pStockBranchId;
+      if (pStockEditReason.trim()) {
+        payload.stockEditReason = pStockEditReason.trim();
+      }
+    }
 
     const res = editingProduct
       ? await onUpdateProduct(editingProduct.id, payload)
@@ -1318,6 +1349,90 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                       )}
                     </p>
                   </div>
+                </div>
+              )}
+
+              {editingProduct && pTrackStock && (
+                <div className="sm:col-span-2 p-3.5 rounded-xl border border-slate-200 bg-slate-50 space-y-3">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                      <PackagePlus className="w-4 h-4 text-royal-700" />
+                      <span>{t('Stoo Iliyopo Dukani (Stock on Hand)', 'Stock on Hand')}</span>
+                    </label>
+                    {user.role === 'OWNER' ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 shadow-2xs">
+                        <ShieldCheck className="w-3 h-3 text-amber-700" />
+                        <span>👑 Mmiliki (Owner) · Ruhusa ya Kurekebisha Stoo</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700 border border-slate-300">
+                        <Lock className="w-3 h-3 text-slate-600" />
+                        <span>Mfanyakazi · Usomaji Tu (Read-only)</span>
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {t('Duka / Tawi', 'Store Branch')}
+                      </label>
+                      <select
+                        value={pStockBranchId}
+                        onChange={(e) => handleStockBranchChange(e.target.value)}
+                        className="w-full h-10 px-3 rounded-lg border border-slate-200 text-xs bg-white"
+                      >
+                        {branches.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {t('Idadi ya Bidhaa Iliyopo (Qty on Hand)', 'Quantity on Hand')} *
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        disabled={user.role !== 'OWNER'}
+                        value={pCurrentStockQty}
+                        onChange={(e) => setPCurrentStockQty(e.target.value)}
+                        className={`w-full h-10 px-3 rounded-lg border text-xs font-mono font-bold ${
+                          user.role === 'OWNER'
+                            ? 'border-royal-300 bg-white text-royal-950 focus:border-royal-600 focus:ring-1 focus:ring-royal-500'
+                            : 'border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed'
+                        }`}
+                      />
+                    </div>
+                  </div>
+
+                  {user.role === 'OWNER' ? (
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        {t('Sababu ya Marekebisho ya Stoo (itaingia kwenye ripoti ya ukaguzi):', 'Reason for Adjustment (logged to audit trail):')}
+                      </label>
+                      <input
+                        type="text"
+                        value={pStockEditReason}
+                        onChange={(e) => setPStockEditReason(e.target.value)}
+                        placeholder="Mfano: Marekebisho ya hesabu ya duka, mzigo mpya uliowasili, n.k."
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs bg-white"
+                      />
+                    </div>
+                  ) : (
+                    <div className="rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-[11px] text-amber-900 flex items-start gap-2">
+                      <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                      <p className="leading-relaxed">
+                        {t(
+                          'Hauruhusiwi kubadilisha stoo ya bidhaa uliyokabidhiwa. Ni Mmiliki (Owner) pekee mwenye uwezo wa kurekebisha idadi ya stoo moja kwa moja hapa.',
+                          'You are not authorized to modify assigned stock levels. Only the Owner can directly adjust stock here.'
+                        )}
+                      </p>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

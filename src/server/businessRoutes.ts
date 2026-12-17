@@ -1483,7 +1483,11 @@ export function registerBusinessRoutes(
       res.status(403).json({ error: 'Permission denied: cannot edit products.' });
       return;
     }
-    const body = req.body as Partial<Product>;
+    const body = req.body as Partial<Product> & {
+      targetStockQty?: number;
+      stockBranchId?: string;
+      stockEditReason?: string;
+    };
     try {
       const updated = withDbTransaction(() => {
         const state = getBusinessState();
@@ -1551,6 +1555,58 @@ export function registerBusinessRoutes(
         if (Array.isArray(body.variants)) prod.variants = body.variants;
         if (Array.isArray(body.modifiers)) prod.modifiers = body.modifiers;
         prod.updatedAt = new Date().toISOString();
+
+        if (body.targetStockQty !== undefined) {
+          if (user.role !== 'OWNER') {
+            throw {
+              status: 403,
+              message:
+                'Ruhusa imezuiwa: Marekebisho ya stoo wakati wa kuhariri bidhaa yanaruhusiwa kwa Mmiliki (Owner) pekee. Wafanyakazi hawaruhusiwi kubadilisha stoo waliyokabidhiwa bila uhakiki.',
+            };
+          }
+          const rawTarget = Number(body.targetStockQty);
+          if (!Number.isFinite(rawTarget) || rawTarget < 0) {
+            throw { status: 400, message: 'Stock quantity must be a non-negative number.' };
+          }
+          const targetQty = Number(rawTarget.toFixed(4));
+          const targetBranchId =
+            asStr(body.stockBranchId) ||
+            state.branches.find((b) => b.businessId === prod.businessId)?.id;
+          if (!targetBranchId) {
+            throw { status: 400, message: 'Target branch is required to adjust stock.' };
+          }
+          const invId = makeInventoryId(targetBranchId, prod.id, null);
+          const currentInv = state.inventory.find(
+            (i) =>
+              i.id === invId ||
+              (i.branchId === targetBranchId && i.productId === prod.id && !i.variantId)
+          );
+          const currentQty = currentInv ? currentInv.quantityOnHand : 0;
+          const delta = Number((targetQty - currentQty).toFixed(4));
+          if (delta !== 0) {
+            const adjResult = adjustBranchStock(state, {
+              businessId: prod.businessId,
+              branchId: targetBranchId,
+              productId: prod.id,
+              variantId: null,
+              productName: prod.name,
+              sku: prod.sku,
+              delta,
+              unitCostTzs: prod.purchaseCostTzs,
+              type: 'ADJUSTMENT',
+              referenceId: makeId('stk-edit'),
+              referenceCode: `OWNER-EDIT-${prod.sku}`,
+              reason:
+                asStr(body.stockEditReason) ||
+                `Marekebisho ya stoo na Mmiliki (kutoka ${currentQty} hadi ${targetQty})`,
+              user,
+              allowNegativeStock: false,
+            });
+            if (!adjResult.ok) {
+              throw { status: 400, message: adjResult.error };
+            }
+          }
+        }
 
         appendBizAudit(state, {
           userId: user.id,

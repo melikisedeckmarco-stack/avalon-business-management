@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import type { BusinessAppState, PosSale } from '../src/businessTypes.ts';
+import type { BusinessAppState, PosSale, Product } from '../src/businessTypes.ts';
 import {
   closeDb,
   getBusinessState,
@@ -671,6 +671,86 @@ test('B7. Staff With Unassigned/Money Branch Sees DLDM Stock & Can Sell + Catego
   assert.equal(afterDelState.body.products.some((p) => p.id === tempProdId), false);
   assert.equal(afterDelState.body.inventory.some((i) => i.productId === tempProdId), false);
   assert.equal(afterDelState.body.categories.some((c) => c.id === tempCatId), false);
+
+  await api('/api/demo/reset', ownerToken, { method: 'POST' });
+});
+
+test('B10. Owner Can Edit Stock on Hand During Product Edit; Staff/Cashier is Strictly Forbidden', async () => {
+  const owner = await login('amina.mwangi@avaloninvestment.co.tz', 'AVALON-OWN');
+  assert.equal(owner.status, 200);
+  const ownerToken = owner.body.token!;
+  await api('/api/demo/reset', ownerToken, { method: 'POST' });
+
+  // 1) Verify DLDM product exists and check current stock in sb-dldm-krk
+  const stateRes = await api<BusinessAppState>('/api/business/state', ownerToken);
+  assert.equal(stateRes.status, 200);
+  const prod = stateRes.body.products.find((p) => p.businessId === 'biz-dldm');
+  assert.ok(prod, 'DLDM product must exist');
+
+  // 2) Owner directly edits product and updates stock to 75
+  const ownerEdit = await api<{ product: Product }>(
+    `/api/business/products/${prod.id}`,
+    ownerToken,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({
+        sellingPriceTzs: 350,
+        targetStockQty: 75,
+        stockBranchId: 'sb-dldm-krk',
+        stockEditReason: 'Marekebisho rasmi ya stoo na Mmiliki',
+      }),
+    }
+  );
+  assert.equal(ownerEdit.status, 200);
+  assert.equal(ownerEdit.body.product.sellingPriceTzs, 350);
+
+  const stateAfterOwner = await api<BusinessAppState>('/api/business/state', ownerToken);
+  const invOwner = stateAfterOwner.body.inventory.find(
+    (i) => i.productId === prod.id && i.branchId === 'sb-dldm-krk'
+  );
+  assert.ok(invOwner);
+  assert.equal(invOwner.quantityOnHand, 75);
+
+  // 3) Create or login cashier and verify they CANNOT edit stock
+  const cashierEmail = `csh.dldm.${Date.now()}@avalon.co.tz`;
+  await api('/api/admin/staff', ownerToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Pharmacy Floor Cashier',
+      email: cashierEmail,
+      role: 'CASHIER',
+      moduleAccess: 'BOTH',
+      branchId: 'sb-dldm-krk',
+      assignedBranchIds: ['sb-dldm-krk'],
+      accessCode: 'CSH-TEST-STK',
+      permissions: { canManageProducts: true },
+    }),
+  });
+  const cshLogin = await login(cashierEmail, 'CSH-TEST-STK');
+  assert.equal(cshLogin.status, 200);
+  const cshToken = cshLogin.body.token!;
+
+  const cashierBlocked = await api<{ error?: string }>(
+    `/api/business/products/${prod.id}`,
+    cshToken,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({
+        targetStockQty: 999,
+        stockBranchId: 'sb-dldm-krk',
+      }),
+    }
+  );
+  assert.equal(cashierBlocked.status, 403);
+  assert.match(cashierBlocked.body.error || '', /Mmiliki \(Owner\)/);
+
+  // Verify stock remained 75
+  const stateAfterCashier = await api<BusinessAppState>('/api/business/state', ownerToken);
+  const invFinal = stateAfterCashier.body.inventory.find(
+    (i) => i.productId === prod.id && i.branchId === 'sb-dldm-krk'
+  );
+  assert.ok(invFinal);
+  assert.equal(invFinal.quantityOnHand, 75);
 
   await api('/api/demo/reset', ownerToken, { method: 'POST' });
 });
