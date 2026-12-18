@@ -324,8 +324,8 @@ export const AppShell: React.FC<AppShellProps> = ({
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
       {/* Desktop Sidebar (Royal Blue) */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-royal-950 text-white z-30 no-print">
-        <div className="px-5 py-5 border-b border-white/10">
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 lg:overflow-y-auto bg-royal-950 text-white z-30 no-print">
+        <div className="px-5 py-5 border-b border-white/10 shrink-0">
           <BrandMark
             variant="light"
             title={brandTitle}
@@ -334,7 +334,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
 
         {/* Module Switcher */}
-        <div className="px-3 pt-4 pb-2 border-b border-white/10 space-y-1">
+        <div className="px-3 pt-4 pb-2 border-b border-white/10 space-y-1 shrink-0">
           <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-blue-300/75">
             Workspace Module
           </div>
@@ -421,7 +421,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         {/* Active Module Navigation */}
         <nav
-          className="flex-1 px-3 py-4 space-y-1 overflow-y-auto"
+          className="flex-1 min-h-[120px] px-3 py-4 space-y-1 overflow-y-auto"
           aria-label="Primary Navigation"
         >
           {activeModule === 'MONEY_SERVICES' &&
@@ -544,7 +544,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         </nav>
 
         {/* Offline-First Queue Panel */}
-        <div className="px-4 py-3.5 mx-3 mb-3 rounded-xl bg-royal-900/90 border border-white/10 space-y-2.5">
+        <div className="px-4 py-3.5 mx-3 mb-3 rounded-xl bg-royal-900/90 border border-white/10 space-y-2.5 shrink-0">
           <div className="flex items-center justify-between text-xs">
             <span className="font-medium text-blue-100">Connection Mode</span>
             <button
@@ -593,7 +593,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
 
         {/* User Profile & Logout */}
-        <div className="p-4 border-t border-white/10 bg-royal-950 space-y-2.5">
+        <div className="p-4 border-t border-white/10 bg-royal-950 space-y-2.5 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             {user.avatarUrl ? (
               <img
@@ -655,7 +655,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-h-screen pb-20 lg:pb-0">
+      <div className="flex-1 min-w-0 lg:pl-64 flex flex-col min-h-screen pb-20 lg:pb-0">
         {/* Compact Sticky Top Bar */}
         <header className="sticky top-0 z-20 h-14 lg:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 lg:px-8 flex items-center justify-between gap-3 no-print">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -873,7 +873,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
               {canSeeConsolidated && (
                 <button
                   type="button"

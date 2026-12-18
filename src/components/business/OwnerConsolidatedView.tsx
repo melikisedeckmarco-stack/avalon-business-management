@@ -45,6 +45,7 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
   businessState,
   onSwitchToMoney,
   onSwitchToBusiness,
+  onSetModule,
   demoModeAllowed = true,
   onSendDirectMessage,
 }) => {
@@ -205,13 +206,38 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
             Money Services agent cash &amp; mobile floats are isolated from POS store cash drawers, retail sales, and inventory valuations. Unconfirmed agent commission estimates are never mixed into POS gross profit.
           </div>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => onSwitchToMoney('DASHBOARD')}
-            className="min-h-[42px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+            className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
           >
-            Open Money Services
+            Money Services
+          </button>
+          {businessState.businesses[0] && (
+            <button
+              type="button"
+              onClick={() =>
+                onSwitchToBusiness(businessState.businesses[0].id, 'POS')
+              }
+              className="min-h-[40px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-xs font-bold text-royal-950 whitespace-nowrap cursor-pointer"
+            >
+              Biashara POS
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onSetModule('HOTSPOT_WIFI')}
+            className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+          >
+            Wi-Fi Hotspot
+          </button>
+          <button
+            type="button"
+            onClick={() => onSetModule('MESSAGING_CENTER')}
+            className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+          >
+            Ujumbe &amp; Outbox
           </button>
         </div>
       </div>

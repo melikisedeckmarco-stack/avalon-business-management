@@ -713,8 +713,15 @@ export default function App() {
         setDemoModeAllowed(cachedMode.demoModeAllowed);
       }
 
+      const validSnapshotUser = Boolean(
+        snapshot?.user &&
+          typeof snapshot.user.id === 'string' &&
+          snapshot.user.id.length > 0 &&
+          typeof snapshot.user.role === 'string'
+      );
+
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        if (snapshot?.user && active) {
+        if (validSnapshotUser && snapshot && active) {
           restoreFromOfflineSnapshot(snapshot, true, false);
         }
         if (active) setIsHydratingAuth(false);
@@ -722,8 +729,8 @@ export default function App() {
       }
 
       // Render immediately from cached snapshot if available so Android/mobile opens instantaneously
-      const renderedOptimistically = Boolean(snapshot?.user);
-      if (snapshot?.user && active) {
+      const renderedOptimistically = validSnapshotUser;
+      if (validSnapshotUser && snapshot && active) {
         restoreFromOfflineSnapshot(snapshot, false, false);
         setIsHydratingAuth(false);
       }
@@ -1075,6 +1082,8 @@ export default function App() {
     }
   }, [isSyncing, isOffline, user, handleTriggerMoneySync, handleTriggerPosSync]);
 
+  const lastAutoSyncAttemptRef = useRef<number>(0);
+
   // Auto-sync Money, POS, and Browser Offline Message queues when returning online
   useEffect(() => {
     if (!isOffline && user && user.role !== 'AUDITOR') {
@@ -1086,8 +1095,15 @@ export default function App() {
       );
       const hasPendingOfflineMsgs = loadLocalOfflineOutbox().length > 0;
       if ((hasPendingMoney || hasPendingPos || hasPendingOfflineMsgs) && !isSyncing) {
+        const now = Date.now();
+        if (now - lastAutoSyncAttemptRef.current < 15_000) {
+          return undefined;
+        }
         const timer = window.setTimeout(() => {
-          void handleTriggerSyncAll();
+          lastAutoSyncAttemptRef.current = Date.now();
+          if (hasPendingMoney || hasPendingPos) {
+            void handleTriggerSyncAll();
+          }
           if (hasPendingOfflineMsgs) {
             void flushLocalOfflineOutbox(authFetch).then(() => refreshOutboxCount());
           }
