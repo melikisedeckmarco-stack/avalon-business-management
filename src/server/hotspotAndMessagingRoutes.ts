@@ -114,6 +114,8 @@ export function normalizeTzPhoneToE164(rawPhone: string): string {
 }
 
 export function isSmtpConfigured(): boolean {
+  const emailWebhook = (process.env.AVALON_EMAIL_WEBHOOK_URL || '').trim();
+  if (emailWebhook) return true;
   const pass = (process.env.AVALON_SMTP_PASS || '').trim();
   const host = (process.env.AVALON_SMTP_HOST || 'smtp.gmail.com').trim();
   return Boolean(pass && host);
@@ -134,6 +136,9 @@ function getMailTransporter(defaultUserEmail: string): Transporter | null {
       host,
       port: Number.isFinite(port) && port > 0 ? port : 465,
       secure: port === 465,
+      connectionTimeout: 10_000,
+      greetingTimeout: 8_000,
+      socketTimeout: 12_000,
       auth: { user, pass },
     });
     cachedTransporterKey = key;
@@ -157,6 +162,67 @@ export async function dispatchOutboxItem(item: MessageOutboxItem): Promise<Messa
       );
     }
 
+    const emailWebhookUrl = (process.env.AVALON_EMAIL_WEBHOOK_URL || '').trim();
+    if (emailWebhookUrl) {
+      try {
+        const safeUrl = await assertSafePublicWebhookUrl(emailWebhookUrl);
+        const webhookToken = (process.env.AVALON_EMAIL_WEBHOOK_TOKEN || '').trim();
+        const resp = await fetch(safeUrl.toString(), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(webhookToken ? { Authorization: `Bearer ${webhookToken}` } : {}),
+          },
+          body: JSON.stringify({
+            to: item.recipient,
+            subject: item.subject || 'Taarifa kutoka AVALON SYSTEM',
+            body: item.body,
+            fromName: 'AVALON INVESTMENT',
+            fromEmail: settings.systemEmail,
+            outboxId: item.id,
+            ...(webhookToken ? { token: webhookToken } : {}),
+          }),
+          signal: AbortSignal.timeout(12_000),
+        });
+        const respText = await resp.text().catch(() => '');
+        if (!resp.ok) {
+          throw new Error(`Email webhook HTTP ${resp.status} ${respText.slice(0, 80)}`.trim());
+        }
+        const trimmedResp = respText.trim();
+        if (trimmedResp.startsWith('<')) {
+          throw new Error(
+            'Email webhook ilirudisha HTML badala ya JSON (hakikisha Apps Script imewekwa Who has access: Anyone).'
+          );
+        }
+        if (trimmedResp.startsWith('{')) {
+          const parsed = JSON.parse(trimmedResp) as { ok?: boolean; error?: string };
+          if (parsed.ok === false) {
+            throw new Error(parsed.error || 'Email webhook rejected request.');
+          }
+        }
+        return (
+          updateOutboxMessageStatus({
+            id: item.id,
+            status: 'SENT',
+            incrementAttempt: true,
+            lastError: null,
+            nextRetryAt: null,
+          }) || item
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Email webhook delivery failed.';
+        return (
+          updateOutboxMessageStatus({
+            id: item.id,
+            status: 'FAILED',
+            incrementAttempt: true,
+            lastError: msg.slice(0, 220),
+            nextRetryAt: new Date(Date.now() + 2 * 60_000).toISOString(),
+          }) || item
+        );
+      }
+    }
+
     const transporter = getMailTransporter(settings.systemEmail);
     if (!transporter) {
       return (
@@ -165,7 +231,7 @@ export async function dispatchOutboxItem(item: MessageOutboxItem): Promise<Messa
           status: 'QUEUED',
           incrementAttempt: false,
           lastError:
-            'Inasubiri App Password ya Gmail (AVALON_SMTP_PASS) kwenye server — imewekwa foleni.',
+            'Inasubiri App Password ya Gmail (AVALON_SMTP_PASS) au AVALON_EMAIL_WEBHOOK_URL kwenye server — imewekwa foleni.',
           nextRetryAt: new Date(Date.now() + 5 * 60_000).toISOString(),
         }) || item
       );
@@ -1032,7 +1098,13 @@ export function registerHotspotAndMessagingRoutes(
         stRaw === 'SENT' ? null : new Date(Date.now() + 3 * 60_000).toISOString(),
     });
     if (!updated) {
-      res.status(404).json({ error: 'Outbox message not found.' });
+      const hint =
+        id.toUpperCase() === 'NONE'
+          ? ' (Action 2 If must check msg_id != NONE in UPPERCASE)'
+          : id.includes('[')
+            ? ' (Variable placeholder was not replaced — pick msg_id from ... menu)'
+            : '';
+      res.status(404).json({ error: `Outbox message not found.${hint}` });
       return;
     }
     res.json({ ok: true, message: updated });
