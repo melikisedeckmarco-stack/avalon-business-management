@@ -119,7 +119,7 @@ export const PWAOfflineBanner: React.FC<{ isOffline: boolean }> = ({ isOffline }
   return (
     <div
       role="status"
-      className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-40 bg-amber-500 text-royal-950 font-semibold text-xs px-4 py-3 rounded-2xl shadow-xl flex items-center gap-3 border border-amber-600/30 animate-pulse"
+      className="fixed bottom-20 lg:bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-40 bg-amber-500 text-royal-950 font-semibold text-xs px-4 py-3 rounded-2xl shadow-xl flex items-center gap-3 border border-amber-600/30"
     >
       <WifiOff className="w-4 h-4 shrink-0 text-royal-950" />
       <div className="flex-1">

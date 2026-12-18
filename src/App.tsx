@@ -188,13 +188,31 @@ export default function App() {
     savePosOfflineQueue(offlinePosQueue);
   }, [offlinePosQueue]);
 
-  // Browser online/offline event listeners
+  // Browser online/offline event listeners (debounced on offline to prevent mobile signal handoff flicker)
   useEffect(() => {
-    const goOnline = () => setIsOffline(false);
-    const goOffline = () => setIsOffline(true);
+    let offlineTimer: number | null = null;
+    const goOnline = () => {
+      if (offlineTimer !== null) {
+        window.clearTimeout(offlineTimer);
+        offlineTimer = null;
+      }
+      setIsOffline(false);
+    };
+    const goOffline = () => {
+      if (offlineTimer !== null) {
+        window.clearTimeout(offlineTimer);
+      }
+      offlineTimer = window.setTimeout(() => {
+        offlineTimer = null;
+        if (typeof navigator === 'undefined' || !navigator.onLine) {
+          setIsOffline(true);
+        }
+      }, 1500);
+    };
     window.addEventListener('online', goOnline);
     window.addEventListener('offline', goOffline);
     return () => {
+      if (offlineTimer !== null) window.clearTimeout(offlineTimer);
       window.removeEventListener('online', goOnline);
       window.removeEventListener('offline', goOffline);
     };
@@ -361,8 +379,19 @@ export default function App() {
     });
   }, []);
 
+  const userId = user?.id;
+  const userRole = user?.role;
+  const userModuleAccess = user?.moduleAccess;
+  const userBranchId = user?.branchId;
+  const userBusinessId = user?.businessId;
+  const userRef = useRef(user);
+  userRef.current = user;
+  const businessBranchesRef = useRef(businessState.branches);
+  businessBranchesRef.current = businessState.branches;
+
   const refreshServerState = useCallback(async () => {
-    if (!user || isOffline || !hasMoneyAccess) return;
+    const currentUser = userRef.current;
+    if (!currentUser || isOffline || !hasMoneyAccess) return;
     try {
       const res = await authFetch('/api/state');
       if (res.status === 401) {
@@ -389,10 +418,11 @@ export default function App() {
     } catch {
       // Keep cached state
     }
-  }, [user, authFetch, isOffline, hasMoneyAccess, clearSessionState, demoModeAllowed]);
+  }, [userId, authFetch, isOffline, hasMoneyAccess, clearSessionState, demoModeAllowed]);
 
   const refreshBusinessState = useCallback(async () => {
-    if (!user || isOffline || !hasBizAccess) return;
+    const currentUser = userRef.current;
+    if (!currentUser || isOffline || !hasBizAccess) return;
     try {
       const res = await authFetch('/api/business/state');
       if (res.status === 401) {
@@ -407,12 +437,13 @@ export default function App() {
     } catch {
       // Keep cached state
     }
-  }, [user, authFetch, isOffline, hasBizAccess, clearSessionState]);
+  }, [userId, authFetch, isOffline, hasBizAccess, clearSessionState]);
 
   const refreshStaffAccounts = useCallback(async () => {
-    if (!user || isOffline) return;
-    if (user.role !== 'OWNER' && user.role !== 'AUDITOR') {
-      setStaffAccounts([user]);
+    const currentUser = userRef.current;
+    if (!currentUser || isOffline) return;
+    if (currentUser.role !== 'OWNER' && currentUser.role !== 'AUDITOR') {
+      setStaffAccounts([currentUser]);
       return;
     }
     try {
@@ -445,11 +476,11 @@ export default function App() {
     } catch {
       // Ignore transient network errors
     }
-  }, [user, authFetch, isOffline, demoModeAllowed]);
+  }, [userId, userRole, authFetch, isOffline, demoModeAllowed]);
 
   const refreshOutboxCount = useCallback(async () => {
     const localCount = loadLocalOfflineOutbox().length;
-    if (!user || isOffline) {
+    if (!userId || isOffline) {
       setOutboxPendingCount(localCount);
       return;
     }
@@ -468,13 +499,7 @@ export default function App() {
     } catch {
       setOutboxPendingCount(localCount);
     }
-  }, [user?.id, isOffline, authFetch]);
-
-  const userId = user?.id;
-  const userRole = user?.role;
-  const userModuleAccess = user?.moduleAccess;
-  const userBranchId = user?.branchId;
-  const userBusinessId = user?.businessId;
+  }, [userId, isOffline, authFetch]);
 
   useEffect(() => {
     if (userId && !isOffline) {
@@ -500,7 +525,7 @@ export default function App() {
 
   // Multi-branch live sync pulse polling
   useEffect(() => {
-    if (!user || isOffline) return;
+    if (!userId || isOffline) return;
 
     const checkPulse = async () => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
@@ -552,7 +577,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [
-    user,
+    userId,
     isOffline,
     authFetch,
     hasMoneyAccess,
@@ -614,60 +639,70 @@ export default function App() {
     serverState.floatAdjustments,
   ]);
 
-  const applyAuthenticatedUser = useCallback((u: UserAccount) => {
-    setUser(u);
-    setActiveRoute('DASHBOARD');
-    setActiveBizRoute(u.role === 'CASHIER' ? 'POS' : 'BIZ_DASHBOARD');
+  const applyAuthenticatedUser = useCallback(
+    (u: UserAccount, options?: { preserveNavigation?: boolean }) => {
+      setUser(u);
+      if (options?.preserveNavigation) {
+        return;
+      }
+      setActiveRoute('DASHBOARD');
+      setActiveBizRoute(u.role === 'CASHIER' ? 'POS' : 'BIZ_DASHBOARD');
 
-    if (
-      u.role === 'OWNER' ||
-      (u.role === 'AUDITOR' && u.moduleAccess === 'BOTH')
-    ) {
-      setActiveModule('OWNER_CONSOLIDATED');
-    } else if (u.moduleAccess === 'BUSINESS' || u.role === 'BUSINESS_MANAGER') {
-      setActiveModule('BUSINESS_MANAGEMENT');
-    } else {
-      setActiveModule('MONEY_SERVICES');
-    }
+      if (
+        u.role === 'OWNER' ||
+        (u.role === 'AUDITOR' && u.moduleAccess === 'BOTH')
+      ) {
+        setActiveModule('OWNER_CONSOLIDATED');
+      } else if (u.moduleAccess === 'BUSINESS' || u.role === 'BUSINESS_MANAGER') {
+        setActiveModule('BUSINESS_MANAGEMENT');
+      } else {
+        setActiveModule('MONEY_SERVICES');
+      }
 
-    setSelectedBranchId(
-      u.role === 'OWNER' || u.role === 'AUDITOR'
-        ? 'ALL'
-        : u.branchId || ''
-    );
+      setSelectedBranchId(
+        u.role === 'OWNER' || u.role === 'AUDITOR'
+          ? 'ALL'
+          : u.branchId || ''
+      );
 
-    if (u.businessId) {
-      setSelectedBusinessId(u.businessId);
-    }
-    const userAssignedBizBranch =
-      (u.assignedBranchIds && u.assignedBranchIds[0]) ||
-      (businessState.branches.some((b) => b.id === u.branchId) ? u.branchId : null);
+      if (u.businessId) {
+        setSelectedBusinessId(u.businessId);
+      }
+      const currentBranches = businessBranchesRef.current;
+      const userAssignedBizBranch =
+        (u.assignedBranchIds && u.assignedBranchIds[0]) ||
+        (currentBranches.some((b) => b.id === u.branchId) ? u.branchId : null);
 
-    setSelectedBizBranchId(
-      u.role === 'OWNER' || u.role === 'AUDITOR'
-        ? 'ALL'
-        : userAssignedBizBranch || (businessState.branches.find((b) => b.businessId === u.businessId)?.id) || ''
-    );
-  }, [businessState.branches]);
+      setSelectedBizBranchId(
+        u.role === 'OWNER' || u.role === 'AUDITOR'
+          ? 'ALL'
+          : userAssignedBizBranch ||
+              currentBranches.find((b) => b.businessId === u.businessId)?.id ||
+              ''
+      );
+    },
+    []
+  );
 
-  // Hydrate HttpOnly cookie session & runtime mode on initial load, with true offline continuity fallback
+  // Hydrate HttpOnly cookie session & runtime mode ONCE on initial load, with true offline continuity fallback
   useEffect(() => {
     let active = true;
     const restoreFromOfflineSnapshot = (
       snap: OfflineSessionSnapshot,
-      markOffline = true
+      markOffline = true,
+      preserveNavigation = false
     ) => {
       setDemoModeAllowed(snap.demoModeAllowed);
-      if (snap.serverState) {
+      if (snap.serverState && !moneyStateReadyRef.current) {
         moneyStateReadyRef.current = true;
         setServerState(snap.serverState);
       }
-      if (snap.businessState) {
+      if (snap.businessState && !bizStateReadyRef.current) {
         bizStateReadyRef.current = true;
         setBusinessState(snap.businessState);
       }
-      applyAuthenticatedUser(snap.user);
-      setBootedOfflineSnapshot(true);
+      applyAuthenticatedUser(snap.user, { preserveNavigation });
+      setBootedOfflineSnapshot(markOffline);
       setIsOffline(markOffline);
     };
 
@@ -680,7 +715,7 @@ export default function App() {
 
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         if (snapshot?.user && active) {
-          restoreFromOfflineSnapshot(snapshot, true);
+          restoreFromOfflineSnapshot(snapshot, true, false);
         }
         if (active) setIsHydratingAuth(false);
         return;
@@ -689,12 +724,12 @@ export default function App() {
       // Render immediately from cached snapshot if available so Android/mobile opens instantaneously
       const renderedOptimistically = Boolean(snapshot?.user);
       if (snapshot?.user && active) {
-        restoreFromOfflineSnapshot(snapshot, false);
+        restoreFromOfflineSnapshot(snapshot, false, false);
         setIsHydratingAuth(false);
       }
 
       const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 3500);
+      const timeoutId = window.setTimeout(() => controller.abort(), 10000);
       try {
         const [meRes, modeRes] = await Promise.all([
           fetch('/api/auth/me', {
@@ -732,17 +767,11 @@ export default function App() {
         if (meRes.ok) {
           const data = (await meRes.json()) as { user?: UserAccount };
           if (data.user) {
-            if (snapshot?.user?.id === data.user.id) {
-              if (snapshot.serverState) {
-                moneyStateReadyRef.current = true;
-                setServerState(snapshot.serverState);
-              }
-              if (snapshot.businessState) {
-                bizStateReadyRef.current = true;
-                setBusinessState(snapshot.businessState);
-              }
-            }
-            applyAuthenticatedUser(data.user);
+            const sameOptimisticUser =
+              renderedOptimistically && snapshot?.user?.id === data.user.id;
+            applyAuthenticatedUser(data.user, {
+              preserveNavigation: sameOptimisticUser,
+            });
             setBootedOfflineSnapshot(false);
             setIsOffline(false);
             return;
@@ -750,13 +779,13 @@ export default function App() {
         }
 
         if (!meRes.ok && snapshot?.user) {
-          restoreFromOfflineSnapshot(snapshot, true);
+          restoreFromOfflineSnapshot(snapshot, true, renderedOptimistically);
         }
       } catch {
         window.clearTimeout(timeoutId);
         if (!active) return;
         if (snapshot?.user) {
-          restoreFromOfflineSnapshot(snapshot, true);
+          restoreFromOfflineSnapshot(snapshot, true, renderedOptimistically);
         }
       } finally {
         if (active && !renderedOptimistically) {
@@ -862,7 +891,7 @@ export default function App() {
 
   // Re-verify session cookie with server once connectivity returns after an offline boot
   useEffect(() => {
-    if (!user || isOffline || !bootedOfflineSnapshot) return;
+    if (!userId || isOffline || !bootedOfflineSnapshot) return;
     let active = true;
     const revalidateAfterOfflineBoot = async () => {
       try {
@@ -893,7 +922,7 @@ export default function App() {
           setBootedOfflineSnapshot(false);
         }
       } catch {
-        // Server still unreachable; keep offline queueing active until reachable
+        // Server still unreachable; stay offline cleanly without toggling back and forth
         if (active) setIsOffline(true);
       }
     };
@@ -901,7 +930,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [user, isOffline, bootedOfflineSnapshot, authFetch, clearSessionState]);
+  }, [userId, isOffline, bootedOfflineSnapshot, authFetch, clearSessionState]);
 
   const handleLoginSuccess = (payload: {
     token: string | null;
