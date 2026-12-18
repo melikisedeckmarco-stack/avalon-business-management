@@ -306,6 +306,30 @@ test('Hotspot Wi-Fi (Halotel Router), Direct Messaging Outbox (0613601119 & aval
     assert.ok(pullJson.messages.length >= 2);
     assert.equal(pullJson.messages[0].senderPhone, '0613601119');
 
+    // Verify MacroDroid zero-JSON plain-text endpoints
+    const pullIdText = await (
+      await fetch(
+        `${baseUrl}/api/messages/device-pull?token=${tokenJson.bridgeToken}&channel=SMS&field=id`
+      )
+    ).text();
+    assert.ok(pullIdText && pullIdText !== 'NONE');
+    const pullToText = await (
+      await fetch(
+        `${baseUrl}/api/messages/device-pull?token=${tokenJson.bridgeToken}&id=${encodeURIComponent(pullIdText)}&field=to`
+      )
+    ).text();
+    assert.ok(pullToText.startsWith('+255'));
+    const pullBodyText = await (
+      await fetch(
+        `${baseUrl}/api/messages/device-pull?token=${tokenJson.bridgeToken}&id=${encodeURIComponent(pullIdText)}&field=body`
+      )
+    ).text();
+    assert.ok(pullBodyText.length > 0);
+    const ackGetRes = await fetch(
+      `${baseUrl}/api/messages/device-ack?token=${tokenJson.bridgeToken}&id=${encodeURIComponent(sentJson.thankYouMessage!.id)}&status=SENT`
+    );
+    assert.equal(ackGetRes.status, 200);
+
     // Simulate out-of-bundle ACK -> FAILED kept in outbox
     const ackFailRes = await fetch(`${baseUrl}/api/messages/device-ack`, {
       method: 'POST',

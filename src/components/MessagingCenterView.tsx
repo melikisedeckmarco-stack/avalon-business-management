@@ -676,22 +676,16 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
               </p>
               <ol className="list-decimal list-inside space-y-1">
                 <li>
-                  Weka app ya <strong>MacroDroid</strong> au <strong>SMS Gateway</strong> kwenye
-                  simu yenye laini ya {editPhone}.
+                  Weka app ya <strong>MacroDroid (Free)</strong> kwenye simu yenye laini ya{' '}
+                  {editPhone}.
                 </li>
                 <li>
-                  Tengeneza Bridge Token hapa chini, kisha iwekee HTTP GET kwenda{' '}
-                  <span className="font-mono bg-slate-100 px-1 rounded">
-                    /api/messages/device-pull
-                  </span>{' '}
-                  kila sekunde 20-30.
+                  Tengeneza Bridge Token hapa chini kupata viungo 4 rahisi vya maandishi (bila
+                  kuhitaji JSON Parse).
                 </li>
                 <li>
-                  Simu ikituma SMS, itapiga{' '}
-                  <span className="font-mono bg-slate-100 px-1 rounded">
-                    POST /api/messages/device-ack
-                  </span>
-                  . Kama laini haina bundle, ujumbe unarudishwa foleni hadi uongeze kifurushi!
+                  Macro itakagua SMS kila sekunde 30, itatuma moja kwa moja kupitia{' '}
+                  {editPhone}, na ikikosa bundle ujumbe unabaki foleni!
                 </li>
               </ol>
             </div>
@@ -706,7 +700,7 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
             </button>
 
             {revealedBridgeToken && (
-              <div className="rounded-xl bg-amber-50 border border-amber-300 p-3.5 space-y-2 text-xs">
+              <div className="rounded-xl bg-amber-50 border border-amber-300 p-3.5 space-y-2.5 text-xs">
                 <div className="font-bold text-amber-950">
                   Android SIM Bridge Token (Hifadhi mara moja):
                 </div>
@@ -727,12 +721,50 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
                     <span>Copy</span>
                   </button>
                 </div>
-                <div className="text-[11px] font-mono text-slate-700 bg-white/80 p-2 rounded break-all">
-                  GET {originUrl}/api/messages/device-pull?token={revealedBridgeToken}
-                  <br />
-                  POST {originUrl}/api/messages/device-ack
-                  <br />
-                  Header: Authorization: Bearer {revealedBridgeToken}
+                <div className="space-y-2 text-[11px] font-mono text-slate-700 bg-white/85 p-2.5 rounded border border-amber-200">
+                  {(
+                    [
+                      {
+                        key: 'idUrl',
+                        label: 'Link 1 (Action 1 - Pata ID -> weka kwenye msg_id):',
+                        url: `${originUrl}/api/messages/device-pull?token=${revealedBridgeToken}&channel=SMS&field=id`,
+                      },
+                      {
+                        key: 'toUrl',
+                        label: 'Link 2 (Action 3 - Pata Namba -> weka kwenye msg_to):',
+                        url: `${originUrl}/api/messages/device-pull?token=${revealedBridgeToken}&id=[lv=msg_id]&field=to`,
+                      },
+                      {
+                        key: 'bodyUrl',
+                        label: 'Link 3 (Action 4 - Pata Ujumbe -> weka kwenye msg_body):',
+                        url: `${originUrl}/api/messages/device-pull?token=${revealedBridgeToken}&id=[lv=msg_id]&field=body`,
+                      },
+                      {
+                        key: 'ackUrl',
+                        label: 'Link 4 (Action 6 - Thibitisha Imetumwa):',
+                        url: `${originUrl}/api/messages/device-ack?token=${revealedBridgeToken}&id=[lv=msg_id]&status=SENT`,
+                      },
+                    ] as const
+                  ).map((item) => (
+                    <div key={item.key} className="space-y-1 pt-1.5 first:pt-0 border-t first:border-t-0 border-amber-100">
+                      <div className="font-sans font-semibold text-royal-950">{item.label}</div>
+                      <div className="flex items-center gap-2">
+                        <code className="flex-1 break-all">{item.url}</code>
+                        <button
+                          type="button"
+                          onClick={() => void copyText(item.key, item.url)}
+                          className="shrink-0 min-h-[30px] px-2.5 rounded-lg bg-royal-900 text-white font-sans text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          {copiedKey === item.key ? (
+                            <Check className="w-3.5 h-3.5" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>Copy</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}

@@ -953,14 +953,60 @@ export function registerHotspotAndMessagingRoutes(
       createdAt: m.createdAt,
       attempts: m.attempts,
     }));
-    res.json({ ok: true, count: pending.length, messages: pending });
+
+    const field = asStr(req.query.field).trim().toLowerCase();
+    const requestedId = asStr(req.query.id).trim();
+    if (field === 'id' || field === 'to' || field === 'body') {
+      const target =
+        (requestedId
+          ? pending.find((m) => m.id === requestedId) ||
+            (() => {
+              const found = listOutboxMessages({ limit: 300 }).find(
+                (m) => m.id === requestedId
+              );
+              return found
+                ? {
+                    id: found.id,
+                    toE164: normalizeTzPhoneToE164(found.recipient),
+                    body: found.body,
+                  }
+                : null;
+            })()
+          : pending[0]) || null;
+
+      if (!target) {
+        res.type('text/plain').send('NONE');
+        return;
+      }
+      if (field === 'id') {
+        res.type('text/plain').send(target.id);
+        return;
+      }
+      if (field === 'to') {
+        res.type('text/plain').send(target.toE164);
+        return;
+      }
+      res.type('text/plain').send(target.body);
+      return;
+    }
+
+    const first = pending[0] || null;
+    res.json({
+      ok: true,
+      count: pending.length,
+      id: first?.id || '',
+      to: first?.to || '',
+      toE164: first?.toE164 || '',
+      body: first?.body || '',
+      messages: pending,
+    });
   });
 
-  app.post('/api/messages/device-ack', (req, res) => {
+  const handleDeviceAck = (req: express.Request, res: express.Response): void => {
     const authHeader = asStr(req.headers.authorization);
     const token = authHeader.toLowerCase().startsWith('bearer ')
       ? authHeader.slice(7).trim()
-      : asStr(req.headers['x-avalon-bridge-token']).trim();
+      : asStr(req.headers['x-avalon-bridge-token']).trim() || asStr(req.query.token).trim();
     if (!verifyDeviceBridgeToken(token)) {
       res.status(401).json({ error: 'Invalid Android SIM Bridge token.' });
       return;
@@ -970,8 +1016,9 @@ export function registerHotspotAndMessagingRoutes(
       status?: unknown;
       error?: unknown;
     };
-    const id = asStr(body.id).trim();
-    const stRaw = asStr(body.status).trim().toUpperCase();
+    const id = (asStr(body.id) || asStr(req.query.id)).trim();
+    const stRaw = (asStr(body.status) || asStr(req.query.status) || 'SENT').trim().toUpperCase();
+    const errText = (asStr(body.error) || asStr(req.query.error)).trim();
     if (!id || (stRaw !== 'SENT' && stRaw !== 'FAILED' && stRaw !== 'QUEUED')) {
       res.status(400).json({ error: 'id and status (SENT|FAILED|QUEUED) are required.' });
       return;
@@ -980,7 +1027,7 @@ export function registerHotspotAndMessagingRoutes(
       id,
       status: stRaw,
       incrementAttempt: true,
-      lastError: stRaw === 'SENT' ? null : asStr(body.error).trim() || 'Simu haina salio/bundle au mtandao umekata',
+      lastError: stRaw === 'SENT' ? null : errText || 'Simu haina salio/bundle au mtandao umekata',
       nextRetryAt:
         stRaw === 'SENT' ? null : new Date(Date.now() + 3 * 60_000).toISOString(),
     });
@@ -989,5 +1036,8 @@ export function registerHotspotAndMessagingRoutes(
       return;
     }
     res.json({ ok: true, message: updated });
-  });
+  };
+
+  app.post('/api/messages/device-ack', handleDeviceAck);
+  app.get('/api/messages/device-ack', handleDeviceAck);
 }
