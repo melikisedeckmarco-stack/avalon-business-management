@@ -13,6 +13,10 @@ import {
 import { PROVIDERS } from '../data/demoData';
 import { getTxTypeLabel, useLanguage } from '../i18n';
 import { parseAgentSmsText } from '../utils/smsParser';
+import type {
+  DirectMessagePayload,
+  DirectMessageResult,
+} from '../utils/messagingClient';
 import { SuccessNoticeBanner } from './SuccessNoticeBanner';
 import type {
   Branch,
@@ -73,6 +77,7 @@ interface TransactionFormViewProps {
     imageBase64: string;
     mimeType: string;
   }) => Promise<{ ok: boolean; scan?: SmsImageScanResponse; error?: string }>;
+  onSendDirectMessage?: (payload: DirectMessagePayload) => Promise<DirectMessageResult>;
   onDone: () => void;
 }
 
@@ -169,6 +174,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   isOffline,
   onRecordTransaction,
   onScanSmsImage,
+  onSendDirectMessage,
   onDone,
 }) => {
   const { lang, t } = useLanguage();
@@ -194,6 +200,12 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   const [notes, setNotes] = useState<string>('');
   const [formError, setFormError] = useState<string | null>(null);
   const [successTx, setSuccessTx] = useState<Transaction | null>(null);
+  const [receiptPhone, setReceiptPhone] = useState('');
+  const [receiptEmail, setReceiptEmail] = useState('');
+  const [receiptSendState, setReceiptSendState] = useState<{
+    busy: string | null;
+    notice: { type: 'ok' | 'err'; text: string } | null;
+  }>({ busy: null, notice: null });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showSmsModal, setShowSmsModal] = useState(false);
   const [smsRawInput, setSmsRawInput] = useState('');
@@ -641,6 +653,12 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
     }
 
     if (res.tx) {
+      const idLooksPhone = /^(\+?255|0)[67]\d{8}$/.test(
+        res.tx.customerIdentifier.replace(/\s+/g, '')
+      );
+      setReceiptPhone(idLooksPhone ? res.tx.customerIdentifier.replace(/\s+/g, '') : '');
+      setReceiptEmail('');
+      setReceiptSendState({ busy: null, notice: null });
       setSuccessTx(res.tx);
       setAmountInput('');
       setReference('');
@@ -929,28 +947,106 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
             </button>
           }
         >
-          <div className="pt-3 border-t border-emerald-200/70 flex flex-wrap items-center gap-3 text-xs">
-            <span className="font-semibold text-emerald-900">Tuma Risiti kwa Mteja:</span>
-            <a
-              href={`https://wa.me/?text=${encodeURIComponent(`AVALON MONEY RECEIPT\nRef: ${successTx.reference}\nAina: ${TRANSACTION_TYPE_LABELS[successTx.type]}\nMtandao: ${PROVIDER_NAMES[successTx.provider]}\nKiasi: ${formatTzs(successTx.amountTzs)}\nHali: ${successTx.status}\nAsante kwa kutumia AVALON!`)}`}
-              target="_blank"
-              rel="noreferrer"
-              className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center gap-1.5 cursor-pointer"
-            >
-              <span>💬 Tuma WhatsApp</span>
-            </a>
-            <a
-              href={`sms:?body=${encodeURIComponent(`AVALON RECEIPT Ref:${successTx.reference} ${TRANSACTION_TYPE_LABELS[successTx.type]} Kiasi:${formatTzs(successTx.amountTzs)}`)}`}
-              className="px-3 py-2 rounded-xl bg-royal-900 hover:bg-royal-800 text-white font-semibold flex items-center gap-1.5 cursor-pointer"
-            >
-              <span>📱 Tuma SMS (SIM)</span>
-            </a>
-            <a
-              href={`mailto:?subject=${encodeURIComponent(`AVALON Money Receipt - ${successTx.reference}`)}&body=${encodeURIComponent(`AVALON MONEY SERVICE RECEIPT\n\nReference: ${successTx.reference}\nType: ${TRANSACTION_TYPE_LABELS[successTx.type]}\nProvider: ${PROVIDER_NAMES[successTx.provider]}\nAmount: ${formatTzs(successTx.amountTzs)}\nStatus: ${successTx.status}\nDate: ${successTx.createdAt}\n\nThank you for doing business with AVALON!`)}`}
-              className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold flex items-center gap-1.5 cursor-pointer"
-            >
-              <span>✉️ Tuma Email</span>
-            </a>
+          <div className="pt-3 border-t border-emerald-200/70 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-emerald-900">
+                Tuma Risiti &amp; Shukrani Moja kwa Moja:
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                type="tel"
+                value={receiptPhone}
+                onChange={(e) => setReceiptPhone(e.target.value)}
+                placeholder="Simu ya mteja (07XX / 06XX)"
+                className="h-9 px-3 rounded-lg border border-emerald-300 bg-white font-mono text-xs"
+              />
+              <input
+                type="email"
+                value={receiptEmail}
+                onChange={(e) => setReceiptEmail(e.target.value)}
+                placeholder="Email ya mteja (hiari)"
+                className="h-9 px-3 rounded-lg border border-emerald-300 bg-white text-xs"
+              />
+            </div>
+            {receiptSendState.notice && (
+              <div
+                className={`px-3 py-2 rounded-lg border font-medium ${
+                  receiptSendState.notice.type === 'ok'
+                    ? 'bg-white border-emerald-300 text-emerald-900'
+                    : 'bg-red-50 border-red-200 text-red-800'
+                }`}
+              >
+                {receiptSendState.notice.text}
+              </div>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { ch: 'WHATSAPP' as const, label: 'WhatsApp Direct', cls: 'bg-emerald-600 hover:bg-emerald-700 text-white' },
+                  { ch: 'SMS' as const, label: 'SMS Direct (0613)', cls: 'bg-royal-900 hover:bg-royal-800 text-white' },
+                  { ch: 'EMAIL' as const, label: 'Email Direct', cls: 'bg-blue-700 hover:bg-blue-800 text-white' },
+                ]
+              ).map((btn) => (
+                <button
+                  key={btn.ch}
+                  type="button"
+                  disabled={receiptSendState.busy !== null}
+                  onClick={async () => {
+                    if (!onSendDirectMessage) return;
+                    const recipient =
+                      btn.ch === 'EMAIL' ? receiptEmail.trim() : receiptPhone.trim();
+                    if (!recipient) {
+                      setReceiptSendState({
+                        busy: null,
+                        notice: {
+                          type: 'err',
+                          text:
+                            btn.ch === 'EMAIL'
+                              ? 'Weka email ya mteja kwanza.'
+                              : 'Weka namba ya simu ya mteja kwanza.',
+                        },
+                      });
+                      return;
+                    }
+                    setReceiptSendState({ busy: btn.ch, notice: null });
+                    const body =
+                      `AVALON MONEY RECEIPT\n` +
+                      `Ref: ${successTx.reference}\n` +
+                      `Aina: ${TRANSACTION_TYPE_LABELS[successTx.type]}\n` +
+                      `Mtandao: ${PROVIDER_NAMES[successTx.provider]}\n` +
+                      `Kiasi: ${formatTzs(successTx.amountTzs)}\n` +
+                      `Hali: ${successTx.status}\n` +
+                      `Asante kwa kufanya muamala na AVALON!`;
+                    const result = await onSendDirectMessage({
+                      channel: btn.ch,
+                      recipient,
+                      subject: `AVALON Money Receipt - ${successTx.reference}`,
+                      body,
+                      relatedEntityType: 'MONEY_TX',
+                      relatedEntityId: successTx.id,
+                      messageKind: 'RECEIPT',
+                      alsoQueueThankYou: true,
+                      customerName: successTx.customerIdentifier,
+                      amountLabel: formatTzs(successTx.amountTzs),
+                      receiptRef: successTx.reference,
+                    });
+                    setReceiptSendState({
+                      busy: null,
+                      notice: {
+                        type: result.ok ? 'ok' : 'err',
+                        text: result.notice,
+                      },
+                    });
+                  }}
+                  className={`min-h-[38px] px-3 py-1.5 rounded-xl font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${btn.cls}`}
+                >
+                  <span>
+                    {receiptSendState.busy === btn.ch ? 'Inatuma...' : btn.label}
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
         </SuccessNoticeBanner>
       )}

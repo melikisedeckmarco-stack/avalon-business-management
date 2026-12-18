@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   Building2,
   Coins,
+  Mail,
   MessageCircle,
   PlusCircle,
   Smartphone,
@@ -23,8 +24,6 @@ import type {
 } from '../types';
 import {
   BANK_AGENCY_PROVIDERS,
-  formatPhoneForSms,
-  formatPhoneForWhatsApp,
   formatTimeShort,
   formatTzs,
   MOBILE_MONEY_PROVIDERS,
@@ -32,6 +31,10 @@ import {
   SYNC_STATUS_LABELS,
   TRANSACTION_TYPE_LABELS,
 } from '../utils/formatters';
+import type {
+  DirectMessagePayload,
+  DirectMessageResult,
+} from '../utils/messagingClient';
 
 interface DashboardViewProps {
   user: UserAccount;
@@ -42,6 +45,7 @@ interface DashboardViewProps {
   transactions: Transaction[];
   onNavigate: (route: AppRoute) => void;
   onQuickStartTx: (type: TransactionType) => void;
+  onSendDirectMessage?: (payload: DirectMessagePayload) => Promise<DirectMessageResult>;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -53,7 +57,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   transactions,
   onNavigate,
   onQuickStartTx,
+  onSendDirectMessage,
 }) => {
+  const [digestSending, setDigestSending] = React.useState<string | null>(null);
+  const [digestNotice, setDigestNotice] = React.useState<{
+    type: 'ok' | 'err';
+    msg: string;
+  } | null>(null);
   const { lang, t } = useLanguage();
   const isOwnerOrAuditor = user.role === 'OWNER' || user.role === 'AUDITOR';
   const canRecord = user.role !== 'AUDITOR';
@@ -138,8 +148,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const recentTx = scopedTransactions.slice(0, 6);
   const branchNameMap = Object.fromEntries(branches.map((b) => [b.id, b.name]));
 
-  const waPhone = formatPhoneForWhatsApp(user.phone);
-  const smsPhone = formatPhoneForSms(user.phone);
+  const reportPhone = (user.phone || '').trim() || '0613601119';
+  const reportEmail = (user.email || '').trim();
   const scopeTitle =
     selectedBranchId === 'ALL' && isOwnerOrAuditor
       ? `Matawi Yote (${branches.length})`
@@ -205,36 +215,53 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <span>{t('Ripoti & Hesabu', 'Reports & Recon')}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
-            {waPhone ? (
-              <a
-                href={`https://wa.me/${waPhone}?text=${encodeURIComponent(digestText)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap"
-              >
-                <MessageCircle className="w-4 h-4" />
-                <span>WhatsApp</span>
-              </a>
-            ) : (
-              <span
-                title="Weka namba yako kwenye Profile ili upokee ripoti WhatsApp na SMS"
-                className="min-h-[44px] px-3 py-2 rounded-xl bg-white/10 text-blue-200 text-[11px] flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <MessageCircle className="w-3.5 h-3.5" />
-                <span>{t('Weka simu Profile (WA/SMS)', 'Add phone in Profile (WA/SMS)')}</span>
-              </span>
-            )}
-            {smsPhone && (
-              <a
-                href={`sms:${smsPhone}?body=${encodeURIComponent(digestText)}`}
-                className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap"
-              >
-                <Smartphone className="w-4 h-4 text-amber-300" />
-                <span>SMS</span>
-              </a>
-            )}
+            {(
+              [
+                { ch: 'WHATSAPP' as const, label: 'WhatsApp', Icon: MessageCircle, cls: 'bg-emerald-600 hover:bg-emerald-500 text-white' },
+                { ch: 'SMS' as const, label: 'SMS', Icon: Smartphone, cls: 'bg-white/10 hover:bg-white/20 text-white' },
+                { ch: 'EMAIL' as const, label: 'Email', Icon: Mail, cls: 'bg-white/10 hover:bg-white/20 text-white' },
+              ]
+            ).map((btn) => {
+              const Icon = btn.Icon;
+              return (
+                <button
+                  key={btn.ch}
+                  type="button"
+                  disabled={digestSending !== null}
+                  onClick={async () => {
+                    if (!onSendDirectMessage) return;
+                    setDigestSending(btn.ch);
+                    setDigestNotice(null);
+                    const res = await onSendDirectMessage({
+                      channel: btn.ch,
+                      recipient: btn.ch === 'EMAIL' ? reportEmail : reportPhone,
+                      subject: `AVALON Money Summary · ${scopeTitle}`,
+                      body: digestText,
+                      messageKind: 'REPORT',
+                    });
+                    setDigestSending(null);
+                    setDigestNotice({ type: res.ok ? 'ok' : 'err', msg: res.notice });
+                  }}
+                  className={`min-h-[44px] px-3.5 py-2.5 rounded-xl font-semibold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 ${btn.cls}`}
+                >
+                  <Icon className="w-4 h-4 text-amber-300" />
+                  <span>{digestSending === btn.ch ? 'Inatuma...' : btn.label}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
+        {digestNotice && (
+          <div
+            className={`mt-3 rounded-xl px-3.5 py-2 text-xs font-medium ${
+              digestNotice.type === 'ok'
+                ? 'bg-emerald-500/20 border border-emerald-300/40 text-emerald-100'
+                : 'bg-red-500/20 border border-red-300/40 text-red-100'
+            }`}
+          >
+            {digestNotice.msg}
+          </div>
+        )}
 
         {/* 5-Column KPI Strip */}
         <div className="mt-6 pt-5 border-t border-white/10 grid grid-cols-2 lg:grid-cols-5 gap-4 sm:gap-5">

@@ -539,11 +539,29 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
                 <X className="w-5 h-5 text-slate-400" />
               </button>
             </div>
+            <div className="flex flex-wrap items-center gap-2 pb-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setBzIndustry('ELECTRICAL_HARDWARE');
+                  if (!bzName.trim()) setBzName('AVALON Electrical & Hardware');
+                  if (!bzCode.trim()) setBzCode('BIZ-ELEC');
+                  if (!bzDesc.trim()) {
+                    setBzDesc('Vifaa vya umeme, nyaya, swichi, taa za LED, breakers na hardware');
+                  }
+                  if (!bzBranchName.trim()) setBzBranchName('Tawi la Vifaa vya Umeme');
+                  if (!bzBranchCode.trim()) setBzBranchCode('ELEC-01');
+                }}
+                className="min-h-[34px] px-3 rounded-lg bg-amber-50 border border-amber-300 hover:bg-amber-100 text-amber-950 text-[11px] font-semibold cursor-pointer"
+              >
+                ⚡ Jaza Kiotomatiki: Electricity Accessories &amp; Hardware
+              </button>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <input
                 type="text"
                 required
-                placeholder="Business Name (e.g. Avalon MiniMart) *"
+                placeholder="Business Name (e.g. AVALON Electrical & Hardware) *"
                 value={bzName}
                 onChange={(e) => setBzName(e.target.value)}
                 className="sm:col-span-2 h-11 px-3 rounded-xl border border-slate-200 text-xs"
@@ -551,7 +569,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
               <input
                 type="text"
                 required
-                placeholder="Business Code (e.g. BIZ-MINI) *"
+                placeholder="Business Code (e.g. BIZ-ELEC) *"
                 value={bzCode}
                 onChange={(e) => setBzCode(e.target.value)}
                 className="h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono"
@@ -563,6 +581,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
               >
                 <option value="PHARMACY_DLDM">Pharmacy / DLDM</option>
                 <option value="STATIONERY">Stationery &amp; Print</option>
+                <option value="ELECTRICAL_HARDWARE">Electricity Accessories &amp; Hardware</option>
                 <option value="HARDWARE">Hardware &amp; Building</option>
                 <option value="SALON">Salon &amp; Grooming</option>
                 <option value="RETAIL">General Retail / Mart</option>

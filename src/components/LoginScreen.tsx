@@ -16,6 +16,7 @@ import {
   Smartphone,
   Sparkles,
   Store,
+  Wifi,
   WifiOff,
 } from 'lucide-react';
 import { BUSINESS_DEMO_USERS } from '../data/businessDemoData.ts';
@@ -110,6 +111,27 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     ],
     agencyBranches: [],
     businesses: [],
+    hotspotPlans: [
+      {
+        name: 'Masaa 2 (Basic)',
+        durationMinutes: 120,
+        priceTzs: 500,
+        speedLimitMbps: 3,
+      },
+      {
+        name: 'Masaa 6 (Standard)',
+        durationMinutes: 360,
+        priceTzs: 1000,
+        speedLimitMbps: 4,
+      },
+      {
+        name: 'Masaa 24 (Full Day)',
+        durationMinutes: 1440,
+        priceTzs: 2000,
+        speedLimitMbps: 5,
+      },
+    ],
+    hotspotSupportPhone: '0613601119',
     ownerContact: recoveryPack?.owner
       ? {
           name: recoveryPack.owner.name,
@@ -635,6 +657,37 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 <Globe className="w-4 h-4" />
                 <span>Kuhusu AVALON, Biashara Zetu &amp; Mawasiliano ya Owner</span>
               </button>
+            </div>
+
+            {/* Pre-Login Halotel Wi-Fi Hotspot Service Advertisement */}
+            <div className="mt-5 rounded-xl bg-white/8 border border-amber-400/35 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-2 text-amber-300 text-xs font-bold uppercase tracking-wide">
+                  <Wifi className="w-4 h-4" />
+                  <span>AVALON WI-FI HOTSPOT · HALOTEL 4G</span>
+                </div>
+                <span className="font-mono text-xs font-bold text-emerald-300 tabular-nums">
+                  Kuanzia TZS 500
+                </span>
+              </div>
+              <p className="text-xs text-blue-100/90 leading-relaxed">
+                Pata intaneti ya kasi papo hapo kupitia Router za Halotel: Masaa 2 kwa <strong>TZS 500</strong>, Masaa 6 <strong>TZS 1,000</strong>, Masaa 24 <strong>TZS 2,000</strong>.
+              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
+                <span className="text-blue-200">
+                  Msaada / Nunua Voucher:{' '}
+                  <strong className="font-mono text-white">
+                    {publicProfile.hotspotSupportPhone || '0613601119'}
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('COMPANY')}
+                  className="text-amber-300 hover:text-amber-200 font-semibold underline cursor-pointer"
+                >
+                  Tazama Vifurushi Vyote →
+                </button>
+              </div>
             </div>
           </div>
         </div>

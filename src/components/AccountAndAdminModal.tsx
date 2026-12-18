@@ -140,6 +140,8 @@ interface AccountAndAdminModalProps {
   onSelfSessionRevoked: () => void;
   onRefreshStates: () => Promise<void>;
   onUserUpdated?: (updated: UserAccount) => void;
+  initialStaffAccounts?: UserAccount[];
+  onStaffAccountsChange?: (staff: UserAccount[]) => void;
   firebaseUser?: FirebaseUser | null;
   cloudSyncStatus?: CloudSyncStatus;
   onConnectGoogleCloud?: () => Promise<{ ok: boolean; error?: string }>;
@@ -172,6 +174,8 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   onSelfSessionRevoked,
   onRefreshStates,
   onUserUpdated,
+  initialStaffAccounts,
+  onStaffAccountsChange,
   firebaseUser = null,
   cloudSyncStatus,
   onConnectGoogleCloud,
@@ -203,8 +207,8 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   const [mfaVerifyCode, setMfaVerifyCode] = useState('');
   const [mfaRecoveryCodes, setMfaRecoveryCodes] = useState<string[] | null>(null);
 
-  // Unified Staff Management
-  const [staffList, setStaffList] = useState<StaffRecord[]>([]);
+  // Unified Staff Management (seed immediately from cached parent list for zero-wait mobile load)
+  const [staffList, setStaffList] = useState<StaffRecord[]>(() => initialStaffAccounts || []);
   const [showStaffForm, setShowStaffForm] = useState(false);
   const [editingStaff, setEditingStaff] = useState<StaffRecord | null>(null);
   const [stName, setStName] = useState('');
@@ -216,7 +220,8 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   const [stRole, setStRole] = useState<UserRole>('CASHIER');
   const [stModule, setStModule] = useState<'MONEY_SERVICES' | 'BUSINESS' | 'BOTH'>('MONEY_SERVICES');
   const [stBusinessId, setStBusinessId] = useState('');
-  const [stBranchId, setStBranchId] = useState('');
+  const [stMoneyBranchId, setStMoneyBranchId] = useState('');
+  const [stBizBranchId, setStBizBranchId] = useState('');
   const [stTerminalIds, setStTerminalIds] = useState<string[]>([]);
   const [stAccessCode, setStAccessCode] = useState('');
   const [resetTarget, setResetTarget] = useState<StaffRecord | null>(null);
@@ -229,6 +234,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   const [restoreTestResult, setRestoreTestResult] = useState<RestoreTestResult | null>(null);
   const [freshStartConfirm, setFreshStartConfirm] = useState<'NONE' | 'SELECT'>('NONE');
   const modalBodyRef = useRef<HTMLDivElement | null>(null);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
     if (feedback?.type === 'ok' && modalBodyRef.current) {
@@ -237,14 +243,18 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   }, [feedback]);
 
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && !wasOpenRef.current) {
       setTab(initialTab);
       setFeedback(null);
       setProfileName(user.name);
       setProfilePhone(user.phone || '');
       setProfileAvatarUrl(user.avatarUrl || '');
+      if (initialStaffAccounts && initialStaffAccounts.length > 0 && staffList.length === 0) {
+        setStaffList(initialStaffAccounts);
+      }
     }
-  }, [isOpen, initialTab, user]);
+    wasOpenRef.current = isOpen;
+  }, [isOpen, initialTab, user, initialStaffAccounts, staffList.length]);
 
   const loadMySessions = useCallback(async () => {
     setLoading(true);
@@ -280,19 +290,21 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     }
   }, [authFetch, isOwner]);
 
-  const loadStaff = useCallback(async () => {
+  const loadStaff = useCallback(async (quiet = false) => {
     if (!isOwner) return;
-    setLoading(true);
+    if (!quiet) setLoading(true);
     try {
       const res = await authFetch('/api/admin/staff');
       if (res.ok) {
         const data = (await res.json()) as { staff?: StaffRecord[] };
-        setStaffList(data.staff || []);
+        const nextStaff = data.staff || [];
+        setStaffList(nextStaff);
+        onStaffAccountsChange?.(nextStaff);
       }
     } finally {
-      setLoading(false);
+      if (!quiet) setLoading(false);
     }
-  }, [authFetch, isOwner]);
+  }, [authFetch, isOwner, onStaffAccountsChange]);
 
   const loadBackups = useCallback(async () => {
     if (!isOwner) return;
@@ -312,9 +324,9 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     if (!isOpen) return;
     if (tab === 'DEVICES') void loadMySessions();
     if (tab === 'FLEET') void loadFleetSessions();
-    if (tab === 'STAFF') void loadStaff();
+    if (tab === 'STAFF') void loadStaff(staffList.length > 0);
     if (tab === 'BACKUPS') void loadBackups();
-  }, [isOpen, tab, loadMySessions, loadFleetSessions, loadStaff, loadBackups]);
+  }, [isOpen, tab, loadMySessions, loadFleetSessions, loadStaff, loadBackups, staffList.length]);
 
   if (!isOpen) return null;
 
@@ -383,7 +395,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
         type: 'ok',
         text: 'Wasifu wako, picha na namba ya simu (WhatsApp/SMS) zimehifadhiwa.',
       });
-      await onRefreshStates();
+      void onRefreshStates();
     } finally {
       setSavingProfile(false);
     }
@@ -498,7 +510,9 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     setStRole('CASHIER');
     setStModule('MONEY_SERVICES');
     setStBusinessId(businesses[0]?.id || '');
-    setStBranchId(moneyBranches[0]?.id || '');
+    setStMoneyBranchId(moneyBranches[0]?.id || '');
+    const firstBizStore = businessBranches.find((b) => b.businessId === businesses[0]?.id) || businessBranches[0];
+    setStBizBranchId(firstBizStore?.id || '');
     setStTerminalIds([]);
     setStAccessCode('');
     setShowStaffForm(true);
@@ -513,12 +527,27 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     setStAvatarUrl(emp.avatarUrl || '');
     setStTitle(emp.title || '');
     setStRole(emp.role);
-    setStModule(emp.moduleAccess || 'MONEY_SERVICES');
-    const empBranchBiz = emp.branchId
-      ? businessBranches.find((b) => b.id === emp.branchId)?.businessId
-      : undefined;
-    setStBusinessId(empBranchBiz || emp.businessId || businesses[0]?.id || '');
-    setStBranchId(emp.branchId || '');
+    const mod = emp.moduleAccess || 'MONEY_SERVICES';
+    setStModule(mod);
+
+    const isMoneyMatch = emp.branchId ? moneyBranches.some((b) => b.id === emp.branchId) : false;
+    const isBizMatch = emp.branchId ? businessBranches.some((b) => b.id === emp.branchId) : false;
+
+    setStMoneyBranchId(isMoneyMatch ? emp.branchId! : (moneyBranches[0]?.id || ''));
+
+    const assignedBizId =
+      (emp.assignedBranchIds && emp.assignedBranchIds.find((id) => businessBranches.some((b) => b.id === id))) ||
+      (isBizMatch ? emp.branchId! : '');
+    const foundBizBranch = assignedBizId ? businessBranches.find((b) => b.id === assignedBizId) : undefined;
+    const finalBizId = foundBizBranch?.businessId || emp.businessId || businesses[0]?.id || '';
+    setStBusinessId(finalBizId);
+    const resolvedBizBranch =
+      assignedBizId ||
+      businessBranches.find((b) => b.businessId === finalBizId)?.id ||
+      businessBranches[0]?.id ||
+      '';
+    setStBizBranchId(resolvedBizBranch);
+
     setStTerminalIds(emp.assignedTerminalIds || []);
     setStAccessCode('');
     setShowStaffForm(true);
@@ -530,6 +559,13 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     setSubmitting(true);
     setFeedback(null);
     try {
+      const resolvedMoneyBranchId =
+        stModule === 'BUSINESS' ? null : stMoneyBranchId || null;
+      const resolvedBizBranchId =
+        stModule === 'MONEY_SERVICES' ? null : stBizBranchId || null;
+      const resolvedBusinessId =
+        stModule === 'MONEY_SERVICES' ? null : stBusinessId || null;
+
       const payload = {
         name: stName.trim(),
         email: stEmail.trim(),
@@ -539,9 +575,9 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
         title: stTitle.trim() || undefined,
         role: stRole,
         moduleAccess: stModule,
-        businessId: stModule === 'MONEY_SERVICES' ? null : stBusinessId || null,
-        branchId: stBranchId || null,
-        assignedBranchIds: stBranchId ? [stBranchId] : [],
+        businessId: resolvedBusinessId,
+        branchId: resolvedMoneyBranchId || resolvedBizBranchId || null,
+        assignedBranchIds: resolvedBizBranchId ? [resolvedBizBranchId] : [],
         assignedTerminalIds: stTerminalIds,
         ...(editingStaff ? {} : { accessCode: stAccessCode }),
       };
@@ -561,6 +597,16 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
         setFeedback({ type: 'err', text: data.error || 'Could not save staff account.' });
         return;
       }
+      if (data.staff) {
+        const savedStaff: StaffRecord = { ...data.staff, isDemoAccount: false };
+        setStaffList((prev) => {
+          const next = editingStaff
+            ? prev.map((s) => (s.id === savedStaff.id ? { ...s, ...savedStaff } : s))
+            : [...prev, savedStaff];
+          onStaffAccountsChange?.(next);
+          return next;
+        });
+      }
       if (editingStaff?.id === user.id && data.staff) {
         onUserUpdated?.(data.staff);
       }
@@ -570,8 +616,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
         type: 'ok',
         text: editingStaff ? 'Staff account updated.' : 'Staff account created cleanly.',
       });
-      await loadStaff();
-      await onRefreshStates();
+      void loadStaff(true);
     } finally {
       setSubmitting(false);
     }
@@ -587,18 +632,22 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
         method: 'PATCH',
         body: JSON.stringify({ active: nextActive }),
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      const data = (await res.json().catch(() => ({}))) as { staff?: UserAccount; error?: string };
       if (!res.ok) {
         setFeedback({ type: 'err', text: data.error || 'Could not update staff status.' });
         return;
       }
+      setStaffList((prev) => {
+        const next = prev.map((s) => (s.id === emp.id ? { ...s, active: nextActive } : s));
+        onStaffAccountsChange?.(next);
+        return next;
+      });
       setFeedback({
         type: 'ok',
         text: nextActive
           ? `Reactivated ${emp.name}.`
           : `Deactivated ${emp.name} and revoked active sessions.`,
       });
-      await loadStaff();
     } finally {
       setSubmitting(false);
     }
@@ -644,12 +693,15 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
         setFeedback({ type: 'err', text: data.error || 'Could not delete staff account.' });
         return;
       }
+      setStaffList((prev) => {
+        const next = prev.filter((s) => s.id !== emp.id);
+        onStaffAccountsChange?.(next);
+        return next;
+      });
       setFeedback({
         type: 'ok',
         text: `Permanently deleted ${emp.name} (${emp.email}).`,
       });
-      await loadStaff();
-      await onRefreshStates();
     } finally {
       setSubmitting(false);
     }
@@ -773,7 +825,12 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
           ...businessBranches.map((b) => ({ id: b.id, label: `POS · ${b.name} (${b.code})` })),
         ];
 
-  const branchTerminals = terminals.filter((t) => t.branchId === stBranchId);
+  const branchTerminals = terminals.filter((t) => {
+    if (stModule === 'MONEY_SERVICES') return false;
+    return stBizBranchId
+      ? t.branchId === stBizBranchId
+      : (!stBusinessId || t.businessId === stBusinessId);
+  });
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
@@ -1417,43 +1474,59 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                           const firstBizStore = businessBranches.find(
                             (b) => !bizId || b.businessId === bizId
                           );
-                          setStBranchId(firstBizStore?.id || '');
+                          setStBizBranchId(firstBizStore?.id || '');
                         } else if (mod === 'MONEY_SERVICES') {
-                          setStBranchId(moneyBranches[0]?.id || '');
+                          setStMoneyBranchId(moneyBranches[0]?.id || '');
                         } else {
+                          setStMoneyBranchId(moneyBranches[0]?.id || '');
                           const bizId = stBusinessId || businesses[0]?.id || '';
                           setStBusinessId(bizId);
                           const firstBizStore = businessBranches.find(
                             (b) => !bizId || b.businessId === bizId
                           );
-                          setStBranchId(firstBizStore?.id || moneyBranches[0]?.id || '');
+                          setStBizBranchId(firstBizStore?.id || '');
                         }
                       }}
                       className="h-10 px-3 rounded-xl border border-slate-200 bg-white font-semibold"
                     >
                       <option value="MONEY_SERVICES">Money Services Only</option>
                       <option value="BUSINESS">Business &amp; POS Only</option>
-                      <option value="BOTH">Both Modules</option>
+                      <option value="BOTH">Both Modules (Wakala + POS)</option>
                     </select>
+
+                    {/* Money Services Branch Selection */}
+                    {stModule !== 'BUSINESS' && (
+                      <select
+                        aria-label="Tawi la Money Services"
+                        value={stMoneyBranchId}
+                        onChange={(e) => setStMoneyBranchId(e.target.value)}
+                        className="h-10 px-3 rounded-xl border border-slate-200 bg-white font-medium"
+                      >
+                        <option value="">Chagua Tawi la Money Services *</option>
+                        {moneyBranches.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            Money · {b.name} ({b.code})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {/* Business Selection */}
                     {stModule !== 'MONEY_SERVICES' && (
                       <select
+                        aria-label="Kampuni ya Biashara"
                         value={stBusinessId}
                         onChange={(e) => {
                           const nextBizId = e.target.value;
                           setStBusinessId(nextBizId);
-                          const matchesCurrent = businessBranches.some(
-                            (b) => b.id === stBranchId && b.businessId === nextBizId
+                          const firstStore = businessBranches.find(
+                            (b) => b.businessId === nextBizId
                           );
-                          if (!matchesCurrent && stModule === 'BUSINESS') {
-                            const firstStore = businessBranches.find(
-                              (b) => b.businessId === nextBizId
-                            );
-                            setStBranchId(firstStore?.id || '');
-                          }
+                          setStBizBranchId(firstStore?.id || '');
                         }}
-                        className="h-10 px-3 rounded-xl border border-slate-200 bg-white"
+                        className="h-10 px-3 rounded-xl border border-slate-200 bg-white font-medium"
                       >
-                        <option value="">Select Business</option>
+                        <option value="">Chagua Kampuni ya Biashara *</option>
                         {businesses.map((b) => (
                           <option key={b.id} value={b.id}>
                             {b.name}
@@ -1461,29 +1534,25 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                         ))}
                       </select>
                     )}
-                    <select
-                      value={stBranchId}
-                      onChange={(e) => {
-                        const nextBrId = e.target.value;
-                        setStBranchId(nextBrId);
-                        const matchedBizBr = businessBranches.find((b) => b.id === nextBrId);
-                        if (matchedBizBr) {
-                          setStBusinessId(matchedBizBr.businessId);
-                        }
-                      }}
-                      className="h-10 px-3 rounded-xl border border-slate-200 bg-white"
-                    >
-                      <option value="">
-                        {stModule === 'BUSINESS'
-                          ? 'All Stores in Business / Matawi Yote'
-                          : 'All / Unassigned Branch'}
-                      </option>
-                      {branchOptions.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.label}
-                        </option>
-                      ))}
-                    </select>
+
+                    {/* Business POS Store Branch Selection */}
+                    {stModule !== 'MONEY_SERVICES' && (
+                      <select
+                        aria-label="Tawi la Duka la POS"
+                        value={stBizBranchId}
+                        onChange={(e) => setStBizBranchId(e.target.value)}
+                        className="h-10 px-3 rounded-xl border border-slate-200 bg-white font-medium"
+                      >
+                        <option value="">Chagua Tawi la Duka / POS Store *</option>
+                        {businessBranches
+                          .filter((b) => !stBusinessId || b.businessId === stBusinessId)
+                          .map((b) => (
+                            <option key={b.id} value={b.id}>
+                              POS · {b.name} ({b.code})
+                            </option>
+                          ))}
+                      </select>
+                    )}
                     {!editingStaff && (
                       <div className="relative">
                         <LockKeyhole className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />

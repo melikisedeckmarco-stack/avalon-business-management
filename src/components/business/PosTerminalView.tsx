@@ -38,10 +38,12 @@ import type { UserAccount } from '../../types.ts';
 import { useLanguage } from '../../i18n';
 import {
   formatDateTime,
-  formatPhoneForSms,
-  formatPhoneForWhatsApp,
   formatTzs,
 } from '../../utils/formatters.ts';
+import type {
+  DirectMessagePayload,
+  DirectMessageResult,
+} from '../../utils/messagingClient.ts';
 
 interface CartLine {
   key: string;
@@ -95,6 +97,7 @@ interface PosTerminalViewProps {
     }
   ) => Promise<{ ok: boolean; error?: string; sale?: PosSale }>;
   onRetryOfflineSale?: (saleQueueId: string) => Promise<{ ok: boolean; error?: string }>;
+  onSendDirectMessage?: (payload: DirectMessagePayload) => Promise<DirectMessageResult>;
 }
 
 interface QtyInputProps {
@@ -161,6 +164,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
   onCancelHeldTicket,
   onRefundSale,
   onRetryOfflineSale,
+  onSendDirectMessage,
 }) => {
   const { t } = useLanguage();
   const effectiveBranchId =
@@ -250,6 +254,12 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
   const [copiedReceipt, setCopiedReceipt] = useState(false);
   const [receiptCustomerPhone, setReceiptCustomerPhone] = useState('');
   const [receiptCustomerEmail, setReceiptCustomerEmail] = useState('');
+  const [receiptIncludeThankYou, setReceiptIncludeThankYou] = useState(true);
+  const [sendingReceiptChannel, setSendingReceiptChannel] = useState<string | null>(null);
+  const [receiptSendNotice, setReceiptSendNotice] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
 
   // Refund Modal
   const [refundTarget, setRefundTarget] = useState<PosSale | null>(null);
@@ -699,6 +709,12 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
         text: `Offline POS sale queued locally (Pending Sync). Will sync automatically when online.`,
       });
     } else if (res.sale) {
+      const matchedCust = res.sale.customerId
+        ? state.customers.find((c) => c.id === res.sale!.customerId)
+        : undefined;
+      setReceiptCustomerPhone(matchedCust?.phone || '');
+      setReceiptCustomerEmail(matchedCust?.email || '');
+      setReceiptSendNotice(null);
       setReceiptModalSale(res.sale);
       setFeedback({
         type: 'ok',
@@ -2362,10 +2378,43 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
 
             {(() => {
               const shareText = buildReceiptShareText(receiptModalSale);
-              const waNum = formatPhoneForWhatsApp(receiptCustomerPhone);
-              const smsNum = formatPhoneForSms(receiptCustomerPhone);
               const mailTo = receiptCustomerEmail.trim();
               const mailSubject = `Risiti ${receiptModalSale.receiptNumber} · ${business.name}`;
+              const dispatchReceipt = async (channel: 'WHATSAPP' | 'SMS' | 'EMAIL') => {
+                if (!onSendDirectMessage) return;
+                const recipient =
+                  channel === 'EMAIL' ? mailTo : receiptCustomerPhone.trim();
+                if (!recipient) {
+                  setReceiptSendNotice({
+                    type: 'err',
+                    text:
+                      channel === 'EMAIL'
+                        ? 'Weka barua pepe (Email) ya mteja kwanza.'
+                        : 'Weka namba ya simu ya mteja kwanza.',
+                  });
+                  return;
+                }
+                setSendingReceiptChannel(channel);
+                setReceiptSendNotice(null);
+                const result = await onSendDirectMessage({
+                  channel,
+                  recipient,
+                  subject: mailSubject,
+                  body: shareText,
+                  relatedEntityType: 'POS_SALE',
+                  relatedEntityId: receiptModalSale.id,
+                  messageKind: 'RECEIPT',
+                  alsoQueueThankYou: receiptIncludeThankYou,
+                  customerName: receiptModalSale.customerName || 'Mteja Mpendwa',
+                  amountLabel: formatTzs(receiptModalSale.totalTzs),
+                  receiptRef: receiptModalSale.receiptNumber,
+                });
+                setSendingReceiptChannel(null);
+                setReceiptSendNotice({
+                  type: result.ok ? 'ok' : 'err',
+                  text: result.notice,
+                });
+              };
               return (
                 <div className="space-y-2.5 no-print">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -2373,7 +2422,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                       type="tel"
                       value={receiptCustomerPhone}
                       onChange={(e) => setReceiptCustomerPhone(e.target.value)}
-                      placeholder="Simu ya mteja (+255...)"
+                      placeholder="Simu ya mteja (07XX / +255...)"
                       className="h-9 px-3 rounded-lg border border-slate-200 text-xs font-mono"
                     />
                     <input
@@ -2385,36 +2434,62 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                     />
                   </div>
 
+                  <label className="flex items-center gap-2 text-[11px] text-slate-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={receiptIncludeThankYou}
+                      onChange={(e) => setReceiptIncludeThankYou(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    <span>Ambatanisha ujumbe wa asante moja kwa moja kwa mteja</span>
+                  </label>
+
+                  {receiptSendNotice && (
+                    <div
+                      className={`text-[11px] rounded-xl px-3 py-2 border font-medium ${
+                        receiptSendNotice.type === 'ok'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                          : 'bg-red-50 border-red-200 text-red-800'
+                      }`}
+                    >
+                      {receiptSendNotice.text}
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-3 gap-2">
-                    <a
-                      href={
-                        waNum
-                          ? `https://wa.me/${waNum}?text=${encodeURIComponent(shareText)}`
-                          : `https://wa.me/?text=${encodeURIComponent(shareText)}`
-                      }
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[40px] px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1"
+                    <button
+                      type="button"
+                      disabled={sendingReceiptChannel !== null}
+                      onClick={() => void dispatchReceipt('WHATSAPP')}
+                      className="min-h-[42px] px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
                     >
                       <MessageCircle className="w-3.5 h-3.5" />
-                      <span>WhatsApp</span>
-                    </a>
-                    <a
-                      href={`sms:${smsNum}?body=${encodeURIComponent(shareText)}`}
-                      className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-royal-950 flex items-center justify-center gap-1"
+                      <span>
+                        {sendingReceiptChannel === 'WHATSAPP' ? 'Inatuma...' : 'WhatsApp'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sendingReceiptChannel !== null}
+                      onClick={() => void dispatchReceipt('SMS')}
+                      className="min-h-[42px] px-2.5 rounded-xl bg-royal-900 hover:bg-royal-800 disabled:opacity-60 text-white text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
                     >
-                      <Smartphone className="w-3.5 h-3.5 text-royal-800" />
-                      <span>SMS (SIM)</span>
-                    </a>
-                    <a
-                      href={`mailto:${encodeURIComponent(mailTo)}?subject=${encodeURIComponent(
-                        mailSubject
-                      )}&body=${encodeURIComponent(shareText)}`}
-                      className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-royal-950 flex items-center justify-center gap-1"
+                      <Smartphone className="w-3.5 h-3.5 text-amber-300" />
+                      <span>
+                        {sendingReceiptChannel === 'SMS' ? 'Inatuma...' : 'SMS (0613)'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sendingReceiptChannel !== null}
+                      onClick={() => void dispatchReceipt('EMAIL')}
+                      className="min-h-[42px] px-2.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 disabled:opacity-60 text-xs font-semibold text-royal-950 flex items-center justify-center gap-1 cursor-pointer"
                     >
                       <Mail className="w-3.5 h-3.5 text-royal-800" />
-                      <span>Email</span>
-                    </a>
+                      <span>
+                        {sendingReceiptChannel === 'EMAIL' ? 'Inatuma...' : 'Email Direct'}
+                      </span>
+                    </button>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">

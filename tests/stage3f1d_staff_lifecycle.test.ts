@@ -310,5 +310,65 @@ test('Stage 3F-1D: Unified staff provisioning, photo URL sanitization, permissio
     const listedJuma = staffBody.staff.find((s) => s.id === juma.id);
     assert.ok(listedJuma);
     assert.equal(listedJuma.active, true);
+
+    // 11. Dual-module staff (moduleAccess: 'BOTH') confined strictly to assigned Money branch & POS store
+    const dualRes = await fetch(`${baseUrl}/api/admin/staff`, {
+      method: 'POST',
+      headers: ownerHeaders,
+      body: JSON.stringify({
+        name: 'Dual Agent Hassan',
+        email: 'dual.hassan@avalon.tz',
+        role: 'CASHIER',
+        moduleAccess: 'BOTH',
+        branchId: 'br-kariakoo',
+        businessId: 'biz-dldm',
+        assignedBranchIds: ['sb-dldm-krk'],
+        accessCode: 'DualPass#1234',
+        title: 'Agency & POS Cashier',
+      }),
+    });
+    assert.equal(dualRes.status, 201);
+    const dualBody = (await dualRes.json()) as { staff: { id: string; branchId: string; assignedBranchIds: string[] } };
+    assert.equal(dualBody.staff.branchId, 'br-kariakoo');
+    assert.deepEqual(dualBody.staff.assignedBranchIds, ['sb-dldm-krk']);
+
+    // Log in as Dual Agent
+    const dualLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+      body: JSON.stringify({ email: 'dual.hassan@avalon.tz', accessCode: 'DualPass#1234' }),
+    });
+    assert.equal(dualLogin.status, 200);
+    const dualToken = ((await dualLogin.json()) as { token: string }).token;
+    const dualHeaders = {
+      Authorization: `Bearer ${dualToken}`,
+      Origin: baseUrl,
+      'X-Avalon-Client': 'avalon-web',
+    };
+
+    // Money state: dual agent sees ONLY their assigned Money Services branch
+    const dualMoneyRes = await fetch(`${baseUrl}/api/state`, { headers: dualHeaders });
+    assert.equal(dualMoneyRes.status, 200);
+    const dualMoneyState = (await dualMoneyRes.json()) as { branches: Array<{ id: string }> };
+    assert.equal(dualMoneyState.branches.length, 1);
+    assert.equal(dualMoneyState.branches[0].id, 'br-kariakoo');
+
+    // POS state: dual agent sees ONLY their assigned POS store branch
+    const dualBizRes = await fetch(`${baseUrl}/api/business/state`, { headers: dualHeaders });
+    assert.equal(dualBizRes.status, 200);
+    const dualBizState = (await dualBizRes.json()) as { branches: Array<{ id: string }> };
+    assert.equal(dualBizState.branches.length, 1);
+    assert.equal(dualBizState.branches[0].id, 'sb-dldm-krk');
+
+    // Owner checks: Owner sees ALL money branches AND all POS branches
+    const ownerMoneyRes = await fetch(`${baseUrl}/api/state`, { headers: ownerHeaders });
+    assert.equal(ownerMoneyRes.status, 200);
+    const ownerMoneyState = (await ownerMoneyRes.json()) as { branches: Array<{ id: string }> };
+    assert.ok(ownerMoneyState.branches.length >= 2, 'Owner must see all Money Services branches');
+
+    const ownerBizRes = await fetch(`${baseUrl}/api/business/state`, { headers: ownerHeaders });
+    assert.equal(ownerBizRes.status, 200);
+    const ownerBizState = (await ownerBizRes.json()) as { branches: Array<{ id: string }> };
+    assert.ok(ownerBizState.branches.length >= 2, 'Owner must see all POS store branches');
   });
 });

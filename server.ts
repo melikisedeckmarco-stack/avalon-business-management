@@ -7,6 +7,7 @@ import zlib from 'node:zlib';
 import dotenv from 'dotenv';
 import express from 'express';
 import {
+  appendMoneyAuditDirect,
   archiveOperationalLogsBefore,
   closeDb,
   countNonDemoOwners,
@@ -14,11 +15,14 @@ import {
   exportStoredUsersWithMfa,
   findAuthSessionBySid,
   findStoredUserById,
+  getBranchAndBusinessNamesLight,
   getBusinessState,
   getDbIntegrityReport,
+  getMessagingSettingsRow,
   getMoneyState,
   getStoredUsers,
   getSyncVersions,
+  listHotspotPlans,
   listUserAuthSessions,
   pingDatabase,
   freshStartWorkspace,
@@ -75,6 +79,11 @@ import {
 } from './src/server/backupManager.ts';
 import { scanAgentSmsImage, SmsScannerError } from './src/server/smsScanner.ts';
 import { registerBusinessRoutes } from './src/server/businessRoutes.ts';
+import {
+  registerHotspotAndMessagingRoutes,
+  startHotspotAndMessagingWorkers,
+  stopHotspotAndMessagingWorkers,
+} from './src/server/hotspotAndMessagingRoutes.ts';
 import type { Business, Product } from './src/businessTypes.ts';
 import type {
   AuditLogEntry,
@@ -567,6 +576,14 @@ async function startServer() {
           })),
       }));
 
+    const hotspotPlans = listHotspotPlans(true).map((p) => ({
+      name: p.name,
+      durationMinutes: p.durationMinutes,
+      priceTzs: p.priceTzs,
+      speedLimitMbps: p.speedLimitMbps,
+    }));
+    const msgSettings = getMessagingSettingsRow();
+
     res.json({
       companyName: 'AVALON INVESTMENT',
       tagline:
@@ -581,12 +598,14 @@ async function startServer() {
       ],
       agencyBranches: publicAgencyBranches,
       businesses: publicBusinesses,
+      hotspotPlans,
+      hotspotSupportPhone: msgSettings.businessPhone || ownerUser?.profile.phone || '0613601119',
       ownerContact: ownerUser
         ? {
             name: ownerUser.profile.name,
             title: ownerUser.profile.title || 'Managing Director & Owner',
             email: ownerUser.profile.email,
-            phone: ownerUser.profile.phone || null,
+            phone: ownerUser.profile.phone || msgSettings.businessPhone || null,
           }
         : null,
     });
@@ -1799,16 +1818,15 @@ async function startServer() {
         )
       : [];
 
-    const moneyState = getMoneyState();
-    const bizState = getBusinessState();
+    const lightLookup = getBranchAndBusinessNamesLight();
     const moneyBranch = branchIdInput
-      ? moneyState.branches.find((b) => b.id === branchIdInput)
+      ? lightLookup.moneyBranches.find((b) => b.id === branchIdInput)
       : undefined;
     const bizBranch = branchIdInput
-      ? bizState.branches.find((b) => b.id === branchIdInput)
+      ? lightLookup.bizBranches.find((b) => b.id === branchIdInput)
       : undefined;
     const assignedBizBranch = assignedBranchIdsInput
-      .map((id) => bizState.branches.find((b) => b.id === id))
+      .map((id) => lightLookup.bizBranches.find((b) => b.id === id))
       .find((b) => Boolean(b));
 
     const resolvedBusinessId =
@@ -1819,7 +1837,7 @@ async function startServer() {
         : businessIdInput || assignedBizBranch?.businessId || null;
 
     const biz = resolvedBusinessId
-      ? bizState.businesses.find((b) => b.id === resolvedBusinessId)
+      ? lightLookup.businesses.find((b) => b.id === resolvedBusinessId)
       : undefined;
 
     const branchName =
@@ -1863,19 +1881,15 @@ async function startServer() {
       createdBy: actor.id,
     });
 
-    withDbTransaction(() => {
-      const state = getMoneyState();
-      appendMoneyAudit(state, {
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
-        branchId: created.branchId || 'ALL',
-        deviceId: req.authDeviceId || actor.deviceId,
-        action: 'BRANCH_CREATED',
-        summary: `Provisioned ${created.role} account for ${created.name} (${created.moduleAccess})`,
-        severity: 'INFO',
-      });
-      saveMoneyState(state);
+    appendMoneyAuditDirect({
+      userId: actor.id,
+      userName: actor.name,
+      userRole: actor.role,
+      branchId: created.branchId || 'ALL',
+      deviceId: req.authDeviceId || actor.deviceId,
+      action: 'BRANCH_CREATED',
+      summary: `Provisioned ${created.role} account for ${created.name} (${created.moduleAccess})`,
+      severity: 'INFO',
     });
 
     res.status(201).json({ staff: created });
@@ -1983,8 +1997,7 @@ async function startServer() {
       return;
     }
 
-    const moneyState = getMoneyState();
-    const bizState = getBusinessState();
+    const lightLookup = getBranchAndBusinessNamesLight();
     const nextBranchId =
       !canModifyAccessScope
         ? existing.profile.branchId
@@ -1999,10 +2012,10 @@ async function startServer() {
         : existing.profile.businessId ?? null;
 
     const moneyBranch = nextBranchId
-      ? moneyState.branches.find((b) => b.id === nextBranchId)
+      ? lightLookup.moneyBranches.find((b) => b.id === nextBranchId)
       : undefined;
     const bizBranch = nextBranchId
-      ? bizState.branches.find((b) => b.id === nextBranchId)
+      ? lightLookup.bizBranches.find((b) => b.id === nextBranchId)
       : undefined;
     const nextAssignedBranchIds =
       canModifyAccessScope && Array.isArray(body.assignedBranchIds)
@@ -2011,7 +2024,7 @@ async function startServer() {
           )
         : existing.profile.assignedBranchIds || [];
     const assignedBizBranch = nextAssignedBranchIds
-      .map((id) => bizState.branches.find((b) => b.id === id))
+      .map((id) => lightLookup.bizBranches.find((b) => b.id === id))
       .find((b) => Boolean(b));
 
     const resolvedBusinessId =
@@ -2024,7 +2037,7 @@ async function startServer() {
         : nextBusinessId || assignedBizBranch?.businessId || null;
 
     const biz = resolvedBusinessId
-      ? bizState.businesses.find((b) => b.id === resolvedBusinessId)
+      ? lightLookup.businesses.find((b) => b.id === resolvedBusinessId)
       : undefined;
 
     const nextBranchName =
@@ -2081,19 +2094,15 @@ async function startServer() {
       revokeAllUserSessions(targetId, 'STAFF_DEACTIVATED');
     }
 
-    withDbTransaction(() => {
-      const state = getMoneyState();
-      appendMoneyAudit(state, {
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
-        branchId: saved.branchId || 'ALL',
-        deviceId: req.authDeviceId || actor.deviceId,
-        action: 'BRANCH_CREATED',
-        summary: `Updated staff account ${saved.name} (active=${nextActive}, role=${saved.role}, module=${saved.moduleAccess})`,
-        severity: nextActive ? 'INFO' : 'WARNING',
-      });
-      saveMoneyState(state);
+    appendMoneyAuditDirect({
+      userId: actor.id,
+      userName: actor.name,
+      userRole: actor.role,
+      branchId: saved.branchId || 'ALL',
+      deviceId: req.authDeviceId || actor.deviceId,
+      action: 'STAFF_UPDATED',
+      summary: `Updated staff account ${saved.name} (active=${nextActive}, role=${saved.role}, module=${saved.moduleAccess})`,
+      severity: nextActive ? 'INFO' : 'WARNING',
     });
 
     res.json({ staff: saved });
@@ -2119,19 +2128,15 @@ async function startServer() {
     const saved = upsertStoredUser(existing.profile, newAccessCode, { isDemoAccount: false });
     revokeAllUserSessions(targetId, 'ADMIN_RESET_ACCESS_CODE');
 
-    withDbTransaction(() => {
-      const state = getMoneyState();
-      appendMoneyAudit(state, {
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
-        branchId: saved.branchId || 'ALL',
-        deviceId: req.authDeviceId || actor.deviceId,
-        action: 'LOGOUT',
-        summary: `Owner reset access credentials and revoked active sessions for ${saved.name}`,
-        severity: 'WARNING',
-      });
-      saveMoneyState(state);
+    appendMoneyAuditDirect({
+      userId: actor.id,
+      userName: actor.name,
+      userRole: actor.role,
+      branchId: saved.branchId || 'ALL',
+      deviceId: req.authDeviceId || actor.deviceId,
+      action: 'LOGOUT',
+      summary: `Owner reset access credentials and revoked active sessions for ${saved.name}`,
+      severity: 'WARNING',
     });
 
     res.json({ ok: true, staff: saved });
@@ -2174,19 +2179,15 @@ async function startServer() {
       return;
     }
 
-    withDbTransaction(() => {
-      const state = getMoneyState();
-      appendMoneyAudit(state, {
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
-        branchId: existing.profile.branchId || 'ALL',
-        deviceId: req.authDeviceId || actor.deviceId,
-        action: 'STAFF_UPDATED',
-        summary: `Owner permanently deleted staff account ${existing.profile.name} (${existing.profile.email})`,
-        severity: 'WARNING',
-      });
-      saveMoneyState(state);
+    appendMoneyAuditDirect({
+      userId: actor.id,
+      userName: actor.name,
+      userRole: actor.role,
+      branchId: existing.profile.branchId || 'ALL',
+      deviceId: req.authDeviceId || actor.deviceId,
+      action: 'STAFF_UPDATED',
+      summary: `Owner permanently deleted staff account ${existing.profile.name} (${existing.profile.email})`,
+      severity: 'WARNING',
     });
 
     res.json({ ok: true, deletedId: targetId });
@@ -4104,6 +4105,9 @@ async function startServer() {
   // Mount MODULE 2: BUSINESS MANAGEMENT & POS routes
   registerBusinessRoutes(app, requireAuth);
 
+  // Mount MODULE 3 & 4: HOTSPOT WI-FI & DIRECT MESSAGING OUTBOX routes
+  registerHotspotAndMessagingRoutes(app, requireAuth);
+
   // Explicit API 404 handler before SPA fallback
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
@@ -4259,6 +4263,8 @@ async function startServer() {
     }
   }
 
+  startHotspotAndMessagingWorkers();
+
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`AVALON BUSINESS MANAGEMENT SYSTEM listening on http://0.0.0.0:${PORT}`);
   });
@@ -4268,6 +4274,7 @@ async function startServer() {
     if (shuttingDown) return;
     shuttingDown = true;
     stopScheduledBackupRunner();
+    stopHotspotAndMessagingWorkers();
     const forceTimer = setTimeout(() => {
       try {
         closeDb();

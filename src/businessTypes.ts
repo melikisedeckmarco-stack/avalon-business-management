@@ -4,6 +4,7 @@ export type BusinessIndustry =
   | 'PHARMACY_DLDM'
   | 'STATIONERY'
   | 'HARDWARE'
+  | 'ELECTRICAL_HARDWARE'
   | 'SALON'
   | 'RETAIL'
   | 'OTHER';

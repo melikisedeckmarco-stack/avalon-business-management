@@ -5,6 +5,7 @@ import {
   Coins,
   Landmark,
   Layers,
+  Mail,
   MessageCircle,
   ShieldCheck,
   Smartphone,
@@ -15,11 +16,11 @@ import {
 } from 'lucide-react';
 import type { BusinessAppState, BusinessRoute } from '../../businessTypes.ts';
 import type { AppModule, AppRoute, AvalonAppState, UserAccount } from '../../types.ts';
-import {
-  formatPhoneForSms,
-  formatPhoneForWhatsApp,
-  formatTzs,
-} from '../../utils/formatters.ts';
+import { formatTzs } from '../../utils/formatters.ts';
+import type {
+  DirectMessagePayload,
+  DirectMessageResult,
+} from '../../utils/messagingClient.ts';
 import {
   computeConsolidatedOverview,
   getDateRangeBounds,
@@ -35,6 +36,7 @@ interface OwnerConsolidatedViewProps {
   onSwitchToBusiness: (businessId: string, route?: BusinessRoute) => void;
   onSetModule: (mod: AppModule) => void;
   demoModeAllowed?: boolean;
+  onSendDirectMessage?: (payload: DirectMessagePayload) => Promise<DirectMessageResult>;
 }
 
 export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
@@ -44,8 +46,14 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
   onSwitchToMoney,
   onSwitchToBusiness,
   demoModeAllowed = true,
+  onSendDirectMessage,
 }) => {
   const [datePreset, setDatePreset] = useState<'TODAY' | '7D' | '30D' | 'ALL'>('30D');
+  const [digestSending, setDigestSending] = useState<string | null>(null);
+  const [digestNotice, setDigestNotice] = useState<{
+    type: 'ok' | 'err';
+    msg: string;
+  } | null>(null);
 
   const bounds = useMemo(() => getDateRangeBounds(datePreset), [datePreset]);
   const overview = useMemo(
@@ -82,8 +90,8 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
     return [...map.values()].sort((a, b) => b.netSalesTzs - a.netSalesTzs).slice(0, 6);
   }, [businessState, bounds]);
 
-  const waPhone = formatPhoneForWhatsApp(user.phone);
-  const smsPhone = formatPhoneForSms(user.phone);
+  const reportPhone = (user.phone || '').trim() || '0613601119';
+  const reportEmail = (user.email || '').trim();
   const consolidatedDigestText = [
     `AVALON INVESTMENT · RIPOTI KUU (${datePreset})`,
     `-- MONEY SERVICES (${moneyState.branches.length} Matawi) --`,
@@ -139,36 +147,54 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
             ))}
           </div>
 
-          {waPhone ? (
-            <a
-              href={`https://wa.me/${waPhone}?text=${encodeURIComponent(consolidatedDigestText)}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="min-h-[42px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <MessageCircle className="w-4 h-4" />
-              <span>Ripoti Kuu WhatsApp</span>
-            </a>
-          ) : (
-            <span
-              title="Weka namba yako kwenye Profile ili upokee Ripoti Kuu WhatsApp na SMS"
-              className="min-h-[42px] px-3 rounded-xl border border-slate-200 bg-white text-[11px] text-slate-500 inline-flex items-center gap-1 whitespace-nowrap"
-            >
-              <MessageCircle className="w-3.5 h-3.5" />
-              <span>Weka simu Profile (WA/SMS)</span>
-            </span>
-          )}
-          {smsPhone && (
-            <a
-              href={`sms:${smsPhone}?body=${encodeURIComponent(consolidatedDigestText)}`}
-              className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-royal-950 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <Smartphone className="w-4 h-4 text-royal-800" />
-              <span>SMS</span>
-            </a>
-          )}
+          {(
+            [
+              { ch: 'WHATSAPP' as const, label: 'Ripoti Kuu WhatsApp', Icon: MessageCircle, cls: 'bg-emerald-600 hover:bg-emerald-700 text-white' },
+              { ch: 'SMS' as const, label: 'SMS', Icon: Smartphone, cls: 'border border-slate-200 bg-white hover:bg-slate-50 text-royal-950' },
+              { ch: 'EMAIL' as const, label: 'Email', Icon: Mail, cls: 'border border-blue-200 bg-blue-50 hover:bg-blue-100 text-royal-950' },
+            ]
+          ).map((btn) => {
+            const Icon = btn.Icon;
+            return (
+              <button
+                key={btn.ch}
+                type="button"
+                disabled={digestSending !== null}
+                onClick={async () => {
+                  if (!onSendDirectMessage) return;
+                  setDigestSending(btn.ch);
+                  setDigestNotice(null);
+                  const res = await onSendDirectMessage({
+                    channel: btn.ch,
+                    recipient: btn.ch === 'EMAIL' ? reportEmail : reportPhone,
+                    subject: `AVALON Group Executive Report (${datePreset})`,
+                    body: consolidatedDigestText,
+                    messageKind: 'REPORT',
+                  });
+                  setDigestSending(null);
+                  setDigestNotice({ type: res.ok ? 'ok' : 'err', msg: res.notice });
+                }}
+                className={`min-h-[42px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60 ${btn.cls}`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>{digestSending === btn.ch ? 'Inatuma...' : btn.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
+
+      {digestNotice && (
+        <div
+          className={`rounded-xl px-4 py-2.5 text-xs font-medium border ${
+            digestNotice.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-red-50 border-red-200 text-red-800'
+          }`}
+        >
+          {digestNotice.msg}
+        </div>
+      )}
 
       {/* Financial Isolation Notice */}
       <div className="rounded-2xl bg-royal-950 text-white p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">

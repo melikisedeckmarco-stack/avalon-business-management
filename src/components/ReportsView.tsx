@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Calculator, CheckCircle2, Download, MessageCircle, Printer, Smartphone } from 'lucide-react';
+import { Calculator, CheckCircle2, Download, Mail, MessageCircle, Printer, Smartphone } from 'lucide-react';
 import { PROVIDERS } from '../data/demoData';
 import type {
   Branch,
@@ -14,12 +14,14 @@ import type {
 import {
   ALL_PROVIDER_IDS,
   formatDateTime,
-  formatPhoneForSms,
-  formatPhoneForWhatsApp,
   formatTzs,
   PROVIDER_NAMES,
   TRANSACTION_TYPE_LABELS,
 } from '../utils/formatters';
+import type {
+  DirectMessagePayload,
+  DirectMessageResult,
+} from '../utils/messagingClient';
 import { exportGenericCsv, exportTransactionsCsv } from '../utils/storage';
 import { CashDenominationCalculator } from './CashDenominationCalculator';
 
@@ -47,6 +49,7 @@ interface ReportsViewProps {
     error?: string;
   }>;
   onExportAudit: (count: number, reportType: string) => void;
+  onSendDirectMessage?: (payload: DirectMessagePayload) => Promise<DirectMessageResult>;
 }
 
 function isWithinPeriod(iso: string, period: ReportPeriod): boolean {
@@ -69,9 +72,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   onSubmitReconciliation,
   onReconcileCommissions,
   onExportAudit,
+  onSendDirectMessage,
 }) => {
   const [period, setPeriod] = useState<ReportPeriod>('DAILY');
   const [activeTab, setActiveTab] = useState<ReportTab>('RECONCILIATION');
+  const [digestFeedback, setDigestFeedback] = useState<{
+    type: 'ok' | 'err';
+    msg: string;
+  } | null>(null);
+  const [sendingDigest, setSendingDigest] = useState<string | null>(null);
 
   // Commission filters
   const [commProviderFilter, setCommProviderFilter] = useState<
@@ -369,8 +378,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     onExportAudit(reconciliations.length, 'Reconciliation History');
   };
 
-  const ownerWaPhone = formatPhoneForWhatsApp(user.phone);
-  const ownerSmsPhone = formatPhoneForSms(user.phone);
+  const reportRecipientPhone = (user.phone || '').trim() || '0613601119';
+  const reportRecipientEmail = (user.email || '').trim();
   const reportSummaryText = useMemo(() => {
     const scopeLabel = reconBranch ? reconBranch.name : 'All Branches';
     const totalVol = activeConfirmedTx.reduce((a, t) => a + t.amountTzs, 0);
@@ -428,34 +437,42 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 no-print">
-          {ownerWaPhone ? (
-            <a
-              href={`https://wa.me/${ownerWaPhone}?text=${encodeURIComponent(reportSummaryText)}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5"
-            >
-              <MessageCircle className="w-4 h-4" />
-              <span>Tuma WhatsApp</span>
-            </a>
-          ) : (
-            <span
-              title="Weka namba yako ya simu kwenye Profile ili utume ripoti moja kwa moja"
-              className="min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-[11px] text-slate-500 flex items-center gap-1"
-            >
-              <MessageCircle className="w-3.5 h-3.5" />
-              <span>Weka simu Profile kwa WhatsApp/SMS</span>
-            </span>
-          )}
-          {ownerSmsPhone && (
-            <a
-              href={`sms:${ownerSmsPhone}?body=${encodeURIComponent(reportSummaryText)}`}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-royal-950 flex items-center gap-1.5"
-            >
-              <Smartphone className="w-4 h-4 text-royal-800" />
-              <span>Tuma SMS</span>
-            </a>
-          )}
+          {(
+            [
+              { ch: 'WHATSAPP' as const, label: 'Tuma WhatsApp', Icon: MessageCircle, cls: 'bg-emerald-600 hover:bg-emerald-700 text-white' },
+              { ch: 'SMS' as const, label: 'Tuma SMS', Icon: Smartphone, cls: 'border border-slate-200 bg-white hover:bg-slate-50 text-royal-950' },
+              { ch: 'EMAIL' as const, label: 'Tuma Email', Icon: Mail, cls: 'border border-blue-200 bg-blue-50 hover:bg-blue-100 text-royal-950' },
+            ]
+          ).map((btn) => {
+            const Icon = btn.Icon;
+            return (
+              <button
+                key={btn.ch}
+                type="button"
+                disabled={sendingDigest !== null}
+                onClick={async () => {
+                  if (!onSendDirectMessage) return;
+                  const recipient =
+                    btn.ch === 'EMAIL' ? reportRecipientEmail : reportRecipientPhone;
+                  setSendingDigest(btn.ch);
+                  setDigestFeedback(null);
+                  const res = await onSendDirectMessage({
+                    channel: btn.ch,
+                    recipient,
+                    subject: `AVALON Money Report (${period})`,
+                    body: reportSummaryText,
+                    messageKind: 'REPORT',
+                  });
+                  setSendingDigest(null);
+                  setDigestFeedback({ type: res.ok ? 'ok' : 'err', msg: res.notice });
+                }}
+                className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${btn.cls}`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>{sendingDigest === btn.ch ? 'Inatuma...' : btn.label}</span>
+              </button>
+            );
+          })}
           <button
             type="button"
             onClick={() => window.print()}
@@ -474,6 +491,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </button>
         </div>
       </div>
+      {digestFeedback && (
+        <div
+          className={`rounded-xl px-4 py-2.5 text-xs font-medium border no-print ${
+            digestFeedback.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-red-50 border-red-200 text-red-800'
+          }`}
+        >
+          {digestFeedback.msg}
+        </div>
+      )}
 
       {/* Period Filter + Report Tabs */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 no-print">

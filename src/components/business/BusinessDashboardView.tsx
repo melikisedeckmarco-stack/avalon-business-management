@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
+  Mail,
   MessageCircle,
   Package,
   Plus,
@@ -13,11 +14,11 @@ import {
 } from 'lucide-react';
 import type { Business, BusinessAppState, BusinessRoute } from '../../businessTypes.ts';
 import type { UserAccount } from '../../types.ts';
-import {
-  formatPhoneForSms,
-  formatPhoneForWhatsApp,
-  formatTzs,
-} from '../../utils/formatters.ts';
+import { formatTzs } from '../../utils/formatters.ts';
+import type {
+  DirectMessagePayload,
+  DirectMessageResult,
+} from '../../utils/messagingClient.ts';
 import {
   computeBusinessMetrics,
   getDateRangeBounds,
@@ -33,6 +34,7 @@ interface BusinessDashboardViewProps {
   onSelectBranch: (id: string) => void;
   onNavigate: (route: BusinessRoute) => void;
   demoModeAllowed?: boolean;
+  onSendDirectMessage?: (payload: DirectMessagePayload) => Promise<DirectMessageResult>;
 }
 
 export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
@@ -43,8 +45,14 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
   onSelectBranch,
   onNavigate,
   demoModeAllowed = true,
+  onSendDirectMessage,
 }) => {
   const [preset, setPreset] = useState<'TODAY' | '7D' | '30D' | 'CUSTOM'>('TODAY');
+  const [digestSending, setDigestSending] = useState<string | null>(null);
+  const [digestNotice, setDigestNotice] = useState<{
+    type: 'ok' | 'err';
+    msg: string;
+  } | null>(null);
   const [customFrom, setCustomFrom] = useState(
     new Date(Date.now() - 6 * 86400_000).toISOString().slice(0, 10)
   );
@@ -183,8 +191,8 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
     });
   }, [bizBranches, filteredSales]);
 
-  const waPhone = formatPhoneForWhatsApp(user.phone);
-  const smsPhone = formatPhoneForSms(user.phone);
+  const reportPhone = (user.phone || '').trim() || '0613601119';
+  const reportEmail = (user.email || '').trim();
   const bizDigestText = [
     `AVALON POS · ${business.name} (${preset})`,
     `Mauzo Halisi (Net Sales): ${formatTzs(metrics.netSalesTzs)}`,
@@ -236,35 +244,40 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
             ))}
           </div>
 
-          {waPhone ? (
-            <a
-              href={`https://wa.me/${waPhone}?text=${encodeURIComponent(bizDigestText)}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="min-h-[42px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <MessageCircle className="w-4 h-4" />
-              <span>WhatsApp</span>
-            </a>
-          ) : (
-            <span
-              title="Weka namba yako kwenye Profile ili upokee ripoti WhatsApp na SMS"
-              className="min-h-[42px] px-3 rounded-xl border border-slate-200 bg-white text-[11px] text-slate-500 inline-flex items-center gap-1 whitespace-nowrap"
-            >
-              <MessageCircle className="w-3.5 h-3.5" />
-              <span>Weka simu Profile (WA/SMS)</span>
-            </span>
-          )}
-
-          {smsPhone && (
-            <a
-              href={`sms:${smsPhone}?body=${encodeURIComponent(bizDigestText)}`}
-              className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-royal-950 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <Smartphone className="w-4 h-4 text-royal-800" />
-              <span>SMS</span>
-            </a>
-          )}
+          {(
+            [
+              { ch: 'WHATSAPP' as const, label: 'WhatsApp', Icon: MessageCircle, cls: 'bg-emerald-600 hover:bg-emerald-700 text-white' },
+              { ch: 'SMS' as const, label: 'SMS', Icon: Smartphone, cls: 'border border-slate-200 bg-white hover:bg-slate-50 text-royal-950' },
+              { ch: 'EMAIL' as const, label: 'Email', Icon: Mail, cls: 'border border-blue-200 bg-blue-50 hover:bg-blue-100 text-royal-950' },
+            ]
+          ).map((btn) => {
+            const Icon = btn.Icon;
+            return (
+              <button
+                key={btn.ch}
+                type="button"
+                disabled={digestSending !== null}
+                onClick={async () => {
+                  if (!onSendDirectMessage) return;
+                  setDigestSending(btn.ch);
+                  setDigestNotice(null);
+                  const res = await onSendDirectMessage({
+                    channel: btn.ch,
+                    recipient: btn.ch === 'EMAIL' ? reportEmail : reportPhone,
+                    subject: `AVALON POS · ${business.name} (${preset})`,
+                    body: bizDigestText,
+                    messageKind: 'REPORT',
+                  });
+                  setDigestSending(null);
+                  setDigestNotice({ type: res.ok ? 'ok' : 'err', msg: res.notice });
+                }}
+                className={`min-h-[42px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60 ${btn.cls}`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>{digestSending === btn.ch ? 'Inatuma...' : btn.label}</span>
+              </button>
+            );
+          })}
 
           {user.role !== 'AUDITOR' && (
             <button
@@ -278,6 +291,18 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
           )}
         </div>
       </div>
+
+      {digestNotice && (
+        <div
+          className={`rounded-xl px-4 py-2.5 text-xs font-medium border ${
+            digestNotice.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-red-50 border-red-200 text-red-800'
+          }`}
+        >
+          {digestNotice.msg}
+        </div>
+      )}
 
       {preset === 'CUSTOM' && (
         <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center gap-3 text-xs">

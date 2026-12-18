@@ -9,9 +9,10 @@ import {
   Phone,
   Store,
   UserCheck,
+  Wifi,
 } from 'lucide-react';
 import { LanguageToggle, useLanguage } from '../i18n';
-import { formatPhoneForSms, formatPhoneForWhatsApp } from '../utils/formatters';
+import { formatPhoneForSms, formatPhoneForWhatsApp, formatTzs } from '../utils/formatters';
 
 export interface PublicCompanyProfile {
   companyName: string;
@@ -32,6 +33,13 @@ export interface PublicCompanyProfile {
       address: string;
     }>;
   }>;
+  hotspotPlans?: Array<{
+    name: string;
+    durationMinutes: number;
+    priceTzs: number;
+    speedLimitMbps: number;
+  }>;
+  hotspotSupportPhone?: string | null;
   ownerContact: {
     name: string;
     title: string;
@@ -78,6 +86,12 @@ export const PublicCompanyShowcase: React.FC<PublicCompanyShowcaseProps> = ({
               className="hover:text-royal-950 hover:underline transition-colors whitespace-nowrap shrink-0"
             >
               Biashara Zetu
+            </a>
+            <a
+              href="#hotspot"
+              className="hover:text-royal-950 hover:underline transition-colors whitespace-nowrap shrink-0"
+            >
+              Wi-Fi Hotspot
             </a>
             <a
               href="#matawi"
@@ -312,6 +326,74 @@ export const PublicCompanyShowcase: React.FC<PublicCompanyShowcaseProps> = ({
                 ))}
               </div>
             )}
+          </div>
+        </section>
+
+        {/* Section 02B: Tangazo la Huduma ya Halotel Wi-Fi Hotspot */}
+        <section id="hotspot" className="max-w-6xl mx-auto px-4 sm:px-6 py-14 space-y-6">
+          <div className="rounded-2xl bg-slate-900 text-white p-6 sm:p-8 border border-slate-800 space-y-6">
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+              <div className="space-y-2 max-w-2xl">
+                <p className="text-xs font-semibold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                  <Wifi className="w-4 h-4" />
+                  <span>AVALON HIGH-SPEED WI-FI HOTSPOT · HALOTEL 4G</span>
+                </p>
+                <h2 className="font-display text-2xl sm:text-3xl font-bold text-white">
+                  Pata Intaneti ya Kasi ya Halotel Hotspot Kuanzia TZS 500 Tu!
+                </h2>
+                <p className="text-sm text-slate-300 leading-relaxed">
+                  Furahia Wi-Fi ya kasi na uhakika ukiwa dukani au karibu na matawi ya AVALON. Unganisha simu au laptop yako muda wowote kwa vifurushi nafuu vyenye muda maalum — ukilipa unapokea Voucher yako papo hapo.
+                </p>
+              </div>
+              {(() => {
+                const hsPhone = formatPhoneForWhatsApp(profile.hotspotSupportPhone || owner?.phone || '0613601119');
+                return hsPhone ? (
+                  <a
+                    href={`https://wa.me/${hsPhone}?text=${encodeURIComponent(
+                      'Habari AVALON! Nahitaji kifurushi cha Wi-Fi Hotspot (TZS 500 / Masaa 2).'
+                    )}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[46px] px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap self-start shrink-0"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    <span>Omba Voucher Sasa ({profile.hotspotSupportPhone || '0613601119'})</span>
+                  </a>
+                ) : null;
+              })()}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              {(profile.hotspotPlans && profile.hotspotPlans.length > 0
+                ? profile.hotspotPlans
+                : [
+                    { name: 'Masaa 2 (Basic)', durationMinutes: 120, priceTzs: 500, speedLimitMbps: 3 },
+                    { name: 'Masaa 6 (Half Day)', durationMinutes: 360, priceTzs: 1000, speedLimitMbps: 4 },
+                    { name: 'Masaa 24 (Siku Nzima)', durationMinutes: 1440, priceTzs: 2000, speedLimitMbps: 5 },
+                    { name: 'Wiki 1 (Unlimited)', durationMinutes: 10080, priceTzs: 10000, speedLimitMbps: 6 },
+                  ]
+              ).map((plan) => (
+                <div
+                  key={plan.name}
+                  className="rounded-xl bg-slate-800/80 border border-slate-700 p-4 flex flex-col justify-between gap-2"
+                >
+                  <div>
+                    <div className="text-xs font-semibold text-amber-300">{plan.name}</div>
+                    <div className="mt-1 font-display text-2xl font-bold text-white tabular-nums">
+                      {formatTzs(plan.priceTzs)}
+                    </div>
+                  </div>
+                  <div className="pt-2 border-t border-slate-700/80 text-xs text-slate-300 flex items-center justify-between font-mono tabular-nums">
+                    <span>
+                      {plan.durationMinutes >= 1440
+                        ? `${Math.round(plan.durationMinutes / 1440)} Siku`
+                        : `${Math.round(plan.durationMinutes / 60)} Masaa`}
+                    </span>
+                    <span>{plan.speedLimitMbps} Mbps</span>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         </section>
 

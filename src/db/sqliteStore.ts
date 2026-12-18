@@ -27,6 +27,17 @@ import type {
 import { BUSINESS_DEMO_USERS, INITIAL_BUSINESS_STATE } from '../data/businessDemoData.ts';
 import { DEMO_USERS, INITIAL_DEMO_STATE } from '../data/demoData.ts';
 import type {
+  HotspotPlan,
+  HotspotRouter,
+  HotspotRouterType,
+  HotspotSession,
+  HotspotSessionStatus,
+  MessageChannel,
+  MessageOutboxItem,
+  MessageOutboxStatus,
+  MessagingSettings,
+} from '../hotspotAndMessagingTypes.ts';
+import type {
   AuditLogEntry,
   AvalonAppState,
   Branch,
@@ -885,6 +896,172 @@ function runMigrations(db: DatabaseSync): void {
       db.prepare(
         `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
       ).run('006_persist_demo_purged_state', nowIso);
+
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied007 = db
+    .prepare(`SELECT version FROM schema_migrations WHERE version = ?`)
+    .get('007_hotspot_and_messaging_outbox') as { version?: string } | undefined;
+
+  if (!applied007) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS hotspot_routers (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          router_type TEXT NOT NULL,
+          ssid TEXT NOT NULL,
+          branch_id TEXT,
+          ip_or_host TEXT NOT NULL DEFAULT '',
+          control_url TEXT NOT NULL DEFAULT '',
+          token_hash TEXT,
+          active INTEGER NOT NULL DEFAULT 1,
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS hotspot_plans (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          duration_minutes INTEGER NOT NULL,
+          price_tzs INTEGER NOT NULL,
+          speed_limit_mbps INTEGER NOT NULL DEFAULT 2,
+          data_cap_mb INTEGER NOT NULL DEFAULT 0,
+          active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS hotspot_sessions (
+          id TEXT PRIMARY KEY,
+          voucher_code TEXT UNIQUE NOT NULL,
+          customer_name TEXT NOT NULL DEFAULT '',
+          customer_phone TEXT NOT NULL DEFAULT '',
+          customer_mac TEXT NOT NULL DEFAULT '',
+          customer_ip TEXT NOT NULL DEFAULT '',
+          router_id TEXT,
+          router_name TEXT,
+          plan_id TEXT NOT NULL,
+          plan_name TEXT NOT NULL,
+          duration_minutes INTEGER NOT NULL,
+          amount_tzs INTEGER NOT NULL,
+          payment_method TEXT NOT NULL,
+          status TEXT NOT NULL,
+          started_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          expired_at TEXT,
+          revoked_reason TEXT,
+          created_by_user_id TEXT NOT NULL,
+          created_by_name TEXT NOT NULL,
+          branch_id TEXT,
+          router_disconnect_synced INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_hotspot_sessions_status_exp
+          ON hotspot_sessions(status, expires_at);
+
+        CREATE TABLE IF NOT EXISTS message_outbox (
+          id TEXT PRIMARY KEY,
+          channel TEXT NOT NULL,
+          recipient TEXT NOT NULL,
+          subject TEXT NOT NULL DEFAULT '',
+          body TEXT NOT NULL,
+          sender_phone TEXT NOT NULL DEFAULT '',
+          sender_email TEXT NOT NULL DEFAULT '',
+          related_entity_type TEXT NOT NULL DEFAULT '',
+          related_entity_id TEXT NOT NULL DEFAULT '',
+          message_kind TEXT NOT NULL DEFAULT 'GENERAL',
+          status TEXT NOT NULL,
+          attempts INTEGER NOT NULL DEFAULT 0,
+          last_error TEXT,
+          next_retry_at TEXT,
+          created_at TEXT NOT NULL,
+          sent_at TEXT,
+          branch_id TEXT,
+          created_by_user_id TEXT,
+          created_by_name TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_message_outbox_status_created
+          ON message_outbox(status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_message_outbox_channel_status
+          ON message_outbox(channel, status);
+
+        CREATE TABLE IF NOT EXISTS messaging_settings (
+          id TEXT PRIMARY KEY,
+          system_email TEXT NOT NULL,
+          business_phone TEXT NOT NULL,
+          business_whatsapp TEXT NOT NULL,
+          auto_thank_you_enabled INTEGER NOT NULL DEFAULT 1,
+          thank_you_template TEXT NOT NULL,
+          sms_gateway_mode TEXT NOT NULL DEFAULT 'ANDROID_SIM_BRIDGE',
+          device_bridge_token_hash TEXT,
+          updated_at TEXT NOT NULL
+        );
+      `);
+
+      const planCount = (
+        db.prepare(`SELECT COUNT(*) AS cnt FROM hotspot_plans`).get() as { cnt?: number } | undefined
+      )?.cnt || 0;
+      if (planCount === 0) {
+        const insertPlan = db.prepare(`
+          INSERT INTO hotspot_plans (id, name, duration_minutes, price_tzs, speed_limit_mbps, data_cap_mb, active, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+        `);
+        insertPlan.run('hplan-2h-500', 'Masaa 2 (Basic)', 120, 500, 3, 0, nowIso);
+        insertPlan.run('hplan-6h-1000', 'Masaa 6 (Half Day)', 360, 1000, 4, 0, nowIso);
+        insertPlan.run('hplan-24h-2000', 'Masaa 24 (Siku Nzima)', 1440, 2000, 5, 0, nowIso);
+        insertPlan.run('hplan-7d-10000', 'Wiki 1 (Unlimited)', 10080, 10000, 6, 0, nowIso);
+      }
+
+      const routerCount = (
+        db.prepare(`SELECT COUNT(*) AS cnt FROM hotspot_routers`).get() as { cnt?: number } | undefined
+      )?.cnt || 0;
+      if (routerCount === 0) {
+        db.prepare(`
+          INSERT INTO hotspot_routers (id, name, router_type, ssid, branch_id, ip_or_host, control_url, token_hash, active, notes, created_at, updated_at)
+          VALUES (?, ?, ?, ?, NULL, ?, '', NULL, 1, ?, ?, ?)
+        `).run(
+          'rtr-halotel-01',
+          'Halotel 4G Wi-Fi Router 01',
+          'HALOTEL_ROUTER',
+          'AVALON-WIFI-HOTSPOT',
+          '192.168.1.1',
+          'Router kuu ya Halotel kwa wateja wa Hotspot (TZS 500 / Masaa 2)',
+          nowIso,
+          nowIso
+        );
+      }
+
+      const msgSettingsCount = (
+        db.prepare(`SELECT COUNT(*) AS cnt FROM messaging_settings`).get() as { cnt?: number } | undefined
+      )?.cnt || 0;
+      if (msgSettingsCount === 0) {
+        db.prepare(`
+          INSERT INTO messaging_settings (
+            id, system_email, business_phone, business_whatsapp,
+            auto_thank_you_enabled, thank_you_template, sms_gateway_mode,
+            device_bridge_token_hash, updated_at
+          ) VALUES (?, ?, ?, ?, 1, ?, 'ANDROID_SIM_BRIDGE', NULL, ?)
+        `).run(
+          'default',
+          'avalonpossystem@gmail.com',
+          '0613601119',
+          '0613601119',
+          'Asante sana {customer} kwa kufanya biashara na AVALON! Risiti {ref} ya {amount} imekamilika. Kwa huduma au maulizo wasiliana nasi 0613601119.',
+          nowIso
+        );
+      }
+
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('007_hotspot_and_messaging_outbox', nowIso);
 
       db.exec('COMMIT;');
     } catch (err) {
@@ -3212,4 +3389,803 @@ export function restoreCloudWorkspaceSnapshot(params: {
     return { restoredUsers, restoredBranches, restoredBusinesses };
   });
 }
+
+// Lightweight branch/business lookup + single-row Money audit append
+// Eliminates full-state JSON parsing during fast staff/hotspot/messaging actions
+export function getBranchAndBusinessNamesLight(): {
+  moneyBranches: Array<{ id: string; name: string; code: string }>;
+  businesses: Array<{ id: string; name: string; code: string }>;
+  bizBranches: Array<{ id: string; businessId: string; name: string; code: string }>;
+} {
+  const db = ensureDb();
+  const moneyRows = db
+    .prepare(`SELECT id, code, name FROM money_branches`)
+    .all() as Array<{ id: string; code: string; name: string }>;
+  const bizRows = db
+    .prepare(`SELECT id, code, name FROM biz_businesses`)
+    .all() as Array<{ id: string; code: string; name: string }>;
+  const bizBrRows = db
+    .prepare(`SELECT id, business_id, code, name FROM biz_branches`)
+    .all() as Array<{ id: string; business_id: string; code: string; name: string }>;
+  return {
+    moneyBranches: moneyRows,
+    businesses: bizRows,
+    bizBranches: bizBrRows.map((r) => ({
+      id: r.id,
+      businessId: r.business_id,
+      code: r.code,
+      name: r.name,
+    })),
+  };
+}
+
+export function appendMoneyAuditDirect(
+  entry: Omit<AuditLogEntry, 'id' | 'timestamp'>
+): AuditLogEntry {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const record: AuditLogEntry = {
+      ...entry,
+      id: `aud-${crypto.randomUUID()}`,
+      timestamp: new Date().toISOString(),
+    };
+    db.prepare(
+      `INSERT INTO money_audit_logs (id, timestamp, branch_id, action, payload_json) VALUES (?, ?, ?, ?, ?)`
+    ).run(
+      record.id,
+      record.timestamp,
+      record.branchId,
+      record.action,
+      JSON.stringify(record)
+    );
+    const curMoneyVerRow = db
+      .prepare(`SELECT value FROM app_meta WHERE key = 'moneyVersion'`)
+      .get() as { value?: string } | undefined;
+    const nextMoneyVer = (curMoneyVerRow?.value ? Number(curMoneyVerRow.value) : 0) + 1;
+    db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES ('moneyVersion', ?)`).run(
+      String(nextMoneyVer)
+    );
+    return record;
+  });
+}
+
+// ============================================================================
+// HALOTEL / WI-FI HOTSPOT STORE HELPERS
+// ============================================================================
+
+function sha256Hex(raw: string): string {
+  return crypto.createHash('sha256').update(raw).digest('hex');
+}
+
+function timingSafeHexEquals(aHex: string, bHex: string): boolean {
+  if (aHex.length !== bHex.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(aHex, 'utf8'), Buffer.from(bHex, 'utf8'));
+}
+
+export function listHotspotRouters(): HotspotRouter[] {
+  const db = ensureDb();
+  const rows = db
+    .prepare(
+      `SELECT id, name, router_type, ssid, branch_id, ip_or_host, control_url, token_hash, active, notes, created_at, updated_at
+       FROM hotspot_routers ORDER BY created_at ASC`
+    )
+    .all() as Array<{
+    id: string;
+    name: string;
+    router_type: HotspotRouterType;
+    ssid: string;
+    branch_id: string | null;
+    ip_or_host: string;
+    control_url: string;
+    token_hash: string | null;
+    active: number;
+    notes: string;
+    created_at: string;
+    updated_at: string;
+  }>;
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    routerType: r.router_type,
+    ssid: r.ssid,
+    branchId: r.branch_id,
+    ipOrHost: r.ip_or_host,
+    controlUrl: r.control_url,
+    hasBridgeToken: Boolean(r.token_hash),
+    active: Boolean(r.active),
+    notes: r.notes,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+}
+
+export function upsertHotspotRouter(params: {
+  id?: string;
+  name: string;
+  routerType: HotspotRouterType;
+  ssid: string;
+  branchId: string | null;
+  ipOrHost: string;
+  controlUrl: string;
+  active: boolean;
+  notes: string;
+  rotateToken?: boolean;
+}): { router: HotspotRouter; plainBridgeToken?: string } {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const nowIso = new Date().toISOString();
+    const id = params.id || `rtr-${crypto.randomUUID().slice(0, 8)}`;
+    const existing = db
+      .prepare(`SELECT created_at, token_hash FROM hotspot_routers WHERE id = ?`)
+      .get(id) as { created_at?: string; token_hash?: string | null } | undefined;
+
+    let plainBridgeToken: string | undefined;
+    let nextTokenHash = existing?.token_hash || null;
+    if (params.rotateToken || !existing) {
+      plainBridgeToken = `AVLR-${crypto.randomBytes(18).toString('hex')}`;
+      nextTokenHash = sha256Hex(plainBridgeToken);
+    }
+
+    db.prepare(`
+      INSERT INTO hotspot_routers (
+        id, name, router_type, ssid, branch_id, ip_or_host, control_url, token_hash, active, notes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        router_type = excluded.router_type,
+        ssid = excluded.ssid,
+        branch_id = excluded.branch_id,
+        ip_or_host = excluded.ip_or_host,
+        control_url = excluded.control_url,
+        token_hash = excluded.token_hash,
+        active = excluded.active,
+        notes = excluded.notes,
+        updated_at = excluded.updated_at
+    `).run(
+      id,
+      params.name,
+      params.routerType,
+      params.ssid,
+      params.branchId,
+      params.ipOrHost,
+      params.controlUrl,
+      nextTokenHash,
+      params.active ? 1 : 0,
+      params.notes,
+      existing?.created_at || nowIso,
+      nowIso
+    );
+
+    const router = listHotspotRouters().find((r) => r.id === id)!;
+    return { router, plainBridgeToken };
+  });
+}
+
+export function verifyHotspotRouterToken(routerId: string, plainToken: string): HotspotRouter | null {
+  if (!routerId || !plainToken) return null;
+  const db = ensureDb();
+  const row = db
+    .prepare(`SELECT id, token_hash, active FROM hotspot_routers WHERE id = ?`)
+    .get(routerId) as { id: string; token_hash: string | null; active: number } | undefined;
+  if (!row || !row.active || !row.token_hash) return null;
+  const incomingHash = sha256Hex(plainToken.trim());
+  if (!timingSafeHexEquals(incomingHash, row.token_hash)) return null;
+  return listHotspotRouters().find((r) => r.id === row.id) || null;
+}
+
+export function listHotspotPlans(onlyActive = false): HotspotPlan[] {
+  const db = ensureDb();
+  const sql = onlyActive
+    ? `SELECT id, name, duration_minutes, price_tzs, speed_limit_mbps, data_cap_mb, active, created_at FROM hotspot_plans WHERE active = 1 ORDER BY price_tzs ASC, duration_minutes ASC`
+    : `SELECT id, name, duration_minutes, price_tzs, speed_limit_mbps, data_cap_mb, active, created_at FROM hotspot_plans ORDER BY price_tzs ASC, duration_minutes ASC`;
+  const rows = db.prepare(sql).all() as Array<{
+    id: string;
+    name: string;
+    duration_minutes: number;
+    price_tzs: number;
+    speed_limit_mbps: number;
+    data_cap_mb: number;
+    active: number;
+    created_at: string;
+  }>;
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    durationMinutes: Number(r.duration_minutes),
+    priceTzs: Number(r.price_tzs),
+    speedLimitMbps: Number(r.speed_limit_mbps),
+    dataCapMb: Number(r.data_cap_mb),
+    active: Boolean(r.active),
+    createdAt: r.created_at,
+  }));
+}
+
+export function upsertHotspotPlan(params: {
+  id?: string;
+  name: string;
+  durationMinutes: number;
+  priceTzs: number;
+  speedLimitMbps: number;
+  dataCapMb: number;
+  active: boolean;
+}): HotspotPlan {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const nowIso = new Date().toISOString();
+    const id = params.id || `hplan-${crypto.randomUUID().slice(0, 8)}`;
+    const existing = db
+      .prepare(`SELECT created_at FROM hotspot_plans WHERE id = ?`)
+      .get(id) as { created_at?: string } | undefined;
+    db.prepare(`
+      INSERT INTO hotspot_plans (id, name, duration_minutes, price_tzs, speed_limit_mbps, data_cap_mb, active, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        duration_minutes = excluded.duration_minutes,
+        price_tzs = excluded.price_tzs,
+        speed_limit_mbps = excluded.speed_limit_mbps,
+        data_cap_mb = excluded.data_cap_mb,
+        active = excluded.active
+    `).run(
+      id,
+      params.name,
+      Math.max(5, Math.round(params.durationMinutes)),
+      Math.max(0, Math.round(params.priceTzs)),
+      Math.max(1, Math.round(params.speedLimitMbps || 3)),
+      Math.max(0, Math.round(params.dataCapMb || 0)),
+      params.active ? 1 : 0,
+      existing?.created_at || nowIso
+    );
+    return listHotspotPlans(false).find((p) => p.id === id)!;
+  });
+}
+
+function mapHotspotSessionRow(r: {
+  id: string;
+  voucher_code: string;
+  customer_name: string;
+  customer_phone: string;
+  customer_mac: string;
+  customer_ip: string;
+  router_id: string | null;
+  router_name: string | null;
+  plan_id: string;
+  plan_name: string;
+  duration_minutes: number;
+  amount_tzs: number;
+  payment_method: HotspotSession['paymentMethod'];
+  status: HotspotSessionStatus;
+  started_at: string;
+  expires_at: string;
+  expired_at: string | null;
+  revoked_reason: string | null;
+  created_by_user_id: string;
+  created_by_name: string;
+  branch_id: string | null;
+  router_disconnect_synced: number;
+}): HotspotSession {
+  return {
+    id: r.id,
+    voucherCode: r.voucher_code,
+    customerName: r.customer_name,
+    customerPhone: r.customer_phone,
+    customerMac: r.customer_mac,
+    customerIp: r.customer_ip,
+    routerId: r.router_id,
+    routerName: r.router_name || undefined,
+    planId: r.plan_id,
+    planName: r.plan_name,
+    durationMinutes: Number(r.duration_minutes),
+    amountTzs: Number(r.amount_tzs),
+    paymentMethod: r.payment_method,
+    status: r.status,
+    startedAt: r.started_at,
+    expiresAt: r.expires_at,
+    expiredAt: r.expired_at,
+    revokedReason: r.revoked_reason,
+    createdByUserId: r.created_by_user_id,
+    createdByName: r.created_by_name,
+    branchId: r.branch_id,
+    routerDisconnectSynced: Boolean(r.router_disconnect_synced),
+  };
+}
+
+export function expireDueHotspotSessions(nowIso = new Date().toISOString()): number {
+  const db = ensureDb();
+  const res = db
+    .prepare(
+      `UPDATE hotspot_sessions
+       SET status = 'EXPIRED', expired_at = COALESCE(expired_at, ?)
+       WHERE status = 'ACTIVE' AND expires_at <= ?`
+    )
+    .run(nowIso, nowIso);
+  return Number(res.changes || 0);
+}
+
+export function listHotspotSessions(limit = 200): HotspotSession[] {
+  expireDueHotspotSessions();
+  const db = ensureDb();
+  const rows = db
+    .prepare(`SELECT * FROM hotspot_sessions ORDER BY started_at DESC LIMIT ?`)
+    .all(Math.max(1, Math.min(500, limit))) as Parameters<typeof mapHotspotSessionRow>[0][];
+  return rows.map(mapHotspotSessionRow);
+}
+
+export function createHotspotSession(params: {
+  customerName: string;
+  customerPhone: string;
+  customerMac: string;
+  customerIp: string;
+  routerId: string | null;
+  routerName: string | null;
+  plan: HotspotPlan;
+  paymentMethod: HotspotSession['paymentMethod'];
+  createdByUserId: string;
+  createdByName: string;
+  branchId: string | null;
+}): HotspotSession {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const now = new Date();
+    const startedAt = now.toISOString();
+    const expiresAt = new Date(
+      now.getTime() + params.plan.durationMinutes * 60_000
+    ).toISOString();
+    const id = `hs-${crypto.randomUUID().slice(0, 10)}`;
+    const codeSuffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+    const voucherCode = `AVL-${codeSuffix}`;
+
+    db.prepare(`
+      INSERT INTO hotspot_sessions (
+        id, voucher_code, customer_name, customer_phone, customer_mac, customer_ip,
+        router_id, router_name, plan_id, plan_name, duration_minutes, amount_tzs,
+        payment_method, status, started_at, expires_at, expired_at, revoked_reason,
+        created_by_user_id, created_by_name, branch_id, router_disconnect_synced
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, NULL, NULL, ?, ?, ?, 0)
+    `).run(
+      id,
+      voucherCode,
+      params.customerName,
+      params.customerPhone,
+      params.customerMac,
+      params.customerIp,
+      params.routerId,
+      params.routerName,
+      params.plan.id,
+      params.plan.name,
+      params.plan.durationMinutes,
+      params.plan.priceTzs,
+      params.paymentMethod,
+      startedAt,
+      expiresAt,
+      params.createdByUserId,
+      params.createdByName,
+      params.branchId
+    );
+    const row = db
+      .prepare(`SELECT * FROM hotspot_sessions WHERE id = ?`)
+      .get(id) as Parameters<typeof mapHotspotSessionRow>[0];
+    return mapHotspotSessionRow(row);
+  });
+}
+
+export function extendHotspotSession(
+  sessionId: string,
+  addMinutes: number,
+  addAmountTzs: number
+): HotspotSession | null {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const existing = db
+      .prepare(`SELECT * FROM hotspot_sessions WHERE id = ?`)
+      .get(sessionId) as Parameters<typeof mapHotspotSessionRow>[0] | undefined;
+    if (!existing) return null;
+
+    const nowMs = Date.now();
+    const curExpMs = Date.parse(existing.expires_at);
+    const baseMs = Number.isFinite(curExpMs) && curExpMs > nowMs ? curExpMs : nowMs;
+    const nextExpIso = new Date(baseMs + Math.max(5, addMinutes) * 60_000).toISOString();
+
+    db.prepare(`
+      UPDATE hotspot_sessions
+      SET status = 'ACTIVE',
+          duration_minutes = duration_minutes + ?,
+          amount_tzs = amount_tzs + ?,
+          expires_at = ?,
+          expired_at = NULL,
+          revoked_reason = NULL,
+          router_disconnect_synced = 0
+      WHERE id = ?
+    `).run(Math.max(5, Math.round(addMinutes)), Math.max(0, Math.round(addAmountTzs)), nextExpIso, sessionId);
+
+    const updated = db
+      .prepare(`SELECT * FROM hotspot_sessions WHERE id = ?`)
+      .get(sessionId) as Parameters<typeof mapHotspotSessionRow>[0];
+    return mapHotspotSessionRow(updated);
+  });
+}
+
+export function revokeHotspotSession(sessionId: string, reason: string): HotspotSession | null {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const nowIso = new Date().toISOString();
+    const res = db
+      .prepare(
+        `UPDATE hotspot_sessions
+         SET status = 'REVOKED', expired_at = COALESCE(expired_at, ?), revoked_reason = ?
+         WHERE id = ?`
+      )
+      .run(nowIso, reason || 'Disconnected by staff', sessionId);
+    if (!res.changes) return null;
+    const row = db
+      .prepare(`SELECT * FROM hotspot_sessions WHERE id = ?`)
+      .get(sessionId) as Parameters<typeof mapHotspotSessionRow>[0];
+    return mapHotspotSessionRow(row);
+  });
+}
+
+export function listHotspotSessionsForRouterSync(routerId: string): {
+  activeSessions: HotspotSession[];
+  pendingDisconnects: HotspotSession[];
+} {
+  expireDueHotspotSessions();
+  const db = ensureDb();
+  const activeRows = db
+    .prepare(
+      `SELECT * FROM hotspot_sessions
+       WHERE (router_id = ? OR router_id IS NULL) AND status = 'ACTIVE'
+       ORDER BY started_at DESC`
+    )
+    .all(routerId) as Parameters<typeof mapHotspotSessionRow>[0][];
+  const pendingRows = db
+    .prepare(
+      `SELECT * FROM hotspot_sessions
+       WHERE (router_id = ? OR router_id IS NULL)
+         AND status IN ('EXPIRED', 'REVOKED')
+         AND router_disconnect_synced = 0
+       ORDER BY expired_at DESC LIMIT 100`
+    )
+    .all(routerId) as Parameters<typeof mapHotspotSessionRow>[0][];
+  return {
+    activeSessions: activeRows.map(mapHotspotSessionRow),
+    pendingDisconnects: pendingRows.map(mapHotspotSessionRow),
+  };
+}
+
+export function markHotspotSessionsRouterSynced(sessionIds: string[]): number {
+  if (sessionIds.length === 0) return 0;
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const ph = sessionIds.map(() => '?').join(', ');
+    const res = db
+      .prepare(`UPDATE hotspot_sessions SET router_disconnect_synced = 1 WHERE id IN (${ph})`)
+      .run(...sessionIds);
+    return Number(res.changes || 0);
+  });
+}
+
+// ============================================================================
+// DIRECT IN-APP MESSAGING & PERSISTENT OUTBOX HELPERS
+// ============================================================================
+
+export function getMessagingSettingsRow(): {
+  systemEmail: string;
+  businessPhone: string;
+  businessWhatsapp: string;
+  autoThankYouEnabled: boolean;
+  thankYouTemplate: string;
+  smsGatewayMode: MessagingSettings['smsGatewayMode'];
+  hasDeviceBridgeToken: boolean;
+  deviceBridgeTokenHash: string | null;
+  updatedAt: string;
+} {
+  const db = ensureDb();
+  const row = db
+    .prepare(`SELECT * FROM messaging_settings WHERE id = 'default'`)
+    .get() as
+    | {
+        system_email: string;
+        business_phone: string;
+        business_whatsapp: string;
+        auto_thank_you_enabled: number;
+        thank_you_template: string;
+        sms_gateway_mode: MessagingSettings['smsGatewayMode'];
+        device_bridge_token_hash: string | null;
+        updated_at: string;
+      }
+    | undefined;
+  if (!row) {
+    const nowIso = new Date().toISOString();
+    return {
+      systemEmail: 'avalonpossystem@gmail.com',
+      businessPhone: '0613601119',
+      businessWhatsapp: '0613601119',
+      autoThankYouEnabled: true,
+      thankYouTemplate:
+        'Asante sana {customer} kwa kufanya biashara na AVALON! Risiti {ref} ya {amount} imekamilika. Kwa huduma wasiliana nasi 0613601119.',
+      smsGatewayMode: 'ANDROID_SIM_BRIDGE',
+      hasDeviceBridgeToken: false,
+      deviceBridgeTokenHash: null,
+      updatedAt: nowIso,
+    };
+  }
+  return {
+    systemEmail: row.system_email,
+    businessPhone: row.business_phone,
+    businessWhatsapp: row.business_whatsapp,
+    autoThankYouEnabled: Boolean(row.auto_thank_you_enabled),
+    thankYouTemplate: row.thank_you_template,
+    smsGatewayMode: row.sms_gateway_mode,
+    hasDeviceBridgeToken: Boolean(row.device_bridge_token_hash),
+    deviceBridgeTokenHash: row.device_bridge_token_hash,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function updateMessagingSettingsRow(params: {
+  systemEmail?: string;
+  businessPhone?: string;
+  businessWhatsapp?: string;
+  autoThankYouEnabled?: boolean;
+  thankYouTemplate?: string;
+  smsGatewayMode?: MessagingSettings['smsGatewayMode'];
+}) {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const cur = getMessagingSettingsRow();
+    const nowIso = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO messaging_settings (
+        id, system_email, business_phone, business_whatsapp,
+        auto_thank_you_enabled, thank_you_template, sms_gateway_mode,
+        device_bridge_token_hash, updated_at
+      ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        system_email = excluded.system_email,
+        business_phone = excluded.business_phone,
+        business_whatsapp = excluded.business_whatsapp,
+        auto_thank_you_enabled = excluded.auto_thank_you_enabled,
+        thank_you_template = excluded.thank_you_template,
+        sms_gateway_mode = excluded.sms_gateway_mode,
+        updated_at = excluded.updated_at
+    `).run(
+      params.systemEmail?.trim() || cur.systemEmail,
+      params.businessPhone?.trim() || cur.businessPhone,
+      params.businessWhatsapp?.trim() || cur.businessWhatsapp,
+      typeof params.autoThankYouEnabled === 'boolean'
+        ? params.autoThankYouEnabled
+          ? 1
+          : 0
+        : cur.autoThankYouEnabled
+        ? 1
+        : 0,
+      params.thankYouTemplate?.trim() || cur.thankYouTemplate,
+      params.smsGatewayMode || cur.smsGatewayMode,
+      cur.deviceBridgeTokenHash,
+      nowIso
+    );
+    return getMessagingSettingsRow();
+  });
+}
+
+export function rotateDeviceBridgeToken(): string {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const plain = `AVLSIM-${crypto.randomBytes(18).toString('hex')}`;
+    const hash = sha256Hex(plain);
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `UPDATE messaging_settings SET device_bridge_token_hash = ?, updated_at = ? WHERE id = 'default'`
+    ).run(hash, nowIso);
+    return plain;
+  });
+}
+
+export function verifyDeviceBridgeToken(plainToken: string): boolean {
+  const token = plainToken.trim();
+  if (!token) return false;
+  const envToken = (process.env.AVALON_DEVICE_BRIDGE_TOKEN || '').trim();
+  if (envToken && timingSafeHexEquals(sha256Hex(token), sha256Hex(envToken))) {
+    return true;
+  }
+  const settings = getMessagingSettingsRow();
+  if (!settings.deviceBridgeTokenHash) return false;
+  return timingSafeHexEquals(sha256Hex(token), settings.deviceBridgeTokenHash);
+}
+
+function mapOutboxRow(r: {
+  id: string;
+  channel: MessageChannel;
+  recipient: string;
+  subject: string;
+  body: string;
+  sender_phone: string;
+  sender_email: string;
+  related_entity_type: string;
+  related_entity_id: string;
+  message_kind: MessageOutboxItem['messageKind'];
+  status: MessageOutboxStatus;
+  attempts: number;
+  last_error: string | null;
+  next_retry_at: string | null;
+  created_at: string;
+  sent_at: string | null;
+  branch_id: string | null;
+  created_by_user_id: string | null;
+  created_by_name: string | null;
+}): MessageOutboxItem {
+  return {
+    id: r.id,
+    channel: r.channel,
+    recipient: r.recipient,
+    subject: r.subject,
+    body: r.body,
+    senderPhone: r.sender_phone,
+    senderEmail: r.sender_email,
+    relatedEntityType: r.related_entity_type,
+    relatedEntityId: r.related_entity_id,
+    messageKind: r.message_kind,
+    status: r.status,
+    attempts: Number(r.attempts || 0),
+    lastError: r.last_error,
+    nextRetryAt: r.next_retry_at,
+    createdAt: r.created_at,
+    sentAt: r.sent_at,
+    branchId: r.branch_id,
+    createdByUserId: r.created_by_user_id,
+    createdByName: r.created_by_name,
+  };
+}
+
+export function enqueueOutboxMessage(params: {
+  channel: MessageChannel;
+  recipient: string;
+  subject?: string;
+  body: string;
+  senderPhone?: string;
+  senderEmail?: string;
+  relatedEntityType?: string;
+  relatedEntityId?: string;
+  messageKind?: MessageOutboxItem['messageKind'];
+  branchId?: string | null;
+  createdByUserId?: string | null;
+  createdByName?: string | null;
+}): MessageOutboxItem {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const settings = getMessagingSettingsRow();
+    const id = `msg-${crypto.randomUUID().slice(0, 12)}`;
+    const nowIso = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO message_outbox (
+        id, channel, recipient, subject, body, sender_phone, sender_email,
+        related_entity_type, related_entity_id, message_kind,
+        status, attempts, last_error, next_retry_at, created_at, sent_at,
+        branch_id, created_by_user_id, created_by_name
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', 0, NULL, NULL, ?, NULL, ?, ?, ?)
+    `).run(
+      id,
+      params.channel,
+      params.recipient.trim(),
+      (params.subject || '').trim(),
+      params.body.trim(),
+      (params.senderPhone || settings.businessPhone).trim(),
+      (params.senderEmail || settings.systemEmail).trim(),
+      (params.relatedEntityType || '').trim(),
+      (params.relatedEntityId || '').trim(),
+      params.messageKind || 'GENERAL',
+      nowIso,
+      params.branchId ?? null,
+      params.createdByUserId ?? null,
+      params.createdByName ?? null
+    );
+    const row = db
+      .prepare(`SELECT * FROM message_outbox WHERE id = ?`)
+      .get(id) as Parameters<typeof mapOutboxRow>[0];
+    return mapOutboxRow(row);
+  });
+}
+
+export function listOutboxMessages(options?: {
+  status?: MessageOutboxStatus;
+  channel?: MessageChannel;
+  limit?: number;
+}): MessageOutboxItem[] {
+  const db = ensureDb();
+  const clauses: string[] = [];
+  const args: Array<string | number> = [];
+  if (options?.status) {
+    clauses.push(`status = ?`);
+    args.push(options.status);
+  }
+  if (options?.channel) {
+    clauses.push(`channel = ?`);
+    args.push(options.channel);
+  }
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const limit = Math.max(1, Math.min(300, options?.limit ?? 150));
+  const rows = db
+    .prepare(`SELECT * FROM message_outbox ${where} ORDER BY created_at DESC LIMIT ?`)
+    .all(...args, limit) as Parameters<typeof mapOutboxRow>[0][];
+  return rows.map(mapOutboxRow);
+}
+
+export function getOutboxCounts(): { queued: number; failed: number; sent: number } {
+  const db = ensureDb();
+  const rows = db
+    .prepare(`SELECT status, COUNT(*) AS cnt FROM message_outbox GROUP BY status`)
+    .all() as Array<{ status: string; cnt: number }>;
+  const counts = { queued: 0, failed: 0, sent: 0 };
+  for (const r of rows) {
+    if (r.status === 'QUEUED') counts.queued = Number(r.cnt || 0);
+    else if (r.status === 'FAILED') counts.failed = Number(r.cnt || 0);
+    else if (r.status === 'SENT') counts.sent = Number(r.cnt || 0);
+  }
+  return counts;
+}
+
+export function updateOutboxMessageStatus(params: {
+  id: string;
+  status: MessageOutboxStatus;
+  lastError?: string | null;
+  incrementAttempt?: boolean;
+  nextRetryAt?: string | null;
+}): MessageOutboxItem | null {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const nowIso = new Date().toISOString();
+    const res = db
+      .prepare(`
+        UPDATE message_outbox
+        SET status = ?,
+            attempts = attempts + ?,
+            last_error = ?,
+            next_retry_at = ?,
+            sent_at = CASE WHEN ? = 'SENT' THEN COALESCE(sent_at, ?) ELSE sent_at END
+        WHERE id = ?
+      `)
+      .run(
+        params.status,
+        params.incrementAttempt ? 1 : 0,
+        params.status === 'SENT' ? null : (params.lastError ?? null),
+        params.status === 'SENT' ? null : (params.nextRetryAt ?? null),
+        params.status,
+        nowIso,
+        params.id
+      );
+    if (!res.changes) return null;
+    const row = db
+      .prepare(`SELECT * FROM message_outbox WHERE id = ?`)
+      .get(params.id) as Parameters<typeof mapOutboxRow>[0];
+    return mapOutboxRow(row);
+  });
+}
+
+export function pullQueuedMessagesForDevice(
+  channels: MessageChannel[],
+  limit = 20
+): MessageOutboxItem[] {
+  const db = ensureDb();
+  const cleanChannels = channels.filter(
+    (c): c is MessageChannel => c === 'SMS' || c === 'WHATSAPP' || c === 'EMAIL'
+  );
+  if (cleanChannels.length === 0) return [];
+  const ph = cleanChannels.map(() => '?').join(', ');
+  const nowIso = new Date().toISOString();
+  const rows = db
+    .prepare(
+      `SELECT * FROM message_outbox
+       WHERE channel IN (${ph})
+         AND status IN ('QUEUED', 'FAILED')
+         AND attempts < 10
+         AND (next_retry_at IS NULL OR next_retry_at <= ?)
+       ORDER BY created_at ASC
+       LIMIT ?`
+    )
+    .all(...cleanChannels, nowIso, Math.max(1, Math.min(50, limit))) as Parameters<
+    typeof mapOutboxRow
+  >[0][];
+  return rows.map(mapOutboxRow);
+}
+
 

@@ -8,7 +8,9 @@ export type UserRole =
 export type AppModule =
   | 'MONEY_SERVICES'
   | 'BUSINESS_MANAGEMENT'
-  | 'OWNER_CONSOLIDATED';
+  | 'OWNER_CONSOLIDATED'
+  | 'HOTSPOT_WIFI'
+  | 'MESSAGING_CENTER';
 
 export type ProviderId =
   | 'M_PESA'

@@ -204,14 +204,16 @@ function getAllowedBranchIds(user: UserAccount, state: BusinessAppState, busines
   const bizBranches = state.branches.filter((b) => b.businessId === businessId).map((b) => b.id);
   if (user.role === 'OWNER' || user.role === 'AUDITOR') return bizBranches;
   if (!getAllowedBusinessIds(user, state).includes(businessId)) return [];
-  if (user.role === 'BUSINESS_MANAGER') return bizBranches;
   const assigned = new Set<string>(user.assignedBranchIds || []);
   if (user.branchId) assigned.add(user.branchId);
   const explicitBizMatches = bizBranches.filter((id) => assigned.has(id));
-  if (explicitBizMatches.length === 0) {
+  if (explicitBizMatches.length > 0) {
+    return explicitBizMatches;
+  }
+  if (user.role === 'BUSINESS_MANAGER' && (!user.assignedBranchIds || user.assignedBranchIds.length === 0)) {
     return bizBranches;
   }
-  return explicitBizMatches;
+  return [];
 }
 
 function canAccessBranch(user: UserAccount, state: BusinessAppState, businessId: string, branchId: string): boolean {
@@ -324,7 +326,9 @@ export function filterBusinessStateForUser(
       allowedBranches.add(brId);
     }
   }
-  const isBizMgr = user.role === 'BUSINESS_MANAGER';
+  const isBizMgr =
+    user.role === 'BUSINESS_MANAGER' &&
+    (!user.assignedBranchIds || user.assignedBranchIds.length === 0);
 
   const scoped: BusinessAppState = {
     businesses: full.businesses.filter((b) => allowedBizIds.has(b.id)),
@@ -1150,15 +1154,35 @@ export function registerBusinessRoutes(
         };
         state.businesses.push(biz);
 
-        const defaultCat: ProductCategory = {
-          id: makeId('cat'),
-          businessId: biz.id,
-          name: 'General Stock',
-          parentCategoryId: null,
-          colorHex: '#1849ab',
-          archived: false,
-        };
-        state.categories.push(defaultCat);
+        if (biz.industry === 'ELECTRICAL_HARDWARE') {
+          const elecCats = [
+            { name: 'Nyaya & Cables (Wire)', colorHex: '#1849ab' },
+            { name: 'Swichi & Soketi (Switches & Sockets)', colorHex: '#0d9488' },
+            { name: 'Breakers, Main Switch & DB', colorHex: '#d97706' },
+            { name: 'Taa & Balbu (LED Lighting)', colorHex: '#059669' },
+            { name: 'Conduit, PVC & Zana za Umeme', colorHex: '#475569' },
+          ];
+          for (const ec of elecCats) {
+            state.categories.push({
+              id: makeId('cat'),
+              businessId: biz.id,
+              name: ec.name,
+              parentCategoryId: null,
+              colorHex: ec.colorHex,
+              archived: false,
+            });
+          }
+        } else {
+          const defaultCat: ProductCategory = {
+            id: makeId('cat'),
+            businessId: biz.id,
+            name: 'General Stock',
+            parentCategoryId: null,
+            colorHex: '#1849ab',
+            archived: false,
+          };
+          state.categories.push(defaultCat);
+        }
 
         let initialBranch: BusinessBranch | null = null;
         if (body.initialBranchName && body.initialBranchName.trim()) {
@@ -2023,6 +2047,34 @@ export function registerBusinessRoutes(
           { name: 'Amoxicillin 250mg Capsules', sku: 'PH-AMOX-250', categoryName: 'Antibiotics & Anti-malarials', purchaseCostTzs: 4500, sellingPriceTzs: 7000, wholesalePriceTzs: 6000, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 40 },
           { name: 'Zinc Sulfate 20mg Blister', sku: 'PH-ZNC-20', categoryName: 'Dawa Muhimu (Essential Medicines)', purchaseCostTzs: 1500, sellingPriceTzs: 2500, wholesalePriceTzs: 2100, unitOfMeasure: 'Pack', minStockLevel: 15, openingQty: 40 },
           { name: 'Hand Sanitizer 500ml', sku: 'PH-SANI-500', categoryName: 'Vifaa vya Kwanza & Huduma (OTC & First Aid)', purchaseCostTzs: 4500, sellingPriceTzs: 7500, wholesalePriceTzs: 6500, unitOfMeasure: 'Bottle', minStockLevel: 10, openingQty: 30 }
+        ]
+      };
+    }
+    if (
+      text.includes('ELECTRICAL') ||
+      text.includes('UMEME') ||
+      text.includes('ELECTRIC') ||
+      text.includes('CABLE') ||
+      text.includes('WIRING')
+    ) {
+      return {
+        categories: [
+          { name: 'Nyaya & Cables (Wire)', colorHex: '#1849ab' },
+          { name: 'Swichi & Soketi (Switches & Sockets)', colorHex: '#0d9488' },
+          { name: 'Breakers, Main Switch & DB', colorHex: '#d97706' },
+          { name: 'Taa & Balbu (LED Lighting)', colorHex: '#059669' },
+          { name: 'Conduit, PVC & Zana za Umeme', colorHex: '#475569' },
+        ],
+        products: [
+          { name: 'Waya wa Single Core 1.5mm (Kwa Mita)', sku: 'ELC-WIRE-1.5M', categoryName: 'Nyaya & Cables (Wire)', purchaseCostTzs: 500, sellingPriceTzs: 800, wholesalePriceTzs: 650, unitOfMeasure: 'Meter', minStockLevel: 50, openingQty: 200 },
+          { name: 'Waya wa Single Core 2.5mm (Roll 100m)', sku: 'ELC-WIRE-2.5R', categoryName: 'Nyaya & Cables (Wire)', purchaseCostTzs: 62000, sellingPriceTzs: 78000, wholesalePriceTzs: 72000, unitOfMeasure: 'Roll', minStockLevel: 3, openingQty: 15 },
+          { name: 'Twin & Earth Cable 4.0mm (Roll 100m)', sku: 'ELC-TE-4.0', categoryName: 'Nyaya & Cables (Wire)', purchaseCostTzs: 135000, sellingPriceTzs: 165000, wholesalePriceTzs: 152000, unitOfMeasure: 'Roll', minStockLevel: 2, openingQty: 8 },
+          { name: 'Double Switched Socket 13A (DP)', sku: 'ELC-SOK-13A2', categoryName: 'Swichi & Soketi (Switches & Sockets)', purchaseCostTzs: 4500, sellingPriceTzs: 7000, wholesalePriceTzs: 6000, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 40 },
+          { name: '1-Gang / 2-Gang Light Switch', sku: 'ELC-SW-1G2G', categoryName: 'Swichi & Soketi (Switches & Sockets)', purchaseCostTzs: 2500, sellingPriceTzs: 4000, wholesalePriceTzs: 3300, unitOfMeasure: 'Piece', minStockLevel: 12, openingQty: 50 },
+          { name: 'Circuit Breaker (MCB) 16A / 32A', sku: 'ELC-MCB-1632', categoryName: 'Breakers, Main Switch & DB', purchaseCostTzs: 6500, sellingPriceTzs: 10000, wholesalePriceTzs: 8500, unitOfMeasure: 'Piece', minStockLevel: 8, openingQty: 25 },
+          { name: 'LED Bulb 12W / 18W Pin & Screw', sku: 'ELC-LED-18W', categoryName: 'Taa & Balbu (LED Lighting)', purchaseCostTzs: 2800, sellingPriceTzs: 4500, wholesalePriceTzs: 3800, unitOfMeasure: 'Piece', minStockLevel: 15, openingQty: 60 },
+          { name: 'Conduit Pipe PVC 20mm (3m)', sku: 'ELC-COND-20', categoryName: 'Conduit, PVC & Zana za Umeme', purchaseCostTzs: 2200, sellingPriceTzs: 3500, wholesalePriceTzs: 3000, unitOfMeasure: 'Piece', minStockLevel: 20, openingQty: 80 },
+          { name: 'Digital Clamp Meter / Tester', sku: 'ELC-TOOL-CLMP', categoryName: 'Conduit, PVC & Zana za Umeme', purchaseCostTzs: 28000, sellingPriceTzs: 42000, wholesalePriceTzs: 36000, unitOfMeasure: 'Piece', minStockLevel: 2, openingQty: 6 },
         ]
       };
     }

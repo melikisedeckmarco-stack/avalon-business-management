@@ -7,6 +7,7 @@ import {
   LockKeyhole,
   LogIn,
   LogOut,
+  Mail,
   MessageCircle,
   Plus,
   Receipt,
@@ -22,10 +23,12 @@ import { getDefaultPermissionsForRole } from '../../data/businessDemoData.ts';
 import type { BusinessPermissionSet, UserAccount, UserRole } from '../../types.ts';
 import {
   formatDateTime,
-  formatPhoneForSms,
-  formatPhoneForWhatsApp,
   formatTzs,
 } from '../../utils/formatters.ts';
+import type {
+  DirectMessagePayload,
+  DirectMessageResult,
+} from '../../utils/messagingClient.ts';
 import { CashDenominationCalculator } from '../CashDenominationCalculator.tsx';
 
 interface StaffAndShiftsViewProps {
@@ -81,6 +84,7 @@ interface StaffAndShiftsViewProps {
     reference: string;
     expenseDate: string;
   }) => Promise<{ ok: boolean; error?: string }>;
+  onSendDirectMessage?: (payload: DirectMessagePayload) => Promise<DirectMessageResult>;
 }
 
 const PERM_LABELS: Array<{ key: keyof BusinessPermissionSet; label: string }> = [
@@ -112,6 +116,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
   onCreateEmployee,
   onUpdateEmployeePermissions,
   onRecordExpense,
+  onSendDirectMessage,
 }) => {
   const effectiveBranchId =
     selectedBranchId !== 'ALL' && branches.some((b) => b.id === selectedBranchId)
@@ -130,6 +135,11 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
 
   const [tab, setTab] = useState<'SHIFTS' | 'CLOCK' | 'EMPLOYEES' | 'EXPENSES'>('SHIFTS');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [zReportNotice, setZReportNotice] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+  const [sendingZReport, setSendingZReport] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   // Open Shift
@@ -986,8 +996,8 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
       {showCloseModal && activeShift && (() => {
         const numericCounted = Number(countedCash || 0);
         const shiftVariance = numericCounted - activeShift.expectedCashTzs;
-        const waPhone = formatPhoneForWhatsApp(user.phone);
-        const smsPhone = formatPhoneForSms(user.phone);
+        const zPhone = (user.phone || '').trim() || '0613601119';
+        const zEmail = (user.email || '').trim();
         const zReportText = [
           `AVALON POS Z-REPORT · ${business.name}`,
           `Duka: ${branchMap.get(activeShift.branchId) || activeShift.branchId}${activeShift.terminalName ? ` (${activeShift.terminalName})` : ''}`,
@@ -1140,33 +1150,59 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                 />
               </div>
 
-              {/* Z-Report Dispatch via WhatsApp / SMS using Profile Phone */}
+              {/* Z-Report Direct Dispatch via WhatsApp / SMS / Email */}
+              {zReportNotice && (
+                <div
+                  className={`text-xs rounded-xl px-3 py-2 border font-medium ${
+                    zReportNotice.type === 'ok'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-red-50 border-red-200 text-red-800'
+                  }`}
+                >
+                  {zReportNotice.text}
+                </div>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
                 <div className="flex flex-wrap items-center gap-2">
-                  {waPhone ? (
-                    <a
-                      href={`https://wa.me/${waPhone}?text=${encodeURIComponent(zReportText)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[38px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-                    >
-                      <MessageCircle className="w-3.5 h-3.5" />
-                      <span>Tuma Z-Report WhatsApp</span>
-                    </a>
-                  ) : (
-                    <span className="text-[11px] text-slate-500">
-                      Weka namba yako kwenye Profile ili kutuma Z-Report WhatsApp/SMS
-                    </span>
-                  )}
-                  {smsPhone && (
-                    <a
-                      href={`sms:${smsPhone}?body=${encodeURIComponent(zReportText)}`}
-                      className="min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-royal-950 inline-flex items-center gap-1.5"
-                    >
-                      <Smartphone className="w-3.5 h-3.5 text-royal-800" />
-                      <span>Tuma SMS</span>
-                    </a>
-                  )}
+                  {(
+                    [
+                      { ch: 'WHATSAPP' as const, label: 'WhatsApp Z-Report', Icon: MessageCircle, cls: 'bg-emerald-600 hover:bg-emerald-700 text-white' },
+                      { ch: 'SMS' as const, label: 'SMS', Icon: Smartphone, cls: 'border border-slate-200 bg-white hover:bg-slate-50 text-royal-950' },
+                      { ch: 'EMAIL' as const, label: 'Email', Icon: Mail, cls: 'border border-blue-200 bg-blue-50 hover:bg-blue-100 text-royal-950' },
+                    ]
+                  ).map((btn) => {
+                    const Icon = btn.Icon;
+                    return (
+                      <button
+                        key={btn.ch}
+                        type="button"
+                        disabled={sendingZReport !== null}
+                        onClick={async () => {
+                          if (!onSendDirectMessage) return;
+                          setSendingZReport(btn.ch);
+                          setZReportNotice(null);
+                          const res = await onSendDirectMessage({
+                            channel: btn.ch,
+                            recipient: btn.ch === 'EMAIL' ? zEmail : zPhone,
+                            subject: `AVALON POS Z-Report · ${business.name}`,
+                            body: zReportText,
+                            relatedEntityType: 'POS_SHIFT',
+                            relatedEntityId: activeShift.id,
+                            messageKind: 'REPORT',
+                          });
+                          setSendingZReport(null);
+                          setZReportNotice({
+                            type: res.ok ? 'ok' : 'err',
+                            text: res.notice,
+                          });
+                        }}
+                        className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${btn.cls}`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        <span>{sendingZReport === btn.ch ? 'Inatuma...' : btn.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
 
                 <div className="flex items-center gap-2 ml-auto">

@@ -11,6 +11,7 @@ import {
   Layers,
   LayoutDashboard,
   LogOut,
+  Mail,
   Package,
   PlusCircle,
   RefreshCw,
@@ -64,6 +65,7 @@ interface AppShellProps {
   onOpenAdmin?: (tab: 'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS') => void;
   onLogout: () => void;
   demoModeAllowed?: boolean;
+  outboxPendingCount?: number;
   children: React.ReactNode;
 }
 
@@ -232,6 +234,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onOpenAdmin,
   onLogout,
   demoModeAllowed = true,
+  outboxPendingCount = 0,
   children,
 }) => {
   const { t } = useLanguage();
@@ -267,9 +270,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     (user.role === 'OWNER' || (user.role === 'AUDITOR' && user.moduleAccess === 'BOTH')) &&
     businesses.length > 0;
   const canSelectAllBizBranches =
-    user.role === 'OWNER' ||
-    user.role === 'BUSINESS_MANAGER' ||
-    user.role === 'AUDITOR';
+    user.role === 'OWNER' || user.role === 'AUDITOR';
 
   const activeMoneyBranchName =
     selectedBranchId === 'ALL'
@@ -292,10 +293,18 @@ export const AppShell: React.FC<AppShellProps> = ({
       ? 'AVALON MONEY'
       : activeModule === 'BUSINESS_MANAGEMENT'
       ? 'AVALON BUSINESS'
+      : activeModule === 'HOTSPOT_WIFI'
+      ? 'AVALON HOTSPOT'
+      : activeModule === 'MESSAGING_CENTER'
+      ? 'AVALON UJUMBE'
       : 'AVALON SYSTEM';
   const brandSubtitle =
     activeModule === 'MONEY_SERVICES'
       ? 'Subsidiary of AVALON INVESTMENT'
+      : activeModule === 'HOTSPOT_WIFI'
+      ? 'Halotel Router Wi-Fi Billing'
+      : activeModule === 'MESSAGING_CENTER'
+      ? 'Email, SMS (0613601119) & Outbox'
       : activeBusiness && activeModule === 'BUSINESS_MANAGEMENT'
       ? activeBusiness.name
       : 'Money Services & Multi-Business';
@@ -303,6 +312,10 @@ export const AppShell: React.FC<AppShellProps> = ({
   const headerPageTitle =
     activeModule === 'OWNER_CONSOLIDATED'
       ? 'Group Executive Overview'
+      : activeModule === 'HOTSPOT_WIFI'
+      ? 'Wi-Fi Hotspot (Halotel)'
+      : activeModule === 'MESSAGING_CENTER'
+      ? 'Kituo cha Ujumbe & Risiti'
       : activeModule === 'MONEY_SERVICES'
       ? allowedMoneyNav.find((n) => n.id === activeRoute)?.label || 'Money Services'
       : allowedBizNav.find((n) => n.id === activeBizRoute)?.label ||
@@ -321,55 +334,90 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
 
         {/* Module Switcher */}
-        {(canSeeConsolidated || (hasMoneyAccess && hasBizAccess)) && (
-          <div className="px-3 pt-4 pb-2 border-b border-white/10 space-y-1">
-            <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-blue-300/75">
-              Workspace Module
-            </div>
-            {canSeeConsolidated && (
-              <button
-                type="button"
-                onClick={() => onSelectModule('OWNER_CONSOLIDATED')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
-                  activeModule === 'OWNER_CONSOLIDATED'
-                    ? 'bg-amber-400 text-royal-950'
-                    : 'text-blue-100 hover:bg-white/10'
-                }`}
-              >
-                <Layers className="w-4 h-4 shrink-0" />
-                <span>{t('Muhtasari Mkuu', 'Executive Overview')}</span>
-              </button>
-            )}
-            {hasMoneyAccess && (
-              <button
-                type="button"
-                onClick={() => onSelectModule('MONEY_SERVICES')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
-                  activeModule === 'MONEY_SERVICES'
-                    ? 'bg-amber-400 text-royal-950'
-                    : 'text-blue-100 hover:bg-white/10'
-                }`}
-              >
-                <Wallet className="w-4 h-4 shrink-0" />
-                <span>{t('Wakala wa Fedha', 'Money Services')}</span>
-              </button>
-            )}
-            {hasBizAccess && (
-              <button
-                type="button"
-                onClick={() => onSelectModule('BUSINESS_MANAGEMENT')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
-                  activeModule === 'BUSINESS_MANAGEMENT'
-                    ? 'bg-amber-400 text-royal-950'
-                    : 'text-blue-100 hover:bg-white/10'
-                }`}
-              >
-                <Store className="w-4 h-4 shrink-0" />
-                <span>{t('Biashara & POS', 'Business & POS')}</span>
-              </button>
-            )}
+        <div className="px-3 pt-4 pb-2 border-b border-white/10 space-y-1">
+          <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-blue-300/75">
+            Workspace Module
           </div>
-        )}
+          {canSeeConsolidated && (
+            <button
+              type="button"
+              onClick={() => onSelectModule('OWNER_CONSOLIDATED')}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                activeModule === 'OWNER_CONSOLIDATED'
+                  ? 'bg-amber-400 text-royal-950'
+                  : 'text-blue-100 hover:bg-white/10'
+              }`}
+            >
+              <Layers className="w-4 h-4 shrink-0" />
+              <span>{t('Muhtasari Mkuu', 'Executive Overview')}</span>
+            </button>
+          )}
+          {hasMoneyAccess && (
+            <button
+              type="button"
+              onClick={() => onSelectModule('MONEY_SERVICES')}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                activeModule === 'MONEY_SERVICES'
+                  ? 'bg-amber-400 text-royal-950'
+                  : 'text-blue-100 hover:bg-white/10'
+              }`}
+            >
+              <Wallet className="w-4 h-4 shrink-0" />
+              <span>{t('Wakala wa Fedha', 'Money Services')}</span>
+            </button>
+          )}
+          {hasBizAccess && (
+            <button
+              type="button"
+              onClick={() => onSelectModule('BUSINESS_MANAGEMENT')}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                activeModule === 'BUSINESS_MANAGEMENT'
+                  ? 'bg-amber-400 text-royal-950'
+                  : 'text-blue-100 hover:bg-white/10'
+              }`}
+            >
+              <Store className="w-4 h-4 shrink-0" />
+              <span>{t('Biashara & POS', 'Business & POS')}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onSelectModule('HOTSPOT_WIFI')}
+            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+              activeModule === 'HOTSPOT_WIFI'
+                ? 'bg-amber-400 text-royal-950'
+                : 'text-blue-100 hover:bg-white/10'
+            }`}
+          >
+            <Wifi className="w-4 h-4 shrink-0" />
+            <span>{t('Wi-Fi Hotspot (Halotel)', 'Wi-Fi Hotspot')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectModule('MESSAGING_CENTER')}
+            className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+              activeModule === 'MESSAGING_CENTER'
+                ? 'bg-amber-400 text-royal-950'
+                : 'text-blue-100 hover:bg-white/10'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <Mail className="w-4 h-4 shrink-0" />
+              <span>{t('Ujumbe & Risiti', 'Messages & Outbox')}</span>
+            </span>
+            {outboxPendingCount > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded font-mono text-[10px] tabular-nums ${
+                  activeModule === 'MESSAGING_CENTER'
+                    ? 'bg-royal-950 text-amber-300'
+                    : 'bg-amber-400 text-royal-950'
+                }`}
+              >
+                {outboxPendingCount}
+              </span>
+            )}
+          </button>
+        </div>
 
         {/* Active Module Navigation */}
         <nav
@@ -473,6 +521,24 @@ export const AppShell: React.FC<AppShellProps> = ({
                   </span>
                 </button>
               ))}
+            </div>
+          )}
+
+          {activeModule === 'HOTSPOT_WIFI' && (
+            <div className="px-2 space-y-2 text-[11px] text-blue-200/85 leading-relaxed">
+              <p>
+                Dhibiti wateja wa Wi-Fi Hotspot (Halotel Router), vifurushi vya muda (Masaa 2 @ 500 TZS), na auto-disconnect timer.
+              </p>
+            </div>
+          )}
+
+          {activeModule === 'MESSAGING_CENTER' && (
+            <div className="px-2 space-y-2 text-[11px] text-blue-200/85 leading-relaxed">
+              <p>
+                Mtumaji Email: <strong className="text-amber-300">avalonpossystem@gmail.com</strong>
+                <br />
+                Laini ya SMS/WA: <strong className="text-amber-300">0613601119</strong>
+              </p>
             </div>
           )}
         </nav>
@@ -807,8 +873,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             </div>
           </div>
 
-          {(canSeeConsolidated || (hasMoneyAccess && hasBizAccess) || overflowMoneyNav.length > 0 || overflowBizNav.length > 0 || onOpenAdmin) && (
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
               {canSeeConsolidated && (
                 <button
                   type="button"
@@ -848,6 +913,28 @@ export const AppShell: React.FC<AppShellProps> = ({
                   Business POS
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => onSelectModule('HOTSPOT_WIFI')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap ${
+                  activeModule === 'HOTSPOT_WIFI'
+                    ? 'bg-amber-400 text-royal-950'
+                    : 'bg-white/10 text-white'
+                }`}
+              >
+                Wi-Fi Hotspot
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectModule('MESSAGING_CENTER')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap ${
+                  activeModule === 'MESSAGING_CENTER'
+                    ? 'bg-amber-400 text-royal-950'
+                    : 'bg-white/10 text-white'
+                }`}
+              >
+                Ujumbe{outboxPendingCount > 0 ? ` (${outboxPendingCount})` : ''}
+              </button>
               {activeModule === 'MONEY_SERVICES' &&
                 overflowMoneyNav.map((item) => (
                   <button
@@ -897,7 +984,6 @@ export const AppShell: React.FC<AppShellProps> = ({
                 </button>
               )}
             </div>
-          )}
         </div>
 
         {/* Environment + Sync Banner */}

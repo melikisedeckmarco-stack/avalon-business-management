@@ -5,8 +5,10 @@ import { AppShell } from './components/AppShell';
 import { AuditLogsView, BranchesView } from './components/BranchesAndAuditView';
 import { DashboardView } from './components/DashboardView';
 import { FloatManagementView } from './components/FloatManagementView';
+import { HotspotView } from './components/HotspotView';
 import { LedgerView } from './components/LedgerView';
 import { LoginScreen } from './components/LoginScreen';
+import { MessagingCenterView } from './components/MessagingCenterView';
 import { auth, signInWithGoogle, signOutFirebase } from './firebase';
 import {
   loadCloudVaultFromFirestore,
@@ -50,6 +52,12 @@ import type {
   UserAccount,
 } from './types';
 import { computeBranchBalances } from './utils/balanceEngine';
+import {
+  flushLocalOfflineOutbox,
+  loadLocalOfflineOutbox,
+  sendDirectMessage,
+  type DirectMessagePayload,
+} from './utils/messagingClient';
 import {
   loadPosOfflineQueue,
   savePosOfflineQueue,
@@ -167,6 +175,9 @@ export default function App() {
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [outboxPendingCount, setOutboxPendingCount] = useState<number>(() =>
+    loadLocalOfflineOutbox().length
+  );
 
   // Persist offline queues safely on device
   useEffect(() => {
@@ -436,20 +447,55 @@ export default function App() {
     }
   }, [user, authFetch, isOffline, demoModeAllowed]);
 
+  const refreshOutboxCount = useCallback(async () => {
+    const localCount = loadLocalOfflineOutbox().length;
+    if (!user || isOffline) {
+      setOutboxPendingCount(localCount);
+      return;
+    }
+    try {
+      const res = await authFetch('/api/messages/state');
+      if (res.ok) {
+        const data = (await res.json()) as {
+          counts?: { QUEUED?: number; FAILED?: number };
+        };
+        const serverPending =
+          Number(data.counts?.QUEUED || 0) + Number(data.counts?.FAILED || 0);
+        setOutboxPendingCount(localCount + serverPending);
+      } else {
+        setOutboxPendingCount(localCount);
+      }
+    } catch {
+      setOutboxPendingCount(localCount);
+    }
+  }, [user?.id, isOffline, authFetch]);
+
+  const userId = user?.id;
+  const userRole = user?.role;
+  const userModuleAccess = user?.moduleAccess;
+  const userBranchId = user?.branchId;
+  const userBusinessId = user?.businessId;
+
   useEffect(() => {
-    if (user && !isOffline) {
+    if (userId && !isOffline) {
       if (hasMoneyAccess) void refreshServerState();
       if (hasBizAccess) void refreshBusinessState();
       void refreshStaffAccounts();
+      void refreshOutboxCount();
     }
   }, [
-    user,
+    userId,
+    userRole,
+    userModuleAccess,
+    userBranchId,
+    userBusinessId,
     isOffline,
     hasMoneyAccess,
     hasBizAccess,
     refreshServerState,
     refreshBusinessState,
     refreshStaffAccounts,
+    refreshOutboxCount,
   ]);
 
   // Multi-branch live sync pulse polling
@@ -587,18 +633,22 @@ export default function App() {
     setSelectedBranchId(
       u.role === 'OWNER' || u.role === 'AUDITOR'
         ? 'ALL'
-        : u.branchId || 'ALL'
+        : u.branchId || ''
     );
 
     if (u.businessId) {
       setSelectedBusinessId(u.businessId);
     }
+    const userAssignedBizBranch =
+      (u.assignedBranchIds && u.assignedBranchIds[0]) ||
+      (businessState.branches.some((b) => b.id === u.branchId) ? u.branchId : null);
+
     setSelectedBizBranchId(
-      u.role === 'OWNER' || u.role === 'BUSINESS_MANAGER' || u.role === 'AUDITOR'
+      u.role === 'OWNER' || u.role === 'AUDITOR'
         ? 'ALL'
-        : u.branchId || 'ALL'
+        : userAssignedBizBranch || (businessState.branches.find((b) => b.businessId === u.businessId)?.id) || ''
     );
-  }, []);
+  }, [businessState.branches]);
 
   // Hydrate HttpOnly cookie session & runtime mode on initial load, with true offline continuity fallback
   useEffect(() => {
@@ -996,7 +1046,7 @@ export default function App() {
     }
   }, [isSyncing, isOffline, user, handleTriggerMoneySync, handleTriggerPosSync]);
 
-  // Auto-sync both queues when returning online
+  // Auto-sync Money, POS, and Browser Offline Message queues when returning online
   useEffect(() => {
     if (!isOffline && user && user.role !== 'AUDITOR') {
       const hasPendingMoney = visibleOfflineQueue.some(
@@ -1005,9 +1055,13 @@ export default function App() {
       const hasPendingPos = visiblePosOfflineQueue.some(
         (q) => q.syncStatus === 'PENDING_SYNC'
       );
-      if ((hasPendingMoney || hasPendingPos) && !isSyncing) {
+      const hasPendingOfflineMsgs = loadLocalOfflineOutbox().length > 0;
+      if ((hasPendingMoney || hasPendingPos || hasPendingOfflineMsgs) && !isSyncing) {
         const timer = window.setTimeout(() => {
           void handleTriggerSyncAll();
+          if (hasPendingOfflineMsgs) {
+            void flushLocalOfflineOutbox(authFetch).then(() => refreshOutboxCount());
+          }
         }, 650);
         return () => window.clearTimeout(timer);
       }
@@ -1015,12 +1069,24 @@ export default function App() {
     return undefined;
   }, [
     isOffline,
-    user,
+    user?.id,
+    user?.role,
     visibleOfflineQueue,
     visiblePosOfflineQueue,
     isSyncing,
     handleTriggerSyncAll,
+    authFetch,
+    refreshOutboxCount,
   ]);
+
+  const handleSendDirectMessage = useCallback(
+    async (payload: DirectMessagePayload) => {
+      const res = await sendDirectMessage(authFetch, isOffline, payload);
+      void refreshOutboxCount();
+      return res;
+    },
+    [authFetch, isOffline, refreshOutboxCount]
+  );
 
   // =========================================================================
   // MODULE 1 HANDLERS (Preserved 100% intact)
@@ -1773,9 +1839,11 @@ export default function App() {
 
   // Enforce safe module & route boundaries
   const safeModule: AppModule =
-    activeModule === 'OWNER_CONSOLIDATED' &&
-    user.role !== 'OWNER' &&
-    !(user.role === 'AUDITOR' && user.moduleAccess === 'BOTH')
+    activeModule === 'HOTSPOT_WIFI' || activeModule === 'MESSAGING_CENTER'
+      ? activeModule
+      : activeModule === 'OWNER_CONSOLIDATED' &&
+        user.role !== 'OWNER' &&
+        !(user.role === 'AUDITOR' && user.moduleAccess === 'BOTH')
       ? hasBizAccess
         ? 'BUSINESS_MANAGEMENT'
         : 'MONEY_SERVICES'
@@ -1874,6 +1942,7 @@ export default function App() {
       onOpenAdmin={(tab) => setAdminModalState({ open: true, tab })}
       onLogout={() => void handleLogout()}
       demoModeAllowed={demoModeAllowed}
+      outboxPendingCount={outboxPendingCount}
     >
       {/* EXECUTIVE CONSOLIDATED OVERVIEW */}
       {safeModule === 'OWNER_CONSOLIDATED' && (
@@ -1893,6 +1962,28 @@ export default function App() {
             if (route) setActiveBizRoute(route);
           }}
           onSetModule={setActiveModule}
+          onSendDirectMessage={handleSendDirectMessage}
+        />
+      )}
+
+      {/* MODULE 3: HALOTEL WI-FI HOTSPOT */}
+      {safeModule === 'HOTSPOT_WIFI' && (
+        <HotspotView
+          user={user}
+          branches={serverState.branches}
+          authFetch={authFetch}
+          isOffline={isOffline}
+          onOutboxUpdated={() => void refreshOutboxCount()}
+        />
+      )}
+
+      {/* MODULE 4: DIRECT COMMUNICATIONS & PERSISTENT OUTBOX */}
+      {safeModule === 'MESSAGING_CENTER' && (
+        <MessagingCenterView
+          user={user}
+          authFetch={authFetch}
+          isOffline={isOffline}
+          onOutboxUpdated={() => void refreshOutboxCount()}
         />
       )}
 
@@ -1912,6 +2003,7 @@ export default function App() {
                 setQuickTxType(txType);
                 setActiveRoute('RECORD');
               }}
+              onSendDirectMessage={handleSendDirectMessage}
             />
           )}
 
@@ -1925,6 +2017,7 @@ export default function App() {
               isOffline={isOffline}
               onRecordTransaction={handleRecordTransaction}
               onScanSmsImage={handleScanSmsImage}
+              onSendDirectMessage={handleSendDirectMessage}
               onDone={() => setActiveRoute('DASHBOARD')}
             />
           )}
@@ -1968,6 +2061,7 @@ export default function App() {
               onSubmitReconciliation={handleSubmitReconciliation}
               onReconcileCommissions={handleReconcileCommissions}
               onExportAudit={handleExportAudit}
+              onSendDirectMessage={handleSendDirectMessage}
             />
           )}
 
@@ -2041,6 +2135,7 @@ export default function App() {
               onSelectBranch={setSelectedBizBranchId}
               onNavigate={setActiveBizRoute}
               demoModeAllowed={demoModeAllowed}
+              onSendDirectMessage={handleSendDirectMessage}
             />
           )}
 
@@ -2069,6 +2164,7 @@ export default function App() {
                 return { ok: res.ok, error: res.error, sale: res.data?.sale };
               }}
               onRetryOfflineSale={handleRetryFailedPosSale}
+              onSendDirectMessage={handleSendDirectMessage}
             />
           )}
 
@@ -2226,6 +2322,7 @@ export default function App() {
               onRecordExpense={(p) =>
                 bizRequest('/api/business/expenses', 'POST', p)
               }
+              onSendDirectMessage={handleSendDirectMessage}
             />
           )}
 
@@ -2303,6 +2400,8 @@ export default function App() {
           ]);
         }}
         onUserUpdated={(updated) => setUser(updated)}
+        initialStaffAccounts={staffAccounts}
+        onStaffAccountsChange={setStaffAccounts}
         firebaseUser={firebaseUser}
         cloudSyncStatus={cloudSyncStatus}
         onConnectGoogleCloud={handleConnectGoogleCloud}
