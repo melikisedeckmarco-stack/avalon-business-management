@@ -375,9 +375,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           'X-Avalon-Device-Id': deviceId,
         },
         body: JSON.stringify({
-          email: loginEmail,
-          accessCode: loginCode,
-          ...(loginMfaCode ? { mfaCode: loginMfaCode } : {}),
+          email: loginEmail.trim(),
+          accessCode: loginCode.trim(),
+          ...(loginMfaCode ? { mfaCode: loginMfaCode.trim() } : {}),
         }),
       });
       const data = (await res.json()) as {
@@ -390,7 +390,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         setMfaRequired(true);
       }
       if (!res.ok || !data.user) {
-        setError(data.error || 'Could not authenticate employee.');
+        const baseMsg = data.error || 'Could not authenticate employee.';
+        if (res.status === 401 && !isOffline && !data.mfaRequired) {
+          setError(
+            `${baseMsg} ${t(
+              'Kama umeingia kwenye link mpya/App iliyosakinishwa au ulitumia Google mara ya kwanza, bonyeza "Ingia na Google" hapo chini ili kuingia moja kwa moja na kusawazisha namba ya siri.',
+              'If you opened a new/installed app link or originally signed in with Google, click "Sign In with Google" below to sign in and sync your password.'
+            )}`
+          );
+        } else {
+          setError(baseMsg);
+        }
         return;
       }
       onLoginSuccess({ token: data.token ?? null, user: data.user });

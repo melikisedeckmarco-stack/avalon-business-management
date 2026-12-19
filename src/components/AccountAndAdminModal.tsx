@@ -751,6 +751,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
           'Access code updated and backed up to Cloud.'
         ),
       });
+      void onManualCloudSync?.();
       await loadMySessions();
     } finally {
       setSubmitting(false);
@@ -1004,6 +1005,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
           `Access code reset for ${resetTarget.name} and previous sessions revoked.`
         ),
       });
+      void onManualCloudSync?.();
       setResetTarget(null);
       setResetCodeValue('');
     } finally {
