@@ -4204,6 +4204,12 @@ async function startServer() {
     res.sendFile(target);
   });
 
+  app.get('/googled90cb5c63eeaf8ff.html', (_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.send('google-site-verification: googled90cb5c63eeaf8ff.html');
+  });
+
   let viteServer: { close: () => Promise<void> } | null = null;
 
   // Vite dev middleware or static dist serving
