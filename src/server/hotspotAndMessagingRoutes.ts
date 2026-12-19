@@ -24,6 +24,7 @@ import {
   upsertHotspotRouter,
   verifyDeviceBridgeToken,
   verifyHotspotRouterToken,
+  deleteHotspotSession,
   deleteSavedContact,
   enqueueOutboxMessage,
   listUnifiedContacts,
@@ -736,6 +737,20 @@ export function registerHotspotAndMessagingRoutes(
       return;
     }
     res.json({ session: updated });
+  });
+
+  app.delete('/api/hotspot/sessions/:id', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER' && user.role !== 'MANAGER') {
+      res.status(403).json({ error: 'Ni Owner au Manager pekee anayeweza kufuta kabisa rekodi ya Hotspot.' });
+      return;
+    }
+    const deleted = deleteHotspotSession(asStr(req.params.id));
+    if (!deleted) {
+      res.status(404).json({ error: 'Hotspot session haikupatikana.' });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   // Router Sync / Auto-Disconnect Agent Endpoint (authenticated via per-router Bearer token)

@@ -5245,3 +5245,9 @@ export function listUnifiedContacts(
 }
 
 
+
+export function deleteHotspotSession(sessionId: string): boolean {
+  const db = ensureDb();
+  const res = db.prepare(`DELETE FROM hotspot_sessions WHERE id = ?`).run(sessionId);
+  return Number(res.changes || 0) > 0;
+}

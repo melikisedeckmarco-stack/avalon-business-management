@@ -13,6 +13,7 @@ import {
   Settings2,
   ShieldAlert,
   Timer,
+  Trash2,
   Wifi,
 } from 'lucide-react';
 import type {
@@ -114,6 +115,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
 
   const canConfigure = user.role === 'OWNER' || user.role === 'MANAGER';
   const canTransact = user.role !== 'AUDITOR';
+  const canDeleteSession = user.role === 'OWNER' || user.role === 'MANAGER';
 
   const loadState = useCallback(async () => {
     if (isOffline) {
@@ -147,7 +149,6 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
     void loadState();
   }, [loadState]);
 
-  // 1-second live timer tick for countdowns + 15-second server expiry refresh
   useEffect(() => {
     const tick = window.setInterval(() => setNowMs(Date.now()), 1000);
     const poll = window.setInterval(() => {
@@ -311,6 +312,29 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       msg: t(
         `Kifurushi ${session.voucherCode} kimekatwa rasmi (${data.session.customerMac || data.session.customerName}).`,
         `Voucher ${session.voucherCode} disconnected (${data.session.customerMac || data.session.customerName}).`
+      ),
+    });
+  };
+
+  const handleDeleteSession = async (session: HotspotSession) => {
+    if (!canDeleteSession || isOffline) return;
+    const res = await authFetch(`/api/hotspot/sessions/${session.id}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      setFeedback({
+        type: 'err',
+        msg: data.error || t('Imeshindikana kufuta rekodi.', 'Could not delete session record.'),
+      });
+      return;
+    }
+    setSessions((prev) => prev.filter((s) => s.id !== session.id));
+    setFeedback({
+      type: 'ok',
+      msg: t(
+        `Voucher ${session.voucherCode} imefutwa kabisa kwenye mfumo.`,
+        `Voucher ${session.voucherCode} has been permanently deleted.`
       ),
     });
   };
@@ -893,6 +917,16 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                                 <span>SMS</span>
                               </button>
                             )}
+                            {canDeleteSession && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteSession(s)}
+                                title={t('Futa kabisa rekodi hii', 'Delete session record permanently')}
+                                className="min-h-[38px] w-[38px] rounded-lg border border-slate-200 bg-white hover:bg-red-50 hover:border-red-200 text-slate-400 hover:text-red-700 inline-flex items-center justify-center cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </>
                         )}
                       </div>
@@ -1078,48 +1112,46 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                   required
                   value={routerName}
                   onChange={(e) => setRouterName(e.target.value)}
-                  placeholder={t('Jina la Router (mf. Halotel Duka Kuu)', 'Router Name (e.g., Halotel Main Shop)')}
-                  className="h-10 px-3 rounded-xl border border-slate-300 text-xs"
-                />
-                <input
-                  type="text"
-                  required
-                  value={routerSsid}
-                  onChange={(e) => setRouterSsid(e.target.value)}
-                  placeholder={t('Wi-Fi SSID (mf. AVALON-WIFI)', 'Wi-Fi SSID (e.g., AVALON-WIFI)')}
-                  className="h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
+                  placeholder={t('Jina la Router (Mf: Hotspot counter)', 'Router Name (e.g., Counter Wi-Fi)')}
+                  className="sm:col-span-2 h-10 px-3 rounded-xl border border-slate-300 text-xs"
                 />
                 <select
                   value={routerType}
                   onChange={(e) => setRouterType(e.target.value as HotspotRouterType)}
                   className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs"
                 >
-                  <option value="HALOTEL_ROUTER">Halotel 4G/Pocket Router</option>
-                  <option value="OPENWRT">OpenWrt Auto-Disconnect Gateway</option>
-                  <option value="MIKROTIK">MikroTik RouterOS Hotspot</option>
-                  <option value="MANUAL_GATEWAY">{t('Daraja la Mkono / La Ndani', 'Manual / Local Bridge')}</option>
+                  <option value="HALOTEL_ROUTER">Halotel SIM Router</option>
+                  <option value="MIKROTIK">MikroTik RouterOS</option>
+                  <option value="OPENWRT">OpenWrt Gateway</option>
+                  <option value="MANUAL_GATEWAY">Manual Gateway</option>
                 </select>
+                <input
+                  type="text"
+                  required
+                  value={routerSsid}
+                  onChange={(e) => setRouterSsid(e.target.value)}
+                  placeholder="Wi-Fi SSID (mf: AVALON-WIFI)"
+                  className="h-10 px-3 rounded-xl border border-slate-300 text-xs"
+                />
                 <input
                   type="text"
                   value={routerIp}
                   onChange={(e) => setRouterIp(e.target.value)}
-                  placeholder={t('IP ya Router (192.168.1.1)', 'Router IP (192.168.1.1)')}
+                  placeholder="IP (mf: 192.168.1.1)"
                   className="h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
                 />
-                {branches.length > 0 && (
-                  <select
-                    value={routerBranchId}
-                    onChange={(e) => setRouterBranchId(e.target.value)}
-                    className="sm:col-span-2 h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs"
-                  >
-                    <option value="">{t('Tawi Lolote', 'Any Branch')}</option>
-                    {branches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name} ({b.code})
-                      </option>
+                <select
+                  value={routerBranchId}
+                  onChange={(e) => setRouterBranchId(e.target.value)}
+                  className="sm:col-span-2 h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs"
+                >
+                  <option value="">{t('Tawi Lolote', 'Any Branch')}</option>
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name} ({b.code})
+                    </option>
                     ))}
-                  </select>
-                )}
+                </select>
               </div>
               <button
                 type="submit"
