@@ -624,6 +624,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       {/* Royal Blue Executive Brand Panel */}
       <aside className="lg:col-span-5 bg-royal-950 text-white px-6 py-8 sm:px-10 lg:px-12 lg:py-12 flex flex-col justify-between">
         <div>
+          {/* Festive Christmas / X-mas Greeting Banner */}
+          <div className="mb-4 rounded-xl bg-gradient-to-r from-red-600 via-rose-600 to-emerald-600 p-3 text-white text-xs font-bold shadow-lg flex items-center justify-between gap-2 animate-pulse">
+            <div className="flex items-center gap-2">
+              <span className="text-lg">🎄</span>
+              <span>Heri ya Sikukuu ya Krismasi na Mwaka Mpya kutoka AVALON! 🎅🎁</span>
+            </div>
+            <span className="bg-white/20 px-2 py-0.5 rounded text-[10px] uppercase font-mono">X-Mas Special</span>
+          </div>
+
           <div className="flex items-center justify-between gap-2">
             <BrandMark
               variant="light"

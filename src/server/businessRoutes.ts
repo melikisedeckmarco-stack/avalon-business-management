@@ -1366,6 +1366,118 @@ export function registerBusinessRoutes(
     }
   });
 
+  // 5. Delete store/branch (Owner only)
+  app.delete('/api/business/branches/:id', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can delete stores/branches.' });
+      return;
+    }
+    const branchId = asStr(req.params.id);
+    try {
+      withDbTransaction(() => {
+        const state = getBusinessState();
+        const idx = state.branches.findIndex((b) => b.id === branchId);
+        if (idx < 0) throw { status: 404, message: 'Store not found.' };
+        const branch = state.branches[idx];
+        state.branches.splice(idx, 1);
+        state.inventory = state.inventory.filter((inv) => inv.branchId !== branchId);
+        state.terminals = state.terminals.filter((t) => t.branchId !== branchId);
+        state.stockCounts = state.stockCounts.filter((c) => c.branchId !== branchId);
+        state.stockTransfers = state.stockTransfers.filter(
+          (tr) => tr.fromBranchId !== branchId && tr.toBranchId !== branchId
+        );
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: branch.businessId,
+          branchId: 'ALL',
+          deviceId: user.deviceId,
+          action: 'STORE_DELETED',
+          summary: `Deleted store ${branch.name} (${branch.code})`,
+          severity: 'WARNING',
+        });
+
+        saveBusinessState(state);
+      });
+      res.json({ ok: true });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Failed to delete store.' });
+    }
+  });
+
+  // 6. Delete entire business (Owner only)
+  app.delete('/api/business/businesses/:id', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can delete businesses.' });
+      return;
+    }
+    const businessId = asStr(req.params.id);
+    try {
+      withDbTransaction(() => {
+        const state = getBusinessState();
+        const bizIdx = state.businesses.findIndex((b) => b.id === businessId);
+        if (bizIdx < 0) throw { status: 404, message: 'Business not found.' };
+        const biz = state.businesses[bizIdx];
+
+        const removedBranchIds = new Set(
+          state.branches.filter((b) => b.businessId === businessId).map((b) => b.id)
+        );
+        const removedProductIds = new Set(
+          state.products.filter((p) => p.businessId === businessId).map((p) => p.id)
+        );
+
+        state.businesses.splice(bizIdx, 1);
+        state.branches = state.branches.filter((b) => b.businessId !== businessId);
+        state.terminals = state.terminals.filter(
+          (t) => t.businessId !== businessId && !removedBranchIds.has(t.branchId)
+        );
+        state.products = state.products.filter((p) => p.businessId !== businessId);
+        state.inventory = state.inventory.filter(
+          (inv) => !removedBranchIds.has(inv.branchId) && !removedProductIds.has(inv.productId)
+        );
+        state.stockMovements = state.stockMovements.filter(
+          (m) => m.businessId !== businessId && !removedBranchIds.has(m.branchId)
+        );
+        state.stockTransfers = state.stockTransfers.filter((tr) => tr.businessId !== businessId);
+        state.stockCounts = state.stockCounts.filter((c) => c.businessId !== businessId);
+        state.categories = state.categories.filter((c) => c.businessId !== businessId);
+        state.sales = state.sales.filter((s) => s.businessId !== businessId);
+        state.suppliers = state.suppliers.filter((sup) => sup.businessId !== businessId);
+        state.purchaseOrders = state.purchaseOrders.filter((po) => po.businessId !== businessId);
+        state.supplierPayments = state.supplierPayments.filter(
+          (sp) => sp.businessId !== businessId
+        );
+        state.customers = state.customers.filter((cust) => cust.businessId !== businessId);
+        state.shifts = state.shifts.filter((sh) => sh.businessId !== businessId);
+        state.attendance = state.attendance.filter((a) => a.businessId !== businessId);
+        state.expenses = state.expenses.filter((exp) => exp.businessId !== businessId);
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: 'ALL',
+          branchId: 'ALL',
+          deviceId: user.deviceId,
+          action: 'BUSINESS_DELETED',
+          summary: `Deleted entire business ${biz.name} (${biz.code}) and all related records`,
+          severity: 'WARNING',
+        });
+
+        saveBusinessState(state);
+      });
+      res.json({ ok: true });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Failed to delete business.' });
+    }
+  });
+
   // 5. Categories
   app.post('/api/business/categories', requireAuth, (req: AuthedBizRequest, res) => {
     const user = req.authUser!;

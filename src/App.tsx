@@ -2414,6 +2414,27 @@ export default function App() {
               onCreateBranch={(p) =>
                 bizRequest('/api/business/branches', 'POST', p)
               }
+              onDeleteBusiness={async (bizId) => {
+                const res = await bizRequest(
+                  `/api/business/businesses/${bizId}`,
+                  'DELETE'
+                );
+                if (res.ok && selectedBusinessId === bizId) {
+                  setSelectedBusinessId('');
+                  setSelectedBizBranchId('ALL');
+                }
+                return res;
+              }}
+              onDeleteBranch={async (branchId) => {
+                const res = await bizRequest(
+                  `/api/business/branches/${branchId}`,
+                  'DELETE'
+                );
+                if (res.ok && selectedBizBranchId === branchId) {
+                  setSelectedBizBranchId('ALL');
+                }
+                return res;
+              }}
               onSelectBusiness={(bizId) => {
                 setSelectedBusinessId(bizId);
                 setSelectedBizBranchId('ALL');

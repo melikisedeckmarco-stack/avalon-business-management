@@ -5,6 +5,7 @@ import {
   Settings2,
   ShieldAlert,
   Store,
+  Trash2,
   X,
 } from 'lucide-react';
 import type {
@@ -46,6 +47,12 @@ interface BusinessSettingsViewProps {
     managerName: string;
     openingPosCashTzs: number;
   }) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteBusiness?: (
+    businessId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteBranch?: (
+    branchId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onSelectBusiness: (businessId: string) => void;
 }
 
@@ -57,6 +64,8 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
   onCreateBusiness,
   onUpdateBusinessSettings,
   onCreateBranch,
+  onDeleteBusiness,
+  onDeleteBranch,
   onSelectBusiness,
 }) => {
   const canEditSettings =
@@ -100,6 +109,11 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
   const [bzBranchName, setBzBranchName] = useState('');
   const [bzBranchCode, setBzBranchCode] = useState('');
   const [bzRegion, setBzRegion] = useState('Dar es Salaam');
+
+  // Delete confirmation state (no window.confirm inside iframe)
+  const [confirmDeleteBranch, setConfirmDeleteBranch] = useState<BusinessBranch | null>(null);
+  const [confirmDeleteBiz, setConfirmDeleteBiz] = useState<boolean>(false);
+  const [deleting, setDeleting] = useState<boolean>(false);
 
   const bizAuditLogs = useMemo(
     () =>
@@ -179,6 +193,45 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
       onSelectBusiness(res.business.id);
     }
     setFeedback({ type: 'ok', text: 'Created new independent business.' });
+  };
+
+  const handleConfirmDeleteBranch = async () => {
+    if (!confirmDeleteBranch || !onDeleteBranch) return;
+    setDeleting(true);
+    try {
+      const res = await onDeleteBranch(confirmDeleteBranch.id);
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Could not delete store.' });
+        return;
+      }
+      setFeedback({
+        type: 'ok',
+        text: `Store "${confirmDeleteBranch.name}" deleted.`,
+      });
+      setConfirmDeleteBranch(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleConfirmDeleteBusiness = async () => {
+    if (!business || !onDeleteBusiness) return;
+    setDeleting(true);
+    try {
+      const deletedName = business.name;
+      const res = await onDeleteBusiness(business.id);
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Could not delete business.' });
+        return;
+      }
+      setConfirmDeleteBiz(false);
+      setFeedback({
+        type: 'ok',
+        text: `Business "${deletedName}" and all related records deleted.`,
+      });
+    } finally {
+      setDeleting(false);
+    }
   };
 
   return (
@@ -282,11 +335,24 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
                     Manager: {br.managerName} · {br.phone}
                   </div>
                 </div>
-                <div className="text-right font-mono tabular-nums">
-                  <div className="text-[10px] text-slate-500">Opening POS Cash</div>
-                  <div className="font-bold text-royal-950">
-                    {formatTzs(br.openingPosCashTzs)}
+                <div className="flex items-start gap-2.5 shrink-0">
+                  <div className="text-right font-mono tabular-nums">
+                    <div className="text-[10px] text-slate-500">Opening POS Cash</div>
+                    <div className="font-bold text-royal-950">
+                      {formatTzs(br.openingPosCashTzs)}
+                    </div>
                   </div>
+                  {canCreateBusiness && onDeleteBranch && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteBranch(br)}
+                      title={`Delete store ${br.name}`}
+                      className="min-h-[34px] px-2.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Futa</span>
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
@@ -375,7 +441,19 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
           </div>
 
           {canEditSettings && (
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              {canCreateBusiness && onDeleteBusiness ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteBiz(true)}
+                  className="min-h-[44px] px-4 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Futa Biashara (Delete Business)</span>
+                </button>
+              ) : (
+                <span />
+              )}
               <button
                 type="submit"
                 className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
@@ -651,6 +729,74 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Confirm Delete Store Modal */}
+      {confirmDeleteBranch && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-md p-6 space-y-4">
+            <h2 className="font-display text-lg font-bold text-red-700">
+              Futa Tawi / Store?
+            </h2>
+            <p className="text-xs text-slate-700 leading-relaxed">
+              Una uhakika unataka kufuta tawi <strong>{confirmDeleteBranch.name}</strong> (
+              <span className="font-mono">{confirmDeleteBranch.code}</span>)? Vifaa vya POS na
+              hesabu ya stoo ya tawi hili vitaondolewa.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setConfirmDeleteBranch(null)}
+                className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                Ghairi
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void handleConfirmDeleteBranch()}
+                className="min-h-[42px] px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+              >
+                {deleting ? 'Inafuta...' : 'Ndiyo, Futa Tawi'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Delete Business Modal */}
+      {confirmDeleteBiz && business && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-md p-6 space-y-4">
+            <h2 className="font-display text-lg font-bold text-red-700">
+              Futa Biashara Yote?
+            </h2>
+            <p className="text-xs text-slate-700 leading-relaxed">
+              Una uhakika unataka kufuta kabisa biashara <strong>{business.name}</strong> (
+              <span className="font-mono">{business.code}</span>)? Matawi yote, bidhaa, stoo,
+              mauzo, wateja, na rekodi zote za biashara hii zitafutwa kabisa.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setConfirmDeleteBiz(false)}
+                className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                Ghairi
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void handleConfirmDeleteBusiness()}
+                className="min-h-[42px] px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+              >
+                {deleting ? 'Inafuta...' : 'Ndiyo, Futa Biashara'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -476,7 +476,9 @@ export interface PosSale {
 export type BusinessAuditAction =
   | 'BUSINESS_CREATED'
   | 'BUSINESS_UPDATED'
+  | 'BUSINESS_DELETED'
   | 'STORE_CREATED'
+  | 'STORE_DELETED'
   | 'PRODUCT_CREATED'
   | 'PRODUCT_UPDATED'
   | 'PRODUCT_BULK_UPDATED'
