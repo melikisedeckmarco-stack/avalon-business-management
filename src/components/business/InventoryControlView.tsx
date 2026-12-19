@@ -18,6 +18,7 @@ import type {
 } from '../../businessTypes.ts';
 import type { UserAccount } from '../../types.ts';
 import { formatDateTime, formatTzs } from '../../utils/formatters.ts';
+import { useLanguage } from '../../i18n.tsx';
 
 interface InventoryControlViewProps {
   user: UserAccount;
@@ -67,6 +68,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
   onCreateTransfer,
   onTransitionTransfer,
 }) => {
+  const { t } = useLanguage();
   const effectiveBranchId =
     selectedBranchId !== 'ALL' && branches.some((b) => b.id === selectedBranchId)
       ? selectedBranchId
@@ -213,7 +215,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
   }, [stockRows]);
 
   const bizTransfers = useMemo(
-    () => state.stockTransfers.filter((t) => t.businessId === business.id),
+    () => state.stockTransfers.filter((trf) => trf.businessId === business.id),
     [state.stockTransfers, business.id]
   );
 
@@ -246,13 +248,13 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
         reason: adjReason.trim(),
       });
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'Adjustment failed.' });
+        setFeedback({ type: 'err', text: res.error || t('Marekebisho yameshindikana.', 'Adjustment failed.') });
         return;
       }
       setAdjTarget(null);
       setAdjDelta('0');
       setAdjReason('');
-      setFeedback({ type: 'ok', text: 'Stock balance adjusted and logged.' });
+      setFeedback({ type: 'ok', text: t('Salio la stoki limerekebishwa na kurekodiwa.', 'Stock balance adjusted and logged.') });
     } finally {
       setSubmitting(false);
     }
@@ -275,7 +277,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
       }));
 
     if (itemsToSubmit.length === 0) {
-      setFeedback({ type: 'err', text: 'Enter counted quantities for at least one item.' });
+      setFeedback({ type: 'err', text: t('Weka idadi iliyohesabiwa kwa angalau bidhaa moja.', 'Enter counted quantities for at least one item.') });
       return;
     }
 
@@ -289,12 +291,12 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
         items: itemsToSubmit,
       });
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'Stock count submission failed.' });
+        setFeedback({ type: 'err', text: res.error || t('Uhakiki wa stoki umeshindikana.', 'Stock count submission failed.') });
         return;
       }
       setCountedMap({});
       setCountNotes('');
-      setFeedback({ type: 'ok', text: 'Physical stock count confirmed & variances posted.' });
+      setFeedback({ type: 'ok', text: t('Hesabu halisi ya stoki imethibitishwa na tofauti zimewekwa.', 'Physical stock count confirmed & variances posted.') });
     } finally {
       setSubmitting(false);
     }
@@ -322,7 +324,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
         ],
       });
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'Transfer failed.' });
+        setFeedback({ type: 'err', text: res.error || t('Uhamisho umeshindikana.', 'Transfer failed.') });
         return;
       }
       setShowTransferModal(false);
@@ -330,8 +332,8 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
       setFeedback({
         type: 'ok',
         text: trfDispatchNow
-          ? 'Transfer dispatched (IN TRANSIT). Destination store must confirm receipt.'
-          : 'Transfer created as PENDING.',
+          ? t('Uhamisho umetumwa (NJIANI). Duka pokezi linapaswa kuthibitisha kupokea.', 'Transfer dispatched (IN TRANSIT). Destination store must confirm receipt.')
+          : t('Uhamisho umeundwa kama UNASUBIRI.', 'Transfer created as PENDING.'),
       });
     } finally {
       setSubmitting(false);
@@ -347,7 +349,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
     try {
       const res = await onTransitionTransfer(transferId, status);
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'Transfer update failed.' });
+        setFeedback({ type: 'err', text: res.error || t('Kusasisha uhamisho kumeshindikana.', 'Transfer update failed.') });
       }
     } finally {
       setSubmitting(false);
@@ -360,16 +362,16 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-royal-950">
-            Inventory Control · {business.name}
+            {t('Usimamizi wa Stoki', 'Inventory Control')} · {business.name}
           </h1>
           <p className="text-xs sm:text-sm text-slate-600">
-            Store-level stock balances, valuation, counts, and same-business transfers.
+            {t('Salio la stoki kwa duka, thamani, uhakiki wa hesabu, na uhamisho ndani ya biashara moja.', 'Store-level stock balances, valuation, counts, and same-business transfers.')}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <select
-            aria-label="Select store for inventory"
+            aria-label={t('Chagua duka kwa ajili ya stoki', 'Select store for inventory')}
             value={effectiveBranchId}
             onChange={(e) => onSelectBranch(e.target.value)}
             className="h-11 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-royal-950"
@@ -393,7 +395,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
               className="min-h-[44px] px-4 rounded-xl bg-royal-900 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <ArrowLeftRight className="w-4 h-4 text-amber-400" />
-              <span>Transfer Stock</span>
+              <span>{t('Hamisha Stoki', 'Transfer Stock')}</span>
             </button>
           )}
         </div>
@@ -402,32 +404,32 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <div className="text-xs text-slate-500 font-medium">Low / Out Alerts</div>
+          <div className="text-xs text-slate-500 font-medium">{t('Tahadhari: Ndogo / Imeisha', 'Low / Out Alerts')}</div>
           <div className="mt-1 flex items-baseline gap-2 tabular-nums">
             <span className="font-display text-xl font-bold text-amber-700">
-              {valuation.lowCount} Low
+              {valuation.lowCount} {t('Ndogo', 'Low')}
             </span>
             <span className="text-xs font-semibold text-red-700">
-              {valuation.outCount} Out
+              {valuation.outCount} {t('Imeisha', 'Out')}
             </span>
           </div>
         </div>
         {canViewCost && (
           <>
             <div className="bg-white border border-slate-200 rounded-2xl p-4">
-              <div className="text-xs text-slate-500 font-medium">Stock Valuation (Cost)</div>
+              <div className="text-xs text-slate-500 font-medium">{t('Thamani ya Stoki (Gharama)', 'Stock Valuation (Cost)')}</div>
               <div className="mt-1 font-display text-xl font-bold text-royal-950 tabular-nums">
                 {formatTzs(valuation.costValue)}
               </div>
             </div>
             <div className="bg-white border border-slate-200 rounded-2xl p-4">
-              <div className="text-xs text-slate-500 font-medium">Retail Stock Value</div>
+              <div className="text-xs text-slate-500 font-medium">{t('Thamani ya Mauzo ya Rejareja', 'Retail Stock Value')}</div>
               <div className="mt-1 font-display text-xl font-bold text-royal-950 tabular-nums">
                 {formatTzs(valuation.retailValue)}
               </div>
             </div>
             <div className="bg-white border border-slate-200 rounded-2xl p-4">
-              <div className="text-xs text-slate-500 font-medium">Potential Margin</div>
+              <div className="text-xs text-slate-500 font-medium">{t('Faida Tarajiwa', 'Potential Margin')}</div>
               <div className="mt-1 font-display text-xl font-bold text-emerald-700 tabular-nums">
                 {formatTzs(valuation.potentialProfit)}
               </div>
@@ -454,18 +456,18 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
       {/* Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
         {[
-          { id: 'STOCK' as const, label: 'Branch Stock Levels', icon: Package },
-          { id: 'COUNTS' as const, label: 'Physical Stock Counts', icon: ClipboardCheck },
-          { id: 'TRANSFERS' as const, label: `Stock Transfers (${bizTransfers.length})`, icon: Truck },
-          { id: 'MOVEMENTS' as const, label: `Movement History (${bizMovements.length})`, icon: History },
-        ].map((t) => {
-          const Icon = t.icon;
-          const active = tab === t.id;
+          { id: 'STOCK' as const, label: t('Salio la Stoki kwa Tawi', 'Branch Stock Levels'), icon: Package },
+          { id: 'COUNTS' as const, label: t('Hesabu Halisi ya Stoki', 'Physical Stock Counts'), icon: ClipboardCheck },
+          { id: 'TRANSFERS' as const, label: t(`Uhamisho wa Stoki (${bizTransfers.length})`, `Stock Transfers (${bizTransfers.length})`), icon: Truck },
+          { id: 'MOVEMENTS' as const, label: t(`Historia ya Mwenendo (${bizMovements.length})`, `Movement History (${bizMovements.length})`), icon: History },
+        ].map((tabItem) => {
+          const Icon = tabItem.icon;
+          const active = tab === tabItem.id;
           return (
             <button
-              key={t.id}
+              key={tabItem.id}
               type="button"
-              onClick={() => setTab(t.id)}
+              onClick={() => setTab(tabItem.id)}
               className={`min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
                 active
                   ? 'bg-royal-900 text-white'
@@ -473,7 +475,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
               }`}
             >
               <Icon className="w-4 h-4" />
-              <span>{t.label}</span>
+              <span>{tabItem.label}</span>
             </button>
           );
         })}
@@ -495,14 +497,14 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                       : 'bg-slate-100 text-slate-700'
                   }`}
                 >
-                  {f === 'ALL' ? 'All Items' : f === 'LOW' ? 'Low Stock' : 'Out of Stock'}
+                  {f === 'ALL' ? t('Bidhaa Zote', 'All Items') : f === 'LOW' ? t('Stoki Ndogo', 'Low Stock') : t('Imeisha', 'Out of Stock')}
                 </button>
               ))}
             </div>
             <span className="text-xs text-slate-500">
-              Negative stock selling:{' '}
+              {t('Kuuza stoki hasi:', 'Negative stock selling:')}{' '}
               <strong className={business.allowNegativeStock ? 'text-amber-700' : 'text-emerald-700'}>
-                {business.allowNegativeStock ? 'Allowed' : 'Blocked'}
+                {business.allowNegativeStock ? t('Inaruhusiwa', 'Allowed') : t('Imezuiwa', 'Blocked')}
               </strong>
             </span>
           </div>
@@ -511,12 +513,12 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  <th className="py-3 px-4">Item</th>
-                  <th className="py-3 px-4 text-right">On Hand</th>
-                  <th className="py-3 px-4 text-right">Min Alert</th>
-                  {canViewCost && <th className="py-3 px-4 text-right">Cost Valuation</th>}
-                  <th className="py-3 px-4 text-right">Retail Value</th>
-                  {canAdjust && <th className="py-3 px-4 text-right">Adjust</th>}
+                  <th className="py-3 px-4">{t('Bidhaa', 'Item')}</th>
+                  <th className="py-3 px-4 text-right">{t('Iliyopo', 'On Hand')}</th>
+                  <th className="py-3 px-4 text-right">{t('Kiwango cha Tahadhari', 'Min Alert')}</th>
+                  {canViewCost && <th className="py-3 px-4 text-right">{t('Thamani ya Gharama', 'Cost Valuation')}</th>}
+                  <th className="py-3 px-4 text-right">{t('Thamani ya Rejareja', 'Retail Value')}</th>
+                  {canAdjust && <th className="py-3 px-4 text-right">{t('Rekebisha', 'Adjust')}</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
@@ -570,7 +572,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                             className="min-h-[36px] px-3 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-royal-900 inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Sliders className="w-3.5 h-3.5" />
-                            <span>Adjust</span>
+                            <span>{t('Rekebisha', 'Adjust')}</span>
                           </button>
                         </td>
                       )}
@@ -594,10 +596,10 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="font-display text-base font-bold text-royal-950">
-                    New Physical Stock Count · {branchNameMap.get(effectiveBranchId)}
+                    {t('Hesabu Mpya ya Stoki', 'New Physical Stock Count')} · {branchNameMap.get(effectiveBranchId)}
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Enter physical shelf counts; variances automatically adjust stock and audit logs.
+                    {t('Weka idadi halisi iliyopo rafuni; tofauti zinarekebisha stoki na kumbukumbu za ukaguzi moja kwa moja.', 'Enter physical shelf counts; variances automatically adjust stock and audit logs.')}
                   </p>
                 </div>
                 <select
@@ -605,8 +607,8 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                   onChange={(e) => setCountScope(e.target.value as 'FULL' | 'PARTIAL')}
                   className="h-10 px-3 rounded-xl border border-slate-200 text-xs font-semibold bg-slate-50"
                 >
-                  <option value="PARTIAL">Partial Count (entered items)</option>
-                  <option value="FULL">Full Store Count</option>
+                  <option value="PARTIAL">{t('Hesabu ya Sehemu (bidhaa zilizojazwa)', 'Partial Count (entered items)')}</option>
+                  <option value="FULL">{t('Hesabu Kamili ya Duka', 'Full Store Count')}</option>
                 </select>
               </div>
 
@@ -614,10 +616,10 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="bg-slate-50 sticky top-0 border-b border-slate-200 text-slate-500 uppercase">
                     <tr>
-                      <th className="py-2.5 px-3">Product</th>
-                      <th className="py-2.5 px-3 text-right">System Expected</th>
-                      <th className="py-2.5 px-3 text-right">Counted Qty</th>
-                      <th className="py-2.5 px-3 text-right">Variance</th>
+                      <th className="py-2.5 px-3">{t('Bidhaa', 'Product')}</th>
+                      <th className="py-2.5 px-3 text-right">{t('Kwenye Mfumo', 'System Expected')}</th>
+                      <th className="py-2.5 px-3 text-right">{t('Iliyohesabiwa', 'Counted Qty')}</th>
+                      <th className="py-2.5 px-3 text-right">{t('Tofauti', 'Variance')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -670,7 +672,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                   type="text"
                   value={countNotes}
                   onChange={(e) => setCountNotes(e.target.value)}
-                  placeholder="Count notes (e.g., Monthly shelf verification)"
+                  placeholder={t('Maelezo ya hesabu (mf., Uhakiki wa rafu wa mwezi)', 'Count notes (e.g., Monthly shelf verification)')}
                   className="flex-1 h-11 px-3 rounded-xl border border-slate-200 text-xs"
                 />
                 <button
@@ -678,7 +680,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                   disabled={submitting}
                   className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                 >
-                  {submitting ? 'Submitting...' : 'Confirm Stock Count'}
+                  {submitting ? t('Inatuma...', 'Submitting...') : t('Thibitisha Hesabu ya Stoki', 'Confirm Stock Count')}
                 </button>
               </div>
             </form>
@@ -687,10 +689,10 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
           {/* Count History */}
           <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
             <h3 className="font-display text-sm font-bold text-royal-950">
-              Completed Stock Counts ({bizCounts.length})
+              {t(`Hesabu Zilizokamilika (${bizCounts.length})`, `Completed Stock Counts (${bizCounts.length})`)}
             </h3>
             {bizCounts.length === 0 ? (
-              <p className="text-xs text-slate-500">No stock counts recorded yet.</p>
+              <p className="text-xs text-slate-500">{t('Hakuna hesabu ya stoki iliyorekodiwa bado.', 'No stock counts recorded yet.')}</p>
             ) : (
               <div className="space-y-2">
                 {bizCounts.map((c) => (
@@ -704,7 +706,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                         {c.scope}
                       </span>{' '}
                       <span className="text-slate-600">
-                        {branchNameMap.get(c.branchId)} · {c.items.length} item(s)
+                        {branchNameMap.get(c.branchId)} · {c.items.length} {t('bidhaa', 'item(s)')}
                       </span>
                     </div>
                     <div className="text-slate-500">
@@ -724,16 +726,16 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
           <div className="flex items-center justify-between">
             <div>
               <h2 className="font-display text-base font-bold text-royal-950">
-                Inter-Branch Transfers · {business.name} Only
+                {t('Uhamisho Kati ya Matawi', 'Inter-Branch Transfers')} · {business.name} {t('Pekee', 'Only')}
               </h2>
               <p className="text-xs text-slate-500">
-                Cross-business stock transfers are strictly blocked by backend isolation.
+                {t('Uhamisho wa stoki kati ya biashara tofauti umezuiwa kabisa na mfumo.', 'Cross-business stock transfers are strictly blocked by backend isolation.')}
               </p>
             </div>
           </div>
 
           {bizTransfers.length === 0 ? (
-            <p className="text-xs text-slate-500 py-6 text-center">No stock transfers yet.</p>
+            <p className="text-xs text-slate-500 py-6 text-center">{t('Hakuna uhamisho wa stoki bado.', 'No stock transfers yet.')}</p>
           ) : (
             <div className="space-y-3">
               {bizTransfers.map((trf) => (
@@ -779,7 +781,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                             onClick={() => void handleTransitionTransferSafe(trf.id, 'IN_TRANSIT')}
                             className="min-h-[38px] px-3 rounded-lg bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                           >
-                            Dispatch Now
+                            {t('Tuma Sasa', 'Dispatch Now')}
                           </button>
                           <button
                             type="button"
@@ -787,7 +789,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                             onClick={() => void handleTransitionTransferSafe(trf.id, 'CANCELLED')}
                             className="min-h-[38px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer disabled:opacity-60"
                           >
-                            Cancel
+                            {t('Ghairi', 'Cancel')}
                           </button>
                         </>
                       )}
@@ -799,7 +801,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                           className="min-h-[38px] px-3.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Confirm Receipt</span>
+                          <span>{t('Thibitisha Kupokea', 'Confirm Receipt')}</span>
                         </button>
                       )}
                     </div>
@@ -818,14 +820,14 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
-                  <th className="py-3 px-4">Time</th>
-                  <th className="py-3 px-4">Branch</th>
-                  <th className="py-3 px-4">Product</th>
-                  <th className="py-3 px-4">Movement Type</th>
-                  <th className="py-3 px-4 text-right">Delta</th>
-                  <th className="py-3 px-4 text-right">Balance After</th>
-                  <th className="py-3 px-4">Ref / Reason</th>
-                  <th className="py-3 px-4">By</th>
+                  <th className="py-3 px-4">{t('Muda', 'Time')}</th>
+                  <th className="py-3 px-4">{t('Tawi', 'Branch')}</th>
+                  <th className="py-3 px-4">{t('Bidhaa', 'Product')}</th>
+                  <th className="py-3 px-4">{t('Aina ya Mwenendo', 'Movement Type')}</th>
+                  <th className="py-3 px-4 text-right">{t('Tofauti', 'Delta')}</th>
+                  <th className="py-3 px-4 text-right">{t('Salio Baada', 'Balance After')}</th>
+                  <th className="py-3 px-4">{t('Kumb / Sababu', 'Ref / Reason')}</th>
+                  <th className="py-3 px-4">{t('Na', 'By')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -871,7 +873,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
           >
             <div className="flex items-center justify-between">
               <h2 className="font-display text-lg font-bold text-royal-950">
-                Adjust Stock · {adjTarget.label}
+                {t('Rekebisha Stoki', 'Adjust Stock')} · {adjTarget.label}
               </h2>
               <button
                 type="button"
@@ -882,12 +884,12 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
               </button>
             </div>
             <div className="text-xs text-slate-600 bg-slate-50 rounded-xl p-3">
-              Store: <strong>{branchNameMap.get(effectiveBranchId)}</strong> · Current On Hand:{' '}
+              {t('Duka:', 'Store:')} <strong>{branchNameMap.get(effectiveBranchId)}</strong> · {t('Iliyopo Sasa:', 'Current On Hand:')}{' '}
               <strong className="font-mono">{adjTarget.currentQty}</strong>
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Quantity Delta (+ to add, - to deduct)
+                {t('Mabadiliko ya Idadi (+ kuongeza, - kupunguza)', 'Quantity Delta (+ to add, - to deduct)')}
               </label>
               <input
                 type="number"
@@ -899,7 +901,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Mandatory Explanation (min 5 characters)
+                {t('Maelezo ya Lazima (angalau herufi 5)', 'Mandatory Explanation (min 5 characters)')}
               </label>
               <textarea
                 rows={3}
@@ -907,13 +909,13 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                 minLength={5}
                 value={adjReason}
                 onChange={(e) => setAdjReason(e.target.value)}
-                placeholder="e.g., Damaged carton during storage handling"
+                placeholder={t('mf., Katoni iliyoharibika wakati wa kuhifadhi', 'e.g., Damaged carton during storage handling')}
                 className="w-full p-3 rounded-xl border border-slate-200 text-xs"
               />
             </div>
             <div className="flex items-center gap-2 text-[11px] text-amber-800">
               <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>All stock adjustments are permanently recorded in the movement ledger.</span>
+              <span>{t('Marekebisho yote ya stoki yanarekodiwa daima kwenye daftari la mwenendo.', 'All stock adjustments are permanently recorded in the movement ledger.')}</span>
             </div>
             <div className="flex justify-end gap-2">
               <button
@@ -921,14 +923,14 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                 onClick={() => setAdjTarget(null)}
                 className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
               >
-                Cancel
+                {t('Ghairi', 'Cancel')}
               </button>
               <button
                 type="submit"
                 disabled={submitting}
                 className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                {submitting ? 'Saving...' : 'Confirm Adjustment'}
+                {submitting ? t('Inahifadhi...', 'Saving...') : t('Thibitisha Marekebisho', 'Confirm Adjustment')}
               </button>
             </div>
           </form>
@@ -944,7 +946,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
           >
             <div className="flex items-center justify-between">
               <h2 className="font-display text-lg font-bold text-royal-950">
-                New Inter-Branch Transfer
+                {t('Uhamisho Mpya Kati ya Matawi', 'New Inter-Branch Transfer')}
               </h2>
               <button
                 type="button"
@@ -956,7 +958,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">From Store</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">{t('Kutoka Duka', 'From Store')}</label>
                 <select
                   value={trfFromId}
                   onChange={(e) => setTrfFromId(e.target.value)}
@@ -970,7 +972,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">To Store</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">{t('Kwenda Duka', 'To Store')}</label>
                 <select
                   value={trfToId}
                   onChange={(e) => setTrfToId(e.target.value)}
@@ -985,7 +987,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
               </div>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Product / Variant</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">{t('Bidhaa / Aina', 'Product / Variant')}</label>
               <select
                 value={trfItemKey}
                 onChange={(e) => setTrfItemKey(e.target.value)}
@@ -993,13 +995,13 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
               >
                 {stockRows.map((r) => (
                   <option key={r.key} value={r.key}>
-                    {r.name} ({r.sku}) · Avail: {r.qty}
+                    {r.name} ({r.sku}) · {t('Zilizopo:', 'Avail:')} {r.qty}
                   </option>
                 ))}
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Quantity</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">{t('Idadi', 'Quantity')}</label>
               <input
                 type="number"
                 min={1}
@@ -1010,12 +1012,12 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Transfer Notes</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">{t('Maelezo ya Uhamisho', 'Transfer Notes')}</label>
               <input
                 type="text"
                 value={trfNotes}
                 onChange={(e) => setTrfNotes(e.target.value)}
-                placeholder="Reason or courier ref"
+                placeholder={t('Sababu au namba ya msafirishaji', 'Reason or courier ref')}
                 className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
               />
             </div>
@@ -1026,7 +1028,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                 onChange={(e) => setTrfDispatchNow(e.target.checked)}
                 className="w-4 h-4 accent-royal-900"
               />
-              <span>Dispatch immediately (deducts source stock &amp; sets IN TRANSIT)</span>
+              <span>{t('Tuma mara moja (inapunguza stoki chanzo & kuweka NJIANI)', 'Dispatch immediately (deducts source stock & sets IN TRANSIT)')}</span>
             </label>
             <div className="flex justify-end gap-2 pt-2">
               <button
@@ -1034,14 +1036,14 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                 onClick={() => setShowTransferModal(false)}
                 className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
               >
-                Cancel
+                {t('Ghairi', 'Cancel')}
               </button>
               <button
                 type="submit"
                 disabled={submitting}
                 className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                {submitting ? 'Creating...' : 'Create Transfer'}
+                {submitting ? t('Inaunda...', 'Creating...') : t('Unda Uhamisho', 'Create Transfer')}
               </button>
             </div>
           </form>

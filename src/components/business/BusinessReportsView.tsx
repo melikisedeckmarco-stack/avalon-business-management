@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Download, Printer } from 'lucide-react';
 import type { Business, BusinessAppState, BusinessBranch } from '../../businessTypes.ts';
+import { useLanguage } from '../../i18n.tsx';
 import type { UserAccount } from '../../types.ts';
 import { formatDateTime, formatTzs } from '../../utils/formatters.ts';
 import {
@@ -42,6 +43,7 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
   state,
   onExportAudit,
 }) => {
+  const { t } = useLanguage();
   const canExport =
     user.role === 'OWNER' ||
     user.role === 'AUDITOR' ||
@@ -266,16 +268,16 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
   };
 
   const REPORT_TABS: Array<{ id: ReportTab; label: string; hide?: boolean }> = [
-    { id: 'SUMMARY', label: '1. Sales Summary' },
-    { id: 'BY_PRODUCT', label: '2. By Product' },
-    { id: 'BY_CATEGORY', label: '3. By Category' },
-    { id: 'BY_EMPLOYEE', label: '4. By Employee' },
-    { id: 'BY_STORE', label: '5. By Store' },
-    { id: 'BY_PAYMENT', label: '6. Payment Methods' },
-    { id: 'TAX_REFUNDS', label: '7. Discounts/Tax/Refunds' },
-    { id: 'PROFIT_COGS', label: '8. Gross Profit & COGS', hide: !canViewCost },
-    { id: 'INVENTORY', label: '9. Inventory Valuation' },
-    { id: 'OPERATIONS', label: '10. POs, Customers & Shifts' },
+    { id: 'SUMMARY', label: t('1. Muhtasari wa Mauzo', '1. Sales Summary') },
+    { id: 'BY_PRODUCT', label: t('2. Kwa Bidhaa', '2. By Product') },
+    { id: 'BY_CATEGORY', label: t('3. Kwa Kategoria', '3. By Category') },
+    { id: 'BY_EMPLOYEE', label: t('4. Kwa Mfanyakazi', '4. By Employee') },
+    { id: 'BY_STORE', label: t('5. Kwa Duka', '5. By Store') },
+    { id: 'BY_PAYMENT', label: t('6. Njia za Malipo', '6. Payment Methods') },
+    { id: 'TAX_REFUNDS', label: t('7. Punguzo/Kodi/Marejesho', '7. Discounts/Tax/Refunds') },
+    { id: 'PROFIT_COGS', label: t('8. Faida Ghafi & Gharama', '8. Gross Profit & COGS'), hide: !canViewCost },
+    { id: 'INVENTORY', label: t('9. Thamani ya Stoo', '9. Inventory Valuation') },
+    { id: 'OPERATIONS', label: t('10. PO, Wateja & Zamu', '10. POs, Customers & Shifts') },
   ];
 
   return (
@@ -284,21 +286,24 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 no-print">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-royal-950">
-            Business Reports · {business.name}
+            {t('Ripoti za Biashara', 'Business Reports')} · {business.name}
           </h1>
           <p className="text-xs sm:text-sm text-slate-600">
-            Isolated business sales, COGS, tax, inventory, and operational reporting.
+            {t(
+              'Ripoti zilizotengwa za mauzo, gharama ya bidhaa (COGS), kodi, stoo na uendeshaji.',
+              'Isolated business sales, COGS, tax, inventory, and operational reporting.'
+            )}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <select
-            aria-label="Filter report branch"
+            aria-label={t('Chuja tawi la ripoti', 'Filter report branch')}
             value={selectedBranchId}
             onChange={(e) => onSelectBranch(e.target.value)}
             className="h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold"
           >
-            <option value="ALL">All Stores ({branches.length})</option>
+            <option value="ALL">{t(`Maduka Yote (${branches.length})`, `All Stores (${branches.length})`)}</option>
             {branches.map((b) => (
               <option key={b.id} value={b.id}>
                 {b.name}
@@ -307,18 +312,18 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
           </select>
 
           <select
-            aria-label="Date preset"
+            aria-label={t('Kipindi cha tarehe', 'Date preset')}
             value={preset}
             onChange={(e) =>
               setPreset(e.target.value as 'TODAY' | '7D' | '30D' | 'ALL' | 'CUSTOM')
             }
             className="h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold"
           >
-            <option value="TODAY">Today</option>
-            <option value="7D">Last 7 Days</option>
-            <option value="30D">Last 30 Days</option>
-            <option value="ALL">All Time</option>
-            <option value="CUSTOM">Custom Range</option>
+            <option value="TODAY">{t('Leo', 'Today')}</option>
+            <option value="7D">{t('Siku 7 Zilizopita', 'Last 7 Days')}</option>
+            <option value="30D">{t('Siku 30 Zilizopita', 'Last 30 Days')}</option>
+            <option value="ALL">{t('Muda Wote', 'All Time')}</option>
+            <option value="CUSTOM">{t('Tarehe Maalum', 'Custom Range')}</option>
           </select>
 
           {canExport && (
@@ -328,7 +333,7 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
               className="min-h-[40px] px-3.5 rounded-xl bg-royal-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5 text-amber-400" />
-              <span>Export CSV</span>
+              <span>{t('Pakua CSV', 'Export CSV')}</span>
             </button>
           )}
           <button
@@ -337,7 +342,7 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
             className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
-            <span>Print</span>
+            <span>{t('Chapisha', 'Print')}</span>
           </button>
         </div>
       </div>
@@ -345,7 +350,7 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
       {preset === 'CUSTOM' && (
         <div className="flex flex-wrap gap-3 bg-white border border-slate-200 rounded-xl p-3 text-xs no-print">
           <div className="flex items-center gap-2">
-            <span className="font-semibold text-slate-600">From:</span>
+            <span className="font-semibold text-slate-600">{t('Kuanzia:', 'From:')}</span>
             <input
               type="date"
               value={customFrom}
@@ -354,7 +359,7 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
             />
           </div>
           <div className="flex items-center gap-2">
-            <span className="font-semibold text-slate-600">To:</span>
+            <span className="font-semibold text-slate-600">{t('Hadi:', 'To:')}</span>
             <input
               type="date"
               value={customTo}
@@ -367,18 +372,18 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
 
       {/* 10 Report Switcher */}
       <div className="flex flex-wrap gap-1.5 no-print">
-        {REPORT_TABS.filter((t) => !t.hide).map((t) => (
+        {REPORT_TABS.filter((tab) => !tab.hide).map((tab) => (
           <button
-            key={t.id}
+            key={tab.id}
             type="button"
-            onClick={() => setReportTab(t.id)}
+            onClick={() => setReportTab(tab.id)}
             className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
-              reportTab === t.id
+              reportTab === tab.id
                 ? 'bg-amber-400 text-royal-950'
                 : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
             }`}
           >
-            {t.label}
+            {tab.label}
           </button>
         ))}
       </div>
@@ -387,25 +392,25 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
       {reportTab === 'SUMMARY' && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="bg-white border border-slate-200 rounded-2xl p-4">
-            <div className="text-xs text-slate-500">Gross Sales</div>
+            <div className="text-xs text-slate-500">{t('Mauzo Ghafi', 'Gross Sales')}</div>
             <div className="mt-1 font-display text-xl font-bold text-royal-950 tabular-nums">
               {formatTzs(metrics.grossSalesTzs)}
             </div>
           </div>
           <div className="bg-white border border-slate-200 rounded-2xl p-4">
-            <div className="text-xs text-slate-500">Refunds</div>
+            <div className="text-xs text-slate-500">{t('Marejesho', 'Refunds')}</div>
             <div className="mt-1 font-display text-xl font-bold text-red-700 tabular-nums">
               {formatTzs(metrics.refundsTotalTzs)}
             </div>
           </div>
           <div className="bg-white border border-slate-200 rounded-2xl p-4">
-            <div className="text-xs text-slate-500">Net Sales</div>
+            <div className="text-xs text-slate-500">{t('Mauzo Halisi', 'Net Sales')}</div>
             <div className="mt-1 font-display text-xl font-bold text-emerald-700 tabular-nums">
               {formatTzs(metrics.netSalesTzs)}
             </div>
           </div>
           <div className="bg-white border border-slate-200 rounded-2xl p-4">
-            <div className="text-xs text-slate-500">Receipts &amp; Avg Ticket</div>
+            <div className="text-xs text-slate-500">{t('Risiti & Wastani wa Risiti', 'Receipts & Avg Ticket')}</div>
             <div className="mt-1 font-display text-lg font-bold text-royal-950 tabular-nums">
               {metrics.receiptCount} · {formatTzs(metrics.avgTicketTzs)}
             </div>
@@ -419,10 +424,10 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
-                  <th className="py-3 px-4">Product</th>
-                  <th className="py-3 px-4 text-right">Units Sold</th>
-                  <th className="py-3 px-4 text-right">Net Revenue</th>
-                  {canViewCost && <th className="py-3 px-4 text-right">Gross Profit</th>}
+                  <th className="py-3 px-4">{t('Bidhaa', 'Product')}</th>
+                  <th className="py-3 px-4 text-right">{t('Idadi Iliyouzwa', 'Units Sold')}</th>
+                  <th className="py-3 px-4 text-right">{t('Mapato Halisi', 'Net Revenue')}</th>
+                  {canViewCost && <th className="py-3 px-4 text-right">{t('Faida Ghafi', 'Gross Profit')}</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -455,9 +460,9 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
-                  <th className="py-3 px-4">Category</th>
-                  <th className="py-3 px-4 text-right">Units</th>
-                  <th className="py-3 px-4 text-right">Net Revenue</th>
+                  <th className="py-3 px-4">{t('Kategoria', 'Category')}</th>
+                  <th className="py-3 px-4 text-right">{t('Idadi', 'Units')}</th>
+                  <th className="py-3 px-4 text-right">{t('Mapato Halisi', 'Net Revenue')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -482,10 +487,10 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
-                  <th className="py-3 px-4">Employee</th>
-                  <th className="py-3 px-4 text-right">Receipts</th>
-                  <th className="py-3 px-4 text-right">Refunds</th>
-                  <th className="py-3 px-4 text-right">Net Sales</th>
+                  <th className="py-3 px-4">{t('Mfanyakazi', 'Employee')}</th>
+                  <th className="py-3 px-4 text-right">{t('Risiti', 'Receipts')}</th>
+                  <th className="py-3 px-4 text-right">{t('Marejesho', 'Refunds')}</th>
+                  <th className="py-3 px-4 text-right">{t('Mauzo Halisi', 'Net Sales')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -513,11 +518,11 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
-                  <th className="py-3 px-4">Store</th>
-                  <th className="py-3 px-4 text-right">Receipts</th>
-                  <th className="py-3 px-4 text-right">Net Sales</th>
-                  {canViewCost && <th className="py-3 px-4 text-right">Gross Profit</th>}
-                  {canViewCost && <th className="py-3 px-4 text-right">Expenses</th>}
+                  <th className="py-3 px-4">{t('Duka', 'Store')}</th>
+                  <th className="py-3 px-4 text-right">{t('Risiti', 'Receipts')}</th>
+                  <th className="py-3 px-4 text-right">{t('Mauzo Halisi', 'Net Sales')}</th>
+                  {canViewCost && <th className="py-3 px-4 text-right">{t('Faida Ghafi', 'Gross Profit')}</th>}
+                  {canViewCost && <th className="py-3 px-4 text-right">{t('Matumizi', 'Expenses')}</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -556,9 +561,9 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
-                  <th className="py-3 px-4">Payment Method</th>
-                  <th className="py-3 px-4 text-right">Payment Splits</th>
-                  <th className="py-3 px-4 text-right">Total Tendered</th>
+                  <th className="py-3 px-4">{t('Njia ya Malipo', 'Payment Method')}</th>
+                  <th className="py-3 px-4 text-right">{t('Idadi ya Malipo', 'Payment Splits')}</th>
+                  <th className="py-3 px-4 text-right">{t('Jumla Iliyolipwa', 'Total Tendered')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -580,19 +585,19 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
       {reportTab === 'TAX_REFUNDS' && (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="bg-white border border-slate-200 rounded-2xl p-4">
-            <div className="text-xs text-slate-500">Discounts Granted</div>
+            <div className="text-xs text-slate-500">{t('Punguzo Lililotolewa', 'Discounts Granted')}</div>
             <div className="mt-1 font-display text-xl font-bold text-amber-800 tabular-nums">
               {formatTzs(metrics.discountsTotalTzs)}
             </div>
           </div>
           <div className="bg-white border border-slate-200 rounded-2xl p-4">
-            <div className="text-xs text-slate-500">Tax Collected</div>
+            <div className="text-xs text-slate-500">{t('Kodi Iliyokusanywa', 'Tax Collected')}</div>
             <div className="mt-1 font-display text-xl font-bold text-royal-950 tabular-nums">
               {formatTzs(metrics.taxCollectedTzs)}
             </div>
           </div>
           <div className="bg-white border border-slate-200 rounded-2xl p-4">
-            <div className="text-xs text-slate-500">Total Refunds Issued</div>
+            <div className="text-xs text-slate-500">{t('Jumla ya Marejesho', 'Total Refunds Issued')}</div>
             <div className="mt-1 font-display text-xl font-bold text-red-700 tabular-nums">
               {formatTzs(metrics.refundsTotalTzs)}
             </div>
@@ -603,31 +608,31 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
       {reportTab === 'PROFIT_COGS' && canViewCost && (
         <div className="bg-white border border-slate-200 rounded-2xl p-5 grid grid-cols-2 lg:grid-cols-5 gap-3 text-xs tabular-nums">
           <div className="bg-slate-50 rounded-xl p-3">
-            <div className="text-slate-500">Net Sales (incl. tax)</div>
+            <div className="text-slate-500">{t('Mauzo Halisi (na kodi)', 'Net Sales (incl. tax)')}</div>
             <div className="font-mono font-bold text-base text-royal-950 mt-1">
               {formatTzs(metrics.netSalesTzs)}
             </div>
           </div>
           <div className="bg-slate-50 rounded-xl p-3">
-            <div className="text-slate-500">Cost of Goods Sold</div>
+            <div className="text-slate-500">{t('Gharama ya Bidhaa (COGS)', 'Cost of Goods Sold')}</div>
             <div className="font-mono font-bold text-base text-slate-800 mt-1">
               {formatTzs(metrics.cogsTzs)}
             </div>
           </div>
           <div className="bg-slate-50 rounded-xl p-3">
-            <div className="text-slate-500">Gross Profit (ex. tax)</div>
+            <div className="text-slate-500">{t('Faida Ghafi (bila kodi)', 'Gross Profit (ex. tax)')}</div>
             <div className="font-mono font-bold text-base text-emerald-700 mt-1">
               {formatTzs(metrics.grossProfitTzs)}
             </div>
           </div>
           <div className="bg-slate-50 rounded-xl p-3">
-            <div className="text-slate-500">Business Expenses</div>
+            <div className="text-slate-500">{t('Matumizi ya Biashara', 'Business Expenses')}</div>
             <div className="font-mono font-bold text-base text-red-700 mt-1">
               {formatTzs(metrics.expensesTotalTzs)}
             </div>
           </div>
           <div className="bg-royal-950 text-white rounded-xl p-3">
-            <div className="text-blue-200">Estimated Net Profit</div>
+            <div className="text-blue-200">{t('Makadirio ya Faida Halisi', 'Estimated Net Profit')}</div>
             <div className="font-mono font-bold text-base text-amber-300 mt-1">
               {formatTzs(metrics.estimatedNetProfitTzs)}
             </div>
@@ -639,21 +644,21 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="bg-white border border-slate-200 rounded-2xl p-4">
-              <div className="text-xs text-slate-500">Low / Out Stock Alerts</div>
+              <div className="text-xs text-slate-500">{t('Tahadhari za Stoo Chini / Zimeisha', 'Low / Out Stock Alerts')}</div>
               <div className="mt-1 font-display text-lg font-bold text-amber-800 tabular-nums">
-                {metrics.lowStockCount} Low · {metrics.outOfStockCount} Out
+                {metrics.lowStockCount} {t('Chini', 'Low')} · {metrics.outOfStockCount} {t('Zimeisha', 'Out')}
               </div>
             </div>
             {canViewCost && (
               <div className="bg-white border border-slate-200 rounded-2xl p-4">
-                <div className="text-xs text-slate-500">Stock Valuation (Cost)</div>
+                <div className="text-xs text-slate-500">{t('Thamani ya Stoo (Gharama)', 'Stock Valuation (Cost)')}</div>
                 <div className="mt-1 font-display text-lg font-bold text-royal-950 tabular-nums">
                   {formatTzs(metrics.stockValuationCostTzs)}
                 </div>
               </div>
             )}
             <div className="bg-white border border-slate-200 rounded-2xl p-4">
-              <div className="text-xs text-slate-500">Retail Stock Value</div>
+              <div className="text-xs text-slate-500">{t('Thamani ya Mauzo ya Stoo', 'Retail Stock Value')}</div>
               <div className="mt-1 font-display text-lg font-bold text-royal-950 tabular-nums">
                 {formatTzs(metrics.stockRetailValueTzs)}
               </div>
@@ -662,17 +667,17 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
 
           <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-100 font-bold text-xs text-royal-950">
-              Recent Stock Movements
+              {t('Mienendo ya Hivi Karibuni ya Stoo', 'Recent Stock Movements')}
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
-                    <th className="py-2.5 px-4">Time</th>
-                    <th className="py-2.5 px-4">Product</th>
-                    <th className="py-2.5 px-4">Type</th>
-                    <th className="py-2.5 px-4 text-right">Delta</th>
-                    <th className="py-2.5 px-4 text-right">Balance</th>
+                    <th className="py-2.5 px-4">{t('Muda', 'Time')}</th>
+                    <th className="py-2.5 px-4">{t('Bidhaa', 'Product')}</th>
+                    <th className="py-2.5 px-4">{t('Aina', 'Type')}</th>
+                    <th className="py-2.5 px-4 text-right">{t('Tofauti', 'Delta')}</th>
+                    <th className="py-2.5 px-4 text-right">{t('Salio', 'Balance')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -700,15 +705,15 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
       {reportTab === 'OPERATIONS' && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
           <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2">
-            <h3 className="font-display font-bold text-sm text-royal-950">Suppliers &amp; POs</h3>
+            <h3 className="font-display font-bold text-sm text-royal-950">{t('Wasambazaji & Oda (PO)', 'Suppliers & POs')}</h3>
             <div>
-              Purchase Orders:{' '}
+              {t('Oda za Manunuzi:', 'Purchase Orders:')}{' '}
               <strong>
                 {state.purchaseOrders.filter((po) => po.businessId === business.id).length}
               </strong>
             </div>
             <div>
-              Payables Owed:{' '}
+              {t('Madeni Tunayodaiwa:', 'Payables Owed:')}{' '}
               <strong className="font-mono text-amber-800">
                 {formatTzs(
                   state.suppliers
@@ -720,15 +725,15 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
           </div>
 
           <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2">
-            <h3 className="font-display font-bold text-sm text-royal-950">Customers &amp; Credit</h3>
+            <h3 className="font-display font-bold text-sm text-royal-950">{t('Wateja & Mikopo', 'Customers & Credit')}</h3>
             <div>
-              Registered Customers:{' '}
+              {t('Wateja Waliosajiliwa:', 'Registered Customers:')}{' '}
               <strong>
                 {state.customers.filter((c) => c.businessId === business.id).length}
               </strong>
             </div>
             <div>
-              Credit Receivables:{' '}
+              {t('Madeni Tunayodai:', 'Credit Receivables:')}{' '}
               <strong className="font-mono text-amber-800">
                 {formatTzs(
                   state.customers
@@ -740,15 +745,15 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
           </div>
 
           <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2">
-            <h3 className="font-display font-bold text-sm text-royal-950">POS Cash Shifts</h3>
+            <h3 className="font-display font-bold text-sm text-royal-950">{t('Zamu za Taslimu za POS', 'POS Cash Shifts')}</h3>
             <div>
-              Open Drawer Cash:{' '}
+              {t('Taslimu Kwenye Droo Wazi:', 'Open Drawer Cash:')}{' '}
               <strong className="font-mono text-emerald-700">
                 {formatTzs(metrics.openPosCashTzs)}
               </strong>
             </div>
             <div>
-              Total Shifts Recorded:{' '}
+              {t('Jumla ya Zamu Zilizorekodiwa:', 'Total Shifts Recorded:')}{' '}
               <strong>{state.shifts.filter((s) => s.businessId === business.id).length}</strong>
             </div>
           </div>

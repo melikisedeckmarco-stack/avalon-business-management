@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
 import { Download, Share2, Smartphone, WifiOff, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { useLanguage } from '../i18n';
 
 interface PWAInstallButtonProps {
   compact?: boolean;
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = false }) => {
+  const { t } = useLanguage();
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
@@ -24,10 +26,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
         className={`inline-flex items-center gap-1.5 font-semibold text-royal-950 bg-amber-400 hover:bg-amber-300 transition-colors shadow-sm cursor-pointer rounded-xl ${
           compact ? 'px-2.5 py-1.5 text-xs min-h-[36px]' : 'px-3.5 py-2 text-xs min-h-[44px]'
         }`}
-        title="Install AVALON as a standalone application on your phone or PC"
+        title={t('Sakinisha AVALON kama programu kwenye simu au kompyuta yako', 'Install AVALON as a standalone application on your phone or PC')}
       >
         <Download className="w-4 h-4 text-royal-950" />
-        <span>Install App</span>
+        <span>{t('Sakinisha App', 'Install App')}</span>
       </button>
     );
   }
@@ -42,10 +44,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
           className={`inline-flex items-center gap-1.5 font-semibold text-white bg-royal-800 hover:bg-royal-750 border border-amber-400/30 transition-colors cursor-pointer rounded-xl ${
             compact ? 'px-2.5 py-1.5 text-xs min-h-[36px]' : 'px-3.5 py-2 text-xs min-h-[44px]'
           }`}
-          title="Install on iPhone / iPad"
+          title={t('Sakinisha kwenye iPhone / iPad', 'Install on iPhone / iPad')}
         >
           <Smartphone className="w-4 h-4 text-amber-300" />
-          <span>Install iOS</span>
+          <span>{t('Sakinisha iOS', 'Install iOS')}</span>
         </button>
 
         {showIOSGuide && (
@@ -55,7 +57,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
                 <div className="flex items-center gap-2">
                   <Smartphone className="w-5 h-5 text-royal-900" />
                   <h3 className="font-display font-bold text-base text-royal-950">
-                    Install on iPhone / iPad
+                    {t('Sakinisha kwenye iPhone / iPad', 'Install on iPhone / iPad')}
                   </h3>
                 </div>
                 <button
@@ -73,7 +75,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
                     1
                   </div>
                   <div>
-                    Tap the <strong>Share</strong> button <Share2 className="w-3.5 h-3.5 inline text-royal-900" /> in the Safari toolbar (at the bottom or top of your screen).
+                    {t('Bonyeza kitufe cha', 'Tap the')} <strong>{t('Shiriki (Share)', 'Share')}</strong> <Share2 className="w-3.5 h-3.5 inline text-royal-900" /> {t('kwenye Safari (chini au juu ya skrini yako).', 'in the Safari toolbar (at the bottom or top of your screen).')}
                   </div>
                 </div>
 
@@ -82,7 +84,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
                     2
                   </div>
                   <div>
-                    Scroll down and tap <strong>Add to Home Screen</strong>.
+                    {t('Shuka chini kisha bonyeza', 'Scroll down and tap')} <strong>{t('Add to Home Screen', 'Add to Home Screen')}</strong>.
                   </div>
                 </div>
 
@@ -91,7 +93,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
                     3
                   </div>
                   <div>
-                    Tap <strong>Add</strong> in the top-right corner to launch AVALON with standalone full-screen capabilities.
+                    {t('Bonyeza', 'Tap')} <strong>{t('Add', 'Add')}</strong> {t('kona ya juu kulia ili kufungua AVALON kama programu kamili.', 'in the top-right corner to launch AVALON with standalone full-screen capabilities.')}
                   </div>
                 </div>
               </div>
@@ -101,7 +103,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
                 onClick={() => setShowIOSGuide(false)}
                 className="w-full min-h-[44px] rounded-xl bg-royal-900 text-white font-semibold text-xs cursor-pointer"
               >
-                Got It
+                {t('Nimeelewa', 'Got It')}
               </button>
             </div>
           </div>
@@ -114,6 +116,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
 };
 
 export const PWAOfflineBanner: React.FC<{ isOffline: boolean }> = ({ isOffline }) => {
+  const { t } = useLanguage();
   if (!isOffline) return null;
 
   return (
@@ -123,7 +126,7 @@ export const PWAOfflineBanner: React.FC<{ isOffline: boolean }> = ({ isOffline }
     >
       <WifiOff className="w-4 h-4 shrink-0 text-royal-950" />
       <div className="flex-1">
-        <span className="font-bold">Offline Mode Active</span> — Local cache &amp; pending queues are active. Financial updates will sync when connection resumes.
+        <span className="font-bold">{t('Hali ya Bila Mtandao (Offline)', 'Offline Mode Active')}</span> — {t('Kumbukumbu ya ndani na foleni ya kusubiri zinafanya kazi. Mabadiliko yatasawazishwa mtandao ukirudi.', 'Local cache & pending queues are active. Financial updates will sync when connection resumes.')}
       </div>
     </div>
   );

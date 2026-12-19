@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Calculator, RotateCcw } from 'lucide-react';
+import { useLanguage } from '../i18n';
 import { formatTzs } from '../utils/formatters';
 
 const TZS_DENOMINATIONS: Array<{ value: number; label: string; kind: 'Note' | 'Coin' }> = [
@@ -24,6 +25,7 @@ export const CashDenominationCalculator: React.FC<CashDenominationCalculatorProp
   expectedCashTzs,
   compact = false,
 }) => {
+  const { t } = useLanguage();
   const [counts, setCounts] = useState<Record<number, string>>({});
 
   const totalCounted = useMemo(() => {
@@ -56,7 +58,7 @@ export const CashDenominationCalculator: React.FC<CashDenominationCalculatorProp
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-bold text-royal-950">
           <Calculator className="w-4 h-4 text-royal-800" />
-          <span>Kikokotoo cha Noti &amp; Sarafu (TZS Cash Counter)</span>
+          <span>{t('Kikokotoo cha Noti & Sarafu (TZS)', 'Cash Denomination Counter (TZS)')}</span>
         </div>
         <button
           type="button"
@@ -64,7 +66,7 @@ export const CashDenominationCalculator: React.FC<CashDenominationCalculatorProp
           className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-600 inline-flex items-center gap-1 cursor-pointer"
         >
           <RotateCcw className="w-3 h-3" />
-          <span>Futa</span>
+          <span>{t('Futa', 'Clear')}</span>
         </button>
       </div>
 
@@ -79,7 +81,9 @@ export const CashDenominationCalculator: React.FC<CashDenominationCalculatorProp
             >
               <div className="flex items-center justify-between">
                 <span className="font-mono font-bold text-royal-950">{d.label}</span>
-                <span className="text-[10px] text-slate-400">{d.kind}</span>
+                <span className="text-[10px] text-slate-400">
+                  {d.kind === 'Note' ? t('Noti', 'Note') : t('Sarafu', 'Coin')}
+                </span>
               </div>
               <input
                 type="number"
@@ -90,7 +94,7 @@ export const CashDenominationCalculator: React.FC<CashDenominationCalculatorProp
                 onChange={(e) =>
                   setCounts((prev) => ({ ...prev, [d.value]: e.target.value }))
                 }
-                aria-label={`Idadi ya ${d.label}`}
+                aria-label={t(`Idadi ya ${d.label}`, `Count of ${d.label}`)}
                 className="w-full h-8 px-2 rounded-md border border-slate-300 font-mono text-xs font-bold text-center focus:outline-hidden focus:ring-1 focus:ring-royal-900"
               />
               <div className="text-[10px] font-mono text-slate-500 text-right tabular-nums">
@@ -104,7 +108,7 @@ export const CashDenominationCalculator: React.FC<CashDenominationCalculatorProp
       <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
         <div className="text-xs space-y-0.5">
           <div>
-            <span className="text-slate-600">Jumla ya Fedha Taslimu: </span>
+            <span className="text-slate-600">{t('Jumla ya Fedha Taslimu: ', 'Total Cash Counted: ')}</span>
             <strong className="font-mono text-sm text-royal-950 tabular-nums">
               {formatTzs(totalCounted)}
             </strong>
@@ -120,10 +124,10 @@ export const CashDenominationCalculator: React.FC<CashDenominationCalculatorProp
               }`}
             >
               {variance === 0
-                ? 'Sawa na salio la mfumo (TZS 0)'
+                ? t('Sawa na salio la mfumo (TZS 0)', 'Matches system balance (TZS 0)')
                 : variance < 0
-                ? `Upungufu (Shortage): ${formatTzs(variance)}`
-                : `Ziada (Excess): +${formatTzs(variance)}`}
+                ? `${t('Upungufu', 'Shortage')}: ${formatTzs(variance)}`
+                : `${t('Ziada', 'Excess')}: +${formatTzs(variance)}`}
             </div>
           )}
         </div>
@@ -133,7 +137,7 @@ export const CashDenominationCalculator: React.FC<CashDenominationCalculatorProp
           onClick={() => onApplyTotal(totalCounted, breakdownSummary)}
           className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-bold cursor-pointer"
         >
-          Tumia Jumla Hii ({formatTzs(totalCounted, true)})
+          {t('Tumia Jumla Hii', 'Apply Total')} ({formatTzs(totalCounted, true)})
         </button>
       </div>
     </div>

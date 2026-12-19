@@ -25,6 +25,7 @@ import {
 import type { Business, BusinessBranch, PosTerminal } from '../businessTypes.ts';
 import type { Branch, UserAccount, UserRole } from '../types.ts';
 import { formatDateTime } from '../utils/formatters.ts';
+import { useLanguage } from '../i18n.tsx';
 
 async function fileToCompressedAvatarDataUrl(file: File): Promise<string> {
   if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type)) {
@@ -184,6 +185,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   onFreshStart,
   onPurgeDemoData,
 }) => {
+  const { t } = useLanguage();
   const isOwner = user.role === 'OWNER';
   const [tab, setTab] = useState<'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS'>(initialTab);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -339,11 +341,17 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     try {
       const dataUrl = await fileToCompressedAvatarDataUrl(file);
       setProfileAvatarUrl(dataUrl);
-      setFeedback({ type: 'ok', text: 'Picha imepakiwa. Bonyeza "Hifadhi Wasifu (Save Profile)" kuhifadhi.' });
+      setFeedback({
+        type: 'ok',
+        text: t(
+          'Picha imepakiwa. Bonyeza "Hifadhi Wasifu" kuhifadhi.',
+          'Photo uploaded. Click "Save Profile" to apply.'
+        ),
+      });
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Imeshindwa kupakia picha.',
+        text: err instanceof Error ? err.message : t('Imeshindwa kupakia picha.', 'Failed to upload photo.'),
       });
     } finally {
       setUploadingPhoto(false);
@@ -362,7 +370,10 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Imeshindwa kupakia picha ya mfanyakazi.',
+        text:
+          err instanceof Error
+            ? err.message
+            : t('Imeshindwa kupakia picha ya mfanyakazi.', 'Failed to upload staff photo.'),
       });
     } finally {
       setUploadingPhoto(false);
@@ -387,13 +398,19 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
         error?: string;
       };
       if (!res.ok || !data.staff) {
-        setFeedback({ type: 'err', text: data.error || 'Imeshindwa kuhifadhi wasifu wako.' });
+        setFeedback({
+          type: 'err',
+          text: data.error || t('Imeshindwa kuhifadhi wasifu wako.', 'Failed to save your profile.'),
+        });
         return;
       }
       onUserUpdated?.(data.staff);
       setFeedback({
         type: 'ok',
-        text: 'Wasifu wako, picha na namba ya simu (WhatsApp/SMS) zimehifadhiwa.',
+        text: t(
+          'Wasifu wako, picha na namba ya simu (WhatsApp/SMS) zimehifadhiwa.',
+          'Your profile, photo, and phone number (WhatsApp/SMS) have been saved.'
+        ),
       });
       void onRefreshStates();
     } finally {
@@ -406,14 +423,20 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     const res = await authFetch(`/api/auth/sessions/${sid}/revoke`, { method: 'POST' });
     const data = (await res.json().catch(() => ({}))) as { error?: string; revokedCurrent?: boolean };
     if (!res.ok) {
-      setFeedback({ type: 'err', text: data.error || 'Could not revoke session.' });
+      setFeedback({
+        type: 'err',
+        text: data.error || t('Imeshindwa kusitisha kikao cha kifaa.', 'Could not revoke session.'),
+      });
       return;
     }
     if (isCurrent || data.revokedCurrent) {
       onSelfSessionRevoked();
       return;
     }
-    setFeedback({ type: 'ok', text: 'Device session revoked immediately.' });
+    setFeedback({
+      type: 'ok',
+      text: t('Kikao cha kifaa kimesitishwa mara moja.', 'Device session revoked immediately.'),
+    });
     if (scope === 'FLEET') await loadFleetSessions();
     else await loadMySessions();
   };
@@ -438,14 +461,20 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
       });
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        setFeedback({ type: 'err', text: data.error || 'Could not rotate access code.' });
+        setFeedback({
+          type: 'err',
+          text: data.error || t('Imeshindwa kubadili namba ya siri.', 'Could not rotate access code.'),
+        });
         return;
       }
       setCurrentCode('');
       setNewCode('');
       setFeedback({
         type: 'ok',
-        text: 'Access code imesasishwa na kuhifadhiwa kwenye Cloud.',
+        text: t(
+          'Namba ya siri imesasishwa na kuhifadhiwa kwenye Cloud.',
+          'Access code updated and backed up to Cloud.'
+        ),
       });
       await loadMySessions();
     } finally {
@@ -461,7 +490,12 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
       const res = await authFetch('/api/auth/mfa/setup', { method: 'POST' });
       const data = (await res.json().catch(() => ({}))) as { secret?: string; error?: string };
       if (!res.ok || !data.secret) {
-        setFeedback({ type: 'err', text: data.error || 'Could not initialize authenticator setup.' });
+        setFeedback({
+          type: 'err',
+          text:
+            data.error ||
+            t('Imeshindwa kuanzisha mpangilio wa MFA.', 'Could not initialize authenticator setup.'),
+        });
         return;
       }
       setMfaSetupSecret(data.secret);
@@ -486,14 +520,20 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
         error?: string;
       };
       if (!res.ok) {
-        setFeedback({ type: 'err', text: data.error || 'Invalid authenticator code.' });
+        setFeedback({
+          type: 'err',
+          text: data.error || t('Namba ya uthibitisho si sahihi.', 'Invalid authenticator code.'),
+        });
         return;
       }
       setMfaEnabled(true);
       setMfaSetupSecret(null);
       setMfaVerifyCode('');
       setMfaRecoveryCodes(data.recoveryCodes || null);
-      setFeedback({ type: 'ok', text: 'Two-factor authentication enabled.' });
+      setFeedback({
+        type: 'ok',
+        text: t('Ulinzi wa hatua mbili (MFA) umewashwa.', 'Two-factor authentication enabled.'),
+      });
     } finally {
       setSubmitting(false);
     }
@@ -594,7 +634,10 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
         error?: string;
       };
       if (!res.ok) {
-        setFeedback({ type: 'err', text: data.error || 'Could not save staff account.' });
+        setFeedback({
+          type: 'err',
+          text: data.error || t('Imeshindwa kuhifadhi akaunti ya mfanyakazi.', 'Could not save staff account.'),
+        });
         return;
       }
       if (data.staff) {
@@ -614,7 +657,9 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
       setEditingStaff(null);
       setFeedback({
         type: 'ok',
-        text: editingStaff ? 'Staff account updated.' : 'Staff account created cleanly.',
+        text: editingStaff
+          ? t('Akaunti ya mfanyakazi imesasishwa.', 'Staff account updated.')
+          : t('Akaunti ya mfanyakazi imeundwa.', 'Staff account created cleanly.'),
       });
       void loadStaff(true);
     } finally {
@@ -634,7 +679,10 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
       });
       const data = (await res.json().catch(() => ({}))) as { staff?: UserAccount; error?: string };
       if (!res.ok) {
-        setFeedback({ type: 'err', text: data.error || 'Could not update staff status.' });
+        setFeedback({
+          type: 'err',
+          text: data.error || t('Imeshindwa kubadili hali ya mfanyakazi.', 'Could not update staff status.'),
+        });
         return;
       }
       setStaffList((prev) => {
@@ -645,8 +693,11 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
       setFeedback({
         type: 'ok',
         text: nextActive
-          ? `Reactivated ${emp.name}.`
-          : `Deactivated ${emp.name} and revoked active sessions.`,
+          ? t(`${emp.name} amewashwa tena.`, `Reactivated ${emp.name}.`)
+          : t(
+              `${emp.name} amesitishwa na vikao vyake vyote vimefungwa.`,
+              `Deactivated ${emp.name} and revoked active sessions.`
+            ),
       });
     } finally {
       setSubmitting(false);
@@ -665,12 +716,18 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
       });
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        setFeedback({ type: 'err', text: data.error || 'Could not reset access code.' });
+        setFeedback({
+          type: 'err',
+          text: data.error || t('Imeshindwa kubadili namba ya siri.', 'Could not reset access code.'),
+        });
         return;
       }
       setFeedback({
         type: 'ok',
-        text: `Access code reset for ${resetTarget.name} and previous sessions revoked.`,
+        text: t(
+          `Namba ya siri ya ${resetTarget.name} imebadilishwa na vikao vya zamani vimesitishwa.`,
+          `Access code reset for ${resetTarget.name} and previous sessions revoked.`
+        ),
       });
       setResetTarget(null);
       setResetCodeValue('');
@@ -690,7 +747,10 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       setConfirmDeleteStaffId(null);
       if (!res.ok) {
-        setFeedback({ type: 'err', text: data.error || 'Could not delete staff account.' });
+        setFeedback({
+          type: 'err',
+          text: data.error || t('Imeshindwa kufuta akaunti ya mfanyakazi.', 'Could not delete staff account.'),
+        });
         return;
       }
       setStaffList((prev) => {
@@ -700,7 +760,10 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
       });
       setFeedback({
         type: 'ok',
-        text: `Permanently deleted ${emp.name} (${emp.email}).`,
+        text: t(
+          `Akaunti ya ${emp.name} (${emp.email}) imefutwa kabisa.`,
+          `Permanently deleted ${emp.name} (${emp.email}).`
+        ),
       });
     } finally {
       setSubmitting(false);
@@ -749,14 +812,20 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
 
       setConfirmPurgeDemo(false);
       if (!ok) {
-        setFeedback({ type: 'err', text: errMsg || 'Could not clear demo data.' });
+        setFeedback({
+          type: 'err',
+          text: errMsg || t('Imeshindwa kufuta data za majaribio.', 'Could not clear demo data.'),
+        });
         return;
       }
       setFeedback({
         type: 'ok',
         text: summary
-          ? `Removed ${summary.removedDemoBranches} demo branches, ${summary.removedDemoUsers} demo staff accounts, and ${summary.removedDemoBusinesses} demo businesses.`
-          : 'Cleared all demo sample data cleanly.',
+          ? t(
+              `Yamefutwa matawi ${summary.removedDemoBranches}, akaunti za wafanyakazi ${summary.removedDemoUsers}, na biashara ${summary.removedDemoBusinesses} za majaribio.`,
+              `Removed ${summary.removedDemoBranches} demo branches, ${summary.removedDemoUsers} demo staff accounts, and ${summary.removedDemoBusinesses} demo businesses.`
+            )
+          : t('Data zote za majaribio zimefutwa.', 'Cleared all demo sample data cleanly.'),
       });
       await loadStaff();
     } finally {
@@ -775,10 +844,19 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
         error?: string;
       };
       if (!res.ok || !data.backup) {
-        setFeedback({ type: 'err', text: data.error || 'Backup creation failed.' });
+        setFeedback({
+          type: 'err',
+          text: data.error || t('Imeshindwa kutengeneza nakala ya akiba (backup).', 'Backup creation failed.'),
+        });
         return;
       }
-      setFeedback({ type: 'ok', text: `Created verified backup ${data.backup.fileName}.` });
+      setFeedback({
+        type: 'ok',
+        text: t(
+          `Nakala ya akiba iliyothibitishwa imeundwa: ${data.backup.fileName}.`,
+          `Created verified backup ${data.backup.fileName}.`
+        ),
+      });
       await loadBackups();
     } finally {
       setSubmitting(false);
@@ -800,13 +878,24 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
         error?: string;
       };
       if (!res.ok || !data.result) {
-        setFeedback({ type: 'err', text: data.error || 'Isolated restore test failed.' });
+        setFeedback({
+          type: 'err',
+          text: data.error || t('Jaribio la kurejesha nakala limeshindikana.', 'Isolated restore test failed.'),
+        });
         return;
       }
       setRestoreTestResult(data.result);
       setFeedback({
         type: data.result.valid ? 'ok' : 'err',
-        text: `Isolated restore test ${data.result.valid ? 'PASSED' : 'FAILED'} for ${data.result.testedFileName}. Live database remains untouched.`,
+        text: data.result.valid
+          ? t(
+              `Jaribio la kurejesha ${data.result.testedFileName} LIMEFAULU. Database halisi haijaguswa.`,
+              `Isolated restore test PASSED for ${data.result.testedFileName}. Live database remains untouched.`
+            )
+          : t(
+              `Jaribio la kurejesha ${data.result.testedFileName} LIMESHINDWA. Database halisi haijaguswa.`,
+              `Isolated restore test FAILED for ${data.result.testedFileName}. Live database remains untouched.`
+            ),
       });
     } finally {
       setSubmitting(false);
@@ -825,11 +914,11 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
           ...businessBranches.map((b) => ({ id: b.id, label: `POS · ${b.name} (${b.code})` })),
         ];
 
-  const branchTerminals = terminals.filter((t) => {
+  const branchTerminals = terminals.filter((trm) => {
     if (stModule === 'MONEY_SERVICES') return false;
     return stBizBranchId
-      ? t.branchId === stBizBranchId
-      : (!stBusinessId || t.businessId === stBusinessId);
+      ? trm.branchId === stBizBranchId
+      : (!stBusinessId || trm.businessId === stBusinessId);
   });
 
   return (
@@ -852,7 +941,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
             )}
             <div className="min-w-0">
               <h2 className="font-display font-bold text-base truncate">
-                {user.name} · Security &amp; Administration
+                {user.name} · {t('Usalama & Utawala', 'Security & Administration')}
               </h2>
               <p className="text-xs text-blue-200 truncate">
                 {user.role.replace('_', ' ')} · {user.email} · {user.branchName}
@@ -862,7 +951,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close administration panel"
+            aria-label={t('Funga paneli ya utawala', 'Close administration panel')}
             className="p-2 rounded-lg text-blue-200 hover:text-white hover:bg-white/10 cursor-pointer"
           >
             <X className="w-5 h-5" />
@@ -881,7 +970,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
             }`}
           >
             <Smartphone className="w-4 h-4" />
-            <span>My Devices &amp; Security</span>
+            <span>{t('Vifaa Vyangu & Usalama', 'My Devices & Security')}</span>
           </button>
           {isOwner && (
             <>
@@ -895,7 +984,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                 }`}
               >
                 <Users className="w-4 h-4" />
-                <span>Unified Staff</span>
+                <span>{t('Wafanyakazi Wote', 'Unified Staff')}</span>
               </button>
               <button
                 type="button"
@@ -907,7 +996,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                 }`}
               >
                 <Laptop className="w-4 h-4" />
-                <span>Fleet Sessions</span>
+                <span>{t('Vikao vya Vifaa', 'Fleet Sessions')}</span>
               </button>
               <button
                 type="button"
@@ -919,7 +1008,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                 }`}
               >
                 <Database className="w-4 h-4" />
-                <span>Backups &amp; Recovery</span>
+                <span>{t('Nakala & Urejeshaji', 'Backups & Recovery')}</span>
               </button>
             </>
           )}
@@ -930,7 +1019,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
           {feedback && (
             feedback.type === 'ok' ? (
               <SuccessNoticeBanner
-                title="SUCCESSFUL"
+                title={t('IMEFANIKIWA', 'SUCCESSFUL')}
                 message={feedback.text}
                 onDismiss={() => setFeedback(null)}
               />
@@ -959,12 +1048,18 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                   <div>
                     <h3 className="font-display font-bold text-sm text-royal-950 flex items-center gap-2">
                       <User className="w-4 h-4 text-royal-800" />
-                      <span>Wasifu Wangu, Picha (JPG/PNG) &amp; Namba ya WhatsApp/SMS</span>
+                      <span>{t('Wasifu Wangu, Picha (JPG/PNG) & Namba ya WhatsApp/SMS', 'My Profile, Photo (JPG/PNG) & WhatsApp/SMS Number')}</span>
                     </h3>
                     <p className="text-[11px] text-slate-600 mt-0.5">
                       {isOwner
-                        ? 'Weka picha yako (JPG/PNG) na namba ya simu/WhatsApp. Taarifa hizi zinaonekana pia kwenye ukurasa wa umma wa AVALON na zinaleta ripoti za WhatsApp/SMS.'
-                        : 'Unaweza kubadilisha picha yako na namba yako binafsi pekee (huwezi kubadilisha taarifa za mfanyakazi mwingine).'}
+                        ? t(
+                            'Weka picha yako (JPG/PNG) na namba ya simu/WhatsApp. Taarifa hizi zinaonekana pia kwenye ukurasa wa umma wa AVALON na zinaleta ripoti za WhatsApp/SMS.',
+                            'Set your photo (JPG/PNG) and phone/WhatsApp number. These appear on the AVALON public page and receive WhatsApp/SMS digests.'
+                          )
+                        : t(
+                            'Unaweza kubadilisha picha yako na namba yako binafsi pekee (huwezi kubadilisha taarifa za mfanyakazi mwingine).',
+                            'You can only update your own photo and personal phone number.'
+                          )}
                     </p>
                   </div>
                 </div>
@@ -986,7 +1081,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     <div className="flex flex-col gap-1.5">
                       <label className="min-h-[34px] px-3 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 font-semibold text-royal-950 inline-flex items-center gap-1.5 cursor-pointer">
                         <Camera className="w-3.5 h-3.5 text-royal-800" />
-                        <span>{uploadingPhoto ? 'Inapakia...' : 'Pakia JPG / PNG'}</span>
+                        <span>{uploadingPhoto ? t('Inapakia...', 'Uploading...') : t('Pakia JPG / PNG', 'Upload JPG / PNG')}</span>
                         <input
                           type="file"
                           accept="image/jpeg,image/png,image/webp"
@@ -1000,7 +1095,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                           onClick={() => setProfileAvatarUrl('')}
                           className="text-[11px] text-red-700 hover:underline text-left cursor-pointer"
                         >
-                          Ondoa picha
+                          {t('Ondoa picha', 'Remove photo')}
                         </button>
                       )}
                     </div>
@@ -1009,7 +1104,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                   <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        Jina Kamili
+                        {t('Jina Kamili', 'Full Name')}
                       </label>
                       <input
                         type="text"
@@ -1021,7 +1116,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        Namba ya Simu (WhatsApp / SMS)
+                        {t('Namba ya Simu (WhatsApp / SMS)', 'Phone Number (WhatsApp / SMS)')}
                       </label>
                       <div className="relative">
                         <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1043,7 +1138,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     disabled={savingProfile || uploadingPhoto}
                     className="min-h-[38px] px-4 rounded-xl bg-royal-900 hover:bg-royal-800 disabled:opacity-60 text-white font-semibold cursor-pointer"
                   >
-                    {savingProfile ? 'Inahifadhi...' : 'Hifadhi Wasifu (Save Profile)'}
+                    {savingProfile ? t('Inahifadhi...', 'Saving...') : t('Hifadhi Wasifu', 'Save Profile')}
                   </button>
                 </div>
               </form>
@@ -1054,10 +1149,13 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     <div>
                       <h3 className="font-display font-bold text-sm text-royal-950 flex items-center gap-2">
                         <Cloud className="w-4 h-4 text-emerald-700" />
-                        <span>Hifadhi ya Kudumu (Firebase Cloud Vault)</span>
+                        <span>{t('Hifadhi ya Kudumu (Firebase Cloud Vault)', 'Permanent Backup (Firebase Cloud Vault)')}</span>
                       </h3>
                       <p className="text-[11px] text-slate-600 mt-0.5">
-                        Akaunti ya Owner, wafanyakazi, matawi, na miamala huhifadhiwa moja kwa moja kwenye Google Cloud Firestore ili zisipotee hata server ikilala.
+                        {t(
+                          'Akaunti ya Owner, wafanyakazi, matawi, na miamala huhifadhiwa moja kwa moja kwenye Google Cloud Firestore ili zisipotee hata server ikilala.',
+                          'Owner account, staff, branches, and transactions are backed up directly to Google Cloud Firestore so nothing is lost even if the server sleeps.'
+                        )}
                       </p>
                     </div>
                     <span
@@ -1072,21 +1170,25 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                       }`}
                     >
                       {cloudSyncStatus?.status === 'SYNCED'
-                        ? 'CLOUD ACTIVE'
+                        ? t('CLOUD INAFANYA KAZI', 'CLOUD ACTIVE')
                         : cloudSyncStatus?.status === 'SYNCING'
-                        ? 'INASAWANISHA...'
+                        ? t('INASAWANISHA...', 'SYNCING...')
                         : cloudSyncStatus?.status === 'ERROR'
-                        ? 'HITILAFU YA SYNC'
-                        : 'HAIJAUNGANISHWA'}
+                        ? t('HITILAFU YA SYNC', 'SYNC ERROR')
+                        : t('HAIJAUNGANISHWA', 'DISCONNECTED')}
                     </span>
                   </div>
 
                   {firebaseUser ? (
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <div className="text-[11px] text-slate-700">
-                        Imeunganishwa na: <strong>{firebaseUser.email}</strong>
+                        {t('Imeunganishwa na:', 'Connected as:')} <strong>{firebaseUser.email}</strong>
                         {cloudSyncStatus?.lastSyncedAt && (
-                          <span> · Mwisho kuhifadhiwa: {formatDateTime(cloudSyncStatus.lastSyncedAt)}</span>
+                          <span>
+                            {' · '}
+                            {t('Mwisho kuhifadhiwa:', 'Last synced:')}{' '}
+                            {formatDateTime(cloudSyncStatus.lastSyncedAt)}
+                          </span>
                         )}
                         {cloudSyncStatus?.error && (
                           <div className="text-red-700 font-semibold mt-0.5">{cloudSyncStatus.error}</div>
@@ -1101,7 +1203,10 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                                 if (res.ok) {
                                   setFeedback({
                                     type: 'ok',
-                                    text: 'Taarifa zote (Owner, wafanyakazi, matawi na miamala) zimehifadhiwa kwenye Cloud.',
+                                    text: t(
+                                      'Taarifa zote (Owner, wafanyakazi, matawi na miamala) zimehifadhiwa kwenye Cloud.',
+                                      'All data (Owner, staff, branches, and transactions) backed up to Cloud.'
+                                    ),
                                   });
                                 } else if (res.error) {
                                   setFeedback({ type: 'err', text: res.error });
@@ -1115,7 +1220,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                                 cloudSyncStatus?.status === 'SYNCING' ? 'animate-spin' : ''
                               }`}
                             />
-                            <span>Hifadhi Cloud Sasa</span>
+                            <span>{t('Hifadhi Cloud Sasa', 'Sync to Cloud Now')}</span>
                           </button>
                         )}
                         {onDisconnectGoogleCloud && (
@@ -1124,7 +1229,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                             onClick={() => void onDisconnectGoogleCloud()}
                             className="min-h-[36px] px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
                           >
-                            Ondoa Google
+                            {t('Ondoa Google', 'Disconnect Google')}
                           </button>
                         )}
                       </div>
@@ -1132,7 +1237,10 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                   ) : (
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <span className="text-[11px] text-amber-900">
-                        Unganisha akaunti yako ya Google mara moja ili data zisipotee milele.
+                        {t(
+                          'Unganisha akaunti yako ya Google mara moja ili data zisipotee milele.',
+                          'Connect your Google account once to keep all data permanently backed up.'
+                        )}
                       </span>
                       {onConnectGoogleCloud && (
                         <button
@@ -1142,7 +1250,10 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                               if (res.ok) {
                                 setFeedback({
                                   type: 'ok',
-                                  text: 'Google Cloud Vault imeunganishwa! Akaunti zako na data sasa zimehifadhiwa kudumu.',
+                                  text: t(
+                                    'Google Cloud Vault imeunganishwa! Akaunti zako na data sasa zimehifadhiwa kudumu.',
+                                    'Google Cloud Vault connected! Your accounts and data are now permanently backed up.'
+                                  ),
                                 });
                               } else if (res.error) {
                                 setFeedback({ type: 'err', text: res.error });
@@ -1152,7 +1263,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                           className="min-h-[38px] px-4 rounded-xl bg-royal-900 hover:bg-royal-800 text-white font-semibold inline-flex items-center gap-2 cursor-pointer"
                         >
                           <Cloud className="w-4 h-4 text-amber-400" />
-                          <span>Unganisha Google Cloud Backup</span>
+                          <span>{t('Unganisha Google Cloud Backup', 'Connect Google Cloud Backup')}</span>
                         </button>
                       )}
                     </div>
@@ -1164,10 +1275,13 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <h3 className="font-display font-bold text-sm text-royal-950">
-                      Active Signed-In Devices ({mySessions.length})
+                      {t('Vifaa Vilivyoingia', 'Active Signed-In Devices')} ({mySessions.length})
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Sessions are persisted server-side in SQLite via HttpOnly cookies.
+                      {t(
+                        'Vikao vinahifadhiwa kwenye server (SQLite) kupitia HttpOnly cookies.',
+                        'Sessions are persisted server-side in SQLite via HttpOnly cookies.'
+                      )}
                     </p>
                   </div>
                   <button
@@ -1177,7 +1291,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     className="min-h-[36px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-                    <span>Refresh</span>
+                    <span>{t('Onyesha Upya', 'Refresh')}</span>
                   </button>
                 </div>
 
@@ -1189,19 +1303,19 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     >
                       <div className="space-y-0.5">
                         <div className="font-semibold text-royal-950 flex items-center gap-2">
-                          <span>{s.deviceLabel || 'Browser Session'}</span>
+                          <span>{s.deviceLabel || t('Kikao cha Kivinjari', 'Browser Session')}</span>
                           <span className="font-mono text-[11px] text-slate-500">
                             · {s.deviceId}
                           </span>
                           {s.isCurrent && (
                             <span className="text-[11px] font-bold text-emerald-700">
-                              · Current Device
+                              · {t('Kifaa Hiki', 'Current Device')}
                             </span>
                           )}
                         </div>
                         <div className="text-slate-500 tabular-nums">
-                          IP: {s.ipAddress || 'unknown'} · Last Active: {formatDateTime(s.lastSeenAt)} ·
-                          Expires: {formatDateTime(s.expiresAt)}
+                          IP: {s.ipAddress || t('haijulikani', 'unknown')} · {t('Mwisho Kuwa Hewani:', 'Last Active:')}{' '}
+                          {formatDateTime(s.lastSeenAt)} · {t('Inaisha:', 'Expires:')} {formatDateTime(s.expiresAt)}
                         </div>
                       </div>
                       <button
@@ -1209,12 +1323,12 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                         onClick={() => void handleRevokeSession(s.sid, s.isCurrent, 'SELF')}
                         className="min-h-[36px] px-3 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 font-semibold cursor-pointer self-start sm:self-auto"
                       >
-                        {s.isCurrent ? 'Sign Out Here' : 'Revoke Device'}
+                        {s.isCurrent ? t('Ondoka Hapa', 'Sign Out Here') : t('Ondoa Kifaa', 'Revoke Device')}
                       </button>
                     </div>
                   ))}
                   {mySessions.length === 0 && (
-                    <div className="py-4 text-slate-500">No active sessions recorded.</div>
+                    <div className="py-4 text-slate-500">{t('Hakuna vikao vilivyo wazi.', 'No active sessions recorded.')}</div>
                   )}
                 </div>
               </section>
@@ -1226,7 +1340,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                 >
                   <h3 className="font-display font-bold text-sm text-royal-950 flex items-center gap-2">
                     <KeyRound className="w-4 h-4 text-royal-800" />
-                    <span>Change Personal Access Code</span>
+                    <span>{t('Badili Namba ya Siri Binafsi', 'Change Personal Access Code')}</span>
                   </h3>
                   <input
                     type="password"
@@ -1235,8 +1349,8 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     onChange={(e) => setCurrentCode(e.target.value)}
                     placeholder={
                       isOwner && firebaseUser
-                        ? 'Current code (optional if Google connected)'
-                        : 'Current access code'
+                        ? t('Namba ya sasa (hiari kama Google imeunganishwa)', 'Current code (optional if Google connected)')
+                        : t('Namba ya siri ya sasa', 'Current access code')
                     }
                     className="w-full h-10 px-3 rounded-xl border border-slate-200 font-mono"
                   />
@@ -1246,7 +1360,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     minLength={8}
                     value={newCode}
                     onChange={(e) => setNewCode(e.target.value)}
-                    placeholder="New access code (min 8 chars)"
+                    placeholder={t('Namba mpya ya siri (angalau herufi 8)', 'New access code (min 8 chars)')}
                     className="w-full h-10 px-3 rounded-xl border border-slate-200 font-mono"
                   />
                   <button
@@ -1254,14 +1368,17 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     disabled={submitting}
                     className="min-h-[40px] px-4 rounded-xl bg-royal-900 text-white font-semibold cursor-pointer disabled:opacity-60"
                   >
-                    {submitting ? 'Updating...' : 'Update Access Code'}
+                    {submitting ? t('Inasasisha...', 'Updating...') : t('Sasisha Namba ya Siri', 'Update Access Code')}
                   </button>
                 </form>
 
                 <div className="border border-slate-200 rounded-2xl p-4 space-y-3 text-xs">
                   <h3 className="font-display font-bold text-sm text-royal-950 flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4 text-royal-800" />
-                    <span>Authenticator MFA ({mfaEnabled ? 'Enabled' : 'Not Configured'})</span>
+                    <span>
+                      {t('Ulinzi wa Hatua Mbili (MFA)', 'Authenticator MFA')} (
+                      {mfaEnabled ? t('Imewashwa', 'Enabled') : t('Haijasanidiwa', 'Not Configured')})
+                    </span>
                   </h3>
                   {!mfaEnabled && !mfaSetupSecret && (
                     <button
@@ -1270,13 +1387,13 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                       onClick={() => void handleSetupMfa()}
                       className="min-h-[40px] px-4 rounded-xl border border-slate-200 hover:bg-slate-50 font-semibold text-royal-900 cursor-pointer disabled:opacity-60"
                     >
-                      Configure TOTP Authenticator
+                      {t('Sanidi TOTP Authenticator', 'Configure TOTP Authenticator')}
                     </button>
                   )}
                   {mfaSetupSecret && (
                     <form onSubmit={handleEnableMfa} className="space-y-2.5">
                       <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 font-mono break-all">
-                        Secret Key: <strong>{mfaSetupSecret}</strong>
+                        {t('Ufunguo wa Siri:', 'Secret Key:')} <strong>{mfaSetupSecret}</strong>
                       </div>
                       <div className="flex gap-2">
                         <input
@@ -1284,7 +1401,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                           required
                           value={mfaVerifyCode}
                           onChange={(e) => setMfaVerifyCode(e.target.value)}
-                          placeholder="6-digit code"
+                          placeholder={t('Namba ya tarakimu 6', '6-digit code')}
                           className="flex-1 h-10 px-3 rounded-xl border border-slate-200 font-mono"
                         />
                         <button
@@ -1292,7 +1409,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                           disabled={submitting}
                           className="min-h-[40px] px-4 rounded-xl bg-royal-900 text-white font-semibold cursor-pointer disabled:opacity-60"
                         >
-                          Verify
+                          {t('Thibitisha', 'Verify')}
                         </button>
                       </div>
                     </form>
@@ -1300,7 +1417,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                   {mfaRecoveryCodes && (
                     <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-1">
                       <div className="font-bold text-amber-950">
-                        Save Recovery Codes (Shown Once):
+                        {t('Hifadhi Namba za Uokoaji (Zinaonyeshwa Mara Moja):', 'Save Recovery Codes (Shown Once):')}
                       </div>
                       <div className="font-mono text-[11px] text-amber-900">
                         {mfaRecoveryCodes.join(' · ')}
@@ -1318,10 +1435,13 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="font-display font-bold text-sm text-royal-950">
-                    All Staff Accounts ({staffList.length})
+                    {t('Akaunti Zote za Wafanyakazi', 'All Staff Accounts')} ({staffList.length})
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Create, update module/branch permissions, reset credentials, or deactivate staff.
+                    {t(
+                      'Unda, sasisha ruhusa za moduli/matawi, badili namba ya siri, au sitisha wafanyakazi.',
+                      'Create, update module/branch permissions, reset credentials, or deactivate staff.'
+                    )}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1334,14 +1454,14 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                           onClick={() => void handlePurgeDemoData()}
                           className="min-h-[40px] px-3 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                         >
-                          {submitting ? 'Clearing...' : 'Confirm Clear Demo'}
+                          {submitting ? t('Inafuta...', 'Clearing...') : t('Thibitisha Futa Demo', 'Confirm Clear Demo')}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmPurgeDemo(false)}
                           className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer"
                         >
-                          Cancel
+                          {t('Ghairi', 'Cancel')}
                         </button>
                       </div>
                     ) : (
@@ -1351,7 +1471,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                         className="min-h-[40px] px-3.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>Clear Demo Data</span>
+                        <span>{t('Futa Data za Demo', 'Clear Demo Data')}</span>
                       </button>
                     )
                   )}
@@ -1361,7 +1481,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     className="min-h-[40px] px-4 rounded-xl bg-royal-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <UserPlus className="w-4 h-4 text-amber-400" />
-                    <span>Add Staff Account</span>
+                    <span>{t('Ongeza Mfanyakazi', 'Add Staff Account')}</span>
                   </button>
                 </div>
               </div>
@@ -1373,7 +1493,9 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                 >
                   <div className="flex items-center justify-between">
                     <h4 className="font-display font-bold text-sm text-royal-950">
-                      {editingStaff ? `Edit Staff · ${editingStaff.name}` : 'Provision New Staff Account'}
+                      {editingStaff
+                        ? `${t('Hariri Mfanyakazi', 'Edit Staff')} · ${editingStaff.name}`
+                        : t('Sajili Akaunti Mpya ya Mfanyakazi', 'Provision New Staff Account')}
                     </h4>
                     <button
                       type="button"
@@ -1389,7 +1511,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                       required
                       value={stName}
                       onChange={(e) => setStName(e.target.value)}
-                      placeholder="Full Name *"
+                      placeholder={t('Jina Kamili *', 'Full Name *')}
                       className="h-10 px-3 rounded-xl border border-slate-200 bg-white"
                     />
                     <input
@@ -1397,35 +1519,35 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                       required
                       value={stEmail}
                       onChange={(e) => setStEmail(e.target.value)}
-                      placeholder="Email *"
+                      placeholder={t('Barua pepe (Email) *', 'Email *')}
                       className="h-10 px-3 rounded-xl border border-slate-200 bg-white"
                     />
                     <input
                       type="text"
                       value={stUsername}
                       onChange={(e) => setStUsername(e.target.value)}
-                      placeholder="Username (optional)"
+                      placeholder={t('Jina la mtumiaji (hiari)', 'Username (optional)')}
                       className="h-10 px-3 rounded-xl border border-slate-200 bg-white font-mono"
                     />
                     <input
                       type="text"
                       value={stPhone}
                       onChange={(e) => setStPhone(e.target.value)}
-                      placeholder="Phone (+255...)"
+                      placeholder={t('Simu (+255...)', 'Phone (+255...)')}
                       className="h-10 px-3 rounded-xl border border-slate-200 bg-white"
                     />
                     <input
                       type="text"
                       value={stTitle}
                       onChange={(e) => setStTitle(e.target.value)}
-                      placeholder="Job Title"
+                      placeholder={t('Cheo / Wadhifa', 'Job Title')}
                       className="h-10 px-3 rounded-xl border border-slate-200 bg-white"
                     />
                     <div className="flex items-center gap-1.5">
                       {stAvatarUrl && (
                         <img
                           src={stAvatarUrl}
-                          alt="Preview"
+                          alt={t('Mwonekano wa picha', 'Preview')}
                           className="w-10 h-10 rounded-xl object-cover border border-slate-200 shrink-0"
                         />
                       )}
@@ -1433,11 +1555,11 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                         type="text"
                         value={stAvatarUrl}
                         onChange={(e) => setStAvatarUrl(e.target.value)}
-                        placeholder="Photo URL au pakia JPG/PNG"
+                        placeholder={t('Kiungo cha picha au pakia JPG/PNG', 'Photo URL or upload JPG/PNG')}
                         className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-slate-200 bg-white"
                       />
                       <label
-                        title="Pakia Picha (JPG/PNG)"
+                        title={t('Pakia Picha (JPG/PNG)', 'Upload Photo (JPG/PNG)')}
                         className="h-10 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-royal-950 inline-flex items-center gap-1 cursor-pointer shrink-0"
                       >
                         <Upload className="w-3.5 h-3.5 text-royal-800" />
@@ -1456,11 +1578,11 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                       onChange={(e) => setStRole(e.target.value as UserRole)}
                       className="h-10 px-3 rounded-xl border border-slate-200 bg-white font-semibold"
                     >
-                      <option value="CASHIER">Cashier / Teller</option>
-                      <option value="MANAGER">Branch / Store Manager</option>
-                      <option value="BUSINESS_MANAGER">Business Manager</option>
-                      <option value="AUDITOR">Auditor (Read-only)</option>
-                      {editingStaff?.role === 'OWNER' && <option value="OWNER">Owner</option>}
+                      <option value="CASHIER">{t('Keshia / Mhudumu', 'Cashier / Teller')}</option>
+                      <option value="MANAGER">{t('Meneja wa Tawi / Duka', 'Branch / Store Manager')}</option>
+                      <option value="BUSINESS_MANAGER">{t('Meneja wa Biashara', 'Business Manager')}</option>
+                      <option value="AUDITOR">{t('Mkaguzi (Kusoma tu)', 'Auditor (Read-only)')}</option>
+                      {editingStaff?.role === 'OWNER' && <option value="OWNER">{t('Mmiliki', 'Owner')}</option>}
                     </select>
                     <select
                       value={stModule}
@@ -1489,20 +1611,20 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                       }}
                       className="h-10 px-3 rounded-xl border border-slate-200 bg-white font-semibold"
                     >
-                      <option value="MONEY_SERVICES">Money Services Only</option>
-                      <option value="BUSINESS">Business &amp; POS Only</option>
-                      <option value="BOTH">Both Modules (Wakala + POS)</option>
+                      <option value="MONEY_SERVICES">{t('Huduma za Kifedha Pekee', 'Money Services Only')}</option>
+                      <option value="BUSINESS">{t('Biashara & POS Pekee', 'Business & POS Only')}</option>
+                      <option value="BOTH">{t('Moduli Zote (Wakala + POS)', 'Both Modules (Wakala + POS)')}</option>
                     </select>
 
                     {/* Money Services Branch Selection */}
                     {stModule !== 'BUSINESS' && (
                       <select
-                        aria-label="Tawi la Money Services"
+                        aria-label={t('Tawi la Money Services', 'Money Services Branch')}
                         value={stMoneyBranchId}
                         onChange={(e) => setStMoneyBranchId(e.target.value)}
                         className="h-10 px-3 rounded-xl border border-slate-200 bg-white font-medium"
                       >
-                        <option value="">Chagua Tawi la Money Services *</option>
+                        <option value="">{t('Chagua Tawi la Money Services *', 'Select Money Services Branch *')}</option>
                         {moneyBranches.map((b) => (
                           <option key={b.id} value={b.id}>
                             Money · {b.name} ({b.code})
@@ -1514,7 +1636,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     {/* Business Selection */}
                     {stModule !== 'MONEY_SERVICES' && (
                       <select
-                        aria-label="Kampuni ya Biashara"
+                        aria-label={t('Kampuni ya Biashara', 'Business')}
                         value={stBusinessId}
                         onChange={(e) => {
                           const nextBizId = e.target.value;
@@ -1526,7 +1648,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                         }}
                         className="h-10 px-3 rounded-xl border border-slate-200 bg-white font-medium"
                       >
-                        <option value="">Chagua Kampuni ya Biashara *</option>
+                        <option value="">{t('Chagua Kampuni ya Biashara *', 'Select Business *')}</option>
                         {businesses.map((b) => (
                           <option key={b.id} value={b.id}>
                             {b.name}
@@ -1538,12 +1660,12 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     {/* Business POS Store Branch Selection */}
                     {stModule !== 'MONEY_SERVICES' && (
                       <select
-                        aria-label="Tawi la Duka la POS"
+                        aria-label={t('Tawi la Duka la POS', 'POS Store Branch')}
                         value={stBizBranchId}
                         onChange={(e) => setStBizBranchId(e.target.value)}
                         className="h-10 px-3 rounded-xl border border-slate-200 bg-white font-medium"
                       >
-                        <option value="">Chagua Tawi la Duka / POS Store *</option>
+                        <option value="">{t('Chagua Tawi la Duka / POS Store *', 'Select Store / POS Branch *')}</option>
                         {businessBranches
                           .filter((b) => !stBusinessId || b.businessId === stBusinessId)
                           .map((b) => (
@@ -1562,7 +1684,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                           minLength={8}
                           value={stAccessCode}
                           onChange={(e) => setStAccessCode(e.target.value)}
-                          placeholder="Initial Access Code (min 8) *"
+                          placeholder={t('Namba ya Siri ya Awali (angalau 8) *', 'Initial Access Code (min 8) *')}
                           className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 bg-white font-mono"
                         />
                       </div>
@@ -1572,7 +1694,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                   {branchTerminals.length > 0 && (
                     <div className="pt-1">
                       <div className="font-semibold text-slate-700 mb-1">
-                        Assigned POS Terminals (optional):
+                        {t('Vituo vya POS Vilivyopangiwa (hiari):', 'Assigned POS Terminals (optional):')}
                       </div>
                       <div className="flex flex-wrap gap-3">
                         {branchTerminals.map((trm) => (
@@ -1603,14 +1725,18 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                       onClick={() => setShowStaffForm(false)}
                       className="min-h-[38px] px-4 rounded-xl border border-slate-200 bg-white font-semibold cursor-pointer"
                     >
-                      Cancel
+                      {t('Ghairi', 'Cancel')}
                     </button>
                     <button
                       type="submit"
                       disabled={submitting}
                       className="min-h-[38px] px-4 rounded-xl bg-royal-900 text-white font-semibold cursor-pointer disabled:opacity-60"
                     >
-                      {submitting ? 'Saving...' : editingStaff ? 'Save Changes' : 'Create Staff'}
+                      {submitting
+                        ? t('Inahifadhi...', 'Saving...')
+                        : editingStaff
+                        ? t('Hifadhi Mabadiliko', 'Save Changes')
+                        : t('Unda Mfanyakazi', 'Create Staff')}
                     </button>
                   </div>
                 </form>
@@ -1623,10 +1749,13 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                 >
                   <div>
                     <div className="font-bold text-amber-950">
-                      Reset Access Code for {resetTarget.name}
+                      {t(`Badili Namba ya Siri ya ${resetTarget.name}`, `Reset Access Code for ${resetTarget.name}`)}
                     </div>
                     <div className="text-amber-800">
-                      Immediately signs out all active sessions for this employee.
+                      {t(
+                        'Inamtoa mfanyakazi huyu kwenye vifaa vyote vilivyoingia mara moja.',
+                        'Immediately signs out all active sessions for this employee.'
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -1636,7 +1765,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                       minLength={8}
                       value={resetCodeValue}
                       onChange={(e) => setResetCodeValue(e.target.value)}
-                      placeholder="New code (min 8)"
+                      placeholder={t('Namba mpya (angalau 8)', 'New code (min 8)')}
                       className="h-10 px-3 rounded-xl border border-amber-300 bg-white font-mono"
                     />
                     <button
@@ -1644,14 +1773,14 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                       disabled={submitting}
                       className="min-h-[40px] px-4 rounded-xl bg-royal-900 text-white font-semibold cursor-pointer disabled:opacity-60"
                     >
-                      {submitting ? 'Resetting...' : 'Reset'}
+                      {submitting ? t('Inabadili...', 'Resetting...') : t('Badili', 'Reset')}
                     </button>
                     <button
                       type="button"
                       onClick={() => setResetTarget(null)}
                       className="min-h-[40px] px-3 rounded-xl border border-amber-300 bg-white font-semibold cursor-pointer"
                     >
-                      Cancel
+                      {t('Ghairi', 'Cancel')}
                     </button>
                   </div>
                 </form>
@@ -1686,10 +1815,10 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                             · {emp.moduleAccess || 'MONEY_SERVICES'}
                           </span>
                           {emp.active === false && (
-                            <span className="text-red-700 font-bold">· DEACTIVATED</span>
+                            <span className="text-red-700 font-bold">· {t('IMESITISHWA', 'DEACTIVATED')}</span>
                           )}
                           {emp.isDemoAccount && (
-                            <span className="text-amber-700 font-semibold">· Demo Account</span>
+                            <span className="text-amber-700 font-semibold">· {t('Akaunti ya Majaribio', 'Demo Account')}</span>
                           )}
                         </div>
                         <div className="text-slate-500 mt-0.5 truncate">
@@ -1706,7 +1835,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                         onClick={() => openEditStaff(emp)}
                         className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 font-semibold text-slate-700 cursor-pointer"
                       >
-                        Edit
+                        {t('Hariri', 'Edit')}
                       </button>
                       <button
                         type="button"
@@ -1716,7 +1845,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                         }}
                         className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 font-semibold text-royal-900 cursor-pointer"
                       >
-                        Reset Code
+                        {t('Badili Namba', 'Reset Code')}
                       </button>
                       {emp.id !== user.id && (
                         <>
@@ -1730,7 +1859,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                                 : 'border-amber-200 text-amber-800 hover:bg-amber-50'
                             }`}
                           >
-                            {emp.active === false ? 'Reactivate' : 'Deactivate'}
+                            {emp.active === false ? t('Washa Tena', 'Reactivate') : t('Sitisha', 'Deactivate')}
                           </button>
                           {confirmDeleteStaffId === emp.id ? (
                             <>
@@ -1740,14 +1869,14 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                                 onClick={() => void handleDeleteStaff(emp)}
                                 className="min-h-[34px] px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold cursor-pointer disabled:opacity-60"
                               >
-                                {submitting ? 'Deleting...' : 'Confirm Delete'}
+                                {submitting ? t('Inafuta...', 'Deleting...') : t('Thibitisha Futa', 'Confirm Delete')}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteStaffId(null)}
                                 className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 text-slate-600 font-semibold cursor-pointer"
                               >
-                                Cancel
+                                {t('Ghairi', 'Cancel')}
                               </button>
                             </>
                           ) : (
@@ -1757,7 +1886,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                               className="min-h-[34px] px-2.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 font-semibold inline-flex items-center gap-1 cursor-pointer"
                             >
                               <Trash2 className="w-3 h-3" />
-                              <span>Delete</span>
+                              <span>{t('Futa', 'Delete')}</span>
                             </button>
                           )}
                         </>
@@ -1775,10 +1904,13 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="font-display font-bold text-sm text-royal-950">
-                    All Connected Staff Devices ({fleetSessions.length})
+                    {t('Vifaa Vyote vya Wafanyakazi Vilivyounganishwa', 'All Connected Staff Devices')} ({fleetSessions.length})
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Remotely disconnect any lost, stolen, or unattended terminal or phone.
+                    {t(
+                      'Tenganisha kwa mbali kifaa au simu yoyote iliyopotea, kuibiwa, au kuachwa bila uangalizi.',
+                      'Remotely disconnect any lost, stolen, or unattended terminal or phone.'
+                    )}
                   </p>
                 </div>
                 <button
@@ -1787,7 +1919,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                   className="min-h-[36px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-                  <span>Refresh</span>
+                  <span>{t('Onyesha Upya', 'Refresh')}</span>
                 </button>
               </div>
               <div className="border border-slate-200 rounded-2xl divide-y divide-slate-100 text-xs">
@@ -1803,7 +1935,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                       </div>
                       <div className="text-slate-500 font-mono text-[11px] tabular-nums mt-0.5">
                         {s.deviceId} · IP {s.ipAddress || 'n/a'} · {formatDateTime(s.lastSeenAt)}
-                        {s.isCurrent ? ' · (Current Session)' : ''}
+                        {s.isCurrent ? ` · (${t('Kikao cha Sasa', 'Current Session')})` : ''}
                       </div>
                     </div>
                     <button
@@ -1812,12 +1944,12 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                       className="min-h-[34px] px-3 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 font-semibold inline-flex items-center gap-1 cursor-pointer self-start sm:self-auto"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      <span>Revoke</span>
+                      <span>{t('Sitisha', 'Revoke')}</span>
                     </button>
                   </div>
                 ))}
                 {fleetSessions.length === 0 && (
-                  <div className="p-4 text-slate-500">No fleet sessions active.</div>
+                  <div className="p-4 text-slate-500">{t('Hakuna vikao vya vifaa vilivyo wazi.', 'No fleet sessions active.')}</div>
                 )}
               </div>
             </div>
@@ -1829,14 +1961,17 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="font-display font-bold text-sm text-royal-950">
-                    Database Backups &amp; Isolated Restore Verification
+                    {t('Nakala za Akiba (Backups) & Uhakiki wa Urejeshaji', 'Database Backups & Isolated Restore Verification')}
                   </h3>
                   <p className="text-slate-500">
-                    Encryption:{' '}
+                    {t('Usimbaji fiche:', 'Encryption:')}{' '}
                     <strong>
-                      {backupSummary?.encryptionConfigured ? 'AES-256-GCM Active' : 'Unencrypted Dev Key'}
+                      {backupSummary?.encryptionConfigured
+                        ? t('AES-256-GCM Inafanya Kazi', 'AES-256-GCM Active')
+                        : t('Ufunguo wa Majaribio (Dev Key)', 'Unencrypted Dev Key')}
                     </strong>{' '}
-                    · Off-site Target: <strong>{backupSummary?.offsiteBackupDir || 'Local Only'}</strong>
+                    · {t('Sehemu ya Nje:', 'Off-site Target:')}{' '}
+                    <strong>{backupSummary?.offsiteBackupDir || t('Ndani Pekee (Local Only)', 'Local Only')}</strong>
                   </p>
                 </div>
                 <button
@@ -1846,7 +1981,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                   className="min-h-[40px] px-4 rounded-xl bg-royal-900 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   <Plus className="w-4 h-4 text-amber-400" />
-                  <span>{submitting ? 'Creating Backup...' : 'Create Backup Snapshot'}</span>
+                  <span>{submitting ? t('Inaunda Nakala...', 'Creating Backup...') : t('Unda Nakala ya Akiba', 'Create Backup Snapshot')}</span>
                 </button>
               </div>
 
@@ -1861,13 +1996,13 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                   <div className="font-bold flex items-center gap-2">
                     <CheckCircle2 className="w-4 h-4" />
                     <span>
-                      Isolated Restore Drill ({restoreTestResult.testedFileName}) · Integrity:{' '}
-                      {restoreTestResult.integrityCheck} · FK Violations:{' '}
-                      {restoreTestResult.foreignKeyViolations}
+                      {t('Jaribio la Urejeshaji', 'Isolated Restore Drill')} ({restoreTestResult.testedFileName}) ·{' '}
+                      {t('Uadilifu:', 'Integrity:')} {restoreTestResult.integrityCheck} ·{' '}
+                      {t('Hitilafu za FK:', 'FK Violations:')} {restoreTestResult.foreignKeyViolations}
                     </span>
                   </div>
                   <div className="font-mono text-[11px] tabular-nums">
-                    SHA-256: {restoreTestResult.checksumSha256.slice(0, 24)}... · Tables verified:{' '}
+                    SHA-256: {restoreTestResult.checksumSha256.slice(0, 24)}... · {t('Majedwali yaliyokaguliwa:', 'Tables verified:')}{' '}
                     {Object.entries(restoreTestResult.tableCounts)
                       .map(([k, v]) => `${k}=${v}`)
                       .join(' · ')}
@@ -1885,8 +2020,8 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                       <div className="font-mono font-bold text-royal-950">{bak.fileName}</div>
                       <div className="text-slate-500 tabular-nums mt-0.5">
                         {formatDateTime(bak.createdAt)} · {bak.backupType} ·{' '}
-                        {bak.encrypted ? 'Encrypted' : 'Plaintext'} ·{' '}
-                        {Math.round(bak.sizeBytes / 1024)} KB · Status: {bak.status}
+                        {bak.encrypted ? t('Imesimbwa fiche', 'Encrypted') : t('Maandishi wazi', 'Plaintext')} ·{' '}
+                        {Math.round(bak.sizeBytes / 1024)} KB · {t('Hali:', 'Status:')} {bak.status}
                       </div>
                     </div>
                     <button
@@ -1896,14 +2031,16 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                       className="min-h-[36px] px-3 rounded-lg border border-slate-200 hover:bg-slate-50 font-semibold text-royal-900 inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-auto disabled:opacity-60"
                     >
                       <UserCheck className="w-3.5 h-3.5" />
-                      <span>Test Isolated Restore</span>
+                      <span>{t('Jaribu Urejeshaji', 'Test Isolated Restore')}</span>
                     </button>
                   </div>
                 ))}
                 {(backupSummary?.recentBackups || []).length === 0 && (
                   <div className="p-4 text-slate-500">
-                    No backup snapshots created yet. Click &ldquo;Create Backup Snapshot&rdquo; to
-                    generate and verify one.
+                    {t(
+                      'Hakuna nakala za akiba zilizoundwa bado. Bonyeza "Unda Nakala ya Akiba" kuunda na kuhakiki moja.',
+                      'No backup snapshots created yet. Click "Create Backup Snapshot" to generate and verify one.'
+                    )}
                   </div>
                 )}
               </div>
@@ -1913,10 +2050,13 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h4 className="font-display font-bold text-sm text-red-950">
-                        Futa Miamala Yote &amp; Anza Upya (000) / Fresh Start
+                        {t('Futa Miamala Yote & Anza Upya (000)', 'Delete All Transactions & Fresh Start (000)')}
                       </h4>
                       <p className="text-[11px] text-red-800 mt-0.5">
-                        Futa miamala yote ya majaribio, rudisha Cash in Hand na Float za mitandao yote kuwa 0, na usawazishe Cloud kiotomatiki ili uanze upya.
+                        {t(
+                          'Futa miamala yote ya majaribio, rudisha Cash in Hand na Float za mitandao yote kuwa 0, na usawazishe Cloud kiotomatiki ili uanze upya.',
+                          'Clear all test transactions, reset Cash in Hand and all network Floats to 0, and sync to Cloud automatically for a clean start.'
+                        )}
                       </p>
                     </div>
                     {freshStartConfirm === 'NONE' ? (
@@ -1925,7 +2065,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                         onClick={() => setFreshStartConfirm('SELECT')}
                         className="min-h-[38px] px-3.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold cursor-pointer"
                       >
-                        Anza Upya (000)
+                        {t('Anza Upya (000)', 'Fresh Start (000)')}
                       </button>
                     ) : (
                       <button
@@ -1933,7 +2073,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                         onClick={() => setFreshStartConfirm('NONE')}
                         className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-white text-slate-700 font-semibold cursor-pointer"
                       >
-                        Ghairi
+                        {t('Ghairi', 'Cancel')}
                       </button>
                     )}
                   </div>
@@ -1953,9 +2093,12 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                               res.ok
                                 ? {
                                     type: 'ok',
-                                    text: 'Miamala yote imefutwa na Cash/Float zote ni 000. Nenda Matawi (Branches) uweke Float na Cash mpya.',
+                                    text: t(
+                                      'Miamala yote imefutwa na Cash/Float zote ni 000. Nenda Matawi uweke Float na Cash mpya.',
+                                      'All transactions deleted and all Cash/Floats reset to 000. Visit Branches to set new balances.'
+                                    ),
                                   }
-                                : { type: 'err', text: res.error || 'Imeshindwa kufanya reset.' }
+                                : { type: 'err', text: res.error || t('Imeshindwa kufanya reset.', 'Reset failed.') }
                             );
                           } finally {
                             setSubmitting(false);
@@ -1963,7 +2106,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                         }}
                         className="min-h-[38px] px-3.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-royal-950 font-bold cursor-pointer disabled:opacity-60"
                       >
-                        Futa Miamala ya Wakala &amp; Zero Cash/Float
+                        {t('Futa Miamala ya Wakala & Zero Cash/Float', 'Clear Agent Transactions & Zero Cash/Float')}
                       </button>
                       <button
                         type="button"
@@ -1979,9 +2122,12 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                               res.ok
                                 ? {
                                     type: 'ok',
-                                    text: 'Taarifa zote (Miamala + Mauzo POS + Demo) zimefutwa kabisa hadi 000!',
+                                    text: t(
+                                      'Taarifa zote (Miamala + Mauzo POS + Demo) zimefutwa kabisa hadi 000!',
+                                      'All records (Transactions + POS Sales + Demo) completely reset to 000!'
+                                    ),
                                   }
-                                : { type: 'err', text: res.error || 'Imeshindwa kufanya full reset.' }
+                                : { type: 'err', text: res.error || t('Imeshindwa kufanya full reset.', 'Full reset failed.') }
                             );
                             await loadStaff();
                           } finally {
@@ -1990,7 +2136,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                         }}
                         className="min-h-[38px] px-3.5 rounded-xl bg-red-700 hover:bg-red-800 text-white font-bold cursor-pointer disabled:opacity-60"
                       >
-                        Futa Kila Kitu 000 (Miamala + POS + Demo)
+                        {t('Futa Kila Kitu 000 (Miamala + POS + Demo)', 'Reset Everything 000 (Tx + POS + Demo)')}
                       </button>
                     </div>
                   )}

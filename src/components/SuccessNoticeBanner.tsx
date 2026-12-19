@@ -1,5 +1,6 @@
 import React from 'react';
 import { CheckCircle2, X } from 'lucide-react';
+import { useLanguage } from '../i18n.tsx';
 
 interface SuccessNoticeBannerProps {
   title?: string;
@@ -11,13 +12,15 @@ interface SuccessNoticeBannerProps {
 }
 
 export const SuccessNoticeBanner: React.FC<SuccessNoticeBannerProps> = ({
-  title = 'SUCCESSFUL',
+  title,
   subtitle,
   message,
   onDismiss,
   rightAction,
   children,
 }) => {
+  const { t } = useLanguage();
+  const displayTitle = title ?? t('IMEFANIKIWA', 'SUCCESSFUL');
   return (
     <div
       role="status"
@@ -31,7 +34,7 @@ export const SuccessNoticeBanner: React.FC<SuccessNoticeBannerProps> = ({
           </div>
           <div className="min-w-0">
             <div className="font-display text-2xl sm:text-3xl font-extrabold tracking-wide uppercase text-emerald-700 leading-none">
-              {title}
+              {displayTitle}
             </div>
             {subtitle && (
               <div className="mt-1 text-xs sm:text-sm font-bold text-emerald-950">
@@ -50,7 +53,7 @@ export const SuccessNoticeBanner: React.FC<SuccessNoticeBannerProps> = ({
             <button
               type="button"
               onClick={onDismiss}
-              aria-label="Dismiss success notice"
+              aria-label={t('Funga taarifa ya mafanikio', 'Dismiss success notice')}
               className="p-2 rounded-xl text-emerald-700 hover:bg-emerald-100 cursor-pointer transition-colors"
             >
               <X className="w-4 h-4" />

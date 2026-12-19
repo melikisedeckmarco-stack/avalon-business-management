@@ -9,6 +9,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { PROVIDERS } from '../data/demoData';
+import { useLanguage } from '../i18n';
 import type {
   BalanceAuditRecord,
   Branch,
@@ -54,6 +55,7 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
   adjustments,
   onAdjustFloat,
 }) => {
+  const { t } = useLanguage();
   const canEditFloat = user.role === 'OWNER' || user.role === 'MANAGER';
   const isOwnerOrAuditor = user.role === 'OWNER' || user.role === 'AUDITOR';
 
@@ -108,12 +110,12 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
     setFeedback(null);
     const branchToUse = formBranchId || visibleBranches[0]?.id || '';
     if (!branchToUse) {
-      setFeedback({ type: 'err', msg: 'Create an agency branch first.' });
+      setFeedback({ type: 'err', msg: t('Unda tawi la uwakala kwanza.', 'Create an agency branch first.') });
       return;
     }
     const amount = Math.max(0, Number(amountInput) || 0);
     if (amount <= 0) {
-      setFeedback({ type: 'err', msg: 'Enter an amount greater than 0 TZS.' });
+      setFeedback({ type: 'err', msg: t('Weka kiasi kikubwa kuliko TZS 0.', 'Enter an amount greater than 0 TZS.') });
       return;
     }
     const refUsed =
@@ -125,22 +127,22 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
       direction,
       amountTzs: amount,
       reference: refUsed,
-      notes: notesInput.trim() || 'Super-agent rebalance (Demo)',
+      notes: notesInput.trim() || t('Usawazishaji wa wakala mkuu', 'Super-agent rebalance'),
     });
     if (!res.ok) {
-      setFeedback({ type: 'err', msg: res.error || 'Adjustment failed.' });
+      setFeedback({ type: 'err', msg: res.error || t('Marekebisho yameshindikana.', 'Adjustment failed.') });
       setSuccessAdjustment(null);
       return;
     }
     setSuccessAdjustment({
-      target: target === 'CASH_VAULT' ? 'Physical Cash' : PROVIDER_NAMES[target],
-      direction: direction === 'TOP_UP' ? 'Top Up (+)' : 'Reduce (-)',
+      target: target === 'CASH_VAULT' ? t('Fedha Taslimu', 'Physical Cash') : PROVIDER_NAMES[target],
+      direction: direction === 'TOP_UP' ? t('Ongeza (+)', 'Top Up (+)') : t('Punguza (-)', 'Reduce (-)'),
       amountTzs: amount,
       reference: refUsed,
     });
     setFeedback({
       type: 'ok',
-      msg: `Updated balance successfully.`,
+      msg: t('Salio limesasishwa kwa mafanikio.', 'Updated balance successfully.'),
     });
     setRefInput('');
     setNotesInput('');
@@ -150,9 +152,12 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
     <div className="space-y-6">
       {successAdjustment && (
         <SuccessNoticeBanner
-          title="SUCCESSFUL"
+          title={t('IMEFANIKIWA', 'SUCCESSFUL')}
           subtitle={`${successAdjustment.target} · ${successAdjustment.direction} (${successAdjustment.reference})`}
-          message={`Float adjustment saved cleanly for ${formatTzs(successAdjustment.amountTzs)}.`}
+          message={t(
+            `Marekebisho ya float yamehifadhiwa kwa ${formatTzs(successAdjustment.amountTzs)}.`,
+            `Float adjustment saved cleanly for ${formatTzs(successAdjustment.amountTzs)}.`
+          )}
           onDismiss={() => setSuccessAdjustment(null)}
         />
       )}
@@ -163,7 +168,7 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
           className="rounded-2xl border-2 border-red-500 bg-red-50 p-4 text-xs sm:text-sm text-red-950 flex items-start gap-3 shadow-sm"
         >
           <div className="font-display font-extrabold text-red-700 uppercase tracking-wide">
-            FAILED
+            {t('IMESHINDIKANA', 'FAILED')}
           </div>
           <p className="font-semibold leading-relaxed flex-1">{feedback.msg}</p>
           <button
@@ -171,19 +176,20 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
             onClick={() => setFeedback(null)}
             className="text-xs font-semibold text-red-700 hover:underline cursor-pointer"
           >
-            Funga
+            {t('Funga', 'Close')}
           </button>
         </div>
       )}
 
       <div>
         <h1 className="font-display text-xl sm:text-2xl font-bold text-royal-950">
-          Float, Bank &amp; Cash Balance Engine
+          {t('Mfumo wa Float, Benki & Salio la Taslimu', 'Float, Bank & Cash Balance Engine')}
         </h1>
         <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-          All balances are calculated automatically from opening balances,
-          verified adjustments, confirmed transactions, and reversals. Pending
-          and failed transactions do not alter available balances.
+          {t(
+            'Salio lote huhesabiwa kiotomatiki kutokana na salio la kufungulia, marekebisho yaliyothibitishwa, miamala iliyothibitishwa na marejesho. Miamala inayosubiri au iliyoshindikana haibadilishi salio lililopo.',
+            'All balances are calculated automatically from opening balances, verified adjustments, confirmed transactions, and reversals. Pending and failed transactions do not alter available balances.'
+          )}
         </p>
       </div>
 
@@ -193,14 +199,14 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
           <div className="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="font-display text-base font-bold text-royal-950">
-                Branch &times; Provider Balance Matrix
+                {t('Jedwali la Salio: Tawi × Mtandao', 'Branch × Provider Balance Matrix')}
               </h2>
               <p className="text-xs text-slate-500">
-                Separate current available balances for every branch and channel
+                {t('Salio lililopo kwa kila tawi na kila njia ya malipo', 'Separate current available balances for every branch and channel')}
               </p>
             </div>
             <span className="text-[11px] font-mono text-slate-500">
-              All values in TZS
+              {t('Kiasi chote kwa TZS', 'All values in TZS')}
             </span>
           </div>
 
@@ -208,9 +214,9 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
-                  <th className="py-3 px-4 whitespace-nowrap">Branch</th>
+                  <th className="py-3 px-4 whitespace-nowrap">{t('Tawi', 'Branch')}</th>
                   <th className="py-3 px-3 text-right whitespace-nowrap">
-                    Cash Drawer
+                    {t('Droo ya Taslimu', 'Cash Drawer')}
                   </th>
                   <th className="py-3 px-3 text-right whitespace-nowrap">
                     M-Pesa
@@ -225,10 +231,10 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
                     HaloPesa
                   </th>
                   <th className="py-3 px-3 text-right whitespace-nowrap">
-                    CRDB Bank
+                    {t('Benki ya CRDB', 'CRDB Bank')}
                   </th>
                   <th className="py-3 px-3 text-right whitespace-nowrap">
-                    NMB Bank
+                    {t('Benki ya NMB', 'NMB Bank')}
                   </th>
                 </tr>
               </thead>
@@ -286,23 +292,23 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
                       {branch.name} ({branch.code})
                     </h2>
                     <p className="text-xs text-slate-500">
-                      {branch.address} · Manager: {branch.managerName}
+                      {branch.address} · {t('Meneja', 'Manager')}: {branch.managerName}
                       {bal.pendingTransactionsCount > 0 && (
                         <span className="text-amber-700 font-semibold">
                           {' · '}
-                          {bal.pendingTransactionsCount} pending excluded
+                          {bal.pendingTransactionsCount} {t('inayosubiri (haijahesabiwa)', 'pending excluded')}
                         </span>
                       )}
                       {bal.failedTransactionsCount > 0 && (
                         <span className="text-slate-500">
                           {' · '}
-                          {bal.failedTransactionsCount} failed excluded
+                          {bal.failedTransactionsCount} {t('iliyoshindikana (haijahesabiwa)', 'failed excluded')}
                         </span>
                       )}
                       {bal.reversedTransactionsCount > 0 && (
                         <span className="text-slate-500">
                           {' · '}
-                          {bal.reversedTransactionsCount} reversed
+                          {bal.reversedTransactionsCount} {t('imerejeshwa', 'reversed')}
                         </span>
                       )}
                     </p>
@@ -311,19 +317,19 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
 
                 <div className="flex flex-wrap items-center gap-4 text-xs sm:text-right">
                   <div>
-                    <div className="text-slate-500">Physical Cash</div>
+                    <div className="text-slate-500">{t('Fedha Taslimu', 'Physical Cash')}</div>
                     <div className="font-mono font-bold text-sm text-royal-950 tabular-nums">
                       {formatTzs(bal.currentCashTzs)}
                     </div>
                   </div>
                   <div>
-                    <div className="text-slate-500">Mobile Float</div>
+                    <div className="text-slate-500">{t('Float ya Simu', 'Mobile Float')}</div>
                     <div className="font-mono font-bold text-sm text-slate-900 tabular-nums">
                       {formatTzs(bal.totalMobileFloatTzs)}
                     </div>
                   </div>
                   <div>
-                    <div className="text-slate-500">Bank Agency</div>
+                    <div className="text-slate-500">{t('Uwaki wa Benki', 'Bank Agency')}</div>
                     <div className="font-mono font-bold text-sm text-amber-800 tabular-nums">
                       {formatTzs(bal.totalBankBalanceTzs)}
                     </div>
@@ -336,12 +342,12 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
                   <Wallet className="w-4 h-4 text-royal-800 mt-0.5 shrink-0" />
                   <div>
                     <div className="text-xs font-bold text-royal-950">
-                      Physical Cash Drawer Calculation
+                      {t('Hesabu ya Droo ya Fedha Taslimu', 'Physical Cash Drawer Calculation')}
                     </div>
                     <div className="text-[11px] font-mono text-slate-600 mt-1 tabular-nums">
-                      Opening {formatTzs(bal.openingCashTzs)} · Confirmed Net{' '}
+                      {t('Kufungulia', 'Opening')} {formatTzs(bal.openingCashTzs)} · {t('Neti Iliyothibitishwa', 'Confirmed Net')}{' '}
                       {bal.confirmedCashDeltaTzs >= 0 ? '+' : ''}
-                      {formatTzs(bal.confirmedCashDeltaTzs)} · Vault Adj{' '}
+                      {formatTzs(bal.confirmedCashDeltaTzs)} · {t('Marekebisho', 'Vault Adj')}{' '}
                       {bal.cashAdjustmentDeltaTzs >= 0 ? '+' : ''}
                       {formatTzs(bal.cashAdjustmentDeltaTzs)}
                     </div>
@@ -355,7 +361,7 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
               <div>
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 mb-2.5">
                   <Smartphone className="w-3.5 h-3.5 text-royal-800" />
-                  <span>Mobile Money Agent Floats</span>
+                  <span>{t('Float za Mawakala wa Simu', 'Mobile Money Agent Floats')}</span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   {MOBILE_MONEY_PROVIDERS.map((pid) => {
@@ -375,7 +381,7 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
                           </span>
                           {lowFloat && (
                             <span className="text-[10px] font-semibold text-amber-700">
-                              Low float
+                              {t('Float ndogo', 'Low float')}
                             </span>
                           )}
                         </div>
@@ -383,21 +389,21 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
                           {formatTzs(pBal.currentBalanceTzs)}
                         </div>
                         <div className="text-[11px] font-mono text-slate-500 space-y-0.5 tabular-nums">
-                          <div>Open: {formatTzs(pBal.openingTzs, true)}</div>
+                          <div>{t('Kufungulia', 'Open')}: {formatTzs(pBal.openingTzs, true)}</div>
                           <div>
-                            Confirmed:{' '}
+                            {t('Imethibitishwa', 'Confirmed')}:{' '}
                             {pBal.confirmedTxDeltaTzs >= 0 ? '+' : ''}
                             {formatTzs(pBal.confirmedTxDeltaTzs, true)}
                           </div>
                           {pBal.adjustmentDeltaTzs !== 0 && (
                             <div>
-                              Adj: {pBal.adjustmentDeltaTzs >= 0 ? '+' : ''}
+                              {t('Marekebisho', 'Adj')}: {pBal.adjustmentDeltaTzs >= 0 ? '+' : ''}
                               {formatTzs(pBal.adjustmentDeltaTzs, true)}
                             </div>
                           )}
                           {pBal.pendingAmountTzs > 0 && (
                             <div className="text-amber-700">
-                              Pending (excl.):{' '}
+                              {t('Inasubiri (nje)', 'Pending (excl.)')}:{' '}
                               {formatTzs(pBal.pendingAmountTzs, true)}
                             </div>
                           )}
@@ -411,7 +417,7 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
               <div>
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 mb-2.5">
                   <Landmark className="w-3.5 h-3.5 text-royal-800" />
-                  <span>Bank Agency Balances (CRDB &amp; NMB Wakala)</span>
+                  <span>{t('Salio la Uwakala wa Benki (CRDB & NMB Wakala)', 'Bank Agency Balances (CRDB & NMB Wakala)')}</span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {BANK_AGENCY_PROVIDERS.map((pid) => {
@@ -434,11 +440,11 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
                             </span>
                           </div>
                           <div className="mt-1.5 text-[11px] font-mono text-slate-500 tabular-nums">
-                            Open {formatTzs(pBal.openingTzs, true)} · Confirmed{' '}
+                            {t('Kufungulia', 'Open')} {formatTzs(pBal.openingTzs, true)} · {t('Imethibitishwa', 'Confirmed')}{' '}
                             {pBal.confirmedTxDeltaTzs >= 0 ? '+' : ''}
                             {formatTzs(pBal.confirmedTxDeltaTzs, true)}
                             {pBal.adjustmentDeltaTzs !== 0
-                              ? ` · Adj ${
+                              ? ` · ${t('Marekebisho', 'Adj')} ${
                                   pBal.adjustmentDeltaTzs >= 0 ? '+' : ''
                                 }${formatTzs(pBal.adjustmentDeltaTzs, true)}`
                               : ''}
@@ -464,7 +470,7 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
             <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
               <ArrowUpDown className="w-4 h-4 text-royal-800" />
               <h2 className="font-display text-base font-bold text-royal-950">
-                Record Cash / Float Replenishment
+                {t('Rekodi Kuongeza au Kupunguza Fedha / Float', 'Record Cash / Float Replenishment')}
               </h2>
             </div>
 
@@ -472,7 +478,7 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Branch
+                    {t('Tawi', 'Branch')}
                   </label>
                   <select
                     value={formBranchId}
@@ -490,7 +496,7 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Channel / Vault
+                    {t('Njia / Kasha', 'Channel / Vault')}
                   </label>
                   <select
                     value={target}
@@ -499,10 +505,10 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
                     }
                     className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm"
                   >
-                    <option value="CASH_VAULT">Physical Cash Vault</option>
+                    <option value="CASH_VAULT">{t('Kasha la Fedha Taslimu', 'Physical Cash Vault')}</option>
                     {PROVIDERS.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.name} Balance
+                        {t(`Salio la ${p.name}`, `${p.name} Balance`)}
                       </option>
                     ))}
                   </select>
@@ -519,7 +525,7 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
                       : 'bg-white border-slate-200 text-slate-700'
                   }`}
                 >
-                  + Top Up / Add
+                  {t('+ Ongeza / Weka', '+ Top Up / Add')}
                 </button>
                 <button
                   type="button"
@@ -530,19 +536,19 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
                       : 'bg-white border-slate-200 text-slate-700'
                   }`}
                 >
-                  - Cash Sweep / Reduce
+                  {t('- Punguza / Hamisha', '- Cash Sweep / Reduce')}
                 </button>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Amount (TZS)
+                    {t('Kiasi (TZS)', 'Amount (TZS)')}
                   </label>
                   <input
                     type="number"
                     min="1000"
-                    placeholder="Enter amount (e.g. 200000)"
+                    placeholder={t('Weka kiasi (mf. 200000)', 'Enter amount (e.g. 200000)')}
                     value={amountInput}
                     onChange={(e) => setAmountInput(e.target.value)}
                     className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-sm font-bold"
@@ -562,13 +568,13 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Adjustment Reference
+                    {t('Namba ya Kumbukumbu', 'Adjustment Reference')}
                   </label>
                   <input
                     type="text"
                     value={refInput}
                     onChange={(e) => setRefInput(e.target.value)}
-                    placeholder="e.g. FLT-KRK-092"
+                    placeholder={t('mf. FLT-KRK-092', 'e.g. FLT-KRK-092')}
                     className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-sm uppercase"
                   />
                 </div>
@@ -576,13 +582,13 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Notes
+                  {t('Maelezo', 'Notes')}
                 </label>
                 <input
                   type="text"
                   value={notesInput}
                   onChange={(e) => setNotesInput(e.target.value)}
-                  placeholder="Super-agent bank transfer / vault count"
+                  placeholder={t('Uhamisho wa benki / hesabu ya kasha', 'Super-agent bank transfer / vault count')}
                   className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm"
                 />
               </div>
@@ -604,7 +610,7 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
                 className="w-full min-h-[44px] rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                <span>Apply Balance Adjustment</span>
+                <span>{t('Tekeleza Marekebisho ya Salio', 'Apply Balance Adjustment')}</span>
               </button>
             </form>
           </section>
@@ -613,12 +619,18 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
             <Wallet className="w-5 h-5 text-royal-800 shrink-0" />
             <div>
               <div className="font-semibold text-royal-950">
-                View-Only Float Permissions ({user.role})
+                {t(`Ruhusa ya Kuona Tu (${user.role})`, `View-Only Float Permissions (${user.role})`)}
               </div>
               <p className="text-xs mt-1">
                 {user.role === 'AUDITOR'
-                  ? 'Auditors have read-only inspection across all branches, channels, and balance audit trails.'
-                  : 'Cashiers can inspect branch float & bank availability before processing requests. Only Managers and the Owner can adjust vault floats.'}
+                  ? t(
+                      'Wakaguzi wana ruhusa ya kuona matawi yote, mitandao na historia ya mabadiliko ya salio tu.',
+                      'Auditors have read-only inspection across all branches, channels, and balance audit trails.'
+                    )
+                  : t(
+                      'Wahudumu wanaweza kuona salio la float na benki la tawi kabla ya kufanya miamala. Ni Meneja na Mmiliki pekee wanaoweza kurekebisha float.',
+                      'Cashiers can inspect branch float & bank availability before processing requests. Only Managers and the Owner can adjust vault floats.'
+                    )}
               </p>
             </div>
           </section>
@@ -630,12 +642,12 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
             <div className="flex items-center gap-2">
               <History className="w-4 h-4 text-royal-800" />
               <h2 className="font-display text-base font-bold text-royal-950">
-                Balance Change Audit Trail
+                {t('Historia ya Mabadiliko ya Salio', 'Balance Change Audit Trail')}
               </h2>
             </div>
 
             <select
-              aria-label="Filter balance audit trail by channel"
+              aria-label={t('Chuja historia kwa njia', 'Filter balance audit trail by channel')}
               value={auditChannelFilter}
               onChange={(e) =>
                 setAuditChannelFilter(
@@ -644,11 +656,11 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
               }
               className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-slate-800"
             >
-              <option value="ALL">All Channels &amp; Cash</option>
-              <option value="CASH_VAULT">Physical Cash Only</option>
+              <option value="ALL">{t('Njia Zote & Taslimu', 'All Channels & Cash')}</option>
+              <option value="CASH_VAULT">{t('Fedha Taslimu Pekee', 'Physical Cash Only')}</option>
               {PROVIDERS.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} Only
+                  {t(`${p.name} Pekee`, `${p.name} Only`)}
                 </option>
               ))}
             </select>
@@ -657,7 +669,7 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
           <div className="divide-y divide-slate-100 max-h-[420px] overflow-y-auto pr-1">
             {balanceAuditRecords.length === 0 ? (
               <p className="py-6 text-center text-xs text-slate-500">
-                No balance changes recorded for this filter.
+                {t('Hakuna mabadiliko ya salio kwa kichujio hiki.', 'No balance changes recorded for this filter.')}
               </p>
             ) : (
               balanceAuditRecords.map((rec) => (
@@ -668,7 +680,7 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
                   <div className="min-w-0">
                     <div className="font-semibold text-slate-900">
                       {rec.channel === 'CASH_VAULT'
-                        ? 'Physical Cash'
+                        ? t('Fedha Taslimu', 'Physical Cash')
                         : PROVIDER_NAMES[rec.channel]}{' '}
                       · {rec.description}
                     </div>
@@ -693,7 +705,7 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
                       {formatTzs(rec.deltaTzs)}
                     </div>
                     <div className="text-[11px] text-slate-500 mt-0.5">
-                      Bal: {formatTzs(rec.balanceAfterTzs)}
+                      {t('Salio', 'Bal')}: {formatTzs(rec.balanceAfterTzs)}
                     </div>
                   </div>
                 </div>

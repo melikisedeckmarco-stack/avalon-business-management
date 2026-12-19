@@ -30,6 +30,7 @@ import type {
   DirectMessageResult,
 } from '../../utils/messagingClient.ts';
 import { CashDenominationCalculator } from '../CashDenominationCalculator.tsx';
+import { useLanguage } from '../../i18n.tsx';
 
 interface StaffAndShiftsViewProps {
   user: UserAccount;
@@ -118,6 +119,24 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
   onRecordExpense,
   onSendDirectMessage,
 }) => {
+  const { t, lang } = useLanguage();
+  const permLabels = useMemo<Array<{ key: keyof BusinessPermissionSet; label: string }>>(
+    () => [
+      { key: 'canProcessPosSales', label: t('Kufanya Mauzo ya POS', 'Process POS Sales') },
+      { key: 'canApplyDiscounts', label: t('Kutoa Punguzo', 'Apply Discounts') },
+      { key: 'canProcessRefunds', label: t('Kurejesha Fedha', 'Issue Refunds') },
+      { key: 'canManageProducts', label: t('Kusimamia Bidhaa', 'Manage Products') },
+      { key: 'canAdjustStock', label: t('Rekebisha & Hesabu Stoki', 'Adjust Stock & Counts') },
+      { key: 'canApproveTransfers', label: t('Uhamisho wa Stoki', 'Stock Transfers') },
+      { key: 'canManagePurchases', label: t('Manunuzi & Wasambazaji', 'Purchasing & Suppliers') },
+      { key: 'canManageCustomers', label: t('Kusimamia Wateja', 'Manage Customers') },
+      { key: 'canManageShifts', label: t('Kusimamia Zamu za POS', 'Manage POS Cash Shifts') },
+      { key: 'canViewCostAndProfit', label: t('Kuona Gharama & Faida', 'View Cost & Profit') },
+      { key: 'canManageEmployees', label: t('Wafanyakazi & Ruhusa', 'Manage Staff & Perms') },
+      { key: 'canExportReports', label: t('Kutoa Ripoti', 'Export Business Reports') },
+    ],
+    [t]
+  );
   const effectiveBranchId =
     selectedBranchId !== 'ALL' && branches.some((b) => b.id === selectedBranchId)
       ? selectedBranchId
@@ -186,10 +205,10 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
   const branchTerminals = useMemo(
     () =>
       (state.terminals || []).filter(
-        (t) =>
-          t.businessId === business.id &&
-          t.branchId === effectiveBranchId &&
-          t.status === 'ACTIVE'
+        (trm) =>
+          trm.businessId === business.id &&
+          trm.branchId === effectiveBranchId &&
+          trm.status === 'ACTIVE'
       ),
     [state.terminals, business.id, effectiveBranchId]
   );
@@ -201,7 +220,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
       return;
     }
     setOpenShiftTerminalId((prev) =>
-      prev && branchTerminals.some((t) => t.id === prev)
+      prev && branchTerminals.some((trm) => trm.id === prev)
         ? prev
         : branchTerminals[0].id
     );
@@ -262,10 +281,10 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
         openingCashTzs: Number(openCash || 0),
       });
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'Could not open shift.' });
+        setFeedback({ type: 'err', text: res.error || t('Imeshindwa kufungua zamu.', 'Could not open shift.') });
         return;
       }
-      setFeedback({ type: 'ok', text: 'POS cash drawer shift opened.' });
+      setFeedback({ type: 'ok', text: t('Zamu ya droo ya fedha za POS imefunguliwa.', 'POS cash drawer shift opened.') });
     } finally {
       setSubmitting(false);
     }
@@ -282,12 +301,12 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
         reason: moveReason.trim(),
       });
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'Movement failed.' });
+        setFeedback({ type: 'err', text: res.error || t('Mwenendo umeshindikana.', 'Movement failed.') });
         return;
       }
       setMoveAmount('');
       setMoveReason('');
-      setFeedback({ type: 'ok', text: `POS Drawer ${moveType} recorded.` });
+      setFeedback({ type: 'ok', text: t(`Droo ya POS ${moveType === 'CASH_IN' ? 'Fedha Zimeingia' : 'Fedha Zimetoka'} imerekodiwa.`, `POS Drawer ${moveType} recorded.`) });
     } finally {
       setSubmitting(false);
     }
@@ -303,13 +322,13 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
         varianceExplanation: closeReason.trim(),
       });
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'Close shift failed.' });
+        setFeedback({ type: 'err', text: res.error || t('Imeshindwa kufunga zamu.', 'Close shift failed.') });
         return;
       }
       setShowCloseModal(false);
       setCountedCash('');
       setCloseReason('');
-      setFeedback({ type: 'ok', text: 'POS cash shift closed and reconciled.' });
+      setFeedback({ type: 'ok', text: t('Zamu ya fedha za POS imefungwa na kusawazishwa.', 'POS cash shift closed and reconciled.') });
     } finally {
       setSubmitting(false);
     }
@@ -326,12 +345,12 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
         shiftLabel,
       });
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'Clock action failed.' });
+        setFeedback({ type: 'err', text: res.error || t('Kitendo cha muda kimeshindikana.', 'Clock action failed.') });
         return;
       }
       setFeedback({
         type: 'ok',
-        text: action === 'CLOCK_IN' ? 'Clocked in to store shift.' : 'Clocked out cleanly.',
+        text: action === 'CLOCK_IN' ? t('Umeingia zamuni.', 'Clocked in to store shift.') : t('Umetoka zamuni kikamilifu.', 'Clocked out cleanly.'),
       });
     } finally {
       setSubmitting(false);
@@ -343,7 +362,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
     if (submitting) return;
     const trimmedCode = empAccessCode.trim();
     if (trimmedCode.length < 8) {
-      setFeedback({ type: 'err', text: 'Access code lazima iwe na herufi/namba angalau 8.' });
+      setFeedback({ type: 'err', text: t('Msimbo wa kuingia lazima uwe na herufi/namba angalau 8.', 'Access code must be at least 8 characters long.') });
       return;
     }
     setSubmitting(true);
@@ -361,7 +380,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
         permissions: empPerms,
       });
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'Failed to create employee.' });
+        setFeedback({ type: 'err', text: res.error || t('Imeshindwa kuunda akaunti ya mfanyakazi.', 'Failed to create employee.') });
         return;
       }
       const createdName = empName.trim();
@@ -372,7 +391,10 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
       setEmpAccessCode('');
       setFeedback({
         type: 'ok',
-        text: `Staff account for "${createdName}" created cleanly. They can sign in immediately with the assigned access code.`,
+        text: t(
+          `Akaunti ya mfanyakazi "${createdName}" imeundwa. Anaweza kuingia mara moja kwa msimbo uliompa.`,
+          `Staff account for "${createdName}" created cleanly. They can sign in immediately with the assigned access code.`
+        ),
       });
       if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
@@ -390,11 +412,11 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
         active: editingPermsUser.active,
       });
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'Could not update permissions.' });
+        setFeedback({ type: 'err', text: res.error || t('Imeshindwa kusasisha ruhusa.', 'Could not update permissions.') });
         return;
       }
       setEditingPermsUser(null);
-      setFeedback({ type: 'ok', text: 'Employee permissions updated.' });
+      setFeedback({ type: 'ok', text: t('Ruhusa za mfanyakazi zimesasishwa.', 'Employee permissions updated.') });
     } finally {
       setSubmitting(false);
     }
@@ -416,14 +438,14 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
         expenseDate: new Date().toISOString().slice(0, 10),
       });
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'Could not record expense.' });
+        setFeedback({ type: 'err', text: res.error || t('Imeshindwa kurekodi gharama.', 'Could not record expense.') });
         return;
       }
       setShowExpModal(false);
       setExpDesc('');
       setExpAmount('');
       setExpRef('');
-      setFeedback({ type: 'ok', text: 'Business expense recorded.' });
+      setFeedback({ type: 'ok', text: t('Gharama ya biashara imerekodiwa.', 'Business expense recorded.') });
     } finally {
       setSubmitting(false);
     }
@@ -434,15 +456,15 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-royal-950">
-            Staff, POS Shifts &amp; Expenses · {business.name}
+            {t('Wafanyakazi, Zamu za POS & Gharama', 'Staff, POS Shifts & Expenses')} · {business.name}
           </h1>
           <p className="text-xs sm:text-sm text-slate-600">
-            POS cash drawers are strictly separated from Money Services agency cash &amp; floats.
+            {t('Droo za fedha za POS zimetenganishwa kabisa na fedha na floati za huduma za wakala.', 'POS cash drawers are strictly separated from Money Services agency cash & floats.')}
           </p>
         </div>
 
         <select
-          aria-label="Select store"
+          aria-label={t('Chagua duka', 'Select store')}
           value={effectiveBranchId}
           onChange={(e) => onSelectBranch(e.target.value)}
           className="h-11 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-royal-950"
@@ -458,7 +480,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
       {feedback && (
         feedback.type === 'ok' ? (
           <SuccessNoticeBanner
-            title="SUCCESSFUL"
+            title={t('IMEFANIKIWA', 'SUCCESSFUL')}
             subtitle={business.name}
             message={feedback.text}
             onDismiss={() => setFeedback(null)}
@@ -479,25 +501,25 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
       {/* Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
         {[
-          { id: 'SHIFTS' as const, label: 'POS Cash Shifts', icon: Wallet },
-          { id: 'CLOCK' as const, label: 'Clock In / Out', icon: Clock },
-          { id: 'EMPLOYEES' as const, label: `Staff & Permissions (${bizEmployees.length})`, icon: Users },
-          { id: 'EXPENSES' as const, label: `Expenses (${bizExpenses.length})`, icon: Receipt },
-        ].map((t) => {
-          const Icon = t.icon;
+          { id: 'SHIFTS' as const, label: t('Zamu za Fedha POS', 'POS Cash Shifts'), icon: Wallet },
+          { id: 'CLOCK' as const, label: t('Ingia / Toka', 'Clock In / Out'), icon: Clock },
+          { id: 'EMPLOYEES' as const, label: t(`Wafanyakazi & Ruhusa (${bizEmployees.length})`, `Staff & Permissions (${bizEmployees.length})`), icon: Users },
+          { id: 'EXPENSES' as const, label: t(`Gharama (${bizExpenses.length})`, `Expenses (${bizExpenses.length})`), icon: Receipt },
+        ].map((tabItem) => {
+          const Icon = tabItem.icon;
           return (
             <button
-              key={t.id}
+              key={tabItem.id}
               type="button"
-              onClick={() => setTab(t.id)}
+              onClick={() => setTab(tabItem.id)}
               className={`min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
-                tab === t.id
+                tab === tabItem.id
                   ? 'bg-royal-900 text-white'
                   : 'bg-white border border-slate-200 text-slate-700'
               }`}
             >
               <Icon className="w-4 h-4" />
-              <span>{t.label}</span>
+              <span>{tabItem.label}</span>
             </button>
           );
         })}
@@ -509,10 +531,10 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
           {branchTerminals.length > 0 && (
             <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-semibold text-royal-950">
-                Active Register / Terminal ({branchTerminals.length})
+                {t(`Mashine / Kituo Hai (${branchTerminals.length})`, `Active Register / Terminal (${branchTerminals.length})`)}
               </span>
               <select
-                aria-label="Select POS terminal for cash shift"
+                aria-label={t('Chagua kituo cha POS kwa zamu', 'Select POS terminal for cash shift')}
                 value={openShiftTerminalId}
                 onChange={(e) => setOpenShiftTerminalId(e.target.value)}
                 className="h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-royal-950"
@@ -521,7 +543,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                   const isOpen = openBranchShifts.some((s) => s.terminalId === trm.id);
                   return (
                     <option key={trm.id} value={trm.id}>
-                      {trm.name} ({trm.code}) · {isOpen ? 'Shift Open' : 'Closed'}
+                      {trm.name} ({trm.code}) · {isOpen ? t('Zamu Wazi', 'Shift Open') : t('Imefungwa', 'Closed')}
                     </option>
                   );
                 })}
@@ -534,15 +556,15 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800">
-                    OPEN POS SHIFT
+                    {t('ZAMU YA POS IKO WAZI', 'OPEN POS SHIFT')}
                   </span>
                   <h2 className="mt-1 font-display text-lg font-bold text-royal-950">
                     {branchMap.get(activeShift.branchId)}
-                    {activeShift.terminalName ? ` · ${activeShift.terminalName}` : ''} · Opened by{' '}
+                    {activeShift.terminalName ? ` · ${activeShift.terminalName}` : ''} · {t('Imefunguliwa na', 'Opened by')}{' '}
                     {activeShift.openedByName}
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Started {formatDateTime(activeShift.openedAt)}
+                    {t('Ilianza', 'Started')} {formatDateTime(activeShift.openedAt)}
                   </p>
                 </div>
 
@@ -555,44 +577,44 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                     }}
                     className="min-h-[44px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-bold cursor-pointer"
                   >
-                    Close Shift &amp; Reconcile Drawer
+                    {t('Funga Zamu & Sawazisha Droo', 'Close Shift & Reconcile Drawer')}
                   </button>
                 )}
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs tabular-nums">
                 <div className="bg-slate-50 rounded-xl p-3">
-                  <div className="text-slate-500">Opening Cash</div>
+                  <div className="text-slate-500">{t('Fedha za Kufungulia', 'Opening Cash')}</div>
                   <div className="font-mono font-bold text-royal-950 mt-0.5">
                     {formatTzs(activeShift.openingCashTzs)}
                   </div>
                 </div>
                 <div className="bg-slate-50 rounded-xl p-3">
-                  <div className="text-slate-500">Cash Sales</div>
+                  <div className="text-slate-500">{t('Mauzo Taslimu', 'Cash Sales')}</div>
                   <div className="font-mono font-bold text-emerald-700 mt-0.5">
                     +{formatTzs(activeShift.cashSalesTzs)}
                   </div>
                 </div>
                 <div className="bg-slate-50 rounded-xl p-3">
-                  <div className="text-slate-500">Cash In</div>
+                  <div className="text-slate-500">{t('Fedha Zilizoingia', 'Cash In')}</div>
                   <div className="font-mono font-bold text-emerald-700 mt-0.5">
                     +{formatTzs(activeShift.cashInTotalTzs)}
                   </div>
                 </div>
                 <div className="bg-slate-50 rounded-xl p-3">
-                  <div className="text-slate-500">Cash Out / Refunds</div>
+                  <div className="text-slate-500">{t('Fedha Zilizotoka / Marejesho', 'Cash Out / Refunds')}</div>
                   <div className="font-mono font-bold text-red-700 mt-0.5">
                     -{formatTzs(activeShift.cashOutTotalTzs + activeShift.cashRefundsTzs)}
                   </div>
                 </div>
                 <div className="bg-slate-50 rounded-xl p-3">
-                  <div className="text-slate-500">Other Payments</div>
+                  <div className="text-slate-500">{t('Malipo Mengine', 'Other Payments')}</div>
                   <div className="font-mono font-bold text-slate-700 mt-0.5">
                     {formatTzs(activeShift.otherPaymentsTotalTzs)}
                   </div>
                 </div>
                 <div className="bg-royal-950 text-white rounded-xl p-3">
-                  <div className="text-blue-200">Expected Cash</div>
+                  <div className="text-blue-200">{t('Fedha Tarajiwa', 'Expected Cash')}</div>
                   <div className="font-mono font-bold text-amber-300 mt-0.5">
                     {formatTzs(activeShift.expectedCashTzs)}
                   </div>
@@ -606,20 +628,20 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                 >
                   <div className="sm:col-span-3">
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      Drawer Action
+                      {t('Kitendo cha Droo', 'Drawer Action')}
                     </label>
                     <select
                       value={moveType}
                       onChange={(e) => setMoveType(e.target.value as 'CASH_IN' | 'CASH_OUT')}
                       className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs font-semibold bg-white"
                     >
-                      <option value="CASH_IN">Cash In (Float Top-up)</option>
-                      <option value="CASH_OUT">Cash Out (Safe Drop / Petty)</option>
+                      <option value="CASH_IN">{t('Weka Fedha (Ongeza Chenji)', 'Cash In (Float Top-up)')}</option>
+                      <option value="CASH_OUT">{t('Toa Fedha (Weka Kwenye Safe)', 'Cash Out (Safe Drop / Petty)')}</option>
                     </select>
                   </div>
                   <div className="sm:col-span-3">
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      Amount (TZS)
+                      {t('Kiasi (TZS)', 'Amount (TZS)')}
                     </label>
                     <input
                       type="number"
@@ -632,7 +654,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                   </div>
                   <div className="sm:col-span-4">
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      Mandatory Reason
+                      {t('Sababu ya Lazima', 'Mandatory Reason')}
                     </label>
                     <input
                       type="text"
@@ -640,7 +662,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                       minLength={4}
                       value={moveReason}
                       onChange={(e) => setMoveReason(e.target.value)}
-                      placeholder="e.g., Safe drop or change coins added"
+                      placeholder={t('mf., Fedha zimepelekwa safe au chenji imeongezwa', 'e.g., Safe drop or change coins added')}
                       className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs"
                     />
                   </div>
@@ -649,7 +671,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                     disabled={submitting}
                     className="sm:col-span-2 min-h-[40px] rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                   >
-                    {submitting ? 'Posting...' : 'Post'}
+                    {submitting ? t('Inatuma...', 'Posting...') : t('Weka', 'Post')}
                   </button>
                 </form>
               )}
@@ -662,16 +684,16 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
               >
                 <div>
                   <h2 className="font-display text-base font-bold text-royal-950">
-                    No Open Shift at {branchMap.get(effectiveBranchId)}
+                    {t('Hakuna Zamu Wazi', 'No Open Shift at')} {branchMap.get(effectiveBranchId)}
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Open a POS cash drawer shift with counted opening cash before accepting cash checkout.
+                    {t('Fungua zamu ya droo ya POS kwa fedha zilizohesabiwa kabla ya kupokea malipo taslimu.', 'Open a POS cash drawer shift with counted opening cash before accepting cash checkout.')}
                   </p>
                 </div>
                 <div className="flex items-end gap-2.5">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      Opening Drawer Cash (TZS)
+                      {t('Fedha za Kufungulia Droo (TZS)', 'Opening Drawer Cash (TZS)')}
                     </label>
                     <input
                       type="number"
@@ -687,7 +709,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                     disabled={submitting}
                     className="min-h-[44px] px-4 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                   >
-                    {submitting ? 'Opening...' : 'Open POS Shift'}
+                    {submitting ? t('Inafungua...', 'Opening...') : t('Fungua Zamu ya POS', 'Open POS Shift')}
                   </button>
                 </div>
               </form>
@@ -697,18 +719,18 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
           {/* Shift History */}
           <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-100 font-display font-bold text-sm text-royal-950">
-              Shift History ({bizShifts.length})
+              {t(`Historia ya Zamu (${bizShifts.length})`, `Shift History (${bizShifts.length})`)}
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
-                    <th className="py-3 px-4">Store &amp; Staff</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4 text-right">Opening</th>
-                    <th className="py-3 px-4 text-right">Cash Sales</th>
-                    <th className="py-3 px-4 text-right">Expected Cash</th>
-                    <th className="py-3 px-4 text-right">Counted / Variance</th>
+                    <th className="py-3 px-4">{t('Duka & Mfanyakazi', 'Store & Staff')}</th>
+                    <th className="py-3 px-4">{t('Hali', 'Status')}</th>
+                    <th className="py-3 px-4 text-right">{t('Kufungulia', 'Opening')}</th>
+                    <th className="py-3 px-4 text-right">{t('Mauzo Taslimu', 'Cash Sales')}</th>
+                    <th className="py-3 px-4 text-right">{t('Fedha Tarajiwa', 'Expected Cash')}</th>
+                    <th className="py-3 px-4 text-right">{t('Iliyohesabiwa / Tofauti', 'Counted / Variance')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -731,7 +753,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                               : 'bg-slate-100 text-slate-700'
                           }`}
                         >
-                          {sh.status}
+                          {sh.status === 'OPEN' ? t('WAZI', 'OPEN') : t('IMEFUNGWA', 'CLOSED')}
                         </span>
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums">
@@ -754,11 +776,11 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                                   : 'text-red-700'
                               }`}
                             >
-                              Var: {formatTzs(sh.varianceTzs ?? 0)}
+                              {t('Tofauti:', 'Var:')} {formatTzs(sh.varianceTzs ?? 0)}
                             </div>
                           </div>
                         ) : (
-                          'Active'
+                          t('Hai', 'Active')
                         )}
                       </td>
                     </tr>
@@ -777,12 +799,15 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
             <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <h2 className="font-display text-base font-bold text-royal-950">
-                  Your Store Timecard · {user.name}
+                  {t('Kadi Yako ya Muda', 'Your Store Timecard')} · {user.name}
                 </h2>
                 <p className="text-xs text-slate-600 mt-0.5">
                   {myOpenAttendance
-                    ? `Clocked in since ${formatDateTime(myOpenAttendance.clockInAt)} (${myOpenAttendance.shiftLabel})`
-                    : 'Currently clocked out. Select a shift label and clock in.'}
+                    ? t(
+                        `Umeingia zamuni tangu ${formatDateTime(myOpenAttendance.clockInAt)} (${myOpenAttendance.shiftLabel})`,
+                        `Clocked in since ${formatDateTime(myOpenAttendance.clockInAt)} (${myOpenAttendance.shiftLabel})`
+                      )
+                    : t('Haujaingia zamuni kwa sasa. Chagua jina la zamu na uingie.', 'Currently clocked out. Select a shift label and clock in.')}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -792,7 +817,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                       type="text"
                       value={shiftLabel}
                       onChange={(e) => setShiftLabel(e.target.value)}
-                      placeholder="Shift label"
+                      placeholder={t('Jina la zamu', 'Shift label')}
                       className="h-11 px-3 rounded-xl border border-slate-200 text-xs"
                     />
                     <button
@@ -802,7 +827,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                       className="min-h-[44px] px-4 rounded-xl bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                     >
                       <LogIn className="w-4 h-4" />
-                      <span>Clock In</span>
+                      <span>{t('Ingia Zamuni', 'Clock In')}</span>
                     </button>
                   </>
                 ) : (
@@ -813,7 +838,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                     className="min-h-[44px] px-4 rounded-xl bg-royal-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                   >
                     <LogOut className="w-4 h-4 text-amber-400" />
-                    <span>Clock Out</span>
+                    <span>{t('Toka Zamuni', 'Clock Out')}</span>
                   </button>
                 )}
               </div>
@@ -824,12 +849,12 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
-                  <th className="py-3 px-4">Employee</th>
-                  <th className="py-3 px-4">Store</th>
-                  <th className="py-3 px-4">Shift</th>
-                  <th className="py-3 px-4">Clock In</th>
-                  <th className="py-3 px-4">Clock Out</th>
-                  <th className="py-3 px-4 text-right">Hours</th>
+                  <th className="py-3 px-4">{t('Mfanyakazi', 'Employee')}</th>
+                  <th className="py-3 px-4">{t('Duka', 'Store')}</th>
+                  <th className="py-3 px-4">{t('Zamu', 'Shift')}</th>
+                  <th className="py-3 px-4">{t('Aliingia', 'Clock In')}</th>
+                  <th className="py-3 px-4">{t('Alitoka', 'Clock Out')}</th>
+                  <th className="py-3 px-4 text-right">{t('Masaa', 'Hours')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -845,10 +870,10 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                     <td className="py-3 px-4">{att.shiftLabel}</td>
                     <td className="py-3 px-4 text-slate-600">{formatDateTime(att.clockInAt)}</td>
                     <td className="py-3 px-4 text-slate-600">
-                      {att.clockOutAt ? formatDateTime(att.clockOutAt) : 'Active'}
+                      {att.clockOutAt ? formatDateTime(att.clockOutAt) : t('Hai', 'Active')}
                     </td>
                     <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
-                      {att.hoursWorked ? `${att.hoursWorked} hrs` : '-'}
+                      {att.hoursWorked ? `${att.hoursWorked} ${t('saa', 'hrs')}` : '-'}
                     </td>
                   </tr>
                 ))}
@@ -872,7 +897,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                 className="min-h-[44px] px-4 rounded-xl bg-royal-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <UserPlus className="w-4 h-4 text-amber-400" />
-                <span>Add Staff Account</span>
+                <span>{t('Ongeza Akaunti ya Mfanyakazi', 'Add Staff Account')}</span>
               </button>
             </div>
           )}
@@ -900,7 +925,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
 
                 {emp.permissions && (
                   <div className="flex flex-wrap gap-1.5 text-[10px]">
-                    {PERM_LABELS.filter((p) => emp.permissions?.[p.key]).map((p) => (
+                    {permLabels.filter((p) => emp.permissions?.[p.key]).map((p) => (
                       <span
                         key={p.key}
                         className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium"
@@ -927,7 +952,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                       className="min-h-[36px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-royal-900 inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <ShieldCheck className="w-3.5 h-3.5" />
-                      <span>Edit Permissions</span>
+                      <span>{t('Hariri Ruhusa', 'Edit Permissions')}</span>
                     </button>
                   </div>
                 )}
@@ -943,7 +968,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
           {!isReadOnly && (
             <div className="flex justify-between items-center">
               <div className="text-xs text-slate-600">
-                Total Expenses in View:{' '}
+                {t('Jumla ya Gharama Hapa:', 'Total Expenses in View:')}{' '}
                 <strong className="font-mono text-royal-950">
                   {formatTzs(bizExpenses.reduce((acc, e) => acc + e.amountTzs, 0))}
                 </strong>
@@ -954,7 +979,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                 className="min-h-[44px] px-4 rounded-xl bg-royal-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Plus className="w-4 h-4 text-amber-400" />
-                <span>Record Expense</span>
+                <span>{t('Rekodi Gharama', 'Record Expense')}</span>
               </button>
             </div>
           )}
@@ -963,12 +988,12 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
-                  <th className="py-3 px-4">Date</th>
-                  <th className="py-3 px-4">Store</th>
-                  <th className="py-3 px-4">Category</th>
-                  <th className="py-3 px-4">Description</th>
-                  <th className="py-3 px-4">Method / Ref</th>
-                  <th className="py-3 px-4 text-right">Amount</th>
+                  <th className="py-3 px-4">{t('Tarehe', 'Date')}</th>
+                  <th className="py-3 px-4">{t('Duka', 'Store')}</th>
+                  <th className="py-3 px-4">{t('Aina', 'Category')}</th>
+                  <th className="py-3 px-4">{t('Maelezo', 'Description')}</th>
+                  <th className="py-3 px-4">{t('Njia / Kumb', 'Method / Ref')}</th>
+                  <th className="py-3 px-4 text-right">{t('Kiasi', 'Amount')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1000,20 +1025,20 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
         const zEmail = (user.email || '').trim();
         const zReportText = [
           `AVALON POS Z-REPORT · ${business.name}`,
-          `Duka: ${branchMap.get(activeShift.branchId) || activeShift.branchId}${activeShift.terminalName ? ` (${activeShift.terminalName})` : ''}`,
-          `Keshia: ${user.name}`,
-          `Muda wa Kufunga: ${new Date().toLocaleString('en-GB')}`,
+          `${t('Duka', 'Store')}: ${branchMap.get(activeShift.branchId) || activeShift.branchId}${activeShift.terminalName ? ` (${activeShift.terminalName})` : ''}`,
+          `${t('Keshia', 'Cashier')}: ${user.name}`,
+          `${t('Muda wa Kufunga', 'Closed At')}: ${new Date().toLocaleString(lang === 'sw' ? 'sw-TZ' : 'en-GB')}`,
           `---`,
-          `Opening Cash: ${formatTzs(activeShift.openingCashTzs)}`,
-          `Cash Sales: +${formatTzs(activeShift.cashSalesTzs)}`,
-          `Cash In: +${formatTzs(activeShift.cashInTotalTzs)}`,
-          `Cash Out/Refunds: -${formatTzs(activeShift.cashOutTotalTzs + activeShift.cashRefundsTzs)}`,
-          `Other Payments (Bank/Mobile): ${formatTzs(activeShift.otherPaymentsTotalTzs)}`,
+          `${t('Fedha za Kufungulia', 'Opening Cash')}: ${formatTzs(activeShift.openingCashTzs)}`,
+          `${t('Mauzo Taslimu', 'Cash Sales')}: +${formatTzs(activeShift.cashSalesTzs)}`,
+          `${t('Fedha Zilizoingia', 'Cash In')}: +${formatTzs(activeShift.cashInTotalTzs)}`,
+          `${t('Fedha Zilizotoka/Marejesho', 'Cash Out/Refunds')}: -${formatTzs(activeShift.cashOutTotalTzs + activeShift.cashRefundsTzs)}`,
+          `${t('Malipo Mengine (Benki/Simu)', 'Other Payments (Bank/Mobile)')}: ${formatTzs(activeShift.otherPaymentsTotalTzs)}`,
           `---`,
-          `Expected Cash: ${formatTzs(activeShift.expectedCashTzs)}`,
-          `Counted Cash: ${formatTzs(numericCounted)}`,
-          `Variance: ${shiftVariance === 0 ? 'BALANCED (TZS 0)' : `${shiftVariance > 0 ? '+' : ''}${formatTzs(shiftVariance)}`}`,
-          ...(closeReason.trim() ? [`Maelezo: ${closeReason.trim()}`] : []),
+          `${t('Fedha Tarajiwa', 'Expected Cash')}: ${formatTzs(activeShift.expectedCashTzs)}`,
+          `${t('Fedha Zilizohesabiwa', 'Counted Cash')}: ${formatTzs(numericCounted)}`,
+          `${t('Tofauti', 'Variance')}: ${shiftVariance === 0 ? t('SAWA (TZS 0)', 'BALANCED (TZS 0)') : `${shiftVariance > 0 ? '+' : ''}${formatTzs(shiftVariance)}`}`,
+          ...(closeReason.trim() ? [`${t('Maelezo', 'Notes')}: ${closeReason.trim()}`] : []),
         ].join('\n');
 
         return (
@@ -1025,7 +1050,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="font-display text-lg font-bold text-royal-950">
-                    Z-Report · Funga Shift &amp; Hesabu Fedha
+                    {t('Z-Report · Funga Zamu & Hesabu Fedha', 'Z-Report · Close Shift & Count Cash')}
                   </h2>
                   <p className="text-[11px] text-slate-500">
                     {branchMap.get(activeShift.branchId)}
@@ -1047,37 +1072,37 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
               {/* Live Z-Report Summary */}
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs tabular-nums">
                 <div>
-                  <div className="text-[11px] text-slate-500">Opening Cash</div>
+                  <div className="text-[11px] text-slate-500">{t('Fedha za Kufungulia', 'Opening Cash')}</div>
                   <div className="font-mono font-bold text-royal-950">
                     {formatTzs(activeShift.openingCashTzs)}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[11px] text-slate-500">Cash Sales</div>
+                  <div className="text-[11px] text-slate-500">{t('Mauzo Taslimu', 'Cash Sales')}</div>
                   <div className="font-mono font-bold text-emerald-700">
                     +{formatTzs(activeShift.cashSalesTzs)}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[11px] text-slate-500">Cash In</div>
+                  <div className="text-[11px] text-slate-500">{t('Fedha Zilizoingia', 'Cash In')}</div>
                   <div className="font-mono font-bold text-emerald-700">
                     +{formatTzs(activeShift.cashInTotalTzs)}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[11px] text-slate-500">Cash Out / Refunds</div>
+                  <div className="text-[11px] text-slate-500">{t('Zilizotoka / Marejesho', 'Cash Out / Refunds')}</div>
                   <div className="font-mono font-bold text-red-700">
                     -{formatTzs(activeShift.cashOutTotalTzs + activeShift.cashRefundsTzs)}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[11px] text-slate-500">Other (Bank/Mobile)</div>
+                  <div className="text-[11px] text-slate-500">{t('Mengine (Benki/Simu)', 'Other (Bank/Mobile)')}</div>
                   <div className="font-mono font-bold text-slate-700">
                     {formatTzs(activeShift.otherPaymentsTotalTzs)}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[11px] text-slate-500">Expected Drawer</div>
+                  <div className="text-[11px] text-slate-500">{t('Droo Tarajiwa', 'Expected Drawer')}</div>
                   <div className="font-mono font-bold text-royal-950">
                     {formatTzs(activeShift.expectedCashTzs)}
                   </div>
@@ -1087,7 +1112,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <label className="block text-xs font-semibold text-slate-700">
-                    Actual Counted Drawer Cash (TZS)
+                    {t('Fedha Halisi Zilizohesabiwa (TZS)', 'Actual Counted Drawer Cash (TZS)')}
                   </label>
                   <button
                     type="button"
@@ -1095,7 +1120,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                     className="text-xs font-bold text-royal-900 hover:underline inline-flex items-center gap-1 cursor-pointer"
                   >
                     <Calculator className="w-3.5 h-3.5" />
-                    <span>{showShiftCounter ? 'Funga Kikokotoo' : 'Kokotoa Noti (Cash Counter)'}</span>
+                    <span>{showShiftCounter ? t('Funga Kikokotoo', 'Hide Counter') : t('Kokotoa Noti (Cash Counter)', 'Count Notes (Cash Counter)')}</span>
                   </button>
                 </div>
                 <input
@@ -1116,10 +1141,10 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                   }`}
                 >
                   {shiftVariance === 0
-                    ? 'Tofauti (Variance): BALANCED (TZS 0)'
+                    ? t('Tofauti: SAWA (TZS 0)', 'Variance: BALANCED (TZS 0)')
                     : shiftVariance < 0
-                    ? `Upungufu (Shortage): ${formatTzs(shiftVariance)}`
-                    : `Ziada (Excess): +${formatTzs(shiftVariance)}`}
+                    ? t(`Upungufu: ${formatTzs(shiftVariance)}`, `Shortage: ${formatTzs(shiftVariance)}`)
+                    : t(`Ziada: +${formatTzs(shiftVariance)}`, `Excess: +${formatTzs(shiftVariance)}`)}
                 </div>
               </div>
 
@@ -1130,7 +1155,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                   onApplyTotal={(totalTzs, breakdown) => {
                     setCountedCash(String(totalTzs));
                     if (breakdown && !closeReason.trim()) {
-                      setCloseReason(`Noti: ${breakdown}`);
+                      setCloseReason(`${t('Noti', 'Notes')}: ${breakdown}`);
                     }
                     setShowShiftCounter(false);
                   }}
@@ -1139,13 +1164,13 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Variance Explanation (mandatory if counted differs from expected)
+                  {t('Maelezo ya Tofauti (lazima kama hesabu imetofautiana)', 'Variance Explanation (mandatory if counted differs from expected)')}
                 </label>
                 <textarea
                   rows={2}
                   value={closeReason}
                   onChange={(e) => setCloseReason(e.target.value)}
-                  placeholder="Explain any shortage or excess..."
+                  placeholder={t('Eleza upungufu au ziada yoyote...', 'Explain any shortage or excess...')}
                   className="w-full p-3 rounded-xl border border-slate-200 text-xs"
                 />
               </div>
@@ -1166,9 +1191,9 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   {(
                     [
-                      { ch: 'WHATSAPP' as const, label: 'WhatsApp Z-Report', Icon: MessageCircle, cls: 'bg-emerald-600 hover:bg-emerald-700 text-white' },
+                      { ch: 'WHATSAPP' as const, label: t('WhatsApp Z-Report', 'WhatsApp Z-Report'), Icon: MessageCircle, cls: 'bg-emerald-600 hover:bg-emerald-700 text-white' },
                       { ch: 'SMS' as const, label: 'SMS', Icon: Smartphone, cls: 'border border-slate-200 bg-white hover:bg-slate-50 text-royal-950' },
-                      { ch: 'EMAIL' as const, label: 'Email', Icon: Mail, cls: 'border border-blue-200 bg-blue-50 hover:bg-blue-100 text-royal-950' },
+                      { ch: 'EMAIL' as const, label: t('Barua pepe', 'Email'), Icon: Mail, cls: 'border border-blue-200 bg-blue-50 hover:bg-blue-100 text-royal-950' },
                     ]
                   ).map((btn) => {
                     const Icon = btn.Icon;
@@ -1199,7 +1224,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                         className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${btn.cls}`}
                       >
                         <Icon className="w-3.5 h-3.5" />
-                        <span>{sendingZReport === btn.ch ? 'Inatuma...' : btn.label}</span>
+                        <span>{sendingZReport === btn.ch ? t('Inatuma...', 'Sending...') : btn.label}</span>
                       </button>
                     );
                   })}
@@ -1214,14 +1239,14 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                     }}
                     className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
                   >
-                    Cancel
+                    {t('Ghairi', 'Cancel')}
                   </button>
                   <button
                     type="submit"
                     disabled={submitting}
                     className="min-h-[42px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                   >
-                    {submitting ? 'Closing...' : 'Confirm Close Shift'}
+                    {submitting ? t('Inafunga...', 'Closing...') : t('Thibitisha Kufunga Zamu', 'Confirm Close Shift')}
                   </button>
                 </div>
               </div>
@@ -1239,7 +1264,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
           >
             <div className="flex items-center justify-between">
               <h2 className="font-display text-lg font-bold text-royal-950">
-                Create Employee Account · {business.name}
+                {t('Unda Akaunti ya Mfanyakazi', 'Create Employee Account')} · {business.name}
               </h2>
               <button type="button" onClick={() => setShowEmpModal(false)} className="cursor-pointer">
                 <X className="w-5 h-5 text-slate-400" />
@@ -1249,7 +1274,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
               <input
                 type="text"
                 required
-                placeholder="Full Name *"
+                placeholder={t('Jina Kamili *', 'Full Name *')}
                 value={empName}
                 onChange={(e) => setEmpName(e.target.value)}
                 className="h-11 px-3 rounded-xl border border-slate-200 text-xs"
@@ -1257,7 +1282,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
               <input
                 type="email"
                 required
-                placeholder="Staff Email *"
+                placeholder={t('Barua pepe ya Mfanyakazi *', 'Staff Email *')}
                 value={empEmail}
                 onChange={(e) => setEmpEmail(e.target.value)}
                 className="h-11 px-3 rounded-xl border border-slate-200 text-xs"
@@ -1271,12 +1296,12 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                 }}
                 className="h-11 px-3 rounded-xl border border-slate-200 text-xs bg-white font-semibold"
               >
-                <option value="CASHIER">POS Cashier</option>
-                <option value="MANAGER">Store Manager</option>
+                <option value="CASHIER">{t('Keshia wa POS', 'POS Cashier')}</option>
+                <option value="MANAGER">{t('Meneja wa Duka', 'Store Manager')}</option>
                 {user.role === 'OWNER' && (
-                  <option value="BUSINESS_MANAGER">Business Manager</option>
+                  <option value="BUSINESS_MANAGER">{t('Meneja wa Biashara', 'Business Manager')}</option>
                 )}
-                <option value="AUDITOR">Business Auditor (Read-only)</option>
+                <option value="AUDITOR">{t('Mkaguzi (Kusoma Pekee)', 'Business Auditor (Read-only)')}</option>
               </select>
               <select
                 value={empBranchId}
@@ -1295,7 +1320,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                   type="text"
                   required
                   minLength={8}
-                  placeholder="Access Code (min 8 chars) *"
+                  placeholder={t('Msimbo wa Kuingia (angalau 8) *', 'Access Code (min 8 chars) *')}
                   value={empAccessCode}
                   onChange={(e) => setEmpAccessCode(e.target.value)}
                   className="w-full h-11 pl-9 pr-3 rounded-xl border border-slate-200 text-xs font-mono"
@@ -1303,7 +1328,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
               </div>
               <input
                 type="text"
-                placeholder="Job Title"
+                placeholder={t('Cheo cha Kazi', 'Job Title')}
                 value={empTitle}
                 onChange={(e) => setEmpTitle(e.target.value)}
                 className="h-11 px-3 rounded-xl border border-slate-200 text-xs"
@@ -1311,9 +1336,9 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
             </div>
 
             <div className="border-t border-slate-100 pt-3">
-              <div className="text-xs font-bold text-royal-950 mb-2">Role Permissions</div>
+              <div className="text-xs font-bold text-royal-950 mb-2">{t('Ruhusa za Kazi', 'Role Permissions')}</div>
               <div className="grid grid-cols-2 gap-2 text-xs">
-                {PERM_LABELS.map((p) => (
+                {permLabels.map((p) => (
                   <label key={p.key} className="flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
@@ -1335,14 +1360,14 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                 onClick={() => setShowEmpModal(false)}
                 className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
               >
-                Cancel
+                {t('Ghairi', 'Cancel')}
               </button>
               <button
                 type="submit"
                 disabled={submitting}
                 className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                {submitting ? 'Creating...' : 'Create Account'}
+                {submitting ? t('Inaunda...', 'Creating...') : t('Unda Akaunti', 'Create Account')}
               </button>
             </div>
           </form>
@@ -1358,7 +1383,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
           >
             <div className="flex items-center justify-between">
               <h2 className="font-display text-lg font-bold text-royal-950">
-                Permissions · {editingPermsUser.name}
+                {t('Ruhusa', 'Permissions')} · {editingPermsUser.name}
               </h2>
               <button
                 type="button"
@@ -1369,7 +1394,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
               </button>
             </div>
             <div className="grid grid-cols-2 gap-2 text-xs">
-              {PERM_LABELS.map((p) => (
+              {permLabels.map((p) => (
                 <label key={p.key} className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
@@ -1399,14 +1424,14 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                 onClick={() => setEditingPermsUser(null)}
                 className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
               >
-                Cancel
+                {t('Ghairi', 'Cancel')}
               </button>
               <button
                 type="submit"
                 disabled={submitting}
                 className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                {submitting ? 'Saving...' : 'Save Permissions'}
+                {submitting ? t('Inahifadhi...', 'Saving...') : t('Hifadhi Ruhusa', 'Save Permissions')}
               </button>
             </div>
           </form>
@@ -1423,7 +1448,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
             <div className="flex items-center justify-between">
               <h2 className="font-display text-lg font-bold text-royal-950 inline-flex items-center gap-2">
                 <DollarSign className="w-5 h-5 text-amber-600" />
-                Record Business Expense
+                {t('Rekodi Gharama ya Biashara', 'Record Business Expense')}
               </h2>
               <button type="button" onClick={() => setShowExpModal(false)} className="cursor-pointer">
                 <X className="w-5 h-5 text-slate-400" />
@@ -1434,17 +1459,17 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
               onChange={(e) => setExpCategory(e.target.value)}
               className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs bg-white"
             >
-              <option value="Utilities & Power">Utilities &amp; Power</option>
-              <option value="Store Supplies">Store Supplies</option>
-              <option value="Rent & Cleaning">Rent &amp; Cleaning</option>
-              <option value="Transport & Delivery">Transport &amp; Delivery</option>
-              <option value="Staff Welfare">Staff Welfare</option>
-              <option value="Other Operating">Other Operating</option>
+              <option value="Utilities & Power">{t('Umeme, Maji & Intaneti', 'Utilities & Power')}</option>
+              <option value="Store Supplies">{t('Vifaa vya Duka', 'Store Supplies')}</option>
+              <option value="Rent & Cleaning">{t('Kodi & Usafi', 'Rent & Cleaning')}</option>
+              <option value="Transport & Delivery">{t('Usafiri & Uwasilishaji', 'Transport & Delivery')}</option>
+              <option value="Staff Welfare">{t('Maslahi ya Wafanyakazi', 'Staff Welfare')}</option>
+              <option value="Other Operating">{t('Gharama Nyingine za Uendeshaji', 'Other Operating')}</option>
             </select>
             <input
               type="text"
               required
-              placeholder="Expense Description *"
+              placeholder={t('Maelezo ya Gharama *', 'Expense Description *')}
               value={expDesc}
               onChange={(e) => setExpDesc(e.target.value)}
               className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
@@ -1453,7 +1478,7 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
               type="number"
               min={1}
               required
-              placeholder="Amount (TZS) *"
+              placeholder={t('Kiasi (TZS) *', 'Amount (TZS) *')}
               value={expAmount}
               onChange={(e) => setExpAmount(e.target.value)}
               className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono"
@@ -1466,13 +1491,13 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                 }
                 className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs bg-white"
               >
-                <option value="CASH">Business Cash</option>
-                <option value="MOBILE_MONEY">Mobile Money</option>
-                <option value="BANK">Bank Account</option>
+                <option value="CASH">{t('Taslimu ya Biashara', 'Business Cash')}</option>
+                <option value="MOBILE_MONEY">{t('Fedha za Simu', 'Mobile Money')}</option>
+                <option value="BANK">{t('Akaunti ya Benki', 'Bank Account')}</option>
               </select>
               <input
                 type="text"
-                placeholder="Receipt / Voucher Ref"
+                placeholder={t('Kumb ya Risiti / Vocha', 'Receipt / Voucher Ref')}
                 value={expRef}
                 onChange={(e) => setExpRef(e.target.value)}
                 className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono"
@@ -1484,14 +1509,14 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                 onClick={() => setShowExpModal(false)}
                 className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
               >
-                Cancel
+                {t('Ghairi', 'Cancel')}
               </button>
               <button
                 type="submit"
                 disabled={submitting}
                 className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                {submitting ? 'Saving...' : 'Save Expense'}
+                {submitting ? t('Inahifadhi...', 'Saving...') : t('Hifadhi Gharama', 'Save Expense')}
               </button>
             </div>
           </form>

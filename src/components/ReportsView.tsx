@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Calculator, CheckCircle2, Download, Mail, MessageCircle, Printer, Smartphone } from 'lucide-react';
 import { PROVIDERS } from '../data/demoData';
+import { getTxTypeLabel, useLanguage } from '../i18n';
 import type {
   Branch,
   BranchCalculatedBalances,
@@ -74,7 +75,29 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   onExportAudit,
   onSendDirectMessage,
 }) => {
+  const { lang, t } = useLanguage();
   const [period, setPeriod] = useState<ReportPeriod>('DAILY');
+
+  const getPeriodLabel = (p: ReportPeriod) => {
+    switch (p) {
+      case 'DAILY':
+        return t('Leo / Siku', 'Daily');
+      case 'WEEKLY':
+        return t('Wiki', 'Weekly');
+      case 'MONTHLY':
+        return t('Mwezi', 'Monthly');
+      case 'ALL':
+        return t('Yote', 'All');
+    }
+  };
+  const periodLabel = getPeriodLabel(period);
+
+  const getReconStatusLabel = (s: string) => {
+    if (s === 'BALANCED') return t('IMELINGANA', 'BALANCED');
+    if (s === 'SHORTAGE') return t('UPUNGUFU', 'SHORTAGE');
+    if (s === 'EXCESS') return t('ZIADA', 'EXCESS');
+    return s;
+  };
   const [activeTab, setActiveTab] = useState<ReportTab>('RECONCILIATION');
   const [digestFeedback, setDigestFeedback] = useState<{
     type: 'ok' | 'err';
@@ -184,7 +207,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     if (totalReconDiff !== 0 && reconExplanation.trim().length < 6) {
       setReconFeedback({
         type: 'err',
-        msg: 'An explanation (min 6 characters) is required whenever there is a shortage or excess.',
+        msg: t(
+          'Maelezo (angalau herufi 6) yanahitajika kila panapokuwa na upungufu au ziada.',
+          'An explanation (min 6 characters) is required whenever there is a shortage or excess.'
+        ),
       });
       return;
     }
@@ -197,13 +223,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     if (!res.ok) {
       setReconFeedback({
         type: 'err',
-        msg: res.error || 'Could not save reconciliation.',
+        msg: res.error || t('Imeshindikana kuhifadhi ulinganisho.', 'Could not save reconciliation.'),
       });
       return;
     }
     setReconFeedback({
       type: 'ok',
-      msg: `Reconciliation saved for ${reconBranch.name}.`,
+      msg: t(
+        `Ulinganisho umehifadhiwa kwa ${reconBranch.name}.`,
+        `Reconciliation saved for ${reconBranch.name}.`
+      ),
     });
     setActualCashInput('');
     setActualChannelInputs({});
@@ -240,11 +269,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   ).length;
 
   const byType = (Object.keys(TRANSACTION_TYPE_LABELS) as TransactionType[]).map(
-    (t) => {
-      const items = activeConfirmedTx.filter((tx) => tx.type === t);
+    (txType) => {
+      const items = activeConfirmedTx.filter((tx) => tx.type === txType);
       return {
-        type: t,
-        label: TRANSACTION_TYPE_LABELS[t],
+        type: txType,
+        label: getTxTypeLabel(txType, lang),
         count: items.length,
         volume: items.reduce((a, x) => a + x.amountTzs, 0),
       };
@@ -428,20 +457,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-royal-950">
-            Reports &amp; Reconciliation
+            {t('Ripoti & Ulinganisho wa Hesabu', 'Reports & Reconciliation')}
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-            Daily, weekly &amp; monthly reports, multi-channel reconciliation,
-            and separated estimated vs confirmed commissions
+            {t(
+              'Ripoti za siku, wiki na mwezi, ulinganisho wa njia zote na utenganisho wa kamisheni kadiriwa dhidi ya zilizothibitishwa',
+              'Daily, weekly & monthly reports, multi-channel reconciliation, and separated estimated vs confirmed commissions'
+            )}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 no-print">
           {(
             [
-              { ch: 'WHATSAPP' as const, label: 'Tuma WhatsApp', Icon: MessageCircle, cls: 'bg-emerald-600 hover:bg-emerald-700 text-white' },
-              { ch: 'SMS' as const, label: 'Tuma SMS', Icon: Smartphone, cls: 'border border-slate-200 bg-white hover:bg-slate-50 text-royal-950' },
-              { ch: 'EMAIL' as const, label: 'Tuma Email', Icon: Mail, cls: 'border border-blue-200 bg-blue-50 hover:bg-blue-100 text-royal-950' },
+              { ch: 'WHATSAPP' as const, label: t('Tuma WhatsApp', 'Send WhatsApp'), Icon: MessageCircle, cls: 'bg-emerald-600 hover:bg-emerald-700 text-white' },
+              { ch: 'SMS' as const, label: t('Tuma SMS', 'Send SMS'), Icon: Smartphone, cls: 'border border-slate-200 bg-white hover:bg-slate-50 text-royal-950' },
+              { ch: 'EMAIL' as const, label: t('Tuma Email', 'Send Email'), Icon: Mail, cls: 'border border-blue-200 bg-blue-50 hover:bg-blue-100 text-royal-950' },
             ]
           ).map((btn) => {
             const Icon = btn.Icon;
@@ -469,7 +500,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${btn.cls}`}
               >
                 <Icon className="w-4 h-4" />
-                <span>{sendingDigest === btn.ch ? 'Inatuma...' : btn.label}</span>
+                <span>{sendingDigest === btn.ch ? t('Inatuma...', 'Sending...') : btn.label}</span>
               </button>
             );
           })}
@@ -479,7 +510,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             className="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 flex items-center gap-1.5 cursor-pointer"
           >
             <Printer className="w-4 h-4" />
-            <span>Print</span>
+            <span>{t('Chapisha', 'Print')}</span>
           </button>
           <button
             type="button"
@@ -487,7 +518,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             className="min-h-[42px] px-4 py-2 rounded-xl bg-royal-900 hover:bg-royal-800 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
           >
             <Download className="w-4 h-4 text-amber-400" />
-            <span>Export CSV</span>
+            <span>{t('Pakua CSV', 'Export CSV')}</span>
           </button>
         </div>
       </div>
@@ -508,10 +539,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         <div className="flex flex-wrap gap-1.5 p-1 bg-slate-200/70 rounded-xl">
           {(
             [
-              { id: 'RECONCILIATION', label: 'Reconciliation' },
-              { id: 'MOVEMENTS', label: 'Tx & Cash/Float' },
-              { id: 'COMMISSIONS', label: 'Commissions' },
-              { id: 'BRANCHES', label: 'Branch Performance' },
+              { id: 'RECONCILIATION', label: t('Ulinganisho', 'Reconciliation') },
+              { id: 'MOVEMENTS', label: t('Miamala & Float', 'Tx & Cash/Float') },
+              { id: 'COMMISSIONS', label: t('Kamisheni', 'Commissions') },
+              { id: 'BRANCHES', label: t('Utendaji wa Matawi', 'Branch Performance') },
             ] as Array<{ id: ReportTab; label: string }>
           ).map((tab) => (
             <button
@@ -532,10 +563,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         <div className="flex items-center gap-1.5 p-1 bg-white border border-slate-200 rounded-xl">
           {(
             [
-              { id: 'DAILY', label: 'Daily' },
-              { id: 'WEEKLY', label: 'Weekly' },
-              { id: 'MONTHLY', label: 'Monthly' },
-              { id: 'ALL', label: 'All' },
+              { id: 'DAILY', label: t('Siku', 'Daily') },
+              { id: 'WEEKLY', label: t('Wiki', 'Weekly') },
+              { id: 'MONTHLY', label: t('Mwezi', 'Monthly') },
+              { id: 'ALL', label: t('Yote', 'All') },
             ] as Array<{ id: ReportPeriod; label: string }>
           ).map((p) => (
             <button
@@ -559,7 +590,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         <div className="space-y-6">
           {!reconBranch ? (
             <div className="bg-white border border-slate-200 rounded-2xl p-6 text-center text-sm text-slate-600">
-              No agency branches configured yet. Create a branch in the Branches section first.
+              {t(
+                'Hakuna matawi ya uwakala yaliyosajiliwa bado. Unda tawi kwenye sehemu ya Matawi kwanza.',
+                'No agency branches configured yet. Create a branch in the Branches section first.'
+              )}
             </div>
           ) : (
           <form
@@ -569,17 +603,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100">
               <div>
                 <h2 className="font-display text-base font-bold text-royal-950">
-                  Cash, Mobile Float &amp; Bank Reconciliation ({reconBranch.name})
+                  {t('Ulinganisho wa Taslimu, Float & Benki', 'Cash, Mobile Float & Bank Reconciliation')} ({reconBranch.name})
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Compare expected closing balances against physical cash and
-                  live provider app/bank balances
+                  {t(
+                    'Linganisha salio linalotarajiwa dhidi ya fedha taslimu halisi na salio la mitandao/benki',
+                    'Compare expected closing balances against physical cash and live provider app/bank balances'
+                  )}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {isOwnerOrAuditor && scopedBranches.length > 1 && (
                   <select
-                    aria-label="Select branch to reconcile"
+                    aria-label={t('Chagua tawi la kulinganisha', 'Select branch to reconcile')}
                     value={reconBranch.id}
                     onChange={(e) => handleSelectReconBranch(e.target.value)}
                     className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-royal-950"
@@ -601,10 +637,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   }`}
                 >
                   {totalReconDiff === 0
-                    ? 'BALANCED (TZS 0)'
+                    ? t('IMELINGANA (TZS 0)', 'BALANCED (TZS 0)')
                     : totalReconDiff < 0
-                    ? `SHORTAGE: ${formatTzs(totalReconDiff)}`
-                    : `EXCESS: +${formatTzs(totalReconDiff)}`}
+                    ? `${t('UPUNGUFU', 'SHORTAGE')}: ${formatTzs(totalReconDiff)}`
+                    : `${t('ZIADA', 'EXCESS')}: +${formatTzs(totalReconDiff)}`}
                 </span>
               </div>
             </div>
@@ -614,15 +650,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-center">
                 <div>
                   <div className="text-xs font-bold text-royal-950">
-                    Physical Cash Drawer
+                    {t('Droo ya Fedha Taslimu', 'Physical Cash Drawer')}
                   </div>
                   <div className="text-[11px] font-mono text-slate-500 mt-0.5 tabular-nums">
-                    Opening: {formatTzs(reconBal?.openingCashTzs ?? 0)}
+                    {t('Kufungulia', 'Opening')}: {formatTzs(reconBal?.openingCashTzs ?? 0)}
                   </div>
                 </div>
                 <div>
                   <div className="text-[11px] text-slate-500">
-                    Expected Closing
+                    {t('Linalotarajiwa Kufunga', 'Expected Closing')}
                   </div>
                   <div className="font-mono text-sm font-bold text-slate-900 tabular-nums">
                     {formatTzs(expectedCash)}
@@ -631,7 +667,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <label className="block text-[11px] text-slate-600">
-                      Actual Counted Cash (TZS)
+                      {t('Fedha Halisi Zilizohesabiwa (TZS)', 'Actual Counted Cash (TZS)')}
                     </label>
                     {canEditRecon && (
                       <button
@@ -640,7 +676,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         className="text-[11px] font-bold text-royal-900 hover:underline inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Calculator className="w-3 h-3" />
-                        <span>{showCashCounter ? 'Funga Kikokotoo' : 'Kokotoa Noti'}</span>
+                        <span>{showCashCounter ? t('Funga Kikokotoo', 'Hide Counter') : t('Kokotoa Noti', 'Count Notes')}</span>
                       </button>
                     )}
                   </div>
@@ -655,7 +691,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </div>
                 <div className="text-right font-mono text-xs font-bold tabular-nums">
                   <div className="text-slate-500 font-sans font-normal text-[11px]">
-                    Difference
+                    {t('Tofauti', 'Difference')}
                   </div>
                   <span
                     className={
@@ -678,7 +714,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   onApplyTotal={(totalTzs, breakdown) => {
                     setActualCashInput(String(totalTzs));
                     if (breakdown && !reconExplanation.trim()) {
-                      setReconExplanation(`Noti zilizohisabiwa: ${breakdown}`);
+                      setReconExplanation(`${t('Noti zilizohisabiwa', 'Counted notes')}: ${breakdown}`);
                     }
                     setShowCashCounter(false);
                   }}
@@ -699,7 +735,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   >
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-bold text-royal-950">
-                        {p.name} ({p.category === 'BANK_AGENCY' ? 'Bank' : 'Mobile'})
+                        {p.name} ({p.category === 'BANK_AGENCY' ? t('Benki', 'Bank') : t('Simu', 'Mobile')})
                       </span>
                       <span
                         className={`font-mono font-semibold tabular-nums ${
@@ -711,20 +747,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         }`}
                       >
                         {diff === 0
-                          ? 'Balanced'
+                          ? t('Imelingana', 'Balanced')
                           : `${diff > 0 ? '+' : ''}${formatTzs(diff)}`}
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-2 items-center text-xs">
                       <div>
-                        <div className="text-[11px] text-slate-500">Expected</div>
+                        <div className="text-[11px] text-slate-500">{t('Linalotarajiwa', 'Expected')}</div>
                         <div className="font-mono font-semibold text-slate-900 tabular-nums">
                           {formatTzs(exp)}
                         </div>
                       </div>
                       <div>
                         <label className="block text-[11px] text-slate-500 mb-0.5">
-                          Actual Balance
+                          {t('Salio Halisi', 'Actual Balance')}
                         </label>
                         <input
                           type="number"
@@ -750,14 +786,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <div className="pt-3 border-t border-slate-100 space-y-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Reconciliation Explanation{' '}
-                    {totalReconDiff !== 0 ? '(Required for Shortage/Excess)' : '(Optional)'}
+                    {t('Maelezo ya Ulinganisho', 'Reconciliation Explanation')}{' '}
+                    {totalReconDiff !== 0
+                      ? t('(Lazima kwa Upungufu/Ziada)', '(Required for Shortage/Excess)')
+                      : t('(Hiari)', '(Optional)')}
                   </label>
                   <input
                     type="text"
                     value={reconExplanation}
                     onChange={(e) => setReconExplanation(e.target.value)}
-                    placeholder="Explain any shortage, excess, or unposted bank/mobile fee..."
+                    placeholder={t(
+                      'Eleza upungufu, ziada au ada ya benki/mtandao ambayo haijarekodiwa...',
+                      'Explain any shortage, excess, or unposted bank/mobile fee...'
+                    )}
                     className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-sm"
                   />
                 </div>
@@ -778,7 +819,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   type="submit"
                   className="min-h-[44px] px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-bold cursor-pointer"
                 >
-                  Save Reconciliation Snapshot
+                  {t('Hifadhi Ulinganisho wa Hesabu', 'Save Reconciliation Snapshot')}
                 </button>
               </div>
             )}
@@ -788,7 +829,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           {/* Preserved Reconciliation History */}
           <section className="bg-white border border-slate-200 rounded-2xl p-5">
             <h2 className="font-display text-base font-bold text-royal-950 pb-3 border-b border-slate-100">
-              Reconciliation History
+              {t('Historia ya Ulinganisho', 'Reconciliation History')}
             </h2>
             <div className="divide-y divide-slate-100">
               {reconciliations
@@ -814,22 +855,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                               : 'text-amber-800'
                           }
                         >
-                          {rec.status} ({formatTzs(rec.totalDifferenceTzs)})
+                          {getReconStatusLabel(rec.status)} ({formatTzs(rec.totalDifferenceTzs)})
                         </span>
                       </div>
                       <div className="text-slate-600 mt-0.5">
                         {rec.explanation}
                       </div>
                       <div className="text-[11px] text-slate-400 mt-0.5">
-                        By {rec.recordedBy} ({rec.userRole}) ·{' '}
+                        {t('Na', 'By')} {rec.recordedBy} ({rec.userRole}) ·{' '}
                         {formatDateTime(rec.createdAt)}
                       </div>
                     </div>
                     <div className="font-mono text-[11px] text-slate-600 sm:text-right tabular-nums shrink-0">
-                      <div>Cash: {formatTzs(rec.actualCashTzs, true)}</div>
+                      <div>{t('Taslimu', 'Cash')}: {formatTzs(rec.actualCashTzs, true)}</div>
                       <div>
-                        Float: {formatTzs(rec.actualMobileFloatTzs, true)} ·
-                        Bank: {formatTzs(rec.actualBankBalanceTzs, true)}
+                        Float: {formatTzs(rec.actualMobileFloatTzs, true)} ·{' '}
+                        {t('Benki', 'Bank')}: {formatTzs(rec.actualBankBalanceTzs, true)}
                       </div>
                     </div>
                   </div>
@@ -844,7 +885,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <section className="bg-white border border-slate-200 rounded-2xl p-5">
             <h2 className="font-display text-base font-bold text-royal-950 pb-3 border-b border-slate-100">
-              {period} Transaction Summary by Type
+              {t(`Muhtasari wa Miamala kwa Aina (${periodLabel})`, `${period} Transaction Summary by Type`)}
             </h2>
             <div className="divide-y divide-slate-100">
               {byType.map((row) => (
@@ -857,7 +898,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       {row.label}
                     </div>
                     <div className="text-xs text-slate-500">
-                      {row.count} confirmed
+                      {row.count} {t('imethibitishwa', 'confirmed')}
                     </div>
                   </div>
                   <div className="font-mono text-xs font-bold text-slate-900 tabular-nums">
@@ -870,11 +911,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
           <section className="bg-white border border-slate-200 rounded-2xl p-5">
             <h2 className="font-display text-base font-bold text-royal-950 pb-3 border-b border-slate-100">
-              {period} Cash &amp; Float Replenishment Movements
+              {t(`Mienendo ya Taslimu & Float (${periodLabel})`, `${period} Cash & Float Replenishment Movements`)}
             </h2>
             {scopedAdjustments.length === 0 ? (
               <p className="py-6 text-xs text-slate-500">
-                No vault or float adjustments in this period.
+                {t('Hakuna marekebisho ya kasha au float kwa kipindi hiki.', 'No vault or float adjustments in this period.')}
               </p>
             ) : (
               <div className="divide-y divide-slate-100">
@@ -885,9 +926,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   >
                     <div>
                       <div className="font-semibold text-slate-900">
-                        {adj.direction === 'TOP_UP' ? 'Top Up' : 'Sweep'} ·{' '}
+                        {adj.direction === 'TOP_UP' ? t('Ongeza', 'Top Up') : t('Punguza', 'Sweep')} ·{' '}
                         {adj.target === 'CASH_VAULT'
-                          ? 'Physical Cash'
+                          ? t('Fedha Taslimu', 'Physical Cash')
                           : PROVIDER_NAMES[adj.target]}
                       </div>
                       <div className="text-slate-500">
@@ -920,11 +961,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-base font-bold text-royal-950">
-                  Commission Report ({period})
+                  {t(`Ripoti ya Kamisheni (${periodLabel})`, `Commission Report (${period})`)}
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Estimated commissions are unconfirmed estimates and are never
-                  counted as earned profit until settled.
+                  {t(
+                    'Kamisheni kadiriwa ni makadirio ambayo hayajathibitishwa na hayahesabiwi kama faida hadi yalipwe.',
+                    'Estimated commissions are unconfirmed estimates and are never counted as earned profit until settled.'
+                  )}
                 </p>
               </div>
               {canEditRecon && (
@@ -939,19 +982,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         : user.branchId || 'ALL'
                     );
                     if (!res.ok) {
-                      setCommFeedback(res.error || 'Commission settlement failed.');
+                      setCommFeedback(res.error || t('Uthibitishaji wa kamisheni umeshindikana.', 'Commission settlement failed.'));
                     } else if ((res.settledCount ?? 0) > 0) {
                       setCommFeedback(
-                        `Confirmed statement profit for ${res.settledCount} transaction(s): ${formatTzs(
-                          res.settledTotalTzs ?? 0
-                        )}`
+                        t(
+                          `Faida imethibitishwa kwa miamala ${res.settledCount}: ${formatTzs(res.settledTotalTzs ?? 0)}`,
+                          `Confirmed statement profit for ${res.settledCount} transaction(s): ${formatTzs(res.settledTotalTzs ?? 0)}`
+                        )
                       );
                     }
                   }}
                   className="min-h-[40px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-45 text-royal-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>Confirm Settled Profit ({unsettledCount})</span>
+                  <span>{t('Thibitisha Faida Iliyolipwa', 'Confirm Settled Profit')} ({unsettledCount})</span>
                 </button>
               )}
             </div>
@@ -964,14 +1008,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <select
-                aria-label="Filter commission by provider"
+                aria-label={t('Chuja kamisheni kwa mtandao', 'Filter commission by provider')}
                 value={commProviderFilter}
                 onChange={(e) =>
                   setCommProviderFilter(e.target.value as 'ALL' | ProviderId)
                 }
                 className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm"
               >
-                <option value="ALL">All Providers</option>
+                <option value="ALL">{t('Mitandao Yote', 'All Providers')}</option>
                 {PROVIDERS.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
@@ -980,12 +1024,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </select>
 
               <select
-                aria-label="Filter commission by employee"
+                aria-label={t('Chuja kamisheni kwa mfanyakazi', 'Filter commission by employee')}
                 value={commEmployeeFilter}
                 onChange={(e) => setCommEmployeeFilter(e.target.value)}
                 className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm"
               >
-                <option value="ALL">All Employees</option>
+                <option value="ALL">{t('Wafanyakazi Wote', 'All Employees')}</option>
                 {employeeNames.map((name) => (
                   <option key={name} value={name}>
                     {name}
@@ -997,7 +1041,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
               <div className="p-4 rounded-xl bg-amber-50 border border-amber-200">
                 <div className="text-xs text-amber-900">
-                  Estimated Commission (Unconfirmed · Excluded from Profit)
+                  {t('Kamisheni Kadiriwa (Haijathibitishwa · Nje ya Faida)', 'Estimated Commission (Unconfirmed · Excluded from Profit)')}
                 </div>
                 <div className="mt-1 font-mono text-lg font-bold text-amber-950 tabular-nums">
                   {formatTzs(totalEstCommission)}
@@ -1005,7 +1049,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
               <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200">
                 <div className="text-xs text-emerald-900">
-                  Confirmed Commission Profit (Settled)
+                  {t('Faida ya Kamisheni Iliyothibitishwa', 'Confirmed Commission Profit (Settled)')}
                 </div>
                 <div className="mt-1 font-mono text-lg font-bold text-emerald-950 tabular-nums">
                   {formatTzs(totalConfCommission)}
@@ -1016,7 +1060,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
           <section className="bg-white border border-slate-200 rounded-2xl p-5">
             <h3 className="font-display text-sm font-bold text-royal-950 pb-3 border-b border-slate-100">
-              Breakdown by Provider
+              {t('Mgawanyo kwa Mtandao', 'Breakdown by Provider')}
             </h3>
             <div className="divide-y divide-slate-100">
               {byProvider.map((row) => (
@@ -1029,15 +1073,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       {row.name}
                     </div>
                     <div className="text-slate-500">
-                      {row.count} tx · Vol {formatTzs(row.volume, true)}
+                      {row.count} {t('miamala', 'tx')} · {t('Kiasi', 'Vol')} {formatTzs(row.volume, true)}
                     </div>
                   </div>
                   <div className="text-right font-mono tabular-nums">
                     <div className="text-amber-800">
-                      Est: {formatTzs(row.estComm)}
+                      {t('Kad', 'Est')}: {formatTzs(row.estComm)}
                     </div>
                     <div className="font-bold text-emerald-700">
-                      Confirmed: {formatTzs(row.confProfit)}
+                      {t('Imethibitishwa', 'Confirmed')}: {formatTzs(row.confProfit)}
                     </div>
                   </div>
                 </div>
@@ -1052,20 +1096,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-100">
             <h2 className="font-display text-base font-bold text-royal-950">
-              Branch Performance Report ({period})
+              {t(`Ripoti ya Utendaji wa Matawi (${periodLabel})`, `Branch Performance Report (${period})`)}
             </h2>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
-                  <th className="py-3 px-4">Branch</th>
-                  <th className="py-3 px-4 text-right">Cash Drawer</th>
-                  <th className="py-3 px-4 text-right">Mobile Float</th>
-                  <th className="py-3 px-4 text-right">Bank Agency</th>
-                  <th className="py-3 px-4 text-right">Confirmed Vol</th>
-                  <th className="py-3 px-4 text-right">Est. Comm</th>
-                  <th className="py-3 px-4 text-right">Confirmed Profit</th>
+                  <th className="py-3 px-4">{t('Tawi', 'Branch')}</th>
+                  <th className="py-3 px-4 text-right">{t('Droo ya Taslimu', 'Cash Drawer')}</th>
+                  <th className="py-3 px-4 text-right">{t('Float ya Simu', 'Mobile Float')}</th>
+                  <th className="py-3 px-4 text-right">{t('Uwakala wa Benki', 'Bank Agency')}</th>
+                  <th className="py-3 px-4 text-right">{t('Kiasi Kilichothibitishwa', 'Confirmed Vol')}</th>
+                  <th className="py-3 px-4 text-right">{t('Kam. Kadiriwa', 'Est. Comm')}</th>
+                  <th className="py-3 px-4 text-right">{t('Faida Iliyothibitishwa', 'Confirmed Profit')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs font-mono tabular-nums">

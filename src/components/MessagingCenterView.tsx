@@ -18,6 +18,7 @@ import type {
 } from '../hotspotAndMessagingTypes.ts';
 import type { UserAccount } from '../types.ts';
 import { formatDateTime, formatPhoneForSms, formatPhoneForWhatsApp } from '../utils/formatters.ts';
+import { useLanguage } from '../i18n.tsx';
 import {
   flushLocalOfflineOutbox,
   loadLocalOfflineOutbox,
@@ -38,6 +39,7 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
   isOffline,
   onOutboxUpdated,
 }) => {
+  const { t } = useLanguage();
   const [settings, setSettings] = useState<MessagingSettings | null>(null);
   const [messages, setMessages] = useState<MessageOutboxItem[]>([]);
   const [counts, setCounts] = useState({ QUEUED: 0, SENT: 0, FAILED: 0, TOTAL: 0 });
@@ -56,7 +58,7 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
   // Quick Direct Compose state
   const [composeChannel, setComposeChannel] = useState<MessageChannel>('EMAIL');
   const [composeRecipient, setComposeRecipient] = useState('');
-  const [composeSubject, setComposeSubject] = useState('Taarifa kutoka AVALON');
+  const [composeSubject, setComposeSubject] = useState(() => t('Taarifa kutoka AVALON', 'Update from AVALON'));
   const [composeBody, setComposeBody] = useState('');
   const [sendingCompose, setSendingCompose] = useState(false);
 
@@ -164,7 +166,10 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
         setLocalOfflineOutbox();
         setFeedback({
           type: 'ok',
-          msg: `Foleni imekaguliwa: jumbe ${data.sent ?? 0} zimetumwa moja kwa moja.`,
+          msg: t(
+            `Foleni imekaguliwa: jumbe ${data.sent ?? 0} zimetumwa moja kwa moja.`,
+            `Queue processed: ${data.sent ?? 0} message(s) sent directly.`
+          ),
         });
         onOutboxUpdated?.();
       }
@@ -216,14 +221,17 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
       if (!res.ok || !data.settings) {
         setFeedback({
           type: 'err',
-          msg: data.error || 'Imeshindwa kuhifadhi mipangilio ya mawasiliano.',
+          msg: data.error || t('Imeshindwa kuhifadhi mipangilio ya mawasiliano.', 'Failed to save messaging settings.'),
         });
         return;
       }
       setSettings(data.settings);
       setFeedback({
         type: 'ok',
-        msg: 'Mipangilio ya Email (avalonpossystem@gmail.com), Simu (0613601119), na ujumbe wa shukrani imehifadhiwa.',
+        msg: t(
+          'Mipangilio ya Email (avalonpossystem@gmail.com), Simu (0613601119), na ujumbe wa shukrani imehifadhiwa.',
+          'Email (avalonpossystem@gmail.com), Phone (0613601119), and thank-you message settings saved.'
+        ),
       });
     } finally {
       setSavingSettings(false);
@@ -254,21 +262,24 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-amber-700">
-            AVALON DIRECT COMMUNICATIONS &amp; OUTBOX
+            {t('MAWASILIANO YA MOJA KWA MOJA & FOLENI', 'AVALON DIRECT COMMUNICATIONS & OUTBOX')}
           </p>
           <h1 className="font-display text-2xl font-bold text-royal-950 mt-0.5">
-            Kituo cha Ujumbe, Email &amp; Risiti (0613601119)
+            {t('Kituo cha Ujumbe, Email & Risiti (0613601119)', 'Messaging, Email & Receipts Center (0613601119)')}
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-            Tuma Email moja kwa moja kupitia{' '}
+            {t('Tuma Email moja kwa moja kupitia ', 'Send emails directly via ')}
             <span className="font-mono font-semibold text-royal-950">
               {settings?.systemEmail || 'avalonpossystem@gmail.com'}
             </span>{' '}
-            na SMS/WhatsApp kupitia{' '}
+            {t('na SMS/WhatsApp kupitia ', 'and SMS/WhatsApp via ')}
             <span className="font-mono font-semibold text-royal-950">
               {settings?.businessPhone || '0613601119'}
             </span>
-            . Jumbe zisizotumwa zinahifadhiwa hapa hadi mtandao au bundle lirudi.
+            {t(
+              '. Jumbe zisizotumwa zinahifadhiwa hapa hadi mtandao au bundle lirudi.',
+              '. Unsent messages are queued here until internet or airtime returns.'
+            )}
           </p>
         </div>
 
@@ -280,7 +291,9 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
             className="min-h-[42px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-royal-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <RefreshCw className={`w-4 h-4 ${retryingAll ? 'animate-spin' : ''}`} />
-            <span>Tuma Foleni Zote ({counts.QUEUED + counts.FAILED + localOfflineQueue.length})</span>
+            <span>
+              {t('Tuma Foleni Zote', 'Send All Queued')} ({counts.QUEUED + counts.FAILED + localOfflineQueue.length})
+            </span>
           </button>
           <button
             type="button"
@@ -288,7 +301,7 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
             className="min-h-[42px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-royal-950 inline-flex items-center gap-1.5 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
+            <span>{t('Onyesha Upya', 'Refresh')}</span>
           </button>
         </div>
       </div>
@@ -297,7 +310,7 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="text-xs text-slate-500 flex items-center justify-between">
-            <span>Foleni (Server + Simu)</span>
+            <span>{t('Foleni (Server + Simu)', 'Queued (Server + Device)')}</span>
             <Smartphone className="w-4 h-4 text-amber-600" />
           </div>
           <div className="mt-1.5 font-display text-2xl font-bold text-royal-950 tabular-nums">
@@ -305,36 +318,39 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
           </div>
           <div className="text-[11px] text-slate-500 mt-0.5">
             {localOfflineQueue.length > 0
-              ? `${localOfflineQueue.length} bado zipo kwenye kifaa hiki`
-              : 'Zinasubiri kutumwa / SIM Bridge'}
+              ? t(
+                  `${localOfflineQueue.length} bado zipo kwenye kifaa hiki`,
+                  `${localOfflineQueue.length} still stored on this device`
+                )
+              : t('Zinasubiri kutumwa / SIM Bridge', 'Waiting to send / SIM Bridge')}
           </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="text-xs text-slate-500 flex items-center justify-between">
-            <span>Zilizotumwa</span>
+            <span>{t('Zilizotumwa', 'Sent')}</span>
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
           </div>
           <div className="mt-1.5 font-display text-2xl font-bold text-emerald-700 tabular-nums">
             {counts.SENT}
           </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Imethibitishwa zimefika</div>
+          <div className="text-[11px] text-slate-500 mt-0.5">{t('Imethibitishwa zimefika', 'Confirmed delivered')}</div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="text-xs text-slate-500 flex items-center justify-between">
-            <span>Zilizoshindwa (Haina Bundle/Net)</span>
+            <span>{t('Zilizoshindwa (Haina Bundle/Net)', 'Failed (No Bundle/Net)')}</span>
             <Mail className="w-4 h-4 text-red-600" />
           </div>
           <div className="mt-1.5 font-display text-2xl font-bold text-red-700 tabular-nums">
             {counts.FAILED}
           </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Zimehifadhiwa ili zisitoweke</div>
+          <div className="text-[11px] text-slate-500 mt-0.5">{t('Zimehifadhiwa ili zisitoweke', 'Saved safely for retry')}</div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="text-xs text-slate-500 flex items-center justify-between">
-            <span>Hali ya Gmail Direct</span>
+            <span>{t('Hali ya Gmail Direct', 'Gmail Direct Status')}</span>
             <Mail className="w-4 h-4 text-royal-800" />
           </div>
           <div
@@ -342,7 +358,7 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
               settings?.smtpConfigured ? 'text-emerald-700' : 'text-amber-800'
             }`}
           >
-            {settings?.smtpConfigured ? 'SMTP TAYARI' : 'INAHTAJI APP PASS (.env)'}
+            {settings?.smtpConfigured ? t('SMTP TAYARI', 'SMTP READY') : t('INAHITAJI APP PASS (.env)', 'NEEDS APP PASS (.env)')}
           </div>
           <div className="text-[11px] text-slate-500 truncate mt-0.5">
             {settings?.systemEmail || 'avalonpossystem@gmail.com'}
@@ -372,7 +388,7 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
             <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
               <Send className="w-4 h-4 text-royal-900" />
               <h2 className="font-display text-base font-bold text-royal-950">
-                Tuma Ujumbe Moja kwa Moja
+                {t('Tuma Ujumbe Moja kwa Moja', 'Send Direct Message')}
               </h2>
             </div>
 
@@ -395,14 +411,16 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                {composeChannel === 'EMAIL' ? 'Email ya Mpokeaji *' : 'Namba ya Simu ya Mpokeaji *'}
+                {composeChannel === 'EMAIL'
+                  ? t('Email ya Mpokeaji *', 'Recipient Email *')
+                  : t('Namba ya Simu ya Mpokeaji *', 'Recipient Phone Number *')}
               </label>
               <input
                 type={composeChannel === 'EMAIL' ? 'email' : 'tel'}
                 required
                 value={composeRecipient}
                 onChange={(e) => setComposeRecipient(e.target.value)}
-                placeholder={composeChannel === 'EMAIL' ? 'mteja@gmail.com' : '07XXXXXXXX'}
+                placeholder={composeChannel === 'EMAIL' ? t('mteja@gmail.com', 'customer@gmail.com') : '07XXXXXXXX'}
                 className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs font-mono"
               />
             </div>
@@ -410,7 +428,7 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
             {composeChannel === 'EMAIL' && (
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Kichwa cha Email (Subject)
+                  {t('Kichwa cha Email (Subject)', 'Email Subject')}
                 </label>
                 <input
                   type="text"
@@ -423,14 +441,17 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Ujumbe *
+                {t('Ujumbe *', 'Message *')}
               </label>
               <textarea
                 rows={4}
                 required
                 value={composeBody}
                 onChange={(e) => setComposeBody(e.target.value)}
-                placeholder="Andika ujumbe wa risiti, shukrani au taarifa ya mteja..."
+                placeholder={t(
+                  'Andika ujumbe wa risiti, shukrani au taarifa ya mteja...',
+                  'Write a receipt, thank-you note, or customer update...'
+                )}
                 className="w-full p-3 rounded-xl border border-slate-300 text-xs"
               />
             </div>
@@ -443,8 +464,8 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
               <Send className="w-4 h-4 text-amber-400" />
               <span>
                 {sendingCompose
-                  ? 'Inatuma...'
-                  : `Tuma ${composeChannel} Moja kwa Moja`}
+                  ? t('Inatuma...', 'Sending...')
+                  : t(`Tuma ${composeChannel} Moja kwa Moja`, `Send ${composeChannel} Directly`)}
               </span>
             </button>
           </form>
@@ -458,7 +479,7 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
         >
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
             <h2 className="font-display text-base font-bold text-royal-950">
-              Foleni ya Ujumbe (Outbox History)
+              {t('Foleni ya Ujumbe (Outbox History)', 'Message Queue (Outbox History)')}
             </h2>
             <div className="flex flex-wrap gap-1.5">
               {(['ALL', 'QUEUED', 'FAILED', 'SENT'] as const).map((st) => (
@@ -472,7 +493,13 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
                       : 'bg-slate-100 text-slate-700'
                   }`}
                 >
-                  {st}
+                  {st === 'ALL'
+                    ? t('ZOTE', 'ALL')
+                    : st === 'QUEUED'
+                    ? t('FOLENI', 'QUEUED')
+                    : st === 'FAILED'
+                    ? t('ZIMESHINDWA', 'FAILED')
+                    : t('ZIMETUMWA', 'SENT')}
                 </button>
               ))}
             </div>
@@ -481,17 +508,23 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
           {localOfflineQueue.length > 0 && (
             <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-1">
               <div className="font-bold">
-                Jumbe {localOfflineQueue.length} zilizohifadhiwa kwenye kifaa hiki (Offline):
+                {t(
+                  `Jumbe ${localOfflineQueue.length} zilizohifadhiwa kwenye kifaa hiki (Offline):`,
+                  `${localOfflineQueue.length} message(s) stored on this device (Offline):`
+                )}
               </div>
               <div className="text-[11px]">
-                Zitasukumwa kwenda server kiotomatiki simu ikipata intaneti au ukibonyeza &quot;Tuma Foleni Zote&quot;.
+                {t(
+                  'Zitasukumwa kwenda server kiotomatiki simu ikipata intaneti au ukibonyeza "Tuma Foleni Zote".',
+                  'They will sync to the server automatically when internet returns or when you click "Send All Queued".'
+                )}
               </div>
             </div>
           )}
 
           {filteredMessages.length === 0 ? (
             <div className="py-10 text-center text-xs text-slate-500">
-              Hakuna jumbe kwenye foleni hii bado.
+              {t('Hakuna jumbe kwenye foleni hii bado.', 'No messages in this queue yet.')}
             </div>
           ) : (
             <div className="divide-y divide-slate-100 max-h-[540px] overflow-y-auto pr-1">
@@ -512,7 +545,11 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
                             : 'bg-amber-100 text-amber-900'
                         }`}
                       >
-                        {m.status}
+                        {m.status === 'SENT'
+                          ? t('IMETUMWA', 'SENT')
+                          : m.status === 'FAILED'
+                          ? t('IMESHINDWA', 'FAILED')
+                          : t('FOLENI', 'QUEUED')}
                       </span>
                     </div>
                     <span className="text-[11px] text-slate-400">
@@ -532,14 +569,14 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
                         onClick={() => void handleRetrySingle(m)}
                         className="min-h-[32px] px-2.5 rounded-lg bg-royal-900 text-white text-[11px] font-semibold cursor-pointer"
                       >
-                        Jaribu Kutuma
+                        {t('Jaribu Kutuma', 'Retry Send')}
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleMarkSent(m)}
                         className="min-h-[32px] px-2.5 rounded-lg border border-emerald-200 text-emerald-800 text-[11px] font-semibold cursor-pointer"
                       >
-                        Weka Imetumwa
+                        {t('Weka Imetumwa', 'Mark as Sent')}
                       </button>
                       {m.channel === 'SMS' && (
                         <a
@@ -550,7 +587,7 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
                           className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1"
                         >
                           <Smartphone className="w-3 h-3" />
-                          <span>Fungua SMS SIM</span>
+                          <span>{t('Fungua SMS SIM', 'Open SMS SIM')}</span>
                         </a>
                       )}
                       {m.channel === 'WHATSAPP' && (
@@ -564,7 +601,7 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
                           className="min-h-[32px] px-2.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-[11px] font-semibold inline-flex items-center gap-1"
                         >
                           <MessageCircle className="w-3 h-3" />
-                          <span>Fungua WhatsApp</span>
+                          <span>{t('Fungua WhatsApp', 'Open WhatsApp')}</span>
                         </a>
                       )}
                     </div>
@@ -586,14 +623,14 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
             <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
               <Settings2 className="w-4 h-4 text-royal-900" />
               <h2 className="font-display text-base font-bold text-royal-950">
-                Mipangilio ya Mawasiliano ya Kampuni
+                {t('Mipangilio ya Mawasiliano ya Kampuni', 'Company Messaging Settings')}
               </h2>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div className="sm:col-span-2">
                 <label className="block font-semibold text-slate-700 mb-1">
-                  System Email (Mtumaji Direct)
+                  {t('Email ya Mfumo (Mtumaji Direct)', 'System Email (Direct Sender)')}
                 </label>
                 <input
                   type="email"
@@ -605,7 +642,7 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  Namba ya Simu ya Biashara (SMS SIM)
+                  {t('Namba ya Simu ya Biashara (SMS SIM)', 'Business Phone Number (SMS SIM)')}
                 </label>
                 <input
                   type="tel"
@@ -617,7 +654,7 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  Namba ya WhatsApp Business
+                  {t('Namba ya WhatsApp Business', 'WhatsApp Business Number')}
                 </label>
                 <input
                   type="tel"
@@ -636,12 +673,17 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
                 onChange={(e) => setEditAutoThankYou(e.target.checked)}
                 className="rounded border-slate-300"
               />
-              <span>Tuma ujumbe wa SHUKRANI kiotomatiki kwa mteja baada ya risiti</span>
+              <span>
+                {t(
+                  'Tuma ujumbe wa SHUKRANI kiotomatiki kwa mteja baada ya risiti',
+                  'Automatically send THANK YOU message to customer after receipt'
+                )}
+              </span>
             </label>
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Kiolezo cha Ujumbe wa Shukrani ({'{customer}'}, {'{ref}'}, {'{amount}'})
+                {t('Kiolezo cha Ujumbe wa Shukrani', 'Thank-You Message Template')} ({'{customer}'}, {'{ref}'}, {'{amount}'})
               </label>
               <textarea
                 rows={3}
@@ -656,7 +698,7 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
               disabled={savingSettings}
               className="min-h-[42px] px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-bold cursor-pointer"
             >
-              {savingSettings ? 'Inahifadhi...' : 'Hifadhi Mipangilio'}
+              {savingSettings ? t('Inahifadhi...', 'Saving...') : t('Hifadhi Mipangilio', 'Save Settings')}
             </button>
           </form>
 
@@ -664,28 +706,40 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
             <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
               <Smartphone className="w-4 h-4 text-royal-900" />
               <h2 className="font-display text-base font-bold text-royal-950">
-                Unganisha SIM ya Android ({editPhone}) — Kukatwa Gharama za Bundle Moja kwa Moja
+                {t(
+                  `Unganisha SIM ya Android (${editPhone}) — Kukatwa Gharama za Bundle Moja kwa Moja`,
+                  `Connect Android SIM (${editPhone}) — Send via Your SIM Bundle Automatically`
+                )}
               </h2>
             </div>
 
             <div className="text-xs text-slate-600 space-y-2 leading-relaxed">
               <p>
-                Ili AVALON itume SMS moja kwa moja kupitia laini yako ya{' '}
-                <strong>{editPhone}</strong> na makato yatoke kwenye salio/bundle la simu yako
-                (bila kufungua popup ya SMS kila wakati):
+                {t(
+                  `Ili AVALON itume SMS moja kwa moja kupitia laini yako ya ${editPhone} na makato yatoke kwenye salio/bundle la simu yako (bila kufungua popup ya SMS kila wakati):`,
+                  `To let AVALON send SMS directly through your ${editPhone} SIM using your phone bundle (without opening the SMS popup every time):`
+                )}
               </p>
               <ol className="list-decimal list-inside space-y-1">
                 <li>
-                  Weka app ya <strong>MacroDroid (Free)</strong> kwenye simu yenye laini ya{' '}
-                  {editPhone}.
+                  {t('Weka app ya ', 'Install ')}
+                  <strong>MacroDroid (Free)</strong>
+                  {t(
+                    ` kwenye simu yenye laini ya ${editPhone}.`,
+                    ` on the Android phone holding SIM ${editPhone}.`
+                  )}
                 </li>
                 <li>
-                  Tengeneza Bridge Token hapa chini kupata viungo 4 rahisi vya maandishi (bila
-                  kuhitaji JSON Parse).
+                  {t(
+                    'Tengeneza Bridge Token hapa chini kupata viungo 4 rahisi vya maandishi (bila kuhitaji JSON Parse).',
+                    'Generate a Bridge Token below to get 4 simple plain-text links (no JSON parsing needed).'
+                  )}
                 </li>
                 <li>
-                  Macro itakagua SMS kila sekunde 30, itatuma moja kwa moja kupitia{' '}
-                  {editPhone}, na ikikosa bundle ujumbe unabaki foleni!
+                  {t(
+                    `Macro itakagua SMS kila sekunde 30, itatuma moja kwa moja kupitia ${editPhone}, na ikikosa bundle ujumbe unabaki foleni!`,
+                    `The macro checks queued SMS every 30 seconds, sends directly via ${editPhone}, and keeps messages queued if airtime is out.`
+                  )}
                 </li>
               </ol>
             </div>
@@ -696,13 +750,13 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
               className="min-h-[42px] px-4 rounded-xl bg-royal-900 hover:bg-royal-800 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
             >
               <KeyRound className="w-4 h-4 text-amber-400" />
-              <span>Tengeneza / Badili SIM Bridge Token</span>
+              <span>{t('Tengeneza / Badili SIM Bridge Token', 'Generate / Rotate SIM Bridge Token')}</span>
             </button>
 
             {revealedBridgeToken && (
               <div className="rounded-xl bg-amber-50 border border-amber-300 p-3.5 space-y-2.5 text-xs">
                 <div className="font-bold text-amber-950">
-                  Android SIM Bridge Token (Hifadhi mara moja):
+                  {t('Android SIM Bridge Token (Hifadhi mara moja):', 'Android SIM Bridge Token (Save immediately):')}
                 </div>
                 <div className="flex items-center gap-2">
                   <code className="flex-1 bg-white border border-amber-200 px-2.5 py-1.5 rounded font-mono text-[11px] break-all">
@@ -718,7 +772,7 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
                     ) : (
                       <Copy className="w-3.5 h-3.5" />
                     )}
-                    <span>Copy</span>
+                    <span>{t('Nakili', 'Copy')}</span>
                   </button>
                 </div>
                 <div className="space-y-2 text-[11px] font-mono text-slate-700 bg-white/85 p-2.5 rounded border border-amber-200">
@@ -726,22 +780,34 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
                     [
                       {
                         key: 'idUrl',
-                        label: 'Link 1 (Action 1 - Pata ID -> weka kwenye msg_id):',
+                        label: t(
+                          'Link 1 (Action 1 - Pata ID -> weka kwenye msg_id):',
+                          'Link 1 (Action 1 - Fetch ID -> save to msg_id):'
+                        ),
                         url: `${originUrl}/api/messages/device-pull?token=${revealedBridgeToken}&channel=SMS&field=id`,
                       },
                       {
                         key: 'toUrl',
-                        label: 'Link 2 (Action 3 - Pata Namba -> weka kwenye msg_to):',
+                        label: t(
+                          'Link 2 (Action 3 - Pata Namba -> weka kwenye msg_to):',
+                          'Link 2 (Action 3 - Fetch Phone -> save to msg_to):'
+                        ),
                         url: `${originUrl}/api/messages/device-pull?token=${revealedBridgeToken}&id=[lv=msg_id]&field=to`,
                       },
                       {
                         key: 'bodyUrl',
-                        label: 'Link 3 (Action 4 - Pata Ujumbe -> weka kwenye msg_body):',
+                        label: t(
+                          'Link 3 (Action 4 - Pata Ujumbe -> weka kwenye msg_body):',
+                          'Link 3 (Action 4 - Fetch Body -> save to msg_body):'
+                        ),
                         url: `${originUrl}/api/messages/device-pull?token=${revealedBridgeToken}&id=[lv=msg_id]&field=body`,
                       },
                       {
                         key: 'ackUrl',
-                        label: 'Link 4 (Action 6 - Thibitisha Imetumwa):',
+                        label: t(
+                          'Link 4 (Action 6 - Thibitisha Imetumwa):',
+                          'Link 4 (Action 6 - Confirm Sent):'
+                        ),
                         url: `${originUrl}/api/messages/device-ack?token=${revealedBridgeToken}&id=[lv=msg_id]&status=SENT`,
                       },
                     ] as const
@@ -760,7 +826,7 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
                           ) : (
                             <Copy className="w-3.5 h-3.5" />
                           )}
-                          <span>Copy</span>
+                          <span>{t('Nakili', 'Copy')}</span>
                         </button>
                       </div>
                     </div>

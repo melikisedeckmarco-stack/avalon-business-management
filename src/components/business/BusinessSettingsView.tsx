@@ -14,6 +14,7 @@ import type {
   BusinessBranch,
   BusinessIndustry,
 } from '../../businessTypes.ts';
+import { useLanguage } from '../../i18n.tsx';
 import type { UserAccount } from '../../types.ts';
 import { formatDateTime, formatTzs } from '../../utils/formatters.ts';
 
@@ -68,6 +69,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
   onDeleteBranch,
   onSelectBusiness,
 }) => {
+  const { lang, t } = useLanguage();
   const canEditSettings =
     Boolean(business) &&
     (user.role === 'OWNER' ||
@@ -136,10 +138,10 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
       loyaltyRedeemTzsPerPoint: Number(redeemTzs || 20),
     });
     if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Could not update settings.' });
+      setFeedback({ type: 'err', text: res.error || t('Imeshindikana kusasisha mipangilio.', 'Could not update settings.') });
       return;
     }
-    setFeedback({ type: 'ok', text: `Saved settings for ${business.name}.` });
+    setFeedback({ type: 'ok', text: t(`Mipangilio imehifadhiwa kwa ${business.name}.`, `Saved settings for ${business.name}.`) });
   };
 
   const handleCreateStore = async (e: React.FormEvent) => {
@@ -156,14 +158,14 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
       openingPosCashTzs: Number(stOpeningCash || 0),
     });
     if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Could not create store.' });
+      setFeedback({ type: 'err', text: res.error || t('Imeshindikana kuunda duka.', 'Could not create store.') });
       return;
     }
     setShowStoreModal(false);
     setStName('');
     setStCode('');
     setStAddress('');
-    setFeedback({ type: 'ok', text: `Created new store under ${business.name}.` });
+    setFeedback({ type: 'ok', text: t(`Duka jipya limeundwa chini ya ${business.name}.`, `Created new store under ${business.name}.`) });
   };
 
   const handleCreateBusiness = async (e: React.FormEvent) => {
@@ -180,7 +182,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
       initialBranchRegion: bzRegion.trim(),
     });
     if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Could not create business.' });
+      setFeedback({ type: 'err', text: res.error || t('Imeshindikana kuunda biashara.', 'Could not create business.') });
       return;
     }
     setShowBizModal(false);
@@ -192,7 +194,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
     if (res.business) {
       onSelectBusiness(res.business.id);
     }
-    setFeedback({ type: 'ok', text: 'Created new independent business.' });
+    setFeedback({ type: 'ok', text: t('Biashara mpya huru imeundwa.', 'Created new independent business.') });
   };
 
   const handleConfirmDeleteBranch = async () => {
@@ -201,12 +203,12 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
     try {
       const res = await onDeleteBranch(confirmDeleteBranch.id);
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'Could not delete store.' });
+        setFeedback({ type: 'err', text: res.error || t('Imeshindikana kufuta duka.', 'Could not delete store.') });
         return;
       }
       setFeedback({
         type: 'ok',
-        text: `Store "${confirmDeleteBranch.name}" deleted.`,
+        text: t(`Duka "${confirmDeleteBranch.name}" limefutwa.`, `Store "${confirmDeleteBranch.name}" deleted.`),
       });
       setConfirmDeleteBranch(null);
     } finally {
@@ -221,13 +223,16 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
       const deletedName = business.name;
       const res = await onDeleteBusiness(business.id);
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'Could not delete business.' });
+        setFeedback({ type: 'err', text: res.error || t('Imeshindikana kufuta biashara.', 'Could not delete business.') });
         return;
       }
       setConfirmDeleteBiz(false);
       setFeedback({
         type: 'ok',
-        text: `Business "${deletedName}" and all related records deleted.`,
+        text: t(
+          `Biashara "${deletedName}" na rekodi zake zote zimefutwa.`,
+          `Business "${deletedName}" and all related records deleted.`
+        ),
       });
     } finally {
       setDeleting(false);
@@ -239,11 +244,14 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-royal-950">
-            Stores &amp; Business Settings
+            {t('Maduka & Mipangilio ya Biashara', 'Stores & Business Settings')}
             {business ? ` · ${business.name}` : ''}
           </h1>
           <p className="text-xs sm:text-sm text-slate-600">
-            Configure stores, inventory safety rules, VAT/tax defaults, loyalty rates, and new businesses.
+            {t(
+              'Weka maduka, sheria za usalama wa stoo, kodi/VAT, mfumo wa pointi za wateja na biashara mpya.',
+              'Configure stores, inventory safety rules, VAT/tax defaults, loyalty rates, and new businesses.'
+            )}
           </p>
         </div>
 
@@ -255,7 +263,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
               className="min-h-[44px] px-4 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-royal-950 inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Store className="w-4 h-4 text-royal-800" />
-              <span>Add Store / Branch</span>
+              <span>{t('Ongeza Duka / Tawi', 'Add Store / Branch')}</span>
             </button>
           )}
           {canCreateBusiness && (
@@ -265,7 +273,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
               className="min-h-[44px] px-4 rounded-xl bg-royal-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4 text-amber-400" />
-              <span>Create New Business</span>
+              <span>{t('Unda Biashara Mpya', 'Create New Business')}</span>
             </button>
           )}
         </div>
@@ -292,10 +300,13 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
             <Store className="w-6 h-6" />
           </div>
           <h2 className="font-display text-lg font-bold text-royal-950">
-            No Independent Business Configured Yet
+            {t('Hakuna Biashara Huru Iliyowekwa Bado', 'No Independent Business Configured Yet')}
           </h2>
           <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
-            Create your first retail shop, pharmacy, hardware store, or restaurant to manage inventory, staff shifts, and POS sales.
+            {t(
+              'Unda duka lako la kwanza la rejareja, duka la dawa, hardware au mgahawa ili kusimamia stoo, zamu za wafanyakazi na mauzo ya POS.',
+              'Create your first retail shop, pharmacy, hardware store, or restaurant to manage inventory, staff shifts, and POS sales.'
+            )}
           </p>
           {canCreateBusiness && (
             <button
@@ -304,7 +315,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
               className="min-h-[44px] px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>Create New Business</span>
+              <span>{t('Unda Biashara Mpya', 'Create New Business')}</span>
             </button>
           )}
         </div>
@@ -315,7 +326,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
         <div className="lg:col-span-6 bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
           <h2 className="font-display text-base font-bold text-royal-950 flex items-center gap-2">
             <Building2 className="w-4 h-4 text-royal-800" />
-            Stores Under {business.name} ({branches.length})
+            {t(`Maduka Chini ya ${business.name} (${branches.length})`, `Stores Under ${business.name} (${branches.length})`)}
           </h2>
           <div className="space-y-2.5">
             {branches.map((br) => (
@@ -332,12 +343,12 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
                     {br.address}, {br.region}
                   </div>
                   <div className="text-slate-500 mt-0.5">
-                    Manager: {br.managerName} · {br.phone}
+                    {t('Meneja', 'Manager')}: {br.managerName} · {br.phone}
                   </div>
                 </div>
                 <div className="flex items-start gap-2.5 shrink-0">
                   <div className="text-right font-mono tabular-nums">
-                    <div className="text-[10px] text-slate-500">Opening POS Cash</div>
+                    <div className="text-[10px] text-slate-500">{t('Taslimu ya Kufungulia POS', 'Opening POS Cash')}</div>
                     <div className="font-bold text-royal-950">
                       {formatTzs(br.openingPosCashTzs)}
                     </div>
@@ -346,11 +357,11 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteBranch(br)}
-                      title={`Delete store ${br.name}`}
+                      title={t(`Futa duka ${br.name}`, `Delete store ${br.name}`)}
                       className="min-h-[34px] px-2.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      <span>Futa</span>
+                      <span>{t('Futa', 'Delete')}</span>
                     </button>
                   )}
                 </div>
@@ -366,7 +377,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
         >
           <h2 className="font-display text-base font-bold text-royal-950 flex items-center gap-2">
             <Settings2 className="w-4 h-4 text-royal-800" />
-            Business POS &amp; Inventory Rules
+            {t('Sheria za POS & Stoo za Biashara', 'Business POS & Inventory Rules')}
           </h2>
 
           <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs cursor-pointer">
@@ -378,9 +389,12 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
               className="w-4 h-4 mt-0.5 accent-royal-900"
             />
             <div>
-              <div className="font-bold text-royal-950">Allow Selling When Stock Reaches Zero</div>
+              <div className="font-bold text-royal-950">{t('Ruhusu Kuuza Hata Stoo Ikifikia Sifuri', 'Allow Selling When Stock Reaches Zero')}</div>
               <div className="text-slate-600">
-                When unchecked (recommended), POS blocks checkout if requested units exceed available branch stock.
+                {t(
+                  'Isipowekwa tiki (inapendekezwa), POS huzuia mauzo iwapo idadi inayoombwa inazidi stoo iliyopo kwenye tawi.',
+                  'When unchecked (recommended), POS blocks checkout if requested units exceed available branch stock.'
+                )}
               </div>
             </div>
           </label>
@@ -388,7 +402,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
           <div className="grid grid-cols-2 gap-3 text-xs">
             <div>
               <label className="block font-semibold text-slate-700 mb-1">
-                Default VAT / Tax Rate (%)
+                {t('Kiwango cha Kodi / VAT (%)', 'Default VAT / Tax Rate (%)')}
               </label>
               <input
                 type="number"
@@ -409,12 +423,12 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
                   onChange={(e) => setLoyaltyEnabled(e.target.checked)}
                   className="w-4 h-4 accent-royal-900"
                 />
-                <span>Enable Customer Loyalty</span>
+                <span>{t('Washa Pointi za Wateja', 'Enable Customer Loyalty')}</span>
               </label>
             </div>
             <div>
               <label className="block font-semibold text-slate-700 mb-1">
-                Earn 1 Pt Per (TZS)
+                {t('Pata Pointi 1 Kwa (TZS)', 'Earn 1 Pt Per (TZS)')}
               </label>
               <input
                 type="number"
@@ -427,7 +441,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
             </div>
             <div>
               <label className="block font-semibold text-slate-700 mb-1">
-                Redeem Value / Pt (TZS)
+                {t('Thamani ya Pointi 1 (TZS)', 'Redeem Value / Pt (TZS)')}
               </label>
               <input
                 type="number"
@@ -449,7 +463,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
                   className="min-h-[44px] px-4 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4" />
-                  <span>Futa Biashara (Delete Business)</span>
+                  <span>{t('Futa Biashara', 'Delete Business')}</span>
                 </button>
               ) : (
                 <span />
@@ -458,7 +472,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
                 type="submit"
                 className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
               >
-                Save Business Settings
+                {t('Hifadhi Mipangilio', 'Save Business Settings')}
               </button>
             </div>
           )}
@@ -470,17 +484,17 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
         <div className="px-5 py-3.5 border-b border-slate-100 flex items-center gap-2">
           <ShieldAlert className="w-4 h-4 text-royal-800" />
           <h2 className="font-display font-bold text-sm text-royal-950">
-            Business Audit Trail ({bizAuditLogs.length})
+            {t(`Historia ya Ukaguzi wa Biashara (${bizAuditLogs.length})`, `Business Audit Trail (${bizAuditLogs.length})`)}
           </h2>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
-                <th className="py-2.5 px-4">Timestamp</th>
-                <th className="py-2.5 px-4">Actor &amp; Device</th>
-                <th className="py-2.5 px-4">Action</th>
-                <th className="py-2.5 px-4">Summary</th>
+                <th className="py-2.5 px-4">{t('Muda', 'Timestamp')}</th>
+                <th className="py-2.5 px-4">{t('Mtumiaji & Kifaa', 'Actor & Device')}</th>
+                <th className="py-2.5 px-4">{t('Kitendo', 'Action')}</th>
+                <th className="py-2.5 px-4">{t('Muhtasari', 'Summary')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -517,7 +531,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
           >
             <div className="flex items-center justify-between">
               <h2 className="font-display text-lg font-bold text-royal-950">
-                Add Store · {business.name}
+                {t('Ongeza Duka', 'Add Store')} · {business.name}
               </h2>
               <button type="button" onClick={() => setShowStoreModal(false)} className="cursor-pointer">
                 <X className="w-5 h-5 text-slate-400" />
@@ -526,7 +540,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
             <input
               type="text"
               required
-              placeholder="Store Name *"
+              placeholder={t('Jina la Duka *', 'Store Name *')}
               value={stName}
               onChange={(e) => setStName(e.target.value)}
               className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
@@ -535,14 +549,14 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
               <input
                 type="text"
                 required
-                placeholder="Store Code (e.g. DLDM-03) *"
+                placeholder={t('Msimbo wa Duka (mf. DLDM-03) *', 'Store Code (e.g. DLDM-03) *')}
                 value={stCode}
                 onChange={(e) => setStCode(e.target.value)}
                 className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono"
               />
               <input
                 type="text"
-                placeholder="Region"
+                placeholder={t('Mkoa', 'Region')}
                 value={stRegion}
                 onChange={(e) => setStRegion(e.target.value)}
                 className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
@@ -550,7 +564,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
             </div>
             <input
               type="text"
-              placeholder="Street Address"
+              placeholder={t('Anuani / Mtaa', 'Street Address')}
               value={stAddress}
               onChange={(e) => setStAddress(e.target.value)}
               className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
@@ -558,14 +572,14 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
             <div className="grid grid-cols-2 gap-2.5">
               <input
                 type="text"
-                placeholder="Phone"
+                placeholder={t('Simu', 'Phone')}
                 value={stPhone}
                 onChange={(e) => setStPhone(e.target.value)}
                 className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
               />
               <input
                 type="text"
-                placeholder="Store Manager"
+                placeholder={t('Meneja wa Duka', 'Store Manager')}
                 value={stManager}
                 onChange={(e) => setStManager(e.target.value)}
                 className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
@@ -573,7 +587,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
             </div>
             <div>
               <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                Opening POS Cash Drawer (TZS)
+                {t('Taslimu ya Kufungulia Droo ya POS (TZS)', 'Opening POS Cash Drawer (TZS)')}
               </label>
               <input
                 type="number"
@@ -589,13 +603,13 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
                 onClick={() => setShowStoreModal(false)}
                 className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
               >
-                Cancel
+                {t('Ghairi', 'Cancel')}
               </button>
               <button
                 type="submit"
                 className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
               >
-                Create Store
+                {t('Unda Duka', 'Create Store')}
               </button>
             </div>
           </form>
@@ -611,7 +625,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
           >
             <div className="flex items-center justify-between">
               <h2 className="font-display text-lg font-bold text-royal-950">
-                Create New Independent Business
+                {t('Unda Biashara Mpya Huru', 'Create New Independent Business')}
               </h2>
               <button type="button" onClick={() => setShowBizModal(false)} className="cursor-pointer">
                 <X className="w-5 h-5 text-slate-400" />
@@ -632,14 +646,17 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
                 }}
                 className="min-h-[34px] px-3 rounded-lg bg-amber-50 border border-amber-300 hover:bg-amber-100 text-amber-950 text-[11px] font-semibold cursor-pointer"
               >
-                ⚡ Jaza Kiotomatiki: Electricity Accessories &amp; Hardware
+                {t(
+                  '⚡ Jaza Kiotomatiki: Vifaa vya Umeme & Hardware',
+                  '⚡ Autofill: Electricity Accessories & Hardware'
+                )}
               </button>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <input
                 type="text"
                 required
-                placeholder="Business Name (e.g. AVALON Electrical & Hardware) *"
+                placeholder={t('Jina la Biashara (mf. AVALON Electrical & Hardware) *', 'Business Name (e.g. AVALON Electrical & Hardware) *')}
                 value={bzName}
                 onChange={(e) => setBzName(e.target.value)}
                 className="sm:col-span-2 h-11 px-3 rounded-xl border border-slate-200 text-xs"
@@ -647,7 +664,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
               <input
                 type="text"
                 required
-                placeholder="Business Code (e.g. BIZ-ELEC) *"
+                placeholder={t('Msimbo wa Biashara (mf. BIZ-ELEC) *', 'Business Code (e.g. BIZ-ELEC) *')}
                 value={bzCode}
                 onChange={(e) => setBzCode(e.target.value)}
                 className="h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono"
@@ -657,24 +674,24 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
                 onChange={(e) => setBzIndustry(e.target.value as BusinessIndustry)}
                 className="h-11 px-3 rounded-xl border border-slate-200 text-xs bg-white"
               >
-                <option value="PHARMACY_DLDM">Pharmacy / DLDM</option>
-                <option value="STATIONERY">Stationery &amp; Print</option>
-                <option value="ELECTRICAL_HARDWARE">Electricity Accessories &amp; Hardware</option>
-                <option value="HARDWARE">Hardware &amp; Building</option>
-                <option value="SALON">Salon &amp; Grooming</option>
-                <option value="RETAIL">General Retail / Mart</option>
-                <option value="OTHER">Other Business</option>
+                <option value="PHARMACY_DLDM">{t('Duka la Dawa / DLDM', 'Pharmacy / DLDM')}</option>
+                <option value="STATIONERY">{t('Vifaa vya Ofisi & Kuchapisha', 'Stationery & Print')}</option>
+                <option value="ELECTRICAL_HARDWARE">{t('Vifaa vya Umeme & Hardware', 'Electricity Accessories & Hardware')}</option>
+                <option value="HARDWARE">{t('Hardware & Vifaa vya Ujenzi', 'Hardware & Building')}</option>
+                <option value="SALON">{t('Saluni & Urembo', 'Salon & Grooming')}</option>
+                <option value="RETAIL">{t('Duka la Rejareja / MiniMart', 'General Retail / Mart')}</option>
+                <option value="OTHER">{t('Biashara Nyingine', 'Other Business')}</option>
               </select>
               <input
                 type="text"
-                placeholder="Description"
+                placeholder={t('Maelezo', 'Description')}
                 value={bzDesc}
                 onChange={(e) => setBzDesc(e.target.value)}
                 className="sm:col-span-2 h-11 px-3 rounded-xl border border-slate-200 text-xs"
               />
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Default Tax %
+                  {t('Kodi ya Kawaida %', 'Default Tax %')}
                 </label>
                 <input
                   type="number"
@@ -687,12 +704,12 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Initial Store Name
+                  {t('Jina la Duka la Kwanza', 'Initial Store Name')}
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="e.g. MiniMart Masaki"
+                  placeholder={t('mf. MiniMart Masaki', 'e.g. MiniMart Masaki')}
                   value={bzBranchName}
                   onChange={(e) => setBzBranchName(e.target.value)}
                   className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs"
@@ -700,14 +717,14 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
               </div>
               <input
                 type="text"
-                placeholder="Initial Store Code (e.g. MINI-01)"
+                placeholder={t('Msimbo wa Duka la Kwanza (mf. MINI-01)', 'Initial Store Code (e.g. MINI-01)')}
                 value={bzBranchCode}
                 onChange={(e) => setBzBranchCode(e.target.value)}
                 className="h-10 px-3 rounded-xl border border-slate-200 text-xs font-mono"
               />
               <input
                 type="text"
-                placeholder="Region (Dar es Salaam)"
+                placeholder={t('Mkoa (Dar es Salaam)', 'Region (Dar es Salaam)')}
                 value={bzRegion}
                 onChange={(e) => setBzRegion(e.target.value)}
                 className="h-10 px-3 rounded-xl border border-slate-200 text-xs"
@@ -719,13 +736,13 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
                 onClick={() => setShowBizModal(false)}
                 className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
               >
-                Cancel
+                {t('Ghairi', 'Cancel')}
               </button>
               <button
                 type="submit"
                 className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
               >
-                Create Business
+                {t('Unda Biashara', 'Create Business')}
               </button>
             </div>
           </form>
@@ -737,12 +754,22 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-md p-6 space-y-4">
             <h2 className="font-display text-lg font-bold text-red-700">
-              Futa Tawi / Store?
+              {t('Futa Tawi / Duka?', 'Delete Store / Branch?')}
             </h2>
             <p className="text-xs text-slate-700 leading-relaxed">
-              Una uhakika unataka kufuta tawi <strong>{confirmDeleteBranch.name}</strong> (
-              <span className="font-mono">{confirmDeleteBranch.code}</span>)? Vifaa vya POS na
-              hesabu ya stoo ya tawi hili vitaondolewa.
+              {lang === 'en' ? (
+                <>
+                  Are you sure you want to delete store <strong>{confirmDeleteBranch.name}</strong> (
+                  <span className="font-mono">{confirmDeleteBranch.code}</span>)? POS terminals and
+                  inventory balances for this store will be removed.
+                </>
+              ) : (
+                <>
+                  Una uhakika unataka kufuta tawi <strong>{confirmDeleteBranch.name}</strong> (
+                  <span className="font-mono">{confirmDeleteBranch.code}</span>)? Vifaa vya POS na
+                  hesabu ya stoo ya tawi hili vitaondolewa.
+                </>
+              )}
             </p>
             <div className="flex justify-end gap-2">
               <button
@@ -751,7 +778,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
                 onClick={() => setConfirmDeleteBranch(null)}
                 className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
               >
-                Ghairi
+                {t('Ghairi', 'Cancel')}
               </button>
               <button
                 type="button"
@@ -759,7 +786,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
                 onClick={() => void handleConfirmDeleteBranch()}
                 className="min-h-[42px] px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
               >
-                {deleting ? 'Inafuta...' : 'Ndiyo, Futa Tawi'}
+                {deleting ? t('Inafuta...', 'Deleting...') : t('Ndiyo, Futa Tawi', 'Yes, Delete Store')}
               </button>
             </div>
           </div>
@@ -771,12 +798,22 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-md p-6 space-y-4">
             <h2 className="font-display text-lg font-bold text-red-700">
-              Futa Biashara Yote?
+              {t('Futa Biashara Yote?', 'Delete Entire Business?')}
             </h2>
             <p className="text-xs text-slate-700 leading-relaxed">
-              Una uhakika unataka kufuta kabisa biashara <strong>{business.name}</strong> (
-              <span className="font-mono">{business.code}</span>)? Matawi yote, bidhaa, stoo,
-              mauzo, wateja, na rekodi zote za biashara hii zitafutwa kabisa.
+              {lang === 'en' ? (
+                <>
+                  Are you sure you want to permanently delete <strong>{business.name}</strong> (
+                  <span className="font-mono">{business.code}</span>)? All stores, products, stock,
+                  sales, customers, and records for this business will be permanently removed.
+                </>
+              ) : (
+                <>
+                  Una uhakika unataka kufuta kabisa biashara <strong>{business.name}</strong> (
+                  <span className="font-mono">{business.code}</span>)? Matawi yote, bidhaa, stoo,
+                  mauzo, wateja, na rekodi zote za biashara hii zitafutwa kabisa.
+                </>
+              )}
             </p>
             <div className="flex justify-end gap-2">
               <button
@@ -785,7 +822,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
                 onClick={() => setConfirmDeleteBiz(false)}
                 className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
               >
-                Ghairi
+                {t('Ghairi', 'Cancel')}
               </button>
               <button
                 type="button"
@@ -793,7 +830,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
                 onClick={() => void handleConfirmDeleteBusiness()}
                 className="min-h-[42px] px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
               >
-                {deleting ? 'Inafuta...' : 'Ndiyo, Futa Biashara'}
+                {deleting ? t('Inafuta...', 'Deleting...') : t('Ndiyo, Futa Biashara', 'Yes, Delete Business')}
               </button>
             </div>
           </div>

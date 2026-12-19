@@ -3,6 +3,7 @@ import { Award, CreditCard, Receipt, Search, UserPlus, Users, X } from 'lucide-r
 import type { Business, BusinessAppState, Customer } from '../../businessTypes.ts';
 import type { UserAccount } from '../../types.ts';
 import { formatDateTime, formatTzs } from '../../utils/formatters.ts';
+import { useLanguage } from '../../i18n.tsx';
 
 interface CustomersAndLoyaltyViewProps {
   user: UserAccount;
@@ -28,6 +29,7 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
   onCreateCustomer,
   onRepayCredit,
 }) => {
+  const { t } = useLanguage();
   const canManage =
     user.role === 'OWNER' ||
     user.role === 'BUSINESS_MANAGER' ||
@@ -90,7 +92,7 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
       creditLimitTzs: canAuthorizeCredit && cAllowCredit ? Number(cCreditLimit || 0) : 0,
     });
     if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Could not register customer.' });
+      setFeedback({ type: 'err', text: res.error || t('Imeshindwa kusajili mteja.', 'Could not register customer.') });
       return;
     }
     setShowCreate(false);
@@ -101,7 +103,7 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
     setCDiscount('0');
     setCAllowCredit(false);
     setCCreditLimit('0');
-    setFeedback({ type: 'ok', text: 'Customer registered.' });
+    setFeedback({ type: 'ok', text: t('Mteja amesajiliwa.', 'Customer registered.') });
   };
 
   const handleRepay = async (e: React.FormEvent) => {
@@ -109,12 +111,12 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
     if (!repayTarget) return;
     const res = await onRepayCredit(repayTarget.id, Number(repayAmount));
     if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Repayment failed.' });
+      setFeedback({ type: 'err', text: res.error || t('Malipo yameshindikana.', 'Repayment failed.') });
       return;
     }
     setRepayTarget(null);
     setRepayAmount('');
-    setFeedback({ type: 'ok', text: 'Customer credit balance reduced.' });
+    setFeedback({ type: 'ok', text: t('Salio la mkopo wa mteja limepunguzwa.', 'Customer credit balance reduced.') });
   };
 
   return (
@@ -122,10 +124,13 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-royal-950">
-            Customers &amp; Loyalty · {business.name}
+            {t('Wateja & Pointi za Uaminifu', 'Customers & Loyalty')} · {business.name}
           </h1>
           <p className="text-xs sm:text-sm text-slate-600">
-            Customer profiles, loyalty points ({business.loyaltyEarnTzsPerPoint.toLocaleString()} TZS = 1 pt), and authorized credit tracking.
+            {t(
+              `Wasifu wa wateja, pointi za uaminifu (${business.loyaltyEarnTzsPerPoint.toLocaleString()} TZS = pointi 1), na ufuatiliaji wa mikopo iliyoidhinishwa.`,
+              `Customer profiles, loyalty points (${business.loyaltyEarnTzsPerPoint.toLocaleString()} TZS = 1 pt), and authorized credit tracking.`
+            )}
           </p>
         </div>
 
@@ -136,7 +141,7 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
             className="min-h-[44px] px-4 rounded-xl bg-royal-900 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer self-start"
           >
             <UserPlus className="w-4 h-4 text-amber-400" />
-            <span>Register Customer</span>
+            <span>{t('Sajili Mteja', 'Register Customer')}</span>
           </button>
         )}
       </div>
@@ -145,7 +150,7 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="text-xs text-slate-500 font-medium flex items-center gap-1.5">
-            <Users className="w-3.5 h-3.5 text-royal-800" /> Registered Customers
+            <Users className="w-3.5 h-3.5 text-royal-800" /> {t('Wateja Waliosajiliwa', 'Registered Customers')}
           </div>
           <div className="mt-1 font-display text-xl font-bold text-royal-950 tabular-nums">
             {bizCustomers.length}
@@ -153,15 +158,15 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
         </div>
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="text-xs text-slate-500 font-medium flex items-center gap-1.5">
-            <Award className="w-3.5 h-3.5 text-amber-600" /> Outstanding Loyalty Points
+            <Award className="w-3.5 h-3.5 text-amber-600" /> {t('Pointi Zilizobaki', 'Outstanding Loyalty Points')}
           </div>
           <div className="mt-1 font-display text-xl font-bold text-royal-950 tabular-nums">
-            {totalPoints.toLocaleString()} pts
+            {totalPoints.toLocaleString()} {t('pt', 'pts')}
           </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="text-xs text-slate-500 font-medium flex items-center gap-1.5">
-            <CreditCard className="w-3.5 h-3.5 text-emerald-700" /> Credit Receivables
+            <CreditCard className="w-3.5 h-3.5 text-emerald-700" /> {t('Madeni ya Wateja', 'Credit Receivables')}
           </div>
           <div className="mt-1 font-display text-xl font-bold text-amber-800 tabular-nums">
             {formatTzs(totalCreditReceivable)}
@@ -191,7 +196,7 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search customer by name or phone..."
+          placeholder={t('Tafuta mteja kwa jina au simu...', 'Search customer by name or phone...')}
           className="w-full h-11 pl-10 pr-3 rounded-xl border border-slate-200 bg-white text-sm"
         />
       </div>
@@ -204,17 +209,17 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
               <div>
                 <h3 className="font-display font-bold text-sm text-royal-950">{c.name}</h3>
                 <div className="text-xs text-slate-600">
-                  {c.phone || 'No phone'} {c.email ? `· ${c.email}` : ''}
+                  {c.phone || t('Hakuna simu', 'No phone')} {c.email ? `· ${c.email}` : ''}
                 </div>
                 {c.notes && <p className="text-[11px] text-slate-500 mt-1">{c.notes}</p>}
               </div>
               <div className="text-right">
                 <span className="text-xs font-mono font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900">
-                  {c.loyaltyPoints} pts
+                  {c.loyaltyPoints} {t('pt', 'pts')}
                 </span>
                 {c.discountPct > 0 && (
                   <div className="text-[11px] text-emerald-700 font-semibold mt-1">
-                    {c.discountPct}% Member Discount
+                    {t(`Punguzo la Mwanachama ${c.discountPct}%`, `${c.discountPct}% Member Discount`)}
                   </div>
                 )}
               </div>
@@ -222,19 +227,19 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
 
             <div className="grid grid-cols-3 gap-2 text-xs bg-slate-50 rounded-xl p-2.5 tabular-nums">
               <div>
-                <div className="text-[10px] text-slate-500">Total Spent</div>
+                <div className="text-[10px] text-slate-500">{t('Jumla Manunuzi', 'Total Spent')}</div>
                 <div className="font-mono font-semibold text-royal-950">
                   {formatTzs(c.totalSpentTzs)}
                 </div>
               </div>
               <div>
-                <div className="text-[10px] text-slate-500">Visits</div>
+                <div className="text-[10px] text-slate-500">{t('Ziara', 'Visits')}</div>
                 <div className="font-mono font-semibold text-royal-950">{c.visitCount}</div>
               </div>
               <div>
-                <div className="text-[10px] text-slate-500">Credit Owed</div>
+                <div className="text-[10px] text-slate-500">{t('Deni la Mkopo', 'Credit Owed')}</div>
                 <div className="font-mono font-semibold text-amber-800">
-                  {c.allowCreditSales ? formatTzs(c.creditBalanceTzs) : 'Disabled'}
+                  {c.allowCreditSales ? formatTzs(c.creditBalanceTzs) : t('Imezimwa', 'Disabled')}
                 </div>
               </div>
             </div>
@@ -246,7 +251,7 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                 className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-xs font-semibold text-royal-900 inline-flex items-center gap-1 cursor-pointer"
               >
                 <Receipt className="w-3.5 h-3.5" />
-                <span>Purchase History</span>
+                <span>{t('Historia ya Manunuzi', 'Purchase History')}</span>
               </button>
 
               {canManage && c.allowCreditSales && c.creditBalanceTzs > 0 && (
@@ -258,7 +263,7 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                   }}
                   className="min-h-[44px] px-3.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
                 >
-                  Record Credit Repayment
+                  {t('Rekodi Malipo ya Mkopo', 'Record Credit Repayment')}
                 </button>
               )}
             </div>
@@ -274,7 +279,7 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
             className="bg-white rounded-2xl border border-slate-200 w-full max-w-md p-6 space-y-3.5"
           >
             <div className="flex items-center justify-between">
-              <h2 className="font-display text-lg font-bold text-royal-950">Register Customer</h2>
+              <h2 className="font-display text-lg font-bold text-royal-950">{t('Sajili Mteja', 'Register Customer')}</h2>
               <button type="button" onClick={() => setShowCreate(false)} className="cursor-pointer">
                 <X className="w-5 h-5 text-slate-400" />
               </button>
@@ -282,35 +287,35 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
             <input
               type="text"
               required
-              placeholder="Customer Full Name *"
+              placeholder={t('Jina Kamili la Mteja *', 'Customer Full Name *')}
               value={cName}
               onChange={(e) => setCName(e.target.value)}
               className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm"
             />
             <input
               type="text"
-              placeholder="Phone (+255 ...)"
+              placeholder={t('Simu (+255 ...)', 'Phone (+255 ...)')}
               value={cPhone}
               onChange={(e) => setCPhone(e.target.value)}
               className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
             />
             <input
               type="email"
-              placeholder="Email (optional)"
+              placeholder={t('Barua pepe (hiari)', 'Email (optional)')}
               value={cEmail}
               onChange={(e) => setCEmail(e.target.value)}
               className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
             />
             <input
               type="text"
-              placeholder="Customer notes / preferences"
+              placeholder={t('Maelezo ya mteja / mapendeleo', 'Customer notes / preferences')}
               value={cNotes}
               onChange={(e) => setCNotes(e.target.value)}
               className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
             />
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Default Customer Discount (%)
+                {t('Punguzo la Kawaida la Mteja (%)', 'Default Customer Discount (%)')}
               </label>
               <input
                 type="number"
@@ -331,13 +336,13 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                     onChange={(e) => setCAllowCredit(e.target.checked)}
                     className="w-4 h-4 accent-royal-900"
                   />
-                  <span>Authorize Credit Sales</span>
+                  <span>{t('Idhinisha Mauzo ya Mkopo', 'Authorize Credit Sales')}</span>
                 </label>
                 {cAllowCredit && (
                   <input
                     type="number"
                     min={0}
-                    placeholder="Credit Limit (TZS)"
+                    placeholder={t('Ukomo wa Mkopo (TZS)', 'Credit Limit (TZS)')}
                     value={cCreditLimit}
                     onChange={(e) => setCCreditLimit(e.target.value)}
                     className="w-full h-10 px-3 rounded-lg border border-slate-200 text-xs font-mono bg-white"
@@ -352,13 +357,13 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                 onClick={() => setShowCreate(false)}
                 className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
               >
-                Cancel
+                {t('Ghairi', 'Cancel')}
               </button>
               <button
                 type="submit"
                 className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
               >
-                Save Customer
+                {t('Hifadhi Mteja', 'Save Customer')}
               </button>
             </div>
           </form>
@@ -373,10 +378,11 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
             className="bg-white rounded-2xl border border-slate-200 w-full max-w-sm p-6 space-y-4"
           >
             <h2 className="font-display text-lg font-bold text-royal-950">
-              Repay Credit · {repayTarget.name}
+              {t('Lipa Mkopo', 'Repay Credit')} · {repayTarget.name}
             </h2>
             <p className="text-xs text-slate-600">
-              Current Credit Balance: <strong>{formatTzs(repayTarget.creditBalanceTzs)}</strong>
+              {t('Salio la Mkopo Sasa:', 'Current Credit Balance:')}{' '}
+              <strong>{formatTzs(repayTarget.creditBalanceTzs)}</strong>
             </p>
             <input
               type="number"
@@ -393,13 +399,13 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                 onClick={() => setRepayTarget(null)}
                 className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
               >
-                Cancel
+                {t('Ghairi', 'Cancel')}
               </button>
               <button
                 type="submit"
                 className="min-h-[44px] px-5 rounded-xl bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
               >
-                Confirm Repayment
+                {t('Thibitisha Malipo', 'Confirm Repayment')}
               </button>
             </div>
           </form>
@@ -412,7 +418,7 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
           <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-lg p-6 space-y-4 max-h-[85vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-lg font-bold text-royal-950">
-                Purchase History · {inspectCustomer.name}
+                {t('Historia ya Manunuzi', 'Purchase History')} · {inspectCustomer.name}
               </h2>
               <button
                 type="button"
@@ -425,7 +431,7 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
 
             {customerHistory.length === 0 ? (
               <p className="text-xs text-slate-500 py-6 text-center">
-                No completed POS receipts for this customer yet.
+                {t('Hakuna risiti za POS zilizokamilika kwa mteja huyu bado.', 'No completed POS receipts for this customer yet.')}
               </p>
             ) : (
               <div className="space-y-2.5">
@@ -439,7 +445,7 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                         {s.receiptNumber} · {s.status}
                       </div>
                       <div className="text-slate-500">
-                        {formatDateTime(s.completedAt || s.createdAt)} · {s.items.length} item(s)
+                        {formatDateTime(s.completedAt || s.createdAt)} · {s.items.length} {t('bidhaa', 'item(s)')}
                       </div>
                     </div>
                     <div className="text-right font-mono font-bold text-royal-950 tabular-nums">

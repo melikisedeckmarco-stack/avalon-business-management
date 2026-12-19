@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { PROVIDERS } from '../data/demoData';
+import { getTxTypeLabel, useLanguage } from '../i18n';
 import type {
   Branch,
   ProviderId,
@@ -62,7 +63,32 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   onRetrySyncFailed,
   onExportAudit,
 }) => {
+  const { lang, t } = useLanguage();
   const [search, setSearch] = useState('');
+
+  const getStatusLabel = (status: TransactionStatus) => {
+    switch (status) {
+      case 'CONFIRMED':
+        return t('Imethibitishwa', 'Confirmed');
+      case 'PENDING':
+        return t('Inasubiri', 'Pending');
+      case 'FAILED':
+        return t('Imeshindikana', 'Failed');
+      case 'REVERSED':
+        return t('Imerejeshwa', 'Reversed');
+    }
+  };
+
+  const getSyncLabel = (sync: SyncStatus) => {
+    switch (sync) {
+      case 'SYNCED':
+        return t('Imesawazishwa', 'Synced');
+      case 'PENDING_SYNC':
+        return t('Inasubiri Usawazishaji', 'Pending Sync');
+      case 'SYNC_FAILED':
+        return t('Usawazishaji Umeshindikana', 'Sync Failed');
+    }
+  };
   const [providerFilter, setProviderFilter] = useState<'ALL' | ProviderId>('ALL');
   const [typeFilter, setTypeFilter] = useState<'ALL' | TransactionType>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | TransactionStatus>('ALL');
@@ -165,9 +191,14 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     setActionSuccess(null);
     const res = await onUpdateStatus(txId, nextStatus);
     if (!res.ok) {
-      setActionError(res.error || 'Could not update transaction status.');
+      setActionError(res.error || t('Imeshindikana kusasisha hali ya muamala.', 'Could not update transaction status.'));
     } else {
-      setActionSuccess(`Transaction marked ${nextStatus}.`);
+      setActionSuccess(
+        t(
+          `Muamala umewekwa kama ${getStatusLabel(nextStatus)}.`,
+          `Transaction marked ${nextStatus}.`
+        )
+      );
     }
   };
 
@@ -176,29 +207,34 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     setActionSuccess(null);
     const res = await onEditNote(txId, noteDraft);
     if (!res.ok) {
-      setActionError(res.error || 'Could not update note.');
+      setActionError(res.error || t('Imeshindikana kusasisha maelezo.', 'Could not update note.'));
       return;
     }
     setEditingNoteTxId(null);
     setNoteDraft('');
-    setActionSuccess('Transaction note updated and audited.');
+    setActionSuccess(t('Maelezo ya muamala yamesasishwa na kurekodiwa.', 'Transaction note updated and audited.'));
   };
 
   const handleConfirmReversal = async (txId: string) => {
     setActionError(null);
     setActionSuccess(null);
     if (reversalReason.trim().length < 5) {
-      setActionError('Enter a reversal reason (at least 5 characters).');
+      setActionError(t('Weka sababu ya kurejesha (angalau herufi 5).', 'Enter a reversal reason (at least 5 characters).'));
       return;
     }
     const res = await onReverseTransaction(txId, reversalReason.trim());
     if (!res.ok) {
-      setActionError(res.error || 'Reversal failed.');
+      setActionError(res.error || t('Kurejesha muamala kumeshindikana.', 'Reversal failed.'));
       return;
     }
     setReversingTxId(null);
     setReversalReason('');
-    setActionSuccess('Immutable Reversal Entry created and balances restored.');
+    setActionSuccess(
+      t(
+        'Rekodi ya kurejesha muamala imeundwa na salio limerudishwa.',
+        'Immutable Reversal Entry created and balances restored.'
+      )
+    );
   };
 
   const handleRetrySync = async (txId: string) => {
@@ -206,9 +242,9 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     setActionSuccess(null);
     const res = await onRetrySyncFailed(txId);
     if (!res.ok) {
-      setActionError(res.error || 'Retry sync failed.');
+      setActionError(res.error || t('Jaribio la kusawazisha limeshindikana.', 'Retry sync failed.'));
     } else {
-      setActionSuccess('Synchronized successfully.');
+      setActionSuccess(t('Imesawazishwa kwa mafanikio.', 'Synchronized successfully.'));
     }
   };
 
@@ -217,11 +253,13 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-royal-950">
-            Transaction Ledger
+            {t('Daftari la Miamala', 'Transaction Ledger')}
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-            Confirmed transactions cannot be deleted — corrections use linked
-            Reversal Entries. Pending &amp; Sync Failed items remain visible.
+            {t(
+              'Miamala iliyothibitishwa haiwezi kufutwa — marekebisho hufanyika kwa kurejesha muamala (Reversal). Miamala inayosubiri na iliyoshindikana kusawazishwa hubaki ikionekana.',
+              'Confirmed transactions cannot be deleted — corrections use linked Reversal Entries. Pending & Sync Failed items remain visible.'
+            )}
           </p>
         </div>
 
@@ -232,7 +270,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           className="min-h-[44px] px-4 py-2 rounded-xl bg-royal-900 hover:bg-royal-800 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
         >
           <Download className="w-4 h-4 text-amber-400" />
-          <span>Export CSV ({filtered.length})</span>
+          <span>{t('Pakua CSV', 'Export CSV')} ({filtered.length})</span>
         </button>
       </div>
 
@@ -262,20 +300,20 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search ref, staff, notes..."
+              placeholder={t('Tafuta kumbukumbu, mfanyakazi, maelezo...', 'Search ref, staff, notes...')}
               className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-royal-700"
             />
           </div>
 
           <select
-            aria-label="Filter by provider"
+            aria-label={t('Chuja kwa mtandao', 'Filter by provider')}
             value={providerFilter}
             onChange={(e) =>
               setProviderFilter(e.target.value as 'ALL' | ProviderId)
             }
             className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm text-slate-800"
           >
-            <option value="ALL">All Channels (6)</option>
+            <option value="ALL">{t('Njia Zote (6)', 'All Channels (6)')}</option>
             {PROVIDERS.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
@@ -284,53 +322,53 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           </select>
 
           <select
-            aria-label="Filter by transaction type"
+            aria-label={t('Chuja kwa aina ya muamala', 'Filter by transaction type')}
             value={typeFilter}
             onChange={(e) =>
               setTypeFilter(e.target.value as 'ALL' | TransactionType)
             }
             className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm text-slate-800"
           >
-            <option value="ALL">All Types</option>
+            <option value="ALL">{t('Aina Zote', 'All Types')}</option>
             {(Object.keys(TRANSACTION_TYPE_LABELS) as TransactionType[]).map(
               (key) => (
                 <option key={key} value={key}>
-                  {TRANSACTION_TYPE_LABELS[key]}
+                  {getTxTypeLabel(key, lang)}
                 </option>
               )
             )}
           </select>
 
           <select
-            aria-label="Filter by status"
+            aria-label={t('Chuja kwa hali', 'Filter by status')}
             value={statusFilter}
             onChange={(e) =>
               setStatusFilter(e.target.value as 'ALL' | TransactionStatus)
             }
             className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm text-slate-800"
           >
-            <option value="ALL">All Statuses</option>
+            <option value="ALL">{t('Hali Zote', 'All Statuses')}</option>
             {(Object.keys(TRANSACTION_STATUS_LABELS) as TransactionStatus[]).map(
               (key) => (
                 <option key={key} value={key}>
-                  {TRANSACTION_STATUS_LABELS[key]}
+                  {getStatusLabel(key)}
                 </option>
               )
             )}
           </select>
 
           <select
-            aria-label="Filter by sync status"
+            aria-label={t('Chuja kwa hali ya usawazishaji', 'Filter by sync status')}
             value={syncFilter}
             onChange={(e) =>
               setSyncFilter(e.target.value as 'ALL' | SyncStatus)
             }
             className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm text-slate-800"
           >
-            <option value="ALL">All Sync States</option>
+            <option value="ALL">{t('Usawazishaji Wote', 'All Sync States')}</option>
             {(Object.keys(SYNC_STATUS_LABELS) as SyncStatus[]).map((key) => (
               <option key={key} value={key}>
-                {SYNC_STATUS_LABELS[key]}
+                {getSyncLabel(key)}
               </option>
             ))}
           </select>
@@ -338,27 +376,27 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
 
         <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
           <span>
-            Entries:{' '}
+            {t('Rekodi', 'Entries')}:{' '}
             <strong className="font-mono text-slate-900">
               {filtered.length}
             </strong>{' '}
-            ({activeConfirmed.length} active confirmed)
+            ({activeConfirmed.length} {t('zilizothibitishwa hai', 'active confirmed')})
           </span>
           <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
             <span>
-              Confirmed Vol:{' '}
+              {t('Kiasi Kilichothibitishwa', 'Confirmed Vol')}:{' '}
               <strong className="text-royal-950">
                 {formatTzs(confirmedAmount)}
               </strong>
             </span>
             <span>
-              Confirmed Profit:{' '}
+              {t('Faida Iliyothibitishwa', 'Confirmed Profit')}:{' '}
               <strong className="text-emerald-700">
                 {formatTzs(confirmedProfit)}
               </strong>
             </span>
             <span>
-              Est. Comm (Unconfirmed):{' '}
+              {t('Kamisheni Kadiriwa', 'Est. Comm (Unconfirmed)')}:{' '}
               <strong className="text-amber-800">
                 {formatTzs(estimatedCommission)}
               </strong>
@@ -371,18 +409,20 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
       {reversingTxId && (
         <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 space-y-3">
           <div className="text-sm font-bold text-royal-950">
-            Issue Reversal Entry (Immutable Audit Correction)
+            {t('Toa Rekodi ya Kurejesha Muamala (Marekebisho ya Ukaguzi)', 'Issue Reversal Entry (Immutable Audit Correction)')}
           </div>
           <p className="text-xs text-amber-950">
-            This will mark the original transaction REVERSED and create a linked
-            Reversal Entry restoring cash &amp; channel balances.
+            {t(
+              'Hii itaweka muamala wa awali kama UMEREJESHWA na kuunda rekodi ya kurejesha inayorudisha salio la taslimu na mitandao.',
+              'This will mark the original transaction REVERSED and create a linked Reversal Entry restoring cash & channel balances.'
+            )}
           </p>
           <div className="flex flex-col sm:flex-row gap-2">
             <input
               type="text"
               value={reversalReason}
               onChange={(e) => setReversalReason(e.target.value)}
-              placeholder="Enter mandatory reversal reason (e.g. Wrong amount entered)"
+              placeholder={t('Weka sababu ya kurejesha (mf. Kiasi kiliingizwa kimakosa)', 'Enter mandatory reversal reason (e.g. Wrong amount entered)')}
               className="flex-1 h-10 px-3 rounded-xl border border-amber-300 bg-white text-sm"
             />
             <div className="flex items-center gap-2">
@@ -391,7 +431,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                 onClick={() => void handleConfirmReversal(reversingTxId)}
                 className="min-h-[40px] px-4 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-semibold cursor-pointer"
               >
-                Confirm Reversal
+                {t('Thibitisha Kurejesha', 'Confirm Reversal')}
               </button>
               <button
                 type="button"
@@ -401,7 +441,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                 }}
                 className="min-h-[40px] px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold cursor-pointer"
               >
-                Cancel
+                {t('Ghairi', 'Cancel')}
               </button>
             </div>
           </div>
@@ -412,14 +452,14 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
       {editingNoteTxId && (
         <div className="bg-blue-50 border border-blue-200 rounded-2xl p-4 space-y-3">
           <div className="text-sm font-bold text-royal-950">
-            Edit Transaction Note (Audited)
+            {t('Hariri Maelezo ya Muamala (Hukaguliwa)', 'Edit Transaction Note (Audited)')}
           </div>
           <div className="flex flex-col sm:flex-row gap-2">
             <input
               type="text"
               value={noteDraft}
               onChange={(e) => setNoteDraft(e.target.value)}
-              placeholder="Update teller or manager note (no PINs/OTPs)"
+              placeholder={t('Sasisha maelezo ya mhudumu au meneja (bila PIN/OTP)', 'Update teller or manager note (no PINs/OTPs)')}
               className="flex-1 h-10 px-3 rounded-xl border border-blue-200 bg-white text-sm"
             />
             <div className="flex items-center gap-2">
@@ -428,7 +468,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                 onClick={() => void handleSaveNote(editingNoteTxId)}
                 className="min-h-[40px] px-4 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
               >
-                Save Note
+                {t('Hifadhi Maelezo', 'Save Note')}
               </button>
               <button
                 type="button"
@@ -438,7 +478,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                 }}
                 className="min-h-[40px] px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold cursor-pointer"
               >
-                Cancel
+                {t('Ghairi', 'Cancel')}
               </button>
             </div>
           </div>
@@ -448,7 +488,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
       {/* Mobile Cards + Desktop Table */}
       {filtered.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-600">
-          No matching transactions found for the current filters.
+          {t('Hakuna miamala inayolingana na vichujio vya sasa.', 'No matching transactions found for the current filters.')}
         </div>
       ) : (
         <>
@@ -465,10 +505,10 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                       {tx.destinationProvider
                         ? ` → ${PROVIDER_NAMES[tx.destinationProvider]}`
                         : ''}{' '}
-                      · {TRANSACTION_TYPE_LABELS[tx.type]}
+                      · {getTxTypeLabel(tx.type, lang)}
                     </div>
                     <div className="text-xs font-mono text-slate-500 mt-0.5">
-                      Ref: {tx.reference} ·{' '}
+                      {t('Kumb', 'Ref')}: {tx.reference} ·{' '}
                       <span
                         className={
                           tx.status === 'CONFIRMED'
@@ -478,7 +518,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                             : 'text-red-700 font-semibold'
                         }
                       >
-                        {TRANSACTION_STATUS_LABELS[tx.status]}
+                        {getStatusLabel(tx.status)}
                       </span>
                       {' · '}
                       <span
@@ -490,7 +530,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                             : 'text-slate-500'
                         }
                       >
-                        {SYNC_STATUS_LABELS[tx.syncStatus]}
+                        {getSyncLabel(tx.syncStatus)}
                       </span>
                     </div>
                   </div>
@@ -505,14 +545,14 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                       {formatTzs(tx.amountTzs)}
                     </div>
                     <div className="font-mono text-[11px] text-slate-500 tabular-nums">
-                      Est: {formatTzs(tx.estimatedCommissionTzs)}
+                      {t('Kad', 'Est')}: {formatTzs(tx.estimatedCommissionTzs)}
                     </div>
                   </div>
                 </div>
 
                 {tx.syncError && (
                   <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">
-                    Sync Error: {tx.syncError}
+                    {t('Hitilafu ya Usawazishaji', 'Sync Error')}: {tx.syncError}
                   </div>
                 )}
 
@@ -527,7 +567,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                       onClick={() => void handleRetrySync(tx.id)}
                       className="min-h-[36px] px-3 rounded-lg bg-amber-400 text-royal-950 text-xs font-semibold cursor-pointer"
                     >
-                      Retry Sync
+                      {t('Jaribu Tena', 'Retry Sync')}
                     </button>
                   )}
                   {tx.status === 'PENDING' &&
@@ -539,14 +579,14 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                           onClick={() => void handleStatusClick(tx.id, 'CONFIRMED')}
                           className="min-h-[36px] px-3 rounded-lg bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
                         >
-                          Confirm
+                          {t('Thibitisha', 'Confirm')}
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleStatusClick(tx.id, 'FAILED')}
                           className="min-h-[36px] px-3 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs font-semibold cursor-pointer"
                         >
-                          Fail
+                          {t('Imeshindikana', 'Fail')}
                         </button>
                       </>
                     )}
@@ -561,7 +601,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                         }}
                         className="min-h-[36px] px-3 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs font-semibold cursor-pointer"
                       >
-                        Reverse
+                        {t('Rejesha', 'Reverse')}
                       </button>
                     )}
                   {canEditNote(tx) && tx.syncStatus === 'SYNCED' && (
@@ -573,7 +613,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                       }}
                       className="min-h-[36px] px-3 rounded-lg border border-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
                     >
-                      Edit Note
+                      {t('Hariri Maelezo', 'Edit Note')}
                     </button>
                   )}
                 </div>
@@ -593,15 +633,15 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
-                    <th className="py-3 px-4">Time</th>
-                    <th className="py-3 px-4">Reference</th>
-                    <th className="py-3 px-4">Branch</th>
-                    <th className="py-3 px-4">Channel(s)</th>
-                    <th className="py-3 px-4">Type</th>
-                    <th className="py-3 px-4">Status / Sync</th>
-                    <th className="py-3 px-4 text-right">Amount (TZS)</th>
-                    <th className="py-3 px-4 text-right">Est. Comm</th>
-                    <th className="py-3 px-4 text-right">Actions</th>
+                    <th className="py-3 px-4">{t('Muda', 'Time')}</th>
+                    <th className="py-3 px-4">{t('Kumbukumbu', 'Reference')}</th>
+                    <th className="py-3 px-4">{t('Tawi', 'Branch')}</th>
+                    <th className="py-3 px-4">{t('Njia', 'Channel(s)')}</th>
+                    <th className="py-3 px-4">{t('Aina', 'Type')}</th>
+                    <th className="py-3 px-4">{t('Hali / Usawazishaji', 'Status / Sync')}</th>
+                    <th className="py-3 px-4 text-right">{t('Kiasi (TZS)', 'Amount (TZS)')}</th>
+                    <th className="py-3 px-4 text-right">{t('Kam. Kadiriwa', 'Est. Comm')}</th>
+                    <th className="py-3 px-4 text-right">{t('Vitendo', 'Actions')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
@@ -613,9 +653,9 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                       <td className="py-3 px-4 font-mono text-xs font-semibold text-royal-950 whitespace-nowrap">
                         <div>{tx.reference}</div>
                         <div className="text-[10px] font-sans font-normal text-slate-500">
-                          By {tx.userName}
-                          {tx.editedBy ? ` · Ed: ${tx.editedBy}` : ''}
-                          {tx.reversedBy ? ` · Rev: ${tx.reversedBy}` : ''}
+                          {t('Na', 'By')} {tx.userName}
+                          {tx.editedBy ? ` · ${t('Har', 'Ed')}: ${tx.editedBy}` : ''}
+                          {tx.reversedBy ? ` · ${t('Rej', 'Rev')}: ${tx.reversedBy}` : ''}
                         </div>
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
@@ -628,7 +668,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                           : ''}
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
-                        {TRANSACTION_TYPE_LABELS[tx.type]}
+                        {getTxTypeLabel(tx.type, lang)}
                       </td>
                       <td className="py-3 px-4 text-xs whitespace-nowrap">
                         <div
@@ -640,7 +680,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                               : 'text-red-700 font-semibold'
                           }
                         >
-                          {TRANSACTION_STATUS_LABELS[tx.status]}
+                          {getStatusLabel(tx.status)}
                         </div>
                         <div
                           className={`text-[11px] ${
@@ -652,7 +692,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                           }`}
                           title={tx.syncError || ''}
                         >
-                          {SYNC_STATUS_LABELS[tx.syncStatus]}
+                          {getSyncLabel(tx.syncStatus)}
                         </div>
                       </td>
                       <td
@@ -668,7 +708,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                         {formatTzs(tx.estimatedCommissionTzs)}
                         {tx.confirmedProfitTzs !== null && (
                           <div className="text-[10px] text-emerald-700 font-semibold">
-                            Profit: {formatTzs(tx.confirmedProfitTzs)}
+                            {t('Faida', 'Profit')}: {formatTzs(tx.confirmedProfitTzs)}
                           </div>
                         )}
                       </td>
@@ -678,7 +718,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                             <button
                               type="button"
                               onClick={() => void handleRetrySync(tx.id)}
-                              title="Retry synchronization"
+                              title={t('Jaribu kusawazisha tena', 'Retry synchronization')}
                               className="p-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 cursor-pointer"
                             >
                               <RefreshCw className="w-3.5 h-3.5" />
@@ -693,7 +733,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                                   onClick={() =>
                                     void handleStatusClick(tx.id, 'CONFIRMED')
                                   }
-                                  title="Confirm transaction"
+                                  title={t('Thibitisha muamala', 'Confirm transaction')}
                                   className="p-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 cursor-pointer"
                                 >
                                   <Check className="w-3.5 h-3.5" />
@@ -703,7 +743,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                                   onClick={() =>
                                     void handleStatusClick(tx.id, 'FAILED')
                                   }
-                                  title="Mark failed"
+                                  title={t('Weka imeshindikana', 'Mark failed')}
                                   className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 cursor-pointer"
                                 >
                                   <X className="w-3.5 h-3.5" />
@@ -717,7 +757,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                                 setEditingNoteTxId(tx.id);
                                 setNoteDraft(tx.notes);
                               }}
-                              title="Edit note (audited)"
+                              title={t('Hariri maelezo (hukaguliwa)', 'Edit note (audited)')}
                               className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
                             >
                               <Pencil className="w-3.5 h-3.5" />
@@ -732,7 +772,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                                   setReversingTxId(tx.id);
                                   setReversalReason('');
                                 }}
-                                title="Reverse transaction (immutable entry)"
+                                title={t('Rejesha muamala', 'Reverse transaction (immutable entry)')}
                                 className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 cursor-pointer"
                               >
                                 <RotateCcw className="w-3.5 h-3.5" />

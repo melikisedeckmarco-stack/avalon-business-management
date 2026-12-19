@@ -24,6 +24,7 @@ import type {
 import type { Branch, UserAccount } from '../types.ts';
 import { formatDateTime, formatTzs } from '../utils/formatters.ts';
 import { sendDirectMessage } from '../utils/messagingClient.ts';
+import { useLanguage } from '../i18n.tsx';
 
 interface HotspotViewProps {
   user: UserAccount;
@@ -62,6 +63,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
   isOffline,
   onOutboxUpdated,
 }) => {
+  const { t } = useLanguage();
   const [subTab, setSubTab] = useState<'SESSIONS' | 'SETUP'>('SESSIONS');
   const [routers, setRouters] = useState<HotspotRouter[]>([]);
   const [plans, setPlans] = useState<HotspotPlan[]>([]);
@@ -232,7 +234,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       if (!res.ok || !data.session) {
         setFeedback({
           type: 'err',
-          msg: data.error || 'Imeshindikana kutoa voucher ya Wi-Fi.',
+          msg: data.error || t('Imeshindikana kutoa voucher ya Wi-Fi.', 'Could not issue Wi-Fi voucher.'),
         });
         return;
       }
@@ -242,11 +244,14 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       setCustomerMac('');
       setFeedback({
         type: 'ok',
-        msg: `Voucher ${data.session.voucherCode} (${data.session.planName}) imetolewa! Muda unaanza kuhesabu mara moja.`,
+        msg: t(
+          `Voucher ${data.session.voucherCode} (${data.session.planName}) imetolewa! Muda unaanza kuhesabu mara moja.`,
+          `Voucher ${data.session.voucherCode} (${data.session.planName}) issued! Timer starts immediately.`
+        ),
       });
       onOutboxUpdated?.();
     } catch {
-      setFeedback({ type: 'err', msg: 'Hitilafu ya mtandao kuwasiliana na server.' });
+      setFeedback({ type: 'err', msg: t('Hitilafu ya mtandao kuwasiliana na server.', 'Network error reaching server.') });
     } finally {
       setIssuing(false);
     }
@@ -265,7 +270,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
     if (!res.ok || !data.session) {
       setFeedback({
         type: 'err',
-        msg: data.error || 'Imeshindwa kuongeza muda wa kifurushi.',
+        msg: data.error || t('Imeshindwa kuongeza muda wa kifurushi.', 'Could not extend session.'),
       });
       return;
     }
@@ -274,7 +279,10 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
     );
     setFeedback({
       type: 'ok',
-      msg: `Masaa 2 (+TZS 500) yameongezwa kwa voucher ${session.voucherCode}.`,
+      msg: t(
+        `Masaa 2 (+TZS 500) yameongezwa kwa voucher ${session.voucherCode}.`,
+        `Added 2 hours (+TZS 500) to voucher ${session.voucherCode}.`
+      ),
     });
   };
 
@@ -282,7 +290,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
     if (!canTransact || isOffline) return;
     const res = await authFetch(`/api/hotspot/sessions/${session.id}/revoke`, {
       method: 'POST',
-      body: JSON.stringify({ reason: 'Imekatwa na mhudumu kwenye AVALON Hotspot' }),
+      body: JSON.stringify({ reason: t('Imekatwa na mhudumu kwenye AVALON Hotspot', 'Disconnected by operator on AVALON Hotspot') }),
     });
     const data = (await res.json().catch(() => ({}))) as {
       session?: HotspotSession;
@@ -291,7 +299,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
     if (!res.ok || !data.session) {
       setFeedback({
         type: 'err',
-        msg: data.error || 'Imeshindwa kukata kifurushi.',
+        msg: data.error || t('Imeshindwa kukata kifurushi.', 'Could not disconnect session.'),
       });
       return;
     }
@@ -300,7 +308,10 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
     );
     setFeedback({
       type: 'ok',
-      msg: `Kifurushi ${session.voucherCode} kimekatwa rasmi (${data.session.customerMac || data.session.customerName}).`,
+      msg: t(
+        `Kifurushi ${session.voucherCode} kimekatwa rasmi (${data.session.customerMac || data.session.customerName}).`,
+        `Voucher ${session.voucherCode} disconnected (${data.session.customerMac || data.session.customerName}).`
+      ),
     });
   };
 
@@ -311,7 +322,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
     if (!session.customerPhone) {
       setFeedback({
         type: 'err',
-        msg: 'Mteja huyu hana namba ya simu iliyojazwa.',
+        msg: t('Mteja huyu hana namba ya simu iliyojazwa.', 'No phone number recorded for this customer.'),
       });
       return;
     }
@@ -358,12 +369,12 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
         error?: string;
       };
       if (!res.ok || !data.plan) {
-        setFeedback({ type: 'err', msg: data.error || 'Imeshindwa kuhifadhi kifurushi.' });
+        setFeedback({ type: 'err', msg: data.error || t('Imeshindwa kuhifadhi kifurushi.', 'Could not save plan.') });
         return;
       }
       setPlans((prev) => [...prev.filter((p) => p.id !== data.plan!.id), data.plan!]);
       setPlanName('');
-      setFeedback({ type: 'ok', msg: `Kifurushi "${data.plan.name}" kimehifadhiwa.` });
+      setFeedback({ type: 'ok', msg: t(`Kifurushi "${data.plan.name}" kimehifadhiwa.`, `Plan "${data.plan.name}" saved.`) });
     } finally {
       setSavingPlan(false);
     }
@@ -393,7 +404,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
         error?: string;
       };
       if (!res.ok || !data.router) {
-        setFeedback({ type: 'err', msg: data.error || 'Imeshindwa kuongeza router.' });
+        setFeedback({ type: 'err', msg: data.error || t('Imeshindwa kuongeza router.', 'Could not add router.') });
         return;
       }
       setRouters((prev) => [data.router!, ...prev.filter((r) => r.id !== data.router!.id)]);
@@ -407,7 +418,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
           token: data.plainBridgeToken,
         });
       }
-      setFeedback({ type: 'ok', msg: `Router "${data.router.name}" imesajiliwa.` });
+      setFeedback({ type: 'ok', msg: t(`Router "${data.router.name}" imesajiliwa.`, `Router "${data.router.name}" registered.`) });
     } finally {
       setSavingRouter(false);
     }
@@ -448,13 +459,16 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-amber-700">
-            AVALON WI-FI HOTSPOT · HALOTEL ROUTER BILLING
+            {t('AVALON WI-FI HOTSPOT · UTOZAJI WA ROUTER', 'AVALON WI-FI HOTSPOT · HALOTEL ROUTER BILLING')}
           </p>
           <h1 className="font-display text-2xl font-bold text-royal-950 mt-0.5">
-            Usimamizi wa Internet Hotspot &amp; Vifurushi
+            {t('Usimamizi wa Internet Hotspot & Vifurushi', 'Internet Hotspot & Voucher Billing')}
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-            Uza vifurushi vya Wi-Fi (mfano Masaa 2 @ 500 TZS), fuatilia muda uliobaki sekunde kwa sekunde, na kata wanaomaliza muda.
+            {t(
+              'Uza vifurushi vya Wi-Fi (mfano Masaa 2 @ 500 TZS), fuatilia muda uliobaki sekunde kwa sekunde, na kata wanaomaliza muda.',
+              'Sell Wi-Fi packages (e.g. 2 Hours @ 500 TZS), track live countdown timers, and disconnect expired devices.'
+            )}
           </p>
         </div>
 
@@ -469,7 +483,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                   : 'text-slate-600 hover:bg-slate-50'
               }`}
             >
-              Vifurushi Hai ({activeSessions.length})
+              {t(`Vifurushi Hai (${activeSessions.length})`, `Active Sessions (${activeSessions.length})`)}
             </button>
             {canConfigure && (
               <button
@@ -481,7 +495,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                     : 'text-slate-600 hover:bg-slate-50'
                 }`}
               >
-                Router &amp; Bei
+                {t('Router & Bei', 'Routers & Plans')}
               </button>
             )}
           </div>
@@ -491,7 +505,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
             className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-royal-950 inline-flex items-center gap-1.5 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
+            <span>{t('Onyesha Upya', 'Refresh')}</span>
           </button>
         </div>
       </div>
@@ -500,29 +514,29 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Wateja Waliounganishwa</span>
+            <span>{t('Wateja Waliounganishwa', 'Connected Users')}</span>
             <Wifi className="w-4 h-4 text-emerald-600" />
           </div>
           <div className="mt-1.5 font-display text-2xl font-bold text-royal-950 tabular-nums">
             {activeSessions.length}
           </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Active sessions sasa</div>
+          <div className="text-[11px] text-slate-500 mt-0.5">{t('Vifurushi hai sasa', 'Active sessions now')}</div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Mapato ya Leo (Hotspot)</span>
+            <span>{t('Mapato ya Leo (Hotspot)', 'Today Revenue (Hotspot)')}</span>
             <Timer className="w-4 h-4 text-royal-800" />
           </div>
           <div className="mt-1.5 font-display text-2xl font-bold text-royal-950 tabular-nums">
             {formatTzs(todayRevenueTzs)}
           </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Mauzo ya voucher leo</div>
+          <div className="text-[11px] text-slate-500 mt-0.5">{t('Mauzo ya voucher leo', 'Voucher sales today')}</div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Muda Umeisha (Kata)</span>
+            <span>{t('Muda Umeisha (Kata)', 'Expired (Disconnect)')}</span>
             <AlertTriangle
               className={`w-4 h-4 ${
                 dueToDisconnect.length > 0 ? 'text-red-600' : 'text-slate-400'
@@ -537,19 +551,19 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
             {dueToDisconnect.length}
           </div>
           <div className="text-[11px] text-slate-500 mt-0.5">
-            Wanaosubiri kukatiwa mtandao
+            {t('Wanaosubiri kukatiwa mtandao', 'Pending router disconnect')}
           </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Routers Zilizosajiliwa</span>
+            <span>{t('Routers Zilizosajiliwa', 'Registered Routers')}</span>
             <Router className="w-4 h-4 text-royal-800" />
           </div>
           <div className="mt-1.5 font-display text-2xl font-bold text-royal-950 tabular-nums">
             {routers.length}
           </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Halotel / Gateway nodes</div>
+          <div className="text-[11px] text-slate-500 mt-0.5">{t('Halotel / Nodi za lango', 'Halotel / Gateway nodes')}</div>
         </div>
       </div>
 
@@ -558,11 +572,11 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
           <div className="flex items-start gap-2.5 text-xs text-red-900">
             <ShieldAlert className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
             <div>
-              <strong>Tahadhari ya Kukata Internet:</strong> Wateja{' '}
-              <strong>{dueToDisconnect.length}</strong> muda wao umekwisha! Kama unatumia
-              Halotel SIM Router bila OpenWrt/MikroTik bridge, kata MAC/Device yao kwenye
-              admin page ya Halotel Router (<span className="font-mono">192.168.1.1</span>)
-              au tumia Auto-Sync script kwenye Router.
+              <strong>{t('Tahadhari ya Kukata Internet:', 'Disconnect Alert:')}</strong>{' '}
+              {t(
+                `Wateja ${dueToDisconnect.length} muda wao umekwisha! Kama unatumia Halotel SIM Router bila OpenWrt/MikroTik bridge, kata MAC/Device yao kwenye admin page ya Halotel Router (192.168.1.1) au tumia Auto-Sync script kwenye Router.`,
+                `${dueToDisconnect.length} device(s) have expired! If using a standalone Halotel SIM Router without an OpenWrt/MikroTik bridge, block their MAC on the router admin page (192.168.1.1) or use the Auto-Sync script.`
+              )}
             </div>
           </div>
         </div>
@@ -591,13 +605,13 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
               <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
                 <Plus className="w-4 h-4 text-royal-900" />
                 <h2 className="font-display text-base font-bold text-royal-950">
-                  Unganisha Mteja / Uza Voucher
+                  {t('Unganisha Mteja / Uza Voucher', 'Connect User / Issue Voucher')}
                 </h2>
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Chagua Kifurushi *
+                  {t('Chagua Kifurushi *', 'Select Plan *')}
                 </label>
                 <div className="grid grid-cols-1 gap-2">
                   {plans
@@ -620,7 +634,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                               selectedPlanId === p.id ? 'text-blue-200' : 'text-slate-500'
                             }`}
                           >
-                            Dakika {p.durationMinutes} · Hadi {p.speedLimitMbps} Mbps
+                            {t(`Dakika ${p.durationMinutes} · Hadi ${p.speedLimitMbps} Mbps`, `${p.durationMinutes} min · Up to ${p.speedLimitMbps} Mbps`)}
                           </div>
                         </div>
                         <span className="font-mono text-xs font-bold tabular-nums">
@@ -634,7 +648,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
               {routers.length > 0 && (
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Router ya Wi-Fi
+                    {t('Router ya Wi-Fi', 'Wi-Fi Router')}
                   </label>
                   <select
                     value={selectedRouterId}
@@ -653,19 +667,19 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Jina / Kifaa cha Mteja
+                    {t('Jina / Kifaa cha Mteja', 'Customer Name / Device')}
                   </label>
                   <input
                     type="text"
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="Mfano: Juma (Techno Camon)"
+                    placeholder={t('Mfano: Juma (Tecno Camon)', 'e.g., Juma (Tecno Camon)')}
                     className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Namba ya Simu ya Mteja (hiari)
+                    {t('Namba ya Simu ya Mteja (hiari)', 'Customer Phone (optional)')}
                   </label>
                   <input
                     type="tel"
@@ -677,7 +691,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    MAC Address ya Kifaa (hiari — kwa Auto-Cut)
+                    {t('MAC Address ya Kifaa (hiari — kwa Auto-Cut)', 'Device MAC Address (optional — for Auto-Cut)')}
                   </label>
                   <input
                     type="text"
@@ -691,7 +705,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Njia ya Malipo
+                  {t('Njia ya Malipo', 'Payment Method')}
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   {(['CASH', 'HALOPESA', 'MOBILE_MONEY', 'FREE'] as const).map((m) => (
@@ -706,12 +720,12 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                       }`}
                     >
                       {m === 'CASH'
-                        ? 'Cash'
+                        ? t('Taslimu', 'Cash')
                         : m === 'HALOPESA'
                         ? 'HaloPesa'
                         : m === 'MOBILE_MONEY'
                         ? 'M-Pesa / Mixx'
-                        : 'Bure (Promo)'}
+                        : t('Bure (Promo)', 'Free (Promo)')}
                     </button>
                   ))}
                 </div>
@@ -724,7 +738,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                   onChange={(e) => setSendVoucherSms(e.target.checked)}
                   className="rounded border-slate-300"
                 />
-                <span>Tuma Voucher kwa SMS kupitia 0613601119</span>
+                <span>{t('Tuma Voucher kwa SMS kupitia 0613601119', 'Send voucher by SMS via 0613601119')}</span>
               </label>
 
               <button
@@ -734,7 +748,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
               >
                 <Wifi className="w-4 h-4 text-amber-400" />
                 <span>
-                  {issuing ? 'Inafungua Kifurushi...' : 'Anzisha Muda & Toa Voucher'}
+                  {issuing ? t('Inafungua Kifurushi...', 'Activating Plan...') : t('Anzisha Muda & Toa Voucher', 'Start Timer & Issue Voucher')}
                 </span>
               </button>
             </form>
@@ -748,7 +762,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
           >
             <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
               <h2 className="font-display text-base font-bold text-royal-950">
-                Wateja wa Hotspot &amp; Countdown Timer
+                {t('Wateja wa Hotspot & Muda Uliobaki', 'Hotspot Users & Countdown Timer')}
               </h2>
               <div className="flex flex-wrap gap-1.5">
                 {(['ALL', 'ACTIVE', 'EXPIRED', 'REVOKED'] as const).map((st) => (
@@ -763,12 +777,12 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                     }`}
                   >
                     {st === 'ALL'
-                      ? 'Zote'
+                      ? t('Zote', 'All')
                       : st === 'ACTIVE'
-                      ? 'Hai'
+                      ? t('Hai', 'Active')
                       : st === 'EXPIRED'
-                      ? 'Zimeisha'
-                      : 'Zimekatwa'}
+                      ? t('Zimeisha', 'Expired')
+                      : t('Zimekatwa', 'Revoked')}
                   </button>
                 ))}
               </div>
@@ -776,7 +790,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
 
             {visibleSessions.length === 0 ? (
               <div className="py-10 text-center text-xs text-slate-500">
-                Hakuna wateja wa Hotspot katika kundi hili bado. Toa voucher ya kwanza upande wa kushoto.
+                {t('Hakuna wateja wa Hotspot katika kundi hili bado. Toa voucher ya kwanza upande wa kushoto.', 'No Hotspot sessions in this filter yet. Issue your first voucher on the left.')}
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
@@ -808,10 +822,10 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                             }`}
                           >
                             {s.status === 'REVOKED'
-                              ? 'IMEKATWA'
+                              ? t('IMEKATWA', 'REVOKED')
                               : isExpiredNow
-                              ? 'MUDA UMEISHA'
-                              : 'INAFANYA KAZI'}
+                              ? t('MUDA UMEISHA', 'EXPIRED')
+                              : t('INAFANYA KAZI', 'ACTIVE')}
                           </span>
                         </div>
                         <div className="text-xs text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5">
@@ -828,7 +842,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                           )}
                         </div>
                         <div className="text-[11px] text-slate-400">
-                          Imeanza: {formatDateTime(s.startedAt)} · Inaisha:{' '}
+                          {t('Imeanza:', 'Started:')} {formatDateTime(s.startedAt)} · {t('Inaisha:', 'Expires:')}{' '}
                           {formatDateTime(s.expiresAt)}
                         </div>
                       </div>
@@ -844,7 +858,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                           }`}
                         >
                           <div className="text-[9px] font-sans font-normal uppercase text-slate-500">
-                            Muda Baki
+                            {t('Muda Baki', 'Time Left')}
                           </div>
                           {isExpiredNow ? '00:00:00' : cd.label}
                         </div>
@@ -865,14 +879,14 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                                 className="min-h-[38px] px-2.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 inline-flex items-center gap-1 cursor-pointer"
                               >
                                 <PowerOff className="w-3.5 h-3.5" />
-                                <span>Kata</span>
+                                <span>{t('Kata', 'Cut')}</span>
                               </button>
                             )}
                             {s.customerPhone && (
                               <button
                                 type="button"
                                 onClick={() => void handleSendSessionMessage(s, 'SMS')}
-                                title="Tuma Voucher kwa SMS moja kwa moja"
+                                title={t('Tuma Voucher kwa SMS moja kwa moja', 'Send Voucher by direct SMS')}
                                 className="min-h-[38px] px-2.5 rounded-lg bg-royal-900 hover:bg-royal-800 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                               >
                                 <Send className="w-3 h-3 text-amber-300" />
@@ -898,7 +912,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
             <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
               <Clock className="w-4 h-4 text-royal-900" />
               <h2 className="font-display text-base font-bold text-royal-950">
-                Vifurushi vya Hotspot (Packages)
+                {t('Vifurushi vya Hotspot (Packages)', 'Hotspot Packages (Plans)')}
               </h2>
             </div>
 
@@ -908,7 +922,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                   <div>
                     <div className="font-bold text-royal-950">{p.name}</div>
                     <div className="text-slate-500">
-                      Dakika {p.durationMinutes} · Kasi {p.speedLimitMbps} Mbps
+                      {t(`Dakika ${p.durationMinutes} · Kasi ${p.speedLimitMbps} Mbps`, `${p.durationMinutes} min · Speed ${p.speedLimitMbps} Mbps`)}
                     </div>
                   </div>
                   <div className="font-mono font-bold text-royal-950 tabular-nums">
@@ -919,19 +933,19 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
             </div>
 
             <form onSubmit={handleSavePlan} className="pt-3 border-t border-slate-100 space-y-3">
-              <div className="text-xs font-bold text-royal-950">Ongeza Kifurushi Kipya</div>
+              <div className="text-xs font-bold text-royal-950">{t('Ongeza Kifurushi Kipya', 'Add New Plan')}</div>
               <div className="grid grid-cols-2 gap-2.5">
                 <input
                   type="text"
                   required
                   value={planName}
                   onChange={(e) => setPlanName(e.target.value)}
-                  placeholder="Mfano: Masaa 2 Express"
+                  placeholder={t('Mfano: Masaa 2 Express', 'e.g., 2 Hours Express')}
                   className="col-span-2 h-10 px-3 rounded-xl border border-slate-300 text-xs"
                 />
                 <div>
                   <label className="block text-[11px] text-slate-600 mb-0.5">
-                    Muda (Dakika)
+                    {t('Muda (Dakika)', 'Duration (Minutes)')}
                   </label>
                   <input
                     type="number"
@@ -944,7 +958,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] text-slate-600 mb-0.5">
-                    Bei (TZS)
+                    {t('Bei (TZS)', 'Price (TZS)')}
                   </label>
                   <input
                     type="number"
@@ -957,7 +971,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] text-slate-600 mb-0.5">
-                    Kasi (Mbps)
+                    {t('Kasi (Mbps)', 'Speed (Mbps)')}
                   </label>
                   <input
                     type="number"
@@ -973,7 +987,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                     disabled={savingPlan}
                     className="w-full h-10 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-bold cursor-pointer"
                   >
-                    {savingPlan ? 'Inahifadhi...' : '+ Hifadhi Kifurushi'}
+                    {savingPlan ? t('Inahifadhi...', 'Saving...') : t('+ Hifadhi Kifurushi', '+ Save Plan')}
                   </button>
                 </div>
               </div>
@@ -985,32 +999,30 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
             <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
               <Settings2 className="w-4 h-4 text-royal-900" />
               <h2 className="font-display text-base font-bold text-royal-950">
-                Usajili wa Halotel Router &amp; Auto-Disconnect Bridge
+                {t('Usajili wa Halotel Router & Auto-Disconnect Bridge', 'Halotel Router Registration & Auto-Disconnect Bridge')}
               </h2>
             </div>
 
             <div className="rounded-xl bg-blue-50 border border-blue-200 p-3.5 text-xs text-royal-950 space-y-1.5 leading-relaxed">
-              <div className="font-bold">Jinsi ya Kukata Internet Kiotomatiki Masaa 2 Yakiisha:</div>
+              <div className="font-bold">{t('Jinsi ya Kukata Internet Kiotomatiki Masaa 2 Yakiisha:', 'How to Disconnect Expired Devices Automatically:')}</div>
               <p>
-                1. <strong>Halotel SIM Router pekee:</strong> AVALON inahesabu muda na kutoa
-                onyo hapa mara moja sekunde zinapoisha ili mhudumu akate MAC kwenye{' '}
-                <span className="font-mono">192.168.1.1</span>.
+                {t(
+                  '1. Halotel SIM Router pekee: AVALON inahesabu muda na kutoa onyo hapa mara moja sekunde zinapoisha ili mhudumu akate MAC kwenye 192.168.1.1.',
+                  '1. Standalone Halotel SIM Router: AVALON tracks live time and alerts operators immediately upon expiry to disconnect the MAC at 192.168.1.1.'
+                )}
               </p>
               <p>
-                2. <strong>Kukata Kiotomatiki (Zero-Touch):</strong> Unganisha Halotel SIM
-                Router kwenye <strong>MikroTik / OpenWrt Router</strong> (au PC ndogo ya
-                dukani) inayovuta{' '}
-                <span className="font-mono bg-white px-1 rounded">
-                  POST /api/hotspot/router-sync
-                </span>{' '}
-                kila sekunde 15 — muda ukiisha inamkata mteja kiotomatiki bila kugusa simu.
+                {t(
+                  '2. Kukata Kiotomatiki (Zero-Touch): Unganisha Halotel SIM Router kwenye MikroTik / OpenWrt Router inayovuta POST /api/hotspot/router-sync kila sekunde 15 — muda ukiisha inamkata mteja kiotomatiki.',
+                  '2. Zero-Touch Auto-Cut: Connect the Halotel SIM Router through a MikroTik / OpenWrt router polling POST /api/hotspot/router-sync every 15 seconds to drop expired clients automatically.'
+                )}
               </p>
             </div>
 
             {revealedRouterToken && (
               <div className="rounded-xl bg-amber-50 border border-amber-300 p-3.5 space-y-2 text-xs">
                 <div className="font-bold text-amber-950">
-                  Bridge Token kwa Router &quot;{revealedRouterToken.routerName}&quot; (Hifadhi sasa):
+                  {t(`Bridge Token kwa Router "${revealedRouterToken.routerName}" (Hifadhi sasa):`, `Bridge Token for Router "${revealedRouterToken.routerName}" (Save now):`)}
                 </div>
                 <div className="flex items-center gap-2">
                   <code className="flex-1 bg-white border border-amber-200 px-2.5 py-1.5 rounded font-mono text-[11px] break-all">
@@ -1022,7 +1034,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                     className="min-h-[34px] px-2.5 rounded-lg bg-royal-900 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                   >
                     {copiedKey === 'rtok' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>Copy</span>
+                    <span>{t('Nakili', 'Copy')}</span>
                   </button>
                 </div>
                 <div className="text-[11px] font-mono text-slate-700 bg-white/70 p-2 rounded">
@@ -1052,21 +1064,21 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                     className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-royal-900 inline-flex items-center gap-1 cursor-pointer"
                   >
                     <KeyRound className="w-3.5 h-3.5" />
-                    <span>Sync Token</span>
+                    <span>{t('Token ya Sync', 'Sync Token')}</span>
                   </button>
                 </div>
               ))}
             </div>
 
             <form onSubmit={handleSaveRouter} className="pt-3 border-t border-slate-100 space-y-3">
-              <div className="text-xs font-bold text-royal-950">Ongeza Halotel / Hotspot Router</div>
+              <div className="text-xs font-bold text-royal-950">{t('Ongeza Halotel / Hotspot Router', 'Add Halotel / Hotspot Router')}</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <input
                   type="text"
                   required
                   value={routerName}
                   onChange={(e) => setRouterName(e.target.value)}
-                  placeholder="Jina la Router (mf. Halotel Duka Kuu)"
+                  placeholder={t('Jina la Router (mf. Halotel Duka Kuu)', 'Router Name (e.g., Halotel Main Shop)')}
                   className="h-10 px-3 rounded-xl border border-slate-300 text-xs"
                 />
                 <input
@@ -1074,7 +1086,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                   required
                   value={routerSsid}
                   onChange={(e) => setRouterSsid(e.target.value)}
-                  placeholder="Wi-Fi SSID (mf. AVALON-WIFI)"
+                  placeholder={t('Wi-Fi SSID (mf. AVALON-WIFI)', 'Wi-Fi SSID (e.g., AVALON-WIFI)')}
                   className="h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
                 />
                 <select
@@ -1085,13 +1097,13 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                   <option value="HALOTEL_ROUTER">Halotel 4G/Pocket Router</option>
                   <option value="OPENWRT">OpenWrt Auto-Disconnect Gateway</option>
                   <option value="MIKROTIK">MikroTik RouterOS Hotspot</option>
-                  <option value="MANUAL_GATEWAY">Manual / Local Bridge</option>
+                  <option value="MANUAL_GATEWAY">{t('Daraja la Mkono / La Ndani', 'Manual / Local Bridge')}</option>
                 </select>
                 <input
                   type="text"
                   value={routerIp}
                   onChange={(e) => setRouterIp(e.target.value)}
-                  placeholder="IP ya Router (192.168.1.1)"
+                  placeholder={t('IP ya Router (192.168.1.1)', 'Router IP (192.168.1.1)')}
                   className="h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
                 />
                 {branches.length > 0 && (
@@ -1100,7 +1112,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                     onChange={(e) => setRouterBranchId(e.target.value)}
                     className="sm:col-span-2 h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs"
                   >
-                    <option value="">Tawi Lolote</option>
+                    <option value="">{t('Tawi Lolote', 'Any Branch')}</option>
                     {branches.map((b) => (
                       <option key={b.id} value={b.id}>
                         {b.name} ({b.code})
@@ -1114,7 +1126,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                 disabled={savingRouter}
                 className="w-full h-10 rounded-xl bg-royal-900 hover:bg-royal-800 text-white text-xs font-bold cursor-pointer"
               >
-                {savingRouter ? 'Inasajili...' : '+ Sajili Router'}
+                {savingRouter ? t('Inasajili...', 'Registering...') : t('+ Sajili Router', '+ Register Router')}
               </button>
             </form>
           </section>

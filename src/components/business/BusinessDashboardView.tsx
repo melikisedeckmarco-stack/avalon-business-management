@@ -13,6 +13,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import type { Business, BusinessAppState, BusinessRoute } from '../../businessTypes.ts';
+import { useLanguage } from '../../i18n.tsx';
 import type { UserAccount } from '../../types.ts';
 import { formatTzs } from '../../utils/formatters.ts';
 import type {
@@ -47,6 +48,7 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
   demoModeAllowed = true,
   onSendDirectMessage,
 }) => {
+  const { lang, t } = useLanguage();
   const [preset, setPreset] = useState<'TODAY' | '7D' | '30D' | 'CUSTOM'>('TODAY');
   const [digestSending, setDigestSending] = useState<string | null>(null);
   const [digestNotice, setDigestNotice] = useState<{
@@ -96,7 +98,7 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
       const d = new Date();
       d.setDate(d.getDate() - i);
       const iso = d.toISOString().slice(0, 10);
-      const label = d.toLocaleDateString('en-GB', { weekday: 'short' });
+      const label = d.toLocaleDateString(lang === 'sw' ? 'sw-TZ' : 'en-GB', { weekday: 'short' });
       days.push({ label, isoDate: iso, totalTzs: 0 });
     }
     for (const s of state.sales) {
@@ -109,7 +111,7 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
       }
     }
     return days;
-  }, [state.sales, business.id, selectedBranchId]);
+  }, [state.sales, business.id, selectedBranchId, lang]);
 
   const maxTrend = Math.max(1, ...trendBars.map((b) => b.totalTzs));
 
@@ -214,10 +216,10 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-amber-700">
             {business.code} · {business.industry.replace('_', ' ')}
-            {demoModeAllowed ? ' · DEMO DATA' : ''}
+            {demoModeAllowed ? t(' · DATA YA MAJARIBIO', ' · DEMO DATA') : ''}
           </p>
           <h1 className="font-display text-2xl font-bold text-royal-950 mt-0.5">
-            {business.name} Dashboard
+            {t(`Dashibodi ya ${business.name}`, `${business.name} Dashboard`)}
           </h1>
           <p className="text-sm text-slate-500 mt-0.5">{business.description}</p>
         </div>
@@ -234,12 +236,12 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
                 }`}
               >
                 {p === 'TODAY'
-                  ? 'Today'
+                  ? t('Leo', 'Today')
                   : p === '7D'
-                  ? 'Weekly'
+                  ? t('Wiki', 'Weekly')
                   : p === '30D'
-                  ? 'Monthly'
-                  : 'Custom'}
+                  ? t('Mwezi', 'Monthly')
+                  : t('Maalum', 'Custom')}
               </button>
             ))}
           </div>
@@ -248,7 +250,7 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
             [
               { ch: 'WHATSAPP' as const, label: 'WhatsApp', Icon: MessageCircle, cls: 'bg-emerald-600 hover:bg-emerald-700 text-white' },
               { ch: 'SMS' as const, label: 'SMS', Icon: Smartphone, cls: 'border border-slate-200 bg-white hover:bg-slate-50 text-royal-950' },
-              { ch: 'EMAIL' as const, label: 'Email', Icon: Mail, cls: 'border border-blue-200 bg-blue-50 hover:bg-blue-100 text-royal-950' },
+              { ch: 'EMAIL' as const, label: t('Barua pepe', 'Email'), Icon: Mail, cls: 'border border-blue-200 bg-blue-50 hover:bg-blue-100 text-royal-950' },
             ]
           ).map((btn) => {
             const Icon = btn.Icon;
@@ -274,7 +276,7 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
                 className={`min-h-[42px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60 ${btn.cls}`}
               >
                 <Icon className="w-4 h-4" />
-                <span>{digestSending === btn.ch ? 'Inatuma...' : btn.label}</span>
+                <span>{digestSending === btn.ch ? t('Inatuma...', 'Sending...') : btn.label}</span>
               </button>
             );
           })}
@@ -286,7 +288,7 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
               className="min-h-[42px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
             >
               <ShoppingCart className="w-4 h-4" />
-              <span>Open POS Register</span>
+              <span>{t('Fungua Rejista ya POS', 'Open POS Register')}</span>
             </button>
           )}
         </div>
@@ -307,7 +309,7 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
       {preset === 'CUSTOM' && (
         <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center gap-3 text-xs">
           <label className="flex items-center gap-2 font-medium text-slate-700">
-            <span>From</span>
+            <span>{t('Kuanzia', 'From')}</span>
             <input
               type="date"
               value={customFrom}
@@ -316,7 +318,7 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
             />
           </label>
           <label className="flex items-center gap-2 font-medium text-slate-700">
-            <span>To</span>
+            <span>{t('Hadi', 'To')}</span>
             <input
               type="date"
               value={customTo}
@@ -331,20 +333,20 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Net Sales</span>
+            <span>{t('Mauzo Halisi', 'Net Sales')}</span>
             <TrendingUp className="w-4 h-4 text-royal-800" />
           </div>
           <div className="mt-2 font-mono text-xl font-bold text-royal-950 tabular-nums">
             {formatTzs(metrics.netSalesTzs)}
           </div>
           <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
-            {metrics.receiptCount} receipts · Avg {formatTzs(metrics.avgTicketTzs)}
+            {metrics.receiptCount} {t('risiti', 'receipts')} · {t('Wastani', 'Avg')} {formatTzs(metrics.avgTicketTzs)}
           </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>{canViewCost ? 'Gross Profit / Est. Net' : 'Tax Collected'}</span>
+            <span>{canViewCost ? t('Faida Ghafi / Halisi', 'Gross Profit / Est. Net') : t('Kodi Iliyokusanywa', 'Tax Collected')}</span>
             <BarChart3 className="w-4 h-4 text-emerald-600" />
           </div>
           <div className="mt-2 font-mono text-xl font-bold text-emerald-700 tabular-nums">
@@ -352,33 +354,33 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
           </div>
           <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
             {canViewCost
-              ? `Est. Net after expenses: ${formatTzs(metrics.estimatedNetProfitTzs)}`
-              : `Discounts granted: ${formatTzs(metrics.discountsTotalTzs)}`}
+              ? `${t('Makadirio baada ya matumizi', 'Est. Net after expenses')}: ${formatTzs(metrics.estimatedNetProfitTzs)}`
+              : `${t('Punguzo lililotolewa', 'Discounts granted')}: ${formatTzs(metrics.discountsTotalTzs)}`}
           </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Catalog &amp; Stock Alerts</span>
+            <span>{t('Bidhaa & Tahadhari za Stoo', 'Catalog & Stock Alerts')}</span>
             <Package className="w-4 h-4 text-amber-600" />
           </div>
           <div className="mt-2 font-mono text-xl font-bold text-royal-950 tabular-nums">
-            {metrics.totalProducts} SKUs
+            {metrics.totalProducts} {t('bidhaa', 'SKUs')}
           </div>
           <div className="mt-1 text-[11px] font-medium tabular-nums">
             <span className={metrics.lowStockCount > 0 ? 'text-amber-700' : 'text-slate-500'}>
-              {metrics.lowStockCount} low stock
+              {metrics.lowStockCount} {t('chini', 'low stock')}
             </span>
             {' · '}
             <span className={metrics.outOfStockCount > 0 ? 'text-red-600' : 'text-slate-500'}>
-              {metrics.outOfStockCount} out of stock
+              {metrics.outOfStockCount} {t('zimeisha', 'out of stock')}
             </span>
           </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>{canViewCost ? 'Stock Valuation & Expenses' : 'POS Drawer Cash'}</span>
+            <span>{canViewCost ? t('Thamani ya Stoo & Matumizi', 'Stock Valuation & Expenses') : t('Taslimu Droo ya POS', 'POS Drawer Cash')}</span>
             <Wallet className="w-4 h-4 text-royal-800" />
           </div>
           <div className="mt-2 font-mono text-xl font-bold text-royal-950 tabular-nums">
@@ -388,8 +390,8 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
           </div>
           <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
             {canViewCost
-              ? `Expenses: ${formatTzs(metrics.expensesTotalTzs)}`
-              : 'Expected cash across open POS shifts'}
+              ? `${t('Matumizi', 'Expenses')}: ${formatTzs(metrics.expensesTotalTzs)}`
+              : t('Taslimu inayotarajiwa kwenye zamu zilizo wazi', 'Expected cash across open POS shifts')}
           </div>
         </div>
       </div>
@@ -400,8 +402,11 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
             <span>
-              <strong>Stock Alert:</strong> {metrics.outOfStockCount} out-of-stock and{' '}
-              {metrics.lowStockCount} low-stock product entries in selected store view.
+              <strong>{t('Tahadhari ya Stoo:', 'Stock Alert:')}</strong>{' '}
+              {t(
+                `Bidhaa ${metrics.outOfStockCount} zimeisha na ${metrics.lowStockCount} ziko chini kwenye duka lililochaguliwa.`,
+                `${metrics.outOfStockCount} out-of-stock and ${metrics.lowStockCount} low-stock product entries in selected store view.`
+              )}
             </span>
           </div>
           <button
@@ -409,7 +414,7 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
             onClick={() => onNavigate('INVENTORY')}
             className="font-semibold text-royal-900 underline cursor-pointer whitespace-nowrap"
           >
-            Review Inventory &amp; Restock →
+            {t('Kagua Stoo & Agiza →', 'Review Inventory & Restock →')}
           </button>
         </div>
       )}
@@ -420,16 +425,18 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
           <div className="flex items-center justify-between mb-4">
             <div>
               <h2 className="font-display font-bold text-base text-royal-950">
-                7-Day Net Sales Trend
+                {t('Mwenendo wa Mauzo (Siku 7)', '7-Day Net Sales Trend')}
               </h2>
-              <p className="text-xs text-slate-500">Daily POS receipts net of refunds</p>
+              <p className="text-xs text-slate-500">
+                {t('Risiti za kila siku baada ya marejesho', 'Daily POS receipts net of refunds')}
+              </p>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('BIZ_REPORTS')}
               className="text-xs font-semibold text-royal-800 hover:underline cursor-pointer"
             >
-              Full Analytics →
+              {t('Ripoti Kamili →', 'Full Analytics →')}
             </button>
           </div>
 
@@ -456,11 +463,11 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
 
         <section className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5">
           <h2 className="font-display font-bold text-base text-royal-950 mb-3">
-            Best-Selling Products
+            {t('Bidhaa Zinazouzwa Zaidi', 'Best-Selling Products')}
           </h2>
           {topProducts.length === 0 ? (
             <div className="py-8 text-center text-xs text-slate-500">
-              No completed sales in this date filter.
+              {t('Hakuna mauzo yaliyokamilika kwa tarehe hizi.', 'No completed sales in this date filter.')}
             </div>
           ) : (
             <div className="divide-y divide-slate-100 text-xs">
@@ -471,7 +478,7 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
                       {idx + 1}. {tp.name}
                     </div>
                     <div className="text-slate-500 tabular-nums">
-                      Sold qty: {tp.qty}
+                      {t('Idadi iliyouzwa', 'Sold qty')}: {tp.qty}
                     </div>
                   </div>
                   <div className="font-mono font-bold text-royal-950 tabular-nums shrink-0">
@@ -488,10 +495,10 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         <section className="bg-white border border-slate-200 rounded-2xl p-5">
           <h3 className="font-display font-bold text-sm text-royal-950 mb-3">
-            Sales by Category
+            {t('Mauzo kwa Kategoria', 'Sales by Category')}
           </h3>
           {salesByCategory.length === 0 ? (
-            <p className="text-xs text-slate-500">No category sales yet.</p>
+            <p className="text-xs text-slate-500">{t('Hakuna mauzo ya kategoria bado.', 'No category sales yet.')}</p>
           ) : (
             <div className="space-y-2.5 text-xs">
               {salesByCategory.map((c) => (
@@ -508,10 +515,10 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
 
         <section className="bg-white border border-slate-200 rounded-2xl p-5">
           <h3 className="font-display font-bold text-sm text-royal-950 mb-3">
-            Sales by Employee
+            {t('Mauzo kwa Mfanyakazi', 'Sales by Employee')}
           </h3>
           {salesByEmployee.length === 0 ? (
-            <p className="text-xs text-slate-500">No employee sales in range.</p>
+            <p className="text-xs text-slate-500">{t('Hakuna mauzo ya mfanyakazi katika kipindi hiki.', 'No employee sales in range.')}</p>
           ) : (
             <div className="space-y-2.5 text-xs">
               {salesByEmployee.map((e) => (
@@ -530,7 +537,7 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
 
         <section className="bg-white border border-slate-200 rounded-2xl p-5">
           <h3 className="font-display font-bold text-sm text-royal-950 mb-3">
-            Sales by Store / Branch
+            {t('Mauzo kwa Duka / Tawi', 'Sales by Store / Branch')}
           </h3>
           <div className="space-y-2.5 text-xs">
             {salesByStore.map((st) => (
@@ -561,7 +568,7 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
             className="min-h-[42px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-royal-950 inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-4 h-4 text-royal-700" />
-            <span>Manage Products</span>
+            <span>{t('Simamia Bidhaa', 'Manage Products')}</span>
           </button>
           <button
             type="button"
@@ -569,7 +576,7 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
             className="min-h-[42px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-royal-950 inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Receipt className="w-4 h-4 text-amber-600" />
-            <span>Open/Close Cash Shift &amp; Expenses</span>
+            <span>{t('Fungua/Funga Zamu & Matumizi', 'Open/Close Cash Shift & Expenses')}</span>
           </button>
         </div>
       )}

@@ -16,6 +16,7 @@ import type {
 } from '../../businessTypes.ts';
 import type { UserAccount } from '../../types.ts';
 import { formatDateTime, formatTzs } from '../../utils/formatters.ts';
+import { useLanguage } from '../../i18n.tsx';
 
 interface PurchasesAndSuppliersViewProps {
   user: UserAccount;
@@ -70,6 +71,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
   onReceivePurchaseOrder,
   onRecordSupplierPayment,
 }) => {
+  const { t } = useLanguage();
   const effectiveBranchId =
     selectedBranchId !== 'ALL' && branches.some((b) => b.id === selectedBranchId)
       ? selectedBranchId
@@ -226,7 +228,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
         notes: supNotes.trim(),
       });
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'Could not add supplier.' });
+        setFeedback({ type: 'err', text: res.error || t('Imeshindwa kuongeza msambazaji.', 'Could not add supplier.') });
         return;
       }
       setShowSupplierModal(false);
@@ -236,7 +238,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
       setSupEmail('');
       setSupAddress('');
       setSupNotes('');
-      setFeedback({ type: 'ok', text: 'Supplier added.' });
+      setFeedback({ type: 'ok', text: t('Msambazaji ameongezwa.', 'Supplier added.') });
     } finally {
       setSubmitting(false);
     }
@@ -256,13 +258,13 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
         items: poItems,
       });
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'Failed to create Purchase Order.' });
+        setFeedback({ type: 'err', text: res.error || t('Imeshindwa kuunda oda ya manunuzi.', 'Failed to create Purchase Order.') });
         return;
       }
       setShowPoModal(false);
       setFeedback({
         type: 'ok',
-        text: 'Purchase Order created (stock remains unchanged until confirmed received).',
+        text: t('Oda ya manunuzi imeundwa (stoki haibadiliki hadi mzigo upokelewe).', 'Purchase Order created (stock remains unchanged until confirmed received).'),
       });
     } finally {
       setSubmitting(false);
@@ -287,13 +289,13 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
         items,
       });
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'PO receiving failed.' });
+        setFeedback({ type: 'err', text: res.error || t('Kupokea oda kumeshindikana.', 'PO receiving failed.') });
         return;
       }
       setReceivingPo(null);
       setFeedback({
         type: 'ok',
-        text: 'PO stock received, inventory increased, and supplier payable updated.',
+        text: t('Mzigo umepokelewa, stoki imeongezeka, na deni limesasishwa.', 'PO stock received, inventory increased, and supplier payable updated.'),
       });
     } finally {
       setSubmitting(false);
@@ -316,14 +318,14 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
         notes: payNotes.trim(),
       });
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'Payment failed.' });
+        setFeedback({ type: 'err', text: res.error || t('Malipo yameshindikana.', 'Payment failed.') });
         return;
       }
       setShowPayModal(false);
       setPayAmount('');
       setPayRef('');
       setPayNotes('');
-      setFeedback({ type: 'ok', text: 'Supplier payment recorded.' });
+      setFeedback({ type: 'ok', text: t('Malipo ya msambazaji yamerekodiwa.', 'Supplier payment recorded.') });
     } finally {
       setSubmitting(false);
     }
@@ -334,10 +336,10 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-royal-950">
-            Purchasing &amp; Suppliers · {business.name}
+            {t('Manunuzi & Wasambazaji', 'Purchasing & Suppliers')} · {business.name}
           </h1>
           <p className="text-xs sm:text-sm text-slate-600">
-            Purchase orders, partial or full goods receiving, supplier payables, and payments.
+            {t('Oda za manunuzi, kupokea bidhaa kwa sehemu au zote, madeni ya wasambazaji, na malipo.', 'Purchase orders, partial or full goods receiving, supplier payables, and payments.')}
           </p>
         </div>
 
@@ -349,7 +351,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
               className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer"
             >
               <Building className="w-4 h-4" />
-              <span>New Supplier</span>
+              <span>{t('Msambazaji Mpya', 'New Supplier')}</span>
             </button>
             <button
               type="button"
@@ -361,7 +363,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
               className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer"
             >
               <CreditCard className="w-4 h-4" />
-              <span>Pay Supplier</span>
+              <span>{t('Lipa Msambazaji', 'Pay Supplier')}</span>
             </button>
             <button
               type="button"
@@ -369,7 +371,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
               className="min-h-[44px] px-4 rounded-xl bg-royal-900 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4 text-amber-400" />
-              <span>New Purchase Order</span>
+              <span>{t('Oda Mpya ya Manunuzi', 'New Purchase Order')}</span>
             </button>
           </div>
         )}
@@ -378,19 +380,19 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
       {/* KPI Summary */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <div className="text-xs text-slate-500 font-medium">Active Suppliers</div>
+          <div className="text-xs text-slate-500 font-medium">{t('Wasambazaji Hai', 'Active Suppliers')}</div>
           <div className="mt-1 font-display text-xl font-bold text-royal-950 tabular-nums">
             {bizSuppliers.length}
           </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <div className="text-xs text-slate-500 font-medium">Open / Partial POs</div>
+          <div className="text-xs text-slate-500 font-medium">{t('Oda Wazi / Kiasi', 'Open / Partial POs')}</div>
           <div className="mt-1 font-display text-xl font-bold text-royal-950 tabular-nums">
             {bizPos.filter((p) => p.status === 'ORDERED' || p.status === 'PARTIAL').length}
           </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <div className="text-xs text-slate-500 font-medium">Total Supplier Payables</div>
+          <div className="text-xs text-slate-500 font-medium">{t('Jumla ya Madeni', 'Total Supplier Payables')}</div>
           <div className="mt-1 font-display text-xl font-bold text-amber-800 tabular-nums">
             {formatTzs(totalOwedTzs)}
           </div>
@@ -414,24 +416,24 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
 
       <div className="flex gap-2 border-b border-slate-200 pb-3 overflow-x-auto">
         {[
-          { id: 'POS' as const, label: `Purchase Orders (${bizPos.length})`, icon: ClipboardList },
-          { id: 'SUPPLIERS' as const, label: `Suppliers (${bizSuppliers.length})`, icon: Building },
-          { id: 'PAYMENTS' as const, label: `Payments (${bizPayments.length})`, icon: CreditCard },
-        ].map((t) => {
-          const Icon = t.icon;
+          { id: 'POS' as const, label: t(`Oda za Manunuzi (${bizPos.length})`, `Purchase Orders (${bizPos.length})`), icon: ClipboardList },
+          { id: 'SUPPLIERS' as const, label: t(`Wasambazaji (${bizSuppliers.length})`, `Suppliers (${bizSuppliers.length})`), icon: Building },
+          { id: 'PAYMENTS' as const, label: t(`Malipo (${bizPayments.length})`, `Payments (${bizPayments.length})`), icon: CreditCard },
+        ].map((tabItem) => {
+          const Icon = tabItem.icon;
           return (
             <button
-              key={t.id}
+              key={tabItem.id}
               type="button"
-              onClick={() => setTab(t.id)}
+              onClick={() => setTab(tabItem.id)}
               className={`min-h-[44px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer ${
-                tab === t.id
+                tab === tabItem.id
                   ? 'bg-royal-900 text-white'
                   : 'bg-white border border-slate-200 text-slate-700'
               }`}
             >
               <Icon className="w-4 h-4" />
-              <span>{t.label}</span>
+              <span>{tabItem.label}</span>
             </button>
           );
         })}
@@ -441,7 +443,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
         <div className="space-y-3">
           {bizPos.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-xs text-slate-500">
-              No purchase orders yet for {business.name}.
+              {t(`Hakuna oda za manunuzi bado kwa ${business.name}.`, `No purchase orders yet for ${business.name}.`)}
             </div>
           ) : (
             bizPos.map((po) => (
@@ -468,24 +470,24 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
                       </span>
                       {po.supplierInvoiceRef && (
                         <span className="text-[11px] font-mono text-slate-500">
-                          Inv: {po.supplierInvoiceRef}
+                          {t('Ankara:', 'Inv:')} {po.supplierInvoiceRef}
                         </span>
                       )}
                     </div>
                     <div className="text-xs text-slate-700 mt-1">
-                      {po.supplierName} · Store: <strong>{branchNameMap.get(po.branchId)}</strong>
+                      {po.supplierName} · {t('Duka:', 'Store:')} <strong>{branchNameMap.get(po.branchId)}</strong>
                     </div>
                     <div className="text-[11px] text-slate-500 mt-0.5">
-                      Created by {po.createdByName} · {formatDateTime(po.createdAt)}
+                      {t('Imeundwa na', 'Created by')} {po.createdByName} · {formatDateTime(po.createdAt)}
                     </div>
                   </div>
 
                   <div className="text-right space-y-1">
                     <div className="font-mono font-bold text-sm text-royal-950 tabular-nums">
-                      Total: {formatTzs(po.totalCostTzs)}
+                      {t('Jumla:', 'Total:')} {formatTzs(po.totalCostTzs)}
                     </div>
                     <div className="text-[11px] text-slate-600 tabular-nums">
-                      Received: {formatTzs(po.receivedValueTzs)}
+                      {t('Imepokelewa:', 'Received:')} {formatTzs(po.receivedValueTzs)}
                     </div>
                     {canManage && po.status !== 'RECEIVED' && po.status !== 'CANCELLED' && (
                       <button
@@ -494,7 +496,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
                         className="mt-1 min-h-[36px] px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                       >
                         <PackageCheck className="w-3.5 h-3.5" />
-                        <span>Receive Goods</span>
+                        <span>{t('Pokea Mzigo', 'Receive Goods')}</span>
                       </button>
                     )}
                   </div>
@@ -509,7 +511,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
                       <div className="min-w-0 pr-2">
                         <div className="font-medium text-royal-950 truncate">{it.productName}</div>
                         <div className="text-[11px] text-slate-500 font-mono">
-                          {formatTzs(it.unitCostTzs)} / unit
+                          {formatTzs(it.unitCostTzs)} / {t('kipimo', 'unit')}
                         </div>
                       </div>
                       <span className="font-mono font-bold text-xs tabular-nums shrink-0">
@@ -536,7 +538,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
                   </div>
                 </div>
                 <div className="text-right">
-                  <div className="text-[11px] text-slate-500">Balance Owed</div>
+                  <div className="text-[11px] text-slate-500">{t('Deni Linalodaiwa', 'Balance Owed')}</div>
                   <div className="font-mono font-bold text-sm text-amber-800 tabular-nums">
                     {formatTzs(s.balanceOwedTzs)}
                   </div>
@@ -554,18 +556,18 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
-                <th className="py-3 px-4">Date</th>
-                <th className="py-3 px-4">Supplier</th>
-                <th className="py-3 px-4">Method &amp; Ref</th>
-                <th className="py-3 px-4 text-right">Amount</th>
-                <th className="py-3 px-4">Recorded By</th>
+                <th className="py-3 px-4">{t('Tarehe', 'Date')}</th>
+                <th className="py-3 px-4">{t('Msambazaji', 'Supplier')}</th>
+                <th className="py-3 px-4">{t('Njia & Kumb', 'Method & Ref')}</th>
+                <th className="py-3 px-4 text-right">{t('Kiasi', 'Amount')}</th>
+                <th className="py-3 px-4">{t('Ilirekodiwa Na', 'Recorded By')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {bizPayments.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="py-8 text-center text-slate-500">
-                    No supplier payments recorded yet.
+                    {t('Hakuna malipo ya wasambazaji yaliyorekodiwa bado.', 'No supplier payments recorded yet.')}
                   </td>
                 </tr>
               ) : (
@@ -596,7 +598,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
             className="bg-white rounded-2xl border border-slate-200 w-full max-w-md p-6 space-y-3.5"
           >
             <div className="flex items-center justify-between">
-              <h2 className="font-display text-lg font-bold text-royal-950">Add Supplier</h2>
+              <h2 className="font-display text-lg font-bold text-royal-950">{t('Ongeza Msambazaji', 'Add Supplier')}</h2>
               <button type="button" onClick={() => setShowSupplierModal(false)} className="cursor-pointer">
                 <X className="w-5 h-5 text-slate-400" />
               </button>
@@ -604,7 +606,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
             <input
               type="text"
               required
-              placeholder="Supplier Company Name *"
+              placeholder={t('Jina la Kampuni *', 'Supplier Company Name *')}
               value={supName}
               onChange={(e) => setSupName(e.target.value)}
               className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm"
@@ -612,14 +614,14 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
             <div className="grid grid-cols-2 gap-2.5">
               <input
                 type="text"
-                placeholder="Contact Person"
+                placeholder={t('Mtu wa Mawasiliano', 'Contact Person')}
                 value={supContact}
                 onChange={(e) => setSupContact(e.target.value)}
                 className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
               />
               <input
                 type="text"
-                placeholder="Phone"
+                placeholder={t('Simu', 'Phone')}
                 value={supPhone}
                 onChange={(e) => setSupPhone(e.target.value)}
                 className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
@@ -627,21 +629,21 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
             </div>
             <input
               type="email"
-              placeholder="Email"
+              placeholder={t('Barua pepe', 'Email')}
               value={supEmail}
               onChange={(e) => setSupEmail(e.target.value)}
               className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
             />
             <input
               type="text"
-              placeholder="Physical Address"
+              placeholder={t('Anuani', 'Physical Address')}
               value={supAddress}
               onChange={(e) => setSupAddress(e.target.value)}
               className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
             />
             <input
               type="text"
-              placeholder="Payment terms / notes"
+              placeholder={t('Masharti ya malipo / maelezo', 'Payment terms / notes')}
               value={supNotes}
               onChange={(e) => setSupNotes(e.target.value)}
               className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
@@ -652,14 +654,14 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
                 onClick={() => setShowSupplierModal(false)}
                 className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
               >
-                Cancel
+                {t('Ghairi', 'Cancel')}
               </button>
               <button
                 type="submit"
                 disabled={submitting}
                 className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                {submitting ? 'Saving...' : 'Save Supplier'}
+                {submitting ? t('Inahifadhi...', 'Saving...') : t('Hifadhi Msambazaji', 'Save Supplier')}
               </button>
             </div>
           </form>
@@ -674,14 +676,14 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
             className="bg-white rounded-2xl border border-slate-200 w-full max-w-xl p-6 space-y-4 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
-              <h2 className="font-display text-lg font-bold text-royal-950">Create Purchase Order</h2>
+              <h2 className="font-display text-lg font-bold text-royal-950">{t('Unda Oda ya Manunuzi', 'Create Purchase Order')}</h2>
               <button type="button" onClick={() => setShowPoModal(false)} className="cursor-pointer">
                 <X className="w-5 h-5 text-slate-400" />
               </button>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Receiving Store</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">{t('Duka Linalopokea', 'Receiving Store')}</label>
                 <select
                   value={poBranchId}
                   onChange={(e) => setPoBranchId(e.target.value)}
@@ -695,7 +697,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Supplier</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">{t('Msambazaji', 'Supplier')}</label>
                 <select
                   value={poSupplierId}
                   onChange={(e) => setPoSupplierId(e.target.value)}
@@ -710,14 +712,14 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
               </div>
               <input
                 type="text"
-                placeholder="Supplier Invoice / Quote Ref"
+                placeholder={t('Kumb ya Ankara / Nukuu', 'Supplier Invoice / Quote Ref')}
                 value={poInvoiceRef}
                 onChange={(e) => setPoInvoiceRef(e.target.value)}
                 className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs font-mono"
               />
               <input
                 type="text"
-                placeholder="PO Notes"
+                placeholder={t('Maelezo ya Oda', 'PO Notes')}
                 value={poNotes}
                 onChange={(e) => setPoNotes(e.target.value)}
                 className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs"
@@ -726,7 +728,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-royal-950">Order Items</span>
+                <span className="text-xs font-bold text-royal-950">{t('Bidhaa za Oda', 'Order Items')}</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -745,7 +747,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
                   }}
                   className="text-xs font-semibold text-royal-800 cursor-pointer"
                 >
-                  + Add Line
+                  {t('+ Ongeza Mstari', '+ Add Line')}
                 </button>
               </div>
 
@@ -816,7 +818,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
 
             <div className="flex justify-between items-center pt-2 border-t border-slate-100">
               <span className="font-mono font-bold text-sm text-royal-950">
-                Total:{' '}
+                {t('Jumla:', 'Total:')}{' '}
                 {formatTzs(
                   poItems.reduce((acc, it) => acc + it.orderedQty * it.unitCostTzs, 0)
                 )}
@@ -827,14 +829,14 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
                   onClick={() => setShowPoModal(false)}
                   className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
                 >
-                  Cancel
+                  {t('Ghairi', 'Cancel')}
                 </button>
                 <button
                   type="submit"
                   disabled={submitting}
                   className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                 >
-                  {submitting ? 'Submitting...' : 'Submit PO'}
+                  {submitting ? t('Inatuma...', 'Submitting...') : t('Wasilisha Oda', 'Submit PO')}
                 </button>
               </div>
             </div>
@@ -851,7 +853,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
           >
             <div className="flex items-center justify-between">
               <h2 className="font-display text-lg font-bold text-royal-950">
-                Receive Goods · {receivingPo.poNumber}
+                {t('Pokea Mzigo', 'Receive Goods')} · {receivingPo.poNumber}
               </h2>
               <button type="button" onClick={() => setReceivingPo(null)} className="cursor-pointer">
                 <X className="w-5 h-5 text-slate-400" />
@@ -859,13 +861,13 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Supplier Invoice / Delivery Note Ref
+                {t('Kumb ya Ankara / Delivery Note', 'Supplier Invoice / Delivery Note Ref')}
               </label>
               <input
                 type="text"
                 value={recvInvoiceRef}
                 onChange={(e) => setRecvInvoiceRef(e.target.value)}
-                placeholder="e.g., INV-88321"
+                placeholder={t('mf., INV-88321', 'e.g., INV-88321')}
                 className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs font-mono"
               />
             </div>
@@ -880,11 +882,11 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
                     <div className="col-span-6">
                       <div className="font-semibold text-royal-950">{li.productName}</div>
                       <div className="text-[11px] text-slate-500">
-                        Remaining: {remaining} of {li.orderedQty}
+                        {t(`Zilizobaki: ${remaining} kati ya ${li.orderedQty}`, `Remaining: ${remaining} of ${li.orderedQty}`)}
                       </div>
                     </div>
                     <div className="col-span-3">
-                      <label className="block text-[10px] text-slate-500">Receive Qty</label>
+                      <label className="block text-[10px] text-slate-500">{t('Idadi Pokelewa', 'Receive Qty')}</label>
                       <input
                         type="number"
                         min={0}
@@ -898,7 +900,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
                       />
                     </div>
                     <div className="col-span-3">
-                      <label className="block text-[10px] text-slate-500">Unit Cost</label>
+                      <label className="block text-[10px] text-slate-500">{t('Bei Kimoja', 'Unit Cost')}</label>
                       <input
                         type="number"
                         min={0}
@@ -920,7 +922,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
                 onClick={() => setReceivingPo(null)}
                 className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
               >
-                Cancel
+                {t('Ghairi', 'Cancel')}
               </button>
               <button
                 type="submit"
@@ -928,7 +930,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
                 className="min-h-[44px] px-5 rounded-xl bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                <span>{submitting ? 'Receiving...' : 'Confirm Receipt & Update Stock'}</span>
+                <span>{submitting ? t('Inapokea...', 'Receiving...') : t('Thibitisha & Sasisha Stoki', 'Confirm Receipt & Update Stock')}</span>
               </button>
             </div>
           </form>
@@ -944,7 +946,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
           >
             <div className="flex items-center justify-between">
               <h2 className="font-display text-lg font-bold text-royal-950">
-                Record Supplier Payment
+                {t('Rekodi Malipo ya Msambazaji', 'Record Supplier Payment')}
               </h2>
               <button type="button" onClick={() => setShowPayModal(false)} className="cursor-pointer">
                 <X className="w-5 h-5 text-slate-400" />
@@ -957,7 +959,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
             >
               {bizSuppliers.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name} (Owed: {formatTzs(s.balanceOwedTzs)})
+                  {s.name} ({t('Deni:', 'Owed:')} {formatTzs(s.balanceOwedTzs)})
                 </option>
               ))}
             </select>
@@ -966,7 +968,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
               onChange={(e) => setPayPoId(e.target.value)}
               className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs bg-white"
             >
-              <option value="">General Account Payment</option>
+              <option value="">{t('Malipo ya Akaunti ya Jumla', 'General Account Payment')}</option>
               {bizPos
                 .filter((po) => po.supplierId === paySupplierId)
                 .map((po) => (
@@ -979,7 +981,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
               type="number"
               min={1}
               required
-              placeholder="Amount Paid (TZS) *"
+              placeholder={t('Kiasi Kilicholipwa (TZS) *', 'Amount Paid (TZS) *')}
               value={payAmount}
               onChange={(e) => setPayAmount(e.target.value)}
               className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono"
@@ -992,13 +994,13 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
                 }
                 className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs bg-white"
               >
-                <option value="BANK">Bank Transfer</option>
-                <option value="MOBILE_MONEY">Mobile Money</option>
-                <option value="CASH">Business Cash</option>
+                <option value="BANK">{t('Benki', 'Bank Transfer')}</option>
+                <option value="MOBILE_MONEY">{t('Fedha za Simu', 'Mobile Money')}</option>
+                <option value="CASH">{t('Taslimu ya Biashara', 'Business Cash')}</option>
               </select>
               <input
                 type="text"
-                placeholder="Payment Ref"
+                placeholder={t('Kumb ya Malipo', 'Payment Ref')}
                 value={payRef}
                 onChange={(e) => setPayRef(e.target.value)}
                 className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono"
@@ -1006,7 +1008,7 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
             </div>
             <input
               type="text"
-              placeholder="Notes"
+              placeholder={t('Maelezo', 'Notes')}
               value={payNotes}
               onChange={(e) => setPayNotes(e.target.value)}
               className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
@@ -1017,14 +1019,14 @@ export const PurchasesAndSuppliersView: React.FC<PurchasesAndSuppliersViewProps>
                 onClick={() => setShowPayModal(false)}
                 className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
               >
-                Cancel
+                {t('Ghairi', 'Cancel')}
               </button>
               <button
                 type="submit"
                 disabled={submitting}
                 className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                {submitting ? 'Recording...' : 'Record Payment'}
+                {submitting ? t('Inarekodi...', 'Recording...') : t('Rekodi Malipo', 'Record Payment')}
               </button>
             </div>
           </form>

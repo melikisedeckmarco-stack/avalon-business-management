@@ -15,6 +15,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import type { BusinessAppState, BusinessRoute } from '../../businessTypes.ts';
+import { useLanguage } from '../../i18n.tsx';
 import type { AppModule, AppRoute, AvalonAppState, UserAccount } from '../../types.ts';
 import { formatTzs } from '../../utils/formatters.ts';
 import type {
@@ -49,6 +50,7 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
   demoModeAllowed = true,
   onSendDirectMessage,
 }) => {
+  const { t } = useLanguage();
   const [datePreset, setDatePreset] = useState<'TODAY' | '7D' | '30D' | 'ALL'>('30D');
   const [digestSending, setDigestSending] = useState<string | null>(null);
   const [digestNotice, setDigestNotice] = useState<{
@@ -113,14 +115,23 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-amber-700">
-            AVALON INVESTMENT · Group Consolidated Executive Overview
-            {demoModeAllowed ? ' (DEMO)' : ''}
+            {t(
+              'AVALON INVESTMENT · Muhtasari Mkuu wa Kundi la Biashara',
+              'AVALON INVESTMENT · Group Consolidated Executive Overview'
+            )}
+            {demoModeAllowed ? t(' (MAJARIBIO)', ' (DEMO)') : ''}
           </p>
           <h1 className="font-display text-2xl font-bold text-royal-950 mt-1">
-            Money Services + Multi-Business Command Center
+            {t(
+              'Kituo Kikuu: Huduma za Fedha + Biashara Zote',
+              'Money Services + Multi-Business Command Center'
+            )}
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Unified oversight across agency float operations and every independent retail/service business.
+            {t(
+              'Usimamizi wa pamoja wa mawakala wa fedha na kila biashara huru ya rejareja au huduma.',
+              'Unified oversight across agency float operations and every independent retail/service business.'
+            )}
           </p>
         </div>
 
@@ -138,21 +149,21 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
                 }`}
               >
                 {p === 'TODAY'
-                  ? 'Today'
+                  ? t('Leo', 'Today')
                   : p === '7D'
-                  ? '7 Days'
+                  ? t('Siku 7', '7 Days')
                   : p === '30D'
-                  ? '30 Days'
-                  : 'All Time'}
+                  ? t('Siku 30', '30 Days')
+                  : t('Yote', 'All Time')}
               </button>
             ))}
           </div>
 
           {(
             [
-              { ch: 'WHATSAPP' as const, label: 'Ripoti Kuu WhatsApp', Icon: MessageCircle, cls: 'bg-emerald-600 hover:bg-emerald-700 text-white' },
+              { ch: 'WHATSAPP' as const, label: t('Ripoti Kuu WhatsApp', 'Group Report WhatsApp'), Icon: MessageCircle, cls: 'bg-emerald-600 hover:bg-emerald-700 text-white' },
               { ch: 'SMS' as const, label: 'SMS', Icon: Smartphone, cls: 'border border-slate-200 bg-white hover:bg-slate-50 text-royal-950' },
-              { ch: 'EMAIL' as const, label: 'Email', Icon: Mail, cls: 'border border-blue-200 bg-blue-50 hover:bg-blue-100 text-royal-950' },
+              { ch: 'EMAIL' as const, label: t('Barua pepe', 'Email'), Icon: Mail, cls: 'border border-blue-200 bg-blue-50 hover:bg-blue-100 text-royal-950' },
             ]
           ).map((btn) => {
             const Icon = btn.Icon;
@@ -178,7 +189,7 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
                 className={`min-h-[42px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60 ${btn.cls}`}
               >
                 <Icon className="w-4 h-4" />
-                <span>{digestSending === btn.ch ? 'Inatuma...' : btn.label}</span>
+                <span>{digestSending === btn.ch ? t('Inatuma...', 'Sending...') : btn.label}</span>
               </button>
             );
           })}
@@ -202,8 +213,11 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
         <div className="flex items-start gap-3">
           <ShieldCheck className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
           <div className="text-xs sm:text-sm text-blue-100 leading-relaxed">
-            <strong className="text-white">Strict Ledger Separation Enforced:</strong>{' '}
-            Money Services agent cash &amp; mobile floats are isolated from POS store cash drawers, retail sales, and inventory valuations. Unconfirmed agent commission estimates are never mixed into POS gross profit.
+            <strong className="text-white">{t('Mgawanyo Madhubuti wa Hesabu:', 'Strict Ledger Separation Enforced:')}</strong>{' '}
+            {t(
+              'Fedha za mawakala na float zimetengwa kabisa na droo za POS, mauzo ya duka na thamani ya stoo. Makadirio ya kamisheni ambayo hayajathibitishwa hayachanganywi na faida ghafi ya POS.',
+              'Money Services agent cash & mobile floats are isolated from POS store cash drawers, retail sales, and inventory valuations. Unconfirmed agent commission estimates are never mixed into POS gross profit.'
+            )}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -212,7 +226,7 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
             onClick={() => onSwitchToMoney('DASHBOARD')}
             className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
           >
-            Money Services
+            {t('Huduma za Fedha', 'Money Services')}
           </button>
           {businessState.businesses[0] && (
             <button
@@ -222,7 +236,7 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
               }
               className="min-h-[40px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-xs font-bold text-royal-950 whitespace-nowrap cursor-pointer"
             >
-              Biashara POS
+              {t('Biashara POS', 'Business POS')}
             </button>
           )}
           <button
@@ -237,7 +251,7 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
             onClick={() => onSetModule('MESSAGING_CENTER')}
             className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
           >
-            Ujumbe &amp; Outbox
+            {t('Ujumbe & Outbox', 'Messaging & Outbox')}
           </button>
         </div>
       </div>
@@ -253,11 +267,11 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
               </div>
               <div>
                 <h2 className="font-display font-bold text-base text-royal-950">
-                  Module 1 · Money Services Network
+                  {t('Moduli 1 · Mtandao wa Huduma za Fedha', 'Module 1 · Money Services Network')}
                 </h2>
                 <p className="text-xs text-slate-500">
-                  {moneyState.branches.length} agency branches ·{' '}
-                  {overview.moneyServices.confirmedTxCount} confirmed tx
+                  {moneyState.branches.length} {t('matawi ya uwakala', 'agency branches')} ·{' '}
+                  {overview.moneyServices.confirmedTxCount} {t('miamala iliyothibitishwa', 'confirmed tx')}
                 </p>
               </div>
             </div>
@@ -266,26 +280,26 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
               onClick={() => onSwitchToMoney('DASHBOARD')}
               className="text-xs font-semibold text-royal-800 hover:text-royal-950 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
-              <span>Manage</span>
+              <span>{t('Simamia', 'Manage')}</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-1">
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
-              <div className="text-[11px] font-medium text-slate-500">Agency Cash Vault</div>
+              <div className="text-[11px] font-medium text-slate-500">{t('Kasha la Taslimu', 'Agency Cash Vault')}</div>
               <div className="mt-1 font-mono font-bold text-sm text-royal-950 tabular-nums">
                 {formatTzs(overview.moneyServices.totalCashTzs, true)}
               </div>
             </div>
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
-              <div className="text-[11px] font-medium text-slate-500">Mobile Money Float</div>
+              <div className="text-[11px] font-medium text-slate-500">{t('Float ya Simu', 'Mobile Money Float')}</div>
               <div className="mt-1 font-mono font-bold text-sm text-royal-950 tabular-nums">
                 {formatTzs(overview.moneyServices.totalMobileFloatTzs, true)}
               </div>
             </div>
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
-              <div className="text-[11px] font-medium text-slate-500">Bank Agency Float</div>
+              <div className="text-[11px] font-medium text-slate-500">{t('Float ya Benki', 'Bank Agency Float')}</div>
               <div className="mt-1 font-mono font-bold text-sm text-royal-950 tabular-nums">
                 {formatTzs(overview.moneyServices.totalBankBalanceTzs, true)}
               </div>
@@ -294,13 +308,13 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
 
           <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div>
-              <span className="text-slate-500">Confirmed Commissions: </span>
+              <span className="text-slate-500">{t('Kamisheni Zilizothibitishwa: ', 'Confirmed Commissions: ')}</span>
               <span className="font-mono font-bold text-emerald-700 tabular-nums">
                 {formatTzs(overview.moneyServices.confirmedCommissionTzs)}
               </span>
             </div>
             <div>
-              <span className="text-slate-500">Est. Pending Settlement: </span>
+              <span className="text-slate-500">{t('Kadiriwa Zinasubiri: ', 'Est. Pending Settlement: ')}</span>
               <span className="font-mono font-semibold text-amber-700 tabular-nums">
                 {formatTzs(overview.moneyServices.unconfirmedEstimatedCommissionTzs)}
               </span>
@@ -317,11 +331,11 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
               </div>
               <div>
                 <h2 className="font-display font-bold text-base text-royal-950">
-                  Module 2 · Business Management Group
+                  {t('Moduli 2 · Kundi la Biashara & POS', 'Module 2 · Business Management Group')}
                 </h2>
                 <p className="text-xs text-slate-500">
-                  {businessState.businesses.length} independent businesses ·{' '}
-                  {businessState.branches.length} stores
+                  {businessState.businesses.length} {t('biashara huru', 'independent businesses')} ·{' '}
+                  {businessState.branches.length} {t('maduka', 'stores')}
                 </p>
               </div>
             </div>
@@ -333,7 +347,7 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
                 }
                 className="text-xs font-semibold text-royal-800 hover:text-royal-950 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
               >
-                <span>Open POS</span>
+                <span>{t('Fungua POS', 'Open POS')}</span>
                 <ArrowUpRight className="w-3.5 h-3.5" />
               </button>
             )}
@@ -341,19 +355,19 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-1">
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
-              <div className="text-[11px] font-medium text-slate-500">Total POS Net Sales</div>
+              <div className="text-[11px] font-medium text-slate-500">{t('Jumla ya Mauzo Halisi', 'Total POS Net Sales')}</div>
               <div className="mt-1 font-mono font-bold text-sm text-royal-950 tabular-nums">
                 {formatTzs(overview.totals.posNetSalesTzs)}
               </div>
             </div>
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
-              <div className="text-[11px] font-medium text-slate-500">Gross Profit (Ex-Tax)</div>
+              <div className="text-[11px] font-medium text-slate-500">{t('Faida Ghafi (Bila Kodi)', 'Gross Profit (Ex-Tax)')}</div>
               <div className="mt-1 font-mono font-bold text-sm text-emerald-700 tabular-nums">
                 {formatTzs(overview.totals.posGrossProfitTzs)}
               </div>
             </div>
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
-              <div className="text-[11px] font-medium text-slate-500">Inventory Valuation</div>
+              <div className="text-[11px] font-medium text-slate-500">{t('Thamani ya Stoo', 'Inventory Valuation')}</div>
               <div className="mt-1 font-mono font-bold text-sm text-royal-950 tabular-nums">
                 {formatTzs(overview.totals.posStockValuationTzs, true)}
               </div>
@@ -362,13 +376,13 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
 
           <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div>
-              <span className="text-slate-500">Store Expenses: </span>
+              <span className="text-slate-500">{t('Matumizi ya Duka: ', 'Store Expenses: ')}</span>
               <span className="font-mono font-semibold text-rose-700 tabular-nums">
                 {formatTzs(overview.totals.posExpensesTzs)}
               </span>
             </div>
             <div>
-              <span className="text-slate-500">Open POS Drawer Cash: </span>
+              <span className="text-slate-500">{t('Taslimu Droo za POS Wazi: ', 'Open POS Drawer Cash: ')}</span>
               <span className="font-mono font-bold text-royal-900 tabular-nums">
                 {formatTzs(overview.totals.posOpenCashTzs)}
               </span>
@@ -382,10 +396,13 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
         <div className="flex items-center justify-between">
           <h2 className="font-display text-lg font-bold text-royal-950 flex items-center gap-2">
             <Layers className="w-4 h-4 text-amber-600" />
-            <span>Independent Business Performance</span>
+            <span>{t('Utendaji wa Kila Biashara Huru', 'Independent Business Performance')}</span>
           </h2>
           <span className="text-xs text-slate-500">
-            Each business maintains isolated inventory, pricing, shifts, and ledgers
+            {t(
+              'Kila biashara ina stoo, bei, zamu na daftari lake linalojitegemea',
+              'Each business maintains isolated inventory, pricing, shifts, and ledgers'
+            )}
           </span>
         </div>
 
@@ -398,7 +415,7 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="text-[11px] font-mono font-semibold text-amber-700 uppercase">
-                    {business.code} · {business.industry.replace('_', ' ')} · {branchCount} store{branchCount === 1 ? '' : 's'}
+                    {business.code} · {business.industry.replace('_', ' ')} · {branchCount} {t(branchCount === 1 ? 'duka' : 'maduka', branchCount === 1 ? 'store' : 'stores')}
                   </div>
                   <h3 className="font-display font-bold text-lg text-royal-950 mt-0.5">
                     {business.name}
@@ -410,39 +427,39 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
                   onClick={() => onSwitchToBusiness(business.id, 'POS')}
                   className="min-h-[40px] px-3 rounded-xl bg-royal-900 hover:bg-royal-800 text-white text-xs font-semibold whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5"
                 >
-                  <span>Open POS</span>
+                  <span>{t('Fungua POS', 'Open POS')}</span>
                   <ArrowUpRight className="w-3.5 h-3.5 text-amber-400" />
                 </button>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                 <div>
-                  <div className="text-slate-500">Net Sales</div>
+                  <div className="text-slate-500">{t('Mauzo Halisi', 'Net Sales')}</div>
                   <div className="font-mono font-bold text-royal-950 tabular-nums mt-0.5">
                     {formatTzs(metrics.netSalesTzs)}
                   </div>
                 </div>
                 <div>
-                  <div className="text-slate-500">Gross Profit</div>
+                  <div className="text-slate-500">{t('Faida Ghafi', 'Gross Profit')}</div>
                   <div className="font-mono font-bold text-emerald-700 tabular-nums mt-0.5">
                     {formatTzs(metrics.grossProfitTzs)}
                   </div>
                 </div>
                 <div>
-                  <div className="text-slate-500">Stock Value</div>
+                  <div className="text-slate-500">{t('Thamani ya Stoo', 'Stock Value')}</div>
                   <div className="font-mono font-semibold text-slate-800 tabular-nums mt-0.5">
                     {formatTzs(metrics.stockValuationCostTzs, true)}
                   </div>
                 </div>
                 <div>
-                  <div className="text-slate-500">Alerts</div>
+                  <div className="text-slate-500">{t('Tahadhari', 'Alerts')}</div>
                   <div className="font-mono font-semibold tabular-nums mt-0.5">
                     <span className={metrics.outOfStockCount > 0 ? 'text-red-600' : 'text-slate-700'}>
-                      {metrics.outOfStockCount} OOS
+                      {metrics.outOfStockCount} {t('Imeisha', 'OOS')}
                     </span>
                     {' · '}
                     <span className={metrics.lowStockCount > 0 ? 'text-amber-700' : 'text-slate-700'}>
-                      {metrics.lowStockCount} Low
+                      {metrics.lowStockCount} {t('Chini', 'Low')}
                     </span>
                   </div>
                 </div>
@@ -450,16 +467,16 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
 
               <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-4 text-slate-600 tabular-nums">
-                  <span>Receipts: <strong>{metrics.receiptCount}</strong></span>
-                  <span>Expenses: <strong>{formatTzs(metrics.expensesTotalTzs)}</strong></span>
-                  <span>Supplier Owed: <strong>{formatTzs(supplierOwedTzs)}</strong></span>
+                  <span>{t('Risiti', 'Receipts')}: <strong>{metrics.receiptCount}</strong></span>
+                  <span>{t('Matumizi', 'Expenses')}: <strong>{formatTzs(metrics.expensesTotalTzs)}</strong></span>
+                  <span>{t('Deni la Wasambazaji', 'Supplier Owed')}: <strong>{formatTzs(supplierOwedTzs)}</strong></span>
                 </div>
                 <button
                   type="button"
                   onClick={() => onSwitchToBusiness(business.id, 'BIZ_DASHBOARD')}
                   className="font-semibold text-royal-800 hover:underline cursor-pointer whitespace-nowrap"
                 >
-                  Back Office Dashboard →
+                  {t('Dashibodi ya Biashara →', 'Back Office Dashboard →')}
                 </button>
               </div>
             </div>
@@ -472,7 +489,7 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
         <section className="bg-white border border-slate-200 rounded-2xl p-5">
           <h3 className="font-display font-bold text-base text-royal-950 flex items-center gap-2 mb-3">
             <Building2 className="w-4 h-4 text-royal-800" />
-            <span>Top Money Services Branches</span>
+            <span>{t('Matawi Bora ya Huduma za Fedha', 'Top Money Services Branches')}</span>
           </h3>
           <div className="divide-y divide-slate-100 text-xs">
             {moneyState.branches.map((br) => {
@@ -485,7 +502,7 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
                   <div>
                     <div className="font-semibold text-slate-900">{br.name}</div>
                     <div className="text-slate-500">
-                      {br.code} · {br.region} · {brTxs.length} tx
+                      {br.code} · {br.region} · {brTxs.length} {t('miamala', 'tx')}
                     </div>
                   </div>
                   <div className="font-mono font-bold text-royal-950 tabular-nums">
@@ -500,11 +517,11 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
         <section className="bg-white border border-slate-200 rounded-2xl p-5">
           <h3 className="font-display font-bold text-base text-royal-950 flex items-center gap-2 mb-3">
             <Users className="w-4 h-4 text-amber-600" />
-            <span>Top Business POS Staff</span>
+            <span>{t('Wafanyakazi Bora wa POS', 'Top Business POS Staff')}</span>
           </h3>
           {employeeLeaderboard.length === 0 ? (
             <p className="text-xs text-slate-500 py-4">
-              No completed POS receipts in the selected period.
+              {t('Hakuna risiti za POS zilizokamilika katika kipindi hiki.', 'No completed POS receipts in the selected period.')}
             </p>
           ) : (
             <div className="divide-y divide-slate-100 text-xs">
@@ -513,7 +530,7 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
                   <div>
                     <div className="font-semibold text-slate-900">{emp.name}</div>
                     <div className="text-slate-500">
-                      {emp.businessName} · {emp.receipts} receipt{emp.receipts === 1 ? '' : 's'}
+                      {emp.businessName} · {emp.receipts} {t('risiti', emp.receipts === 1 ? 'receipt' : 'receipts')}
                     </div>
                   </div>
                   <div className="font-mono font-bold text-emerald-700 tabular-nums">
