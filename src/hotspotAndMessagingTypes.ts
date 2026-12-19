@@ -1,7 +1,11 @@
 export type HotspotRouterType =
-  | 'HALOTEL_ROUTER'
   | 'MIKROTIK'
+  | 'HUAWEI_CPE'
+  | 'ZTE_CPE'
+  | 'TPLINK_OMADA'
+  | 'HALOTEL_ROUTER'
   | 'OPENWRT'
+  | 'GENERIC_PORTAL'
   | 'MANUAL_GATEWAY';
 
 export interface HotspotRouter {
@@ -12,11 +16,42 @@ export interface HotspotRouter {
   branchId: string | null;
   ipOrHost: string;
   controlUrl: string;
+  portalRedirectUrl?: string;
   hasBridgeToken: boolean;
   active: boolean;
   notes: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export type VoucherApplicationStatus =
+  | 'PENDING'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'EXPIRED';
+
+export interface HotspotVoucherApplication {
+  id: string;
+  applicationCode: string;
+  customerName: string;
+  customerPhone: string;
+  deviceType: string;
+  deviceMac: string;
+  planId: string;
+  planName: string;
+  planPriceTzs: number;
+  planDurationMinutes: number;
+  paymentPreference: 'CASH_COUNTER' | 'MOBILE_MONEY' | 'HALOPESA';
+  status: VoucherApplicationStatus;
+  routerId: string | null;
+  routerName?: string;
+  branchId: string | null;
+  voucherCodeIssued?: string;
+  issuedSessionId?: string;
+  processedByUserId?: string;
+  processedByName?: string;
+  createdAt: string;
+  processedAt?: string | null;
 }
 
 export interface HotspotPlan {

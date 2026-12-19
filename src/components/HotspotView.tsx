@@ -13,15 +13,20 @@ import {
   Send,
   Settings2,
   ShieldAlert,
+  Smartphone,
+  Ticket,
   Timer,
   Trash2,
+  UserCheck,
   Wifi,
+  XCircle,
 } from 'lucide-react';
 import type {
   HotspotPlan,
   HotspotRouter,
   HotspotRouterType,
   HotspotSession,
+  HotspotVoucherApplication,
 } from '../hotspotAndMessagingTypes.ts';
 import type { Branch, UserAccount } from '../types.ts';
 import { formatDateTime, formatTzs } from '../utils/formatters.ts';
@@ -67,10 +72,17 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
   onOutboxUpdated,
 }) => {
   const { t } = useLanguage();
-  const [subTab, setSubTab] = useState<'SESSIONS' | 'SETUP'>('SESSIONS');
+  const [subTab, setSubTab] = useState<'SESSIONS' | 'APPLIED' | 'SETUP'>('SESSIONS');
   const [routers, setRouters] = useState<HotspotRouter[]>([]);
   const [plans, setPlans] = useState<HotspotPlan[]>([]);
   const [sessions, setSessions] = useState<HotspotSession[]>([]);
+  const [applications, setApplications] = useState<HotspotVoucherApplication[]>([]);
+  const [appSearch, setAppSearch] = useState('');
+  const [processingAppId, setProcessingAppId] = useState<string | null>(null);
+  const [lastApprovedBanner, setLastApprovedBanner] = useState<{
+    application: HotspotVoucherApplication;
+    session: HotspotSession;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(
@@ -102,7 +114,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
 
   // Router editor
   const [routerName, setRouterName] = useState('');
-  const [routerType, setRouterType] = useState<HotspotRouterType>('HALOTEL_ROUTER');
+  const [routerType, setRouterType] = useState<HotspotRouterType>('MIKROTIK');
   const [routerSsid, setRouterSsid] = useState('');
   const [routerIp, setRouterIp] = useState('192.168.1.1');
   const [routerBranchId, setRouterBranchId] = useState(user.branchId || '');
@@ -119,7 +131,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
   const canTransact = user.role !== 'AUDITOR';
   const canDelete = user.role === 'OWNER';
   const [pendingDelete, setPendingDelete] = useState<{
-    kind: 'SESSION' | 'PLAN' | 'ROUTER';
+    kind: 'SESSION' | 'PLAN' | 'ROUTER' | 'APPLICATION';
     id: string;
     label: string;
   } | null>(null);
@@ -138,12 +150,14 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
           routers?: HotspotRouter[];
           plans?: HotspotPlan[];
           sessions?: HotspotSession[];
+          applications?: HotspotVoucherApplication[];
         };
         const rList = data.routers || [];
         const pList = data.plans || [];
         setRouters(rList);
         setPlans(pList);
         setSessions(data.sessions || []);
+        setApplications(data.applications || []);
         setSelectedPlanId((prev) => prev || pList.find((p) => p.active)?.id || '');
         setSelectedRouterId((prev) => prev || rList.find((r) => r.active)?.id || '');
       }
@@ -334,6 +348,8 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
           ? `/api/hotspot/sessions/${pendingDelete.id}`
           : pendingDelete.kind === 'PLAN'
           ? `/api/hotspot/plans/${pendingDelete.id}`
+          : pendingDelete.kind === 'APPLICATION'
+          ? `/api/hotspot/applications/${pendingDelete.id}`
           : `/api/hotspot/routers/${pendingDelete.id}`;
       const res = await authFetch(endpoint, { method: 'DELETE' });
       if (!res.ok) {
@@ -348,6 +364,8 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
         setSessions((prev) => prev.filter((s) => s.id !== pendingDelete.id));
       } else if (pendingDelete.kind === 'PLAN') {
         setPlans((prev) => prev.filter((p) => p.id !== pendingDelete.id));
+      } else if (pendingDelete.kind === 'APPLICATION') {
+        setApplications((prev) => prev.filter((a) => a.id !== pendingDelete.id));
       } else {
         setRouters((prev) => prev.filter((r) => r.id !== pendingDelete.id));
       }
@@ -361,6 +379,95 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       setPendingDelete(null);
     } finally {
       setDeletingItem(false);
+    }
+  };
+
+  const pendingApplications = useMemo(
+    () => applications.filter((a) => a.status === 'PENDING'),
+    [applications]
+  );
+
+  const filteredApplications = useMemo(() => {
+    const q = appSearch.trim().toLowerCase();
+    return applications.filter((a) => {
+      if (!q) return true;
+      return (
+        a.customerName.toLowerCase().includes(q) ||
+        a.customerPhone.toLowerCase().includes(q) ||
+        a.applicationCode.toLowerCase().includes(q) ||
+        a.deviceType.toLowerCase().includes(q) ||
+        (a.voucherCodeIssued || '').toLowerCase().includes(q)
+      );
+    });
+  }, [applications, appSearch]);
+
+  const handleApproveApplication = async (appItem: HotspotVoucherApplication) => {
+    if (!canTransact || isOffline) return;
+    setProcessingAppId(appItem.id);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/hotspot/applications/${appItem.id}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ routerId: selectedRouterId || appItem.routerId || undefined }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        application?: HotspotVoucherApplication;
+        session?: HotspotSession;
+        error?: string;
+      };
+      if (!res.ok || !data.application || !data.session) {
+        setFeedback({
+          type: 'err',
+          msg: data.error || t('Imeshindwa kuthibitisha ombi.', 'Could not approve application.'),
+        });
+        return;
+      }
+      setApplications((prev) =>
+        prev.map((a) => (a.id === data.application!.id ? data.application! : a))
+      );
+      setSessions((prev) => [data.session!, ...prev]);
+      setLastApprovedBanner({ application: data.application, session: data.session });
+      setFeedback({
+        type: 'ok',
+        msg: t(
+          `Vocha ${data.session.voucherCode} imetolewa kwa ${appItem.customerName} na SMS imetumwa kwa ${appItem.customerPhone}!`,
+          `Voucher ${data.session.voucherCode} issued to ${appItem.customerName} and SMS dispatched to ${appItem.customerPhone}!`
+        ),
+      });
+      onOutboxUpdated?.();
+    } finally {
+      setProcessingAppId(null);
+    }
+  };
+
+  const handleRejectApplication = async (appItem: HotspotVoucherApplication) => {
+    if (!canTransact || isOffline) return;
+    setProcessingAppId(appItem.id);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/hotspot/applications/${appItem.id}/reject`, {
+        method: 'POST',
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        application?: HotspotVoucherApplication;
+        error?: string;
+      };
+      if (!res.ok || !data.application) {
+        setFeedback({
+          type: 'err',
+          msg: data.error || t('Imeshindwa kukataa ombi.', 'Could not reject application.'),
+        });
+        return;
+      }
+      setApplications((prev) =>
+        prev.map((a) => (a.id === data.application!.id ? data.application! : a))
+      );
+      setFeedback({
+        type: 'ok',
+        msg: t(`Ombi ${appItem.applicationCode} limekataliwa.`, `Request ${appItem.applicationCode} rejected.`),
+      });
+    } finally {
+      setProcessingAppId(null);
     }
   };
 
@@ -528,7 +635,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 self-start">
+        <div className="flex flex-wrap items-center gap-2 self-start">
           <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1">
             <button
               type="button"
@@ -539,7 +646,26 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                   : 'text-slate-600 hover:bg-slate-50'
               }`}
             >
-              {t(`Vifurushi Hai (${activeSessions.length})`, `Active Sessions (${activeSessions.length})`)}
+              {t(`Vifurushi Hai (${activeSessions.length})`, `Active (${activeSessions.length})`)}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('APPLIED')}
+              className={`min-h-[38px] px-3.5 rounded-lg text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 ${
+                subTab === 'APPLIED'
+                  ? 'bg-royal-900 text-amber-400'
+                  : pendingApplications.length > 0
+                    ? 'bg-amber-50 text-amber-900 hover:bg-amber-100'
+                    : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Ticket className="w-3.5 h-3.5" />
+              <span>APPLIED VOUCHERS</span>
+              {pendingApplications.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-royal-950 text-[10px] font-black">
+                  {pendingApplications.length}
+                </span>
+              )}
             </button>
             {canConfigure && (
               <button
@@ -551,10 +677,23 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                     : 'text-slate-600 hover:bg-slate-50'
                 }`}
               >
-                {t('Router & Bei', 'Routers & Plans')}
+                {t('Routers & Bei', 'Routers & Plans')}
               </button>
             )}
           </div>
+          <button
+            type="button"
+            onClick={() =>
+              void copyText(
+                'portal-url',
+                `${typeof window !== 'undefined' ? window.location.origin : ''}/wifi`
+              )
+            }
+            className="min-h-[40px] px-3 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-bold text-royal-950 inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            {copiedKey === 'portal-url' ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5 text-amber-700" />}
+            <span>{copiedKey === 'portal-url' ? t('Link Imenakiliwa!', 'Link Copied!') : t('Link ya Wateja (/wifi)', 'Customer Wi-Fi Link')}</span>
+          </button>
           <button
             type="button"
             onClick={() => void loadState()}
@@ -647,6 +786,234 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
           }`}
         >
           {feedback.msg}
+        </div>
+      )}
+
+      {subTab === 'APPLIED' && (
+        <div className="space-y-5">
+          {/* Customer Portal Link Banner */}
+          <div className="rounded-2xl border border-royal-900/15 bg-gradient-to-r from-royal-950 to-royal-900 text-white p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
+                {t('LINK YA WATEJA WA WI-FI (BILA LOGIN YA WAFANYAKAZI)', 'CUSTOMER WI-FI SELF-SERVICE LINK (NO STAFF LOGIN)')}
+              </div>
+              <div className="font-mono text-xs sm:text-sm text-blue-100 break-all">
+                {typeof window !== 'undefined' ? `${window.location.origin}/wifi` : '/wifi'}
+              </div>
+              <p className="text-[11px] text-blue-200">
+                {t(
+                  'Mpe mteja link hii au iweke kwenye Captive Portal Redirect ya Router. Akijaza jina, simu na aina ya simu, ombi linaingia hapa kwenye APPLIED VOUCHERS.',
+                  'Share this link or set it as your Router Captive Portal Redirect URL. Customer requests appear here immediately.'
+                )}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                void copyText(
+                  'applied-portal-url',
+                  `${typeof window !== 'undefined' ? window.location.origin : ''}/wifi`
+                )
+              }
+              className="min-h-[42px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer shrink-0"
+            >
+              {copiedKey === 'applied-portal-url' ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+              <span>{copiedKey === 'applied-portal-url' ? t('Imenakiliwa!', 'Copied!') : t('Nakili Link ya Wateja', 'Copy Customer Link')}</span>
+            </button>
+          </div>
+
+          {lastApprovedBanner && (
+            <div className="rounded-2xl border-2 border-emerald-500 bg-emerald-50 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+              <div className="space-y-1">
+                <div className="text-xs font-bold uppercase text-emerald-700">
+                  {t('VOCHA IMETOLEWA & SMS IMETUMWA!', 'VOUCHER ISSUED & SMS DISPATCHED!')}
+                </div>
+                <div className="font-display text-lg font-extrabold text-royal-950">
+                  {lastApprovedBanner.application.customerName} ({lastApprovedBanner.application.deviceType})
+                </div>
+                <div className="text-xs text-slate-700">
+                  {t('Msomee mteja kodi hii au mwambie aangalie simu yake:', 'Read this voucher code to the customer or confirm SMS delivery:')}
+                </div>
+                <div className="font-mono text-2xl sm:text-3xl font-black text-emerald-700 tracking-widest">
+                  {lastApprovedBanner.session.voucherCode}
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => handlePrintVoucher(lastApprovedBanner.session)}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-white border border-emerald-300 text-emerald-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>{t('Print Risiti', 'Print')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSendSessionMessage(lastApprovedBanner.session, 'WHATSAPP')}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>WhatsApp</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Search & List */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-bold text-royal-950">
+                  {t('APPLIED VOUCHERS — Maombi ya Wateja', 'APPLIED VOUCHERS — Customer Requests')}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {t(
+                    'Mteja akifika kulipa, muulize jina lake au kodi ya ombi (AVW-XXXX), kisha bonyeza Thibitisha & Tuma Vocha.',
+                    'When a customer pays, ask their name or request code (AVW-XXXX), then click Confirm & Send Voucher.'
+                  )}
+                </p>
+              </div>
+              <input
+                type="search"
+                value={appSearch}
+                onChange={(e) => setAppSearch(e.target.value)}
+                placeholder={t('Tafuta jina, simu, kifaa au kodi...', 'Search name, phone, device or code...')}
+                className="w-full sm:w-72 h-10 px-3.5 rounded-xl border border-slate-200 text-xs"
+              />
+            </div>
+
+            {filteredApplications.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-500">
+                {t(
+                  'Hakuna maombi ya vocha kutoka kwa wateja kwa sasa.',
+                  'No customer voucher applications found yet.'
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {filteredApplications.map((appItem) => {
+                  const isPending = appItem.status === 'PENDING';
+                  return (
+                    <div
+                      key={appItem.id}
+                      className={`rounded-2xl border p-4 space-y-3 ${
+                        isPending
+                          ? 'border-amber-300 bg-amber-50/60 shadow-xs'
+                          : appItem.status === 'APPROVED'
+                            ? 'border-emerald-200 bg-emerald-50/30'
+                            : 'border-slate-200 bg-slate-50 opacity-75'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-xs font-extrabold px-2 py-0.5 rounded bg-royal-900 text-amber-400">
+                              {appItem.applicationCode}
+                            </span>
+                            <span
+                              className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full ${
+                                isPending
+                                  ? 'bg-amber-200 text-amber-950'
+                                  : appItem.status === 'APPROVED'
+                                    ? 'bg-emerald-200 text-emerald-950'
+                                    : 'bg-slate-200 text-slate-700'
+                              }`}
+                            >
+                              {appItem.status}
+                            </span>
+                          </div>
+                          <h3 className="font-display text-base font-extrabold text-royal-950 mt-1.5">
+                            {appItem.customerName}
+                          </h3>
+                          <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-0.5">
+                            <span className="font-mono font-semibold">{appItem.customerPhone}</span>
+                            <span className="inline-flex items-center gap-1">
+                              <Smartphone className="w-3 h-3" /> {appItem.deviceType}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="font-mono text-sm font-black text-royal-950">
+                            {formatTzs(appItem.planPriceTzs)}
+                          </div>
+                          <div className="text-[11px] font-semibold text-slate-500">
+                            {appItem.planName}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-2">
+                        <span>
+                          {t('Malipo:', 'Pay:')} <strong>{appItem.paymentPreference.replace('_', ' ')}</strong>
+                        </span>
+                        <span>{formatDateTime(appItem.createdAt)}</span>
+                      </div>
+
+                      {appItem.status === 'APPROVED' && appItem.voucherCodeIssued && (
+                        <div className="rounded-xl bg-white border border-emerald-200 px-3 py-2 flex items-center justify-between text-xs">
+                          <span>
+                            {t('Vocha:', 'Voucher:')}{' '}
+                            <strong className="font-mono text-emerald-700 text-sm">
+                              {appItem.voucherCodeIssued}
+                            </strong>
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            {appItem.processedByName || ''}
+                          </span>
+                        </div>
+                      )}
+
+                      {isPending && canTransact && (
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={processingAppId === appItem.id}
+                            onClick={() => void handleApproveApplication(appItem)}
+                            className="flex-1 min-h-[40px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                          >
+                            <UserCheck className="w-4 h-4" />
+                            <span>
+                              {processingAppId === appItem.id
+                                ? t('Inathibitisha...', 'Confirming...')
+                                : t('Thibitisha & Tuma SMS', 'Confirm & Send SMS')}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={processingAppId === appItem.id}
+                            onClick={() => void handleRejectApplication(appItem)}
+                            className="min-h-[40px] px-3 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                          >
+                            <XCircle className="w-4 h-4" />
+                            <span>{t('Kataa', 'Reject')}</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {canDelete && (
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPendingDelete({
+                                kind: 'APPLICATION',
+                                id: appItem.id,
+                                label: `${appItem.applicationCode} (${appItem.customerName})`,
+                              })
+                            }
+                            className="text-[11px] text-slate-400 hover:text-red-600 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>{t('Futa (Owner)', 'Delete')}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1135,12 +1502,25 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                     <span>{t('Nakili', 'Copy')}</span>
                   </button>
                 </div>
-                <div className="text-[11px] font-mono text-slate-700 bg-white/70 p-2 rounded">
-                  POST {typeof window !== 'undefined' ? window.location.origin : ''}/api/hotspot/router-sync
-                  <br />
-                  Header: Authorization: Bearer {revealedRouterToken.token}
-                  <br />
-                  Body: {'{"routerId":"'}{revealedRouterToken.routerId}{'"}'}
+                <div className="text-[11px] font-mono text-slate-700 bg-white/70 p-2 rounded space-y-1">
+                  <div>
+                    <strong>1. Sensor ya Kukata Muda (Auto-Sync every 15-30s):</strong>
+                    <br />
+                    POST {typeof window !== 'undefined' ? window.location.origin : ''}/api/hotspot/router-sync
+                  </div>
+                  <div>
+                    <strong>2. Uhakiki wa Vocha wa Router (Captive Login Verify):</strong>
+                    <br />
+                    POST {typeof window !== 'undefined' ? window.location.origin : ''}/api/hotspot/router-verify-voucher
+                  </div>
+                  <div>
+                    <strong>3. Customer Captive Portal Redirect URL:</strong>
+                    <br />
+                    {typeof window !== 'undefined' ? window.location.origin : ''}/wifi?router={revealedRouterToken.routerId}&amp;mac=$(mac)&amp;ip=$(ip)
+                  </div>
+                  <div>
+                    Header: Authorization: Bearer {revealedRouterToken.token}
+                  </div>
                 </div>
               </div>
             )}
@@ -1153,10 +1533,23 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                       {r.name} · <span className="font-mono">{r.ssid}</span>
                     </div>
                     <div className="text-slate-500">
-                      {r.routerType.replace('_', ' ')} · {r.ipOrHost || '192.168.1.1'}
+                      {r.routerType.replace(/_/g, ' ')} · {r.ipOrHost || '192.168.1.1'}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void copyText(
+                          `rlink-${r.id}`,
+                          `${typeof window !== 'undefined' ? window.location.origin : ''}/wifi?router=${r.id}&ssid=${encodeURIComponent(r.ssid)}`
+                        )
+                      }
+                      className="min-h-[34px] px-2.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-royal-950 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      {copiedKey === `rlink-${r.id}` ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5 text-amber-700" />}
+                      <span>{copiedKey === `rlink-${r.id}` ? t('Imenakiliwa', 'Copied') : t('Link ya Wi-Fi', 'Portal Link')}</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => void handleRotateRouterToken(r)}
@@ -1187,14 +1580,14 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveRouter} className="pt-3 border-t border-slate-100 space-y-3">
-              <div className="text-xs font-bold text-royal-950">{t('Ongeza Halotel / Hotspot Router', 'Add Halotel / Hotspot Router')}</div>
+              <div className="text-xs font-bold text-royal-950">{t('Sajili Router ya Aina Yoyote (Multi-Router Support)', 'Register Any Wi-Fi Router (Multi-Router)')}</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <input
                   type="text"
                   required
                   value={routerName}
                   onChange={(e) => setRouterName(e.target.value)}
-                  placeholder={t('Jina la Router (Mf: Hotspot counter)', 'Router Name (e.g., Counter Wi-Fi)')}
+                  placeholder={t('Jina la Router (Mf: MikroTik Main / Huawei 5G)', 'Router Name (e.g., Counter Wi-Fi)')}
                   className="sm:col-span-2 h-10 px-3 rounded-xl border border-slate-300 text-xs"
                 />
                 <select
@@ -1202,10 +1595,14 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                   onChange={(e) => setRouterType(e.target.value as HotspotRouterType)}
                   className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs"
                 >
+                  <option value="MIKROTIK">MikroTik RouterOS (Captive + API)</option>
+                  <option value="HUAWEI_CPE">Huawei 4G/5G CPE Router</option>
+                  <option value="ZTE_CPE">ZTE / Halotel 4G CPE Router</option>
+                  <option value="TPLINK_OMADA">TP-Link Omada / EAP Hotspot</option>
                   <option value="HALOTEL_ROUTER">Halotel SIM Router</option>
-                  <option value="MIKROTIK">MikroTik RouterOS</option>
-                  <option value="OPENWRT">OpenWrt Gateway</option>
-                  <option value="MANUAL_GATEWAY">Manual Gateway</option>
+                  <option value="OPENWRT">OpenWrt / NoDogSplash / CoovaChilli</option>
+                  <option value="GENERIC_PORTAL">Generic Captive Portal / Starlink</option>
+                  <option value="MANUAL_GATEWAY">Manual Counter Gateway</option>
                 </select>
                 <input
                   type="text"

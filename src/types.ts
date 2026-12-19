@@ -201,7 +201,9 @@ export type AuditAction =
   | 'BRANCH_UPDATED'
   | 'BRANCH_DELETED'
   | 'STAFF_UPDATED'
-  | 'SETTINGS_UPDATED';
+  | 'SETTINGS_UPDATED'
+  | 'HOTSPOT_VOUCHER_ISSUED'
+  | 'HOTSPOT_VOUCHER_REVOKED';
 
 export interface AuditLogEntry {
   id: string;

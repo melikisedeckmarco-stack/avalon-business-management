@@ -13,6 +13,7 @@ import { HotspotView } from './components/HotspotView';
 import { LedgerView } from './components/LedgerView';
 import { LoginScreen } from './components/LoginScreen';
 import { PublicWebsiteLanding } from './components/PublicWebsiteLanding';
+import { PublicWifiPortal } from './components/PublicWifiPortal';
 import { MessagingCenterView } from './components/MessagingCenterView';
 import { auth, signInWithGoogle, signOutFirebase } from './firebase';
 import {
@@ -190,6 +191,18 @@ export default function App() {
       window.location.search.includes('view=login')
     );
   });
+  const [isWifiPortalRoute, setIsWifiPortalRoute] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const p = window.location.pathname.toLowerCase();
+    const s = window.location.search.toLowerCase();
+    return (
+      p === '/wifi' ||
+      p === '/portal' ||
+      p === '/wifi-portal' ||
+      s.includes('wifi=1') ||
+      s.includes('portal=1')
+    );
+  });
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -197,6 +210,15 @@ export default function App() {
       setShowLoginView(
         window.location.pathname === '/login' ||
           window.location.search.includes('view=login')
+      );
+      const p = window.location.pathname.toLowerCase();
+      const s = window.location.search.toLowerCase();
+      setIsWifiPortalRoute(
+        p === '/wifi' ||
+          p === '/portal' ||
+          p === '/wifi-portal' ||
+          s.includes('wifi=1') ||
+          s.includes('portal=1')
       );
     };
     window.addEventListener('popstate', onPopState);
@@ -1952,6 +1974,15 @@ export default function App() {
     }
   };
 
+  if (isWifiPortalRoute) {
+    return (
+      <>
+        <PublicWifiPortal />
+        <PWAOfflineBanner isOffline={isOffline} />
+      </>
+    );
+  }
+
   if (isHydratingAuth && !user) {
     return (
       <div className="min-h-screen bg-royal-950 text-white flex flex-col items-center justify-center p-6 text-center space-y-4">
@@ -1980,6 +2011,12 @@ export default function App() {
               setShowLoginView(true);
               if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
                 window.history.pushState({}, '', '/login');
+              }
+            }}
+            onOpenWifiPortal={() => {
+              setIsWifiPortalRoute(true);
+              if (typeof window !== 'undefined' && window.location.pathname !== '/wifi') {
+                window.history.pushState({}, '', '/wifi');
               }
             }}
           />

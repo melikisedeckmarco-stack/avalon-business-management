@@ -40,6 +40,8 @@ import type {
   HotspotRouterType,
   HotspotSession,
   HotspotSessionStatus,
+  HotspotVoucherApplication,
+  VoucherApplicationStatus,
   MessageChannel,
   MessageOutboxItem,
   MessageOutboxStatus,
@@ -975,6 +977,34 @@ function runMigrations(db: DatabaseSync): void {
         CREATE INDEX IF NOT EXISTS idx_hotspot_sessions_status_exp
           ON hotspot_sessions(status, expires_at);
 
+        CREATE TABLE IF NOT EXISTS hotspot_voucher_applications (
+          id TEXT PRIMARY KEY,
+          application_code TEXT UNIQUE NOT NULL,
+          customer_name TEXT NOT NULL,
+          customer_phone TEXT NOT NULL,
+          device_type TEXT NOT NULL DEFAULT '',
+          device_mac TEXT NOT NULL DEFAULT '',
+          plan_id TEXT NOT NULL,
+          plan_name TEXT NOT NULL,
+          plan_price_tzs INTEGER NOT NULL,
+          plan_duration_minutes INTEGER NOT NULL,
+          payment_preference TEXT NOT NULL DEFAULT 'CASH_COUNTER',
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          router_id TEXT,
+          router_name TEXT,
+          branch_id TEXT,
+          voucher_code_issued TEXT,
+          issued_session_id TEXT,
+          processed_by_user_id TEXT,
+          processed_by_name TEXT,
+          created_at TEXT NOT NULL,
+          processed_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_hotspot_apps_status_created
+          ON hotspot_voucher_applications(status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_hotspot_apps_code
+          ON hotspot_voucher_applications(application_code);
+
         CREATE TABLE IF NOT EXISTS message_outbox (
           id TEXT PRIMARY KEY,
           channel TEXT NOT NULL,
@@ -1205,6 +1235,52 @@ function runMigrations(db: DatabaseSync): void {
       db.prepare(
         `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
       ).run('010_contacts_directory', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied011 = db
+    .prepare(`SELECT version FROM schema_migrations WHERE version = ?`)
+    .get('011_hotspot_voucher_applications');
+  if (!applied011) {
+    const nowIso = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS hotspot_voucher_applications (
+          id TEXT PRIMARY KEY,
+          application_code TEXT UNIQUE NOT NULL,
+          customer_name TEXT NOT NULL,
+          customer_phone TEXT NOT NULL,
+          device_type TEXT NOT NULL DEFAULT '',
+          device_mac TEXT NOT NULL DEFAULT '',
+          plan_id TEXT NOT NULL,
+          plan_name TEXT NOT NULL,
+          plan_price_tzs INTEGER NOT NULL,
+          plan_duration_minutes INTEGER NOT NULL,
+          payment_preference TEXT NOT NULL DEFAULT 'CASH_COUNTER',
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          router_id TEXT,
+          router_name TEXT,
+          branch_id TEXT,
+          voucher_code_issued TEXT,
+          issued_session_id TEXT,
+          processed_by_user_id TEXT,
+          processed_by_name TEXT,
+          created_at TEXT NOT NULL,
+          processed_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_hotspot_apps_status_created
+          ON hotspot_voucher_applications(status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_hotspot_apps_code
+          ON hotspot_voucher_applications(application_code);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('011_hotspot_voucher_applications', nowIso);
       db.exec('COMMIT;');
     } catch (err) {
       db.exec('ROLLBACK;');
@@ -4003,6 +4079,342 @@ export function markHotspotSessionsRouterSynced(sessionIds: string[]): number {
       .prepare(`UPDATE hotspot_sessions SET router_disconnect_synced = 1 WHERE id IN (${ph})`)
       .run(...sessionIds);
     return Number(res.changes || 0);
+  });
+}
+
+function mapHotspotApplicationRow(r: {
+  id: string;
+  application_code: string;
+  customer_name: string;
+  customer_phone: string;
+  device_type: string;
+  device_mac: string;
+  plan_id: string;
+  plan_name: string;
+  plan_price_tzs: number;
+  plan_duration_minutes: number;
+  payment_preference: 'CASH_COUNTER' | 'MOBILE_MONEY' | 'HALOPESA';
+  status: VoucherApplicationStatus;
+  router_id: string | null;
+  router_name: string | null;
+  branch_id: string | null;
+  voucher_code_issued: string | null;
+  issued_session_id: string | null;
+  processed_by_user_id: string | null;
+  processed_by_name: string | null;
+  created_at: string;
+  processed_at: string | null;
+}): HotspotVoucherApplication {
+  return {
+    id: r.id,
+    applicationCode: r.application_code,
+    customerName: r.customer_name,
+    customerPhone: r.customer_phone,
+    deviceType: r.device_type,
+    deviceMac: r.device_mac,
+    planId: r.plan_id,
+    planName: r.plan_name,
+    planPriceTzs: Number(r.plan_price_tzs || 0),
+    planDurationMinutes: Number(r.plan_duration_minutes || 0),
+    paymentPreference: r.payment_preference,
+    status: r.status,
+    routerId: r.router_id,
+    routerName: r.router_name || undefined,
+    branchId: r.branch_id,
+    voucherCodeIssued: r.voucher_code_issued || undefined,
+    issuedSessionId: r.issued_session_id || undefined,
+    processedByUserId: r.processed_by_user_id || undefined,
+    processedByName: r.processed_by_name || undefined,
+    createdAt: r.created_at,
+    processedAt: r.processed_at,
+  };
+}
+
+export function expireDueHotspotVoucherApplications(maxAgeHours = 48): number {
+  const db = ensureDb();
+  const thresholdIso = new Date(Date.now() - maxAgeHours * 3600_000).toISOString();
+  const res = db
+    .prepare(
+      `UPDATE hotspot_voucher_applications
+       SET status = 'EXPIRED'
+       WHERE status = 'PENDING' AND created_at < ?`
+    )
+    .run(thresholdIso);
+  return Number(res.changes || 0);
+}
+
+export function listHotspotVoucherApplications(options: {
+  status?: string;
+  branchId?: string | null;
+  limit?: number;
+} = {}): HotspotVoucherApplication[] {
+  expireDueHotspotVoucherApplications();
+  const db = ensureDb();
+  const limit = Math.max(1, Math.min(200, options.limit || 100));
+
+  let sql = `SELECT * FROM hotspot_voucher_applications`;
+  const conditions: string[] = [];
+  const args: Array<string | number | null> = [];
+
+  if (options.status && options.status !== 'ALL') {
+    conditions.push(`status = ?`);
+    args.push(options.status.toUpperCase());
+  }
+  if (options.branchId) {
+    conditions.push(`(branch_id = ? OR branch_id IS NULL)`);
+    args.push(options.branchId);
+  }
+
+  if (conditions.length > 0) {
+    sql += ` WHERE ` + conditions.join(' AND ');
+  }
+  sql += ` ORDER BY created_at DESC LIMIT ?`;
+  args.push(limit);
+
+  const rows = db.prepare(sql).all(...args) as Parameters<typeof mapHotspotApplicationRow>[0][];
+  return rows.map(mapHotspotApplicationRow);
+}
+
+export function findHotspotVoucherApplicationByCode(code: string): HotspotVoucherApplication | null {
+  const cleanCode = code.trim().toUpperCase();
+  if (!cleanCode) return null;
+  const db = ensureDb();
+  const row = db
+    .prepare(`SELECT * FROM hotspot_voucher_applications WHERE application_code = ? LIMIT 1`)
+    .get(cleanCode) as Parameters<typeof mapHotspotApplicationRow>[0] | undefined;
+  return row ? mapHotspotApplicationRow(row) : null;
+}
+
+export function createHotspotVoucherApplication(params: {
+  customerName: string;
+  customerPhone: string;
+  deviceType?: string;
+  deviceMac?: string;
+  planId: string;
+  routerId?: string | null;
+  branchId?: string | null;
+  paymentPreference?: 'CASH_COUNTER' | 'MOBILE_MONEY' | 'HALOPESA';
+}): HotspotVoucherApplication {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const plans = listHotspotPlans(false);
+    const plan = plans.find((p) => p.id === params.planId && p.active) ||
+                 plans.find((p) => p.id === params.planId);
+    if (!plan) {
+      throw new Error('Kifurushi cha Wi-Fi hakikupatikana.');
+    }
+
+    const router = params.routerId ? listHotspotRouters().find((r) => r.id === params.routerId) : null;
+    const branchId = params.branchId || router?.branchId || null;
+    const routerName = router?.name || null;
+
+    const id = `vapp-${crypto.randomUUID().slice(0, 10)}`;
+    const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+    const applicationCode = `AVW-${randomSuffix}`;
+    const nowIso = new Date().toISOString();
+
+    db.prepare(`
+      INSERT INTO hotspot_voucher_applications (
+        id, application_code, customer_name, customer_phone, device_type, device_mac,
+        plan_id, plan_name, plan_price_tzs, plan_duration_minutes, payment_preference,
+        status, router_id, router_name, branch_id, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?)
+    `).run(
+      id,
+      applicationCode,
+      params.customerName.trim(),
+      params.customerPhone.trim(),
+      (params.deviceType || 'Smart Device').trim(),
+      (params.deviceMac || '').trim().toUpperCase(),
+      plan.id,
+      plan.name,
+      plan.priceTzs,
+      plan.durationMinutes,
+      params.paymentPreference || 'CASH_COUNTER',
+      router?.id || null,
+      routerName,
+      branchId,
+      nowIso
+    );
+
+    const row = db
+      .prepare(`SELECT * FROM hotspot_voucher_applications WHERE id = ?`)
+      .get(id) as Parameters<typeof mapHotspotApplicationRow>[0];
+    return mapHotspotApplicationRow(row);
+  });
+}
+
+export function approveHotspotVoucherApplication(params: {
+  applicationId: string;
+  processedByUserId: string;
+  processedByName: string;
+  overrideRouterId?: string | null;
+}): { application: HotspotVoucherApplication; session: HotspotSession } {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const existing = db
+      .prepare(`SELECT * FROM hotspot_voucher_applications WHERE id = ?`)
+      .get(params.applicationId) as Parameters<typeof mapHotspotApplicationRow>[0] | undefined;
+    if (!existing) {
+      throw new Error('Ombi la vocha halikupatikana.');
+    }
+    if (existing.status !== 'PENDING') {
+      throw new Error(`Ombi hili lilikwishashughulikiwa tayari (${existing.status}).`);
+    }
+
+    const plans = listHotspotPlans(false);
+    const plan = plans.find((p) => p.id === existing.plan_id) || {
+      id: existing.plan_id,
+      name: existing.plan_name,
+      durationMinutes: existing.plan_duration_minutes,
+      priceTzs: existing.plan_price_tzs,
+      speedLimitMbps: 3,
+      dataCapMb: 0,
+      active: true,
+      createdAt: existing.created_at,
+    };
+
+    const targetRouterId = params.overrideRouterId || existing.router_id || null;
+    const router = targetRouterId ? listHotspotRouters().find((r) => r.id === targetRouterId) : null;
+
+    const session = createHotspotSession({
+      customerName: existing.customer_name,
+      customerPhone: existing.customer_phone,
+      customerMac: existing.device_mac || '',
+      customerIp: '',
+      routerId: router?.id || null,
+      routerName: router?.name || existing.router_name || null,
+      plan,
+      paymentMethod: existing.payment_preference === 'MOBILE_MONEY' ? 'MOBILE_MONEY' : 'CASH',
+      createdByUserId: params.processedByUserId,
+      createdByName: params.processedByName,
+      branchId: existing.branch_id || router?.branchId || null,
+    });
+
+    const nowIso = new Date().toISOString();
+    db.prepare(`
+      UPDATE hotspot_voucher_applications
+      SET status = 'APPROVED',
+          voucher_code_issued = ?,
+          issued_session_id = ?,
+          processed_by_user_id = ?,
+          processed_by_name = ?,
+          processed_at = ?
+      WHERE id = ?
+    `).run(
+      session.voucherCode,
+      session.id,
+      params.processedByUserId,
+      params.processedByName,
+      nowIso,
+      params.applicationId
+    );
+
+    // Auto-dispatch SMS/WhatsApp message to customer if phone number provided
+    if (existing.customer_phone && existing.customer_phone.length >= 9) {
+      const msgBody = `Habari ${existing.customer_name}, vocha yako ya Avalon Wi-Fi imewashwa! Vocha: ${session.voucherCode}. Kifurushi: ${plan.name}. Unganisha Wi-Fi ya '${router?.ssid || 'Avalon Wi-Fi'}' kuanza kutumia intaneti yenye kasi!`;
+      enqueueOutboxMessage({
+        channel: 'SMS',
+        recipient: existing.customer_phone,
+        subject: 'Vocha ya Avalon Wi-Fi',
+        body: msgBody,
+        messageKind: 'HOTSPOT_VOUCHER',
+        relatedEntityType: 'HOTSPOT_SESSION',
+        relatedEntityId: session.id,
+        branchId: existing.branch_id,
+        createdByUserId: params.processedByUserId,
+        createdByName: params.processedByName,
+      });
+    }
+
+    const updatedApp = db
+      .prepare(`SELECT * FROM hotspot_voucher_applications WHERE id = ?`)
+      .get(params.applicationId) as Parameters<typeof mapHotspotApplicationRow>[0];
+
+    return {
+      application: mapHotspotApplicationRow(updatedApp),
+      session,
+    };
+  });
+}
+
+export function rejectHotspotVoucherApplication(
+  applicationId: string,
+  processedByUserId: string,
+  processedByName: string
+): HotspotVoucherApplication | null {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const nowIso = new Date().toISOString();
+    const res = db
+      .prepare(
+        `UPDATE hotspot_voucher_applications
+         SET status = 'REJECTED',
+             processed_by_user_id = ?,
+             processed_by_name = ?,
+             processed_at = ?
+         WHERE id = ? AND status = 'PENDING'`
+      )
+      .run(processedByUserId, processedByName, nowIso, applicationId);
+    if (!res.changes) return null;
+    const row = db
+      .prepare(`SELECT * FROM hotspot_voucher_applications WHERE id = ?`)
+      .get(applicationId) as Parameters<typeof mapHotspotApplicationRow>[0];
+    return mapHotspotApplicationRow(row);
+  });
+}
+
+export function deleteHotspotVoucherApplication(applicationId: string): boolean {
+  const db = ensureDb();
+  const res = db.prepare(`DELETE FROM hotspot_voucher_applications WHERE id = ?`).run(applicationId);
+  return Number(res.changes || 0) > 0;
+}
+
+export function findHotspotSessionByVoucher(voucherCode: string): HotspotSession | null {
+  expireDueHotspotSessions();
+  const cleanCode = voucherCode.trim().toUpperCase();
+  if (!cleanCode) return null;
+  const db = ensureDb();
+  const row = db
+    .prepare(`SELECT * FROM hotspot_sessions WHERE voucher_code = ? LIMIT 1`)
+    .get(cleanCode) as Parameters<typeof mapHotspotSessionRow>[0] | undefined;
+  return row ? mapHotspotSessionRow(row) : null;
+}
+
+export function bindHotspotSessionDevice(
+  sessionId: string,
+  customerMac: string,
+  customerIp: string,
+  routerId?: string,
+  routerName?: string
+): HotspotSession | null {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const existing = db
+      .prepare(`SELECT * FROM hotspot_sessions WHERE id = ?`)
+      .get(sessionId) as Parameters<typeof mapHotspotSessionRow>[0] | undefined;
+    if (!existing) return null;
+
+    const cleanMac = customerMac.trim().toUpperCase();
+    const cleanIp = customerIp.trim();
+    const nextMac = existing.customer_mac || cleanMac;
+    const nextIp = cleanIp || existing.customer_ip;
+    const nextRouterId = existing.router_id || routerId || null;
+    const nextRouterName = existing.router_name || routerName || null;
+
+    db.prepare(`
+      UPDATE hotspot_sessions
+      SET customer_mac = ?,
+          customer_ip = ?,
+          router_id = ?,
+          router_name = ?
+      WHERE id = ?
+    `).run(nextMac, nextIp, nextRouterId, nextRouterName, sessionId);
+
+    const updated = db
+      .prepare(`SELECT * FROM hotspot_sessions WHERE id = ?`)
+      .get(sessionId) as Parameters<typeof mapHotspotSessionRow>[0];
+    return mapHotspotSessionRow(updated);
   });
 }
 

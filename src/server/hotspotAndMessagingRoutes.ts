@@ -1,9 +1,11 @@
+import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import type express from 'express';
 import nodemailer, { type Transporter } from 'nodemailer';
 import {
   appendMoneyAuditDirect,
+  bindHotspotSessionDevice,
   createHotspotSession,
   expireDueHotspotSessions,
   extendHotspotSession,
@@ -32,10 +34,20 @@ import {
   enqueueOutboxMessage,
   listUnifiedContacts,
   upsertContactsBatch,
+  listHotspotVoucherApplications,
+  createHotspotVoucherApplication,
+  approveHotspotVoucherApplication,
+  rejectHotspotVoucherApplication,
+  deleteHotspotVoucherApplication,
+  findHotspotVoucherApplicationByCode,
+  findHotspotSessionByVoucher,
+  expireDueHotspotVoucherApplications,
 } from '../db/sqliteStore.ts';
 import type {
   HotspotRouterType,
   HotspotSession,
+  HotspotVoucherApplication,
+  VoucherApplicationStatus,
   MessageChannel,
   MessageOutboxItem,
   MessagingSettings,
@@ -463,6 +475,7 @@ export function startHotspotAndMessagingWorkers(): void {
     hotspotExpiryTimer = setInterval(() => {
       try {
         expireDueHotspotSessions();
+        expireDueHotspotVoucherApplications();
       } catch {
         // Ignore transient SQLite lock
       }
@@ -493,22 +506,36 @@ export function registerHotspotAndMessagingRoutes(
   requireAuth: RequireAuthMiddleware
 ): void {
   // =========================================================================
-  // HOTSPOT WI-FI (HALOTEL ROUTER / CAPTIVE VOUCHERS)
+  // HOTSPOT WI-FI (MULTI-ROUTER & APPLIED VOUCHERS)
   // =========================================================================
 
   app.get('/api/hotspot/state', requireAuth, (req: AuthedRequest, res) => {
     expireDueHotspotSessions();
+    expireDueHotspotVoucherApplications();
     const user = req.authUser!;
     const routers = listHotspotRouters();
     const plans = listHotspotPlans(false);
     const allSessions = listHotspotSessions(200);
+    const allApplications = listHotspotVoucherApplications({ limit: 150 });
     const sessions =
       user.role === 'OWNER' || user.role === 'AUDITOR'
         ? allSessions
         : allSessions.filter(
             (s) => !s.branchId || !user.branchId || s.branchId === user.branchId
           );
-    res.json({ routers, plans, sessions, serverTimeIso: new Date().toISOString() });
+    const applications =
+      user.role === 'OWNER' || user.role === 'AUDITOR'
+        ? allApplications
+        : allApplications.filter(
+            (a) => !a.branchId || !user.branchId || a.branchId === user.branchId
+          );
+    res.json({
+      routers,
+      plans,
+      sessions,
+      applications,
+      serverTimeIso: new Date().toISOString(),
+    });
   });
 
   app.post('/api/hotspot/plans', requireAuth, (req: AuthedRequest, res) => {
@@ -580,13 +607,21 @@ export function registerHotspotAndMessagingRoutes(
       res.status(400).json({ error: 'Jina la Router na Wi-Fi SSID vinahitajika.' });
       return;
     }
-    if (
-      routerTypeRaw !== 'HALOTEL_ROUTER' &&
-      routerTypeRaw !== 'MIKROTIK' &&
-      routerTypeRaw !== 'OPENWRT' &&
-      routerTypeRaw !== 'MANUAL_GATEWAY'
-    ) {
-      res.status(400).json({ error: 'Aina ya router si sahihi.' });
+    const validRouterTypes = new Set<string>([
+      'MIKROTIK',
+      'HUAWEI_CPE',
+      'ZTE_CPE',
+      'TPLINK_OMADA',
+      'HALOTEL_ROUTER',
+      'OPENWRT',
+      'GENERIC_PORTAL',
+      'MANUAL_GATEWAY',
+    ]);
+    if (!validRouterTypes.has(routerTypeRaw)) {
+      res.status(400).json({
+        error:
+          'Aina ya router si sahihi. Chagua MikroTik, Huawei, ZTE, TP-Link, Halotel, OpenWrt, Generic au Manual.',
+      });
       return;
     }
     const result = upsertHotspotRouter({
@@ -843,18 +878,26 @@ export function registerHotspotAndMessagingRoutes(
     }
 
     const syncData = listHotspotSessionsForRouterSync(verifiedRouter.id);
+    const nowMs = Date.now();
     res.json({
       ok: true,
       routerId: verifiedRouter.id,
+      routerType: verifiedRouter.routerType,
+      ssid: verifiedRouter.ssid,
       serverTimeIso: new Date().toISOString(),
       activeMacs: syncData.activeSessions.filter((s) => s.customerMac).map((s) => s.customerMac),
-      activeVouchers: syncData.activeSessions.map((s) => ({
-        id: s.id,
-        voucherCode: s.voucherCode,
-        customerMac: s.customerMac,
-        customerIp: s.customerIp,
-        expiresAt: s.expiresAt,
-      })),
+      activeVouchers: syncData.activeSessions.map((s) => {
+        const expMs = Date.parse(s.expiresAt);
+        return {
+          id: s.id,
+          voucherCode: s.voucherCode,
+          customerMac: s.customerMac,
+          customerIp: s.customerIp,
+          planName: s.planName,
+          expiresAt: s.expiresAt,
+          remainingSeconds: Number.isFinite(expMs) ? Math.max(0, Math.floor((expMs - nowMs) / 1000)) : 0,
+        };
+      }),
       disconnectList: syncData.pendingDisconnects.map((s) => ({
         id: s.id,
         voucherCode: s.voucherCode,
@@ -863,6 +906,451 @@ export function registerHotspotAndMessagingRoutes(
         status: s.status,
         expiredAt: s.expiredAt,
       })),
+    });
+  });
+
+  // Multi-router Captive Portal Voucher Verification & MAC Binding (Bearer Token Protected)
+  // MikroTik / Huawei / ZTE / TP-Link Omada / OpenWrt gateway calls this when user enters voucher.
+  app.post('/api/hotspot/router-verify-voucher', (req, res) => {
+    const authHeader = asStr(req.headers.authorization);
+    const token = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : asStr(req.headers['x-avalon-router-token']).trim();
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      routerId?: unknown;
+      voucherCode?: unknown;
+      customerMac?: unknown;
+      customerIp?: unknown;
+    };
+    const routerId = asStr(body.routerId).trim() || asStr(req.query.routerId).trim();
+    const verifiedRouter = verifyHotspotRouterToken(routerId, token);
+    if (!verifiedRouter) {
+      res.status(401).json({ authorized: false, error: 'Invalid routerId or Bearer bridge token.' });
+      return;
+    }
+
+    const voucherCode = asStr(body.voucherCode).trim().toUpperCase();
+    if (!voucherCode || voucherCode.length < 4) {
+      res.status(400).json({ authorized: false, error: 'Voucher code is required.' });
+      return;
+    }
+
+    const session = findHotspotSessionByVoucher(voucherCode);
+    if (!session) {
+      res.status(404).json({ authorized: false, error: 'Vocha haijapatikana.' });
+      return;
+    }
+    if (session.status !== 'ACTIVE') {
+      res.status(403).json({
+        authorized: false,
+        status: session.status,
+        error:
+          session.status === 'EXPIRED'
+            ? 'Muda wa vocha hii umekwisha.'
+            : `Vocha imefungwa (${session.revokedReason || session.status}).`,
+      });
+      return;
+    }
+
+    const suppliedMac = asStr(body.customerMac).trim().toUpperCase();
+    const suppliedIp = asStr(body.customerIp).trim();
+    if (session.customerMac && suppliedMac && session.customerMac !== suppliedMac) {
+      res.status(403).json({
+        authorized: false,
+        error: 'Vocha hii tayari imefungwa kwenye kifaa kingine.',
+      });
+      return;
+    }
+
+    const updated =
+      suppliedMac || suppliedIp
+        ? bindHotspotSessionDevice(
+            session.id,
+            suppliedMac,
+            suppliedIp,
+            verifiedRouter.id,
+            verifiedRouter.name
+          ) || session
+        : session;
+
+    const plans = listHotspotPlans(false);
+    const plan = plans.find((p) => p.id === updated.planId);
+    const remainingSeconds = Math.max(
+      0,
+      Math.floor((Date.parse(updated.expiresAt) - Date.now()) / 1000)
+    );
+
+    res.json({
+      authorized: remainingSeconds > 0,
+      voucherCode: updated.voucherCode,
+      planName: updated.planName,
+      speedLimitMbps: plan?.speedLimitMbps || 3,
+      dataCapMb: plan?.dataCapMb || 0,
+      expiresAt: updated.expiresAt,
+      remainingSeconds,
+      customerMac: updated.customerMac,
+      customerIp: updated.customerIp,
+    });
+  });
+
+  // =========================================================================
+  // STAFF: APPLIED VOUCHERS WORKFLOW (MAOMBI YA VOCHA KUTOKA KWA WATEJA)
+  // =========================================================================
+
+  app.get('/api/hotspot/applications', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const statusFilter = asStr(req.query.status).trim().toUpperCase() || 'ALL';
+    const allApps = listHotspotVoucherApplications({ status: statusFilter, limit: 150 });
+    const applications =
+      user.role === 'OWNER' || user.role === 'AUDITOR'
+        ? allApps
+        : allApps.filter((a) => !a.branchId || !user.branchId || a.branchId === user.branchId);
+    res.json({ applications, serverTimeIso: new Date().toISOString() });
+  });
+
+  app.post('/api/hotspot/applications/:id/approve', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Auditor ni wa ukaguzi tu, hawezi kuthibitisha vocha.' });
+      return;
+    }
+    const applicationId = asStr(req.params.id).trim();
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      routerId?: unknown;
+    };
+    const overrideRouterId = asStr(body.routerId).trim() || null;
+
+    try {
+      const { application, session } = approveHotspotVoucherApplication({
+        applicationId,
+        processedByUserId: user.id,
+        processedByName: user.name,
+        overrideRouterId,
+      });
+
+      appendMoneyAuditDirect({
+        userId: user.id,
+        userName: user.name,
+        userRole: user.role,
+        branchId: application.branchId || user.branchId || 'ALL',
+        deviceId: user.deviceId,
+        action: 'HOTSPOT_VOUCHER_ISSUED',
+        summary: `Approved customer applied voucher ${application.applicationCode} for ${application.customerName} (${session.voucherCode} · TZS ${session.amountTzs.toLocaleString()})`,
+        severity: 'INFO',
+      });
+
+      void flushQueuedMessages().catch(() => {});
+
+      res.json({ ok: true, application, session });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Imeshindwa kuthibitisha ombi.' });
+    }
+  });
+
+  app.post('/api/hotspot/applications/:id/reject', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Auditor ni wa ukaguzi tu.' });
+      return;
+    }
+    const applicationId = asStr(req.params.id).trim();
+    const updated = rejectHotspotVoucherApplication(applicationId, user.id, user.name);
+    if (!updated) {
+      res.status(404).json({ error: 'Ombi halikupatikana au lilishashughulikiwa.' });
+      return;
+    }
+    appendMoneyAuditDirect({
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      branchId: updated.branchId || user.branchId || 'ALL',
+      deviceId: user.deviceId,
+      action: 'HOTSPOT_VOUCHER_REVOKED',
+      summary: `Rejected applied voucher ${updated.applicationCode} (${updated.customerName})`,
+      severity: 'INFO',
+    });
+    res.json({ ok: true, application: updated });
+  });
+
+  app.delete('/api/hotspot/applications/:id', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta ombi la vocha.' });
+      return;
+    }
+    const id = asStr(req.params.id).trim();
+    const deleted = deleteHotspotVoucherApplication(id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Ombi halikupatikana.' });
+      return;
+    }
+    res.json({ ok: true, deletedId: id });
+  });
+
+  // =========================================================================
+  // PUBLIC CUSTOMER WI-FI CAPTIVE PORTAL API (ZERO STAFF AUTH / HARDENED)
+  // =========================================================================
+
+  const PORTAL_HMAC_SECRET =
+    (process.env.AVALON_AUTH_SECRET || '').trim() ||
+    crypto.randomBytes(32).toString('hex');
+
+  const publicPortalRateBuckets = new Map<string, { count: number; resetAt: number }>();
+  function checkPublicPortalRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
+    const now = Date.now();
+    // Prune stale entries occasionally
+    if (publicPortalRateBuckets.size > 2000) {
+      for (const [k, v] of publicPortalRateBuckets.entries()) {
+        if (v.resetAt <= now) publicPortalRateBuckets.delete(k);
+      }
+    }
+    const existing = publicPortalRateBuckets.get(key);
+    if (!existing || existing.resetAt <= now) {
+      publicPortalRateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+      return true;
+    }
+    if (existing.count >= maxRequests) {
+      return false;
+    }
+    existing.count += 1;
+    return true;
+  }
+
+  function getPublicClientIp(req: express.Request): string {
+    const fwd = asStr(req.headers['x-forwarded-for']).split(',')[0].trim();
+    return fwd || req.ip || 'unknown';
+  }
+
+  function signPublicApplicationToken(appId: string, code: string): string {
+    return crypto
+      .createHmac('sha256', PORTAL_HMAC_SECRET)
+      .update(`${appId}:${code}`)
+      .digest('hex')
+      .slice(0, 32);
+  }
+
+  // Public Info: Active Plans & Wi-Fi SSIDs only (no internal tokens, IPs, or customer logs)
+  app.get('/api/public/hotspot/portal-info', (_req, res) => {
+    expireDueHotspotSessions();
+    const plans = listHotspotPlans(true).map((p) => ({
+      id: p.id,
+      name: p.name,
+      durationMinutes: p.durationMinutes,
+      priceTzs: p.priceTzs,
+      speedLimitMbps: p.speedLimitMbps,
+      dataCapMb: p.dataCapMb,
+    }));
+    const routers = listHotspotRouters()
+      .filter((r) => r.active)
+      .map((r) => ({
+        id: r.id,
+        name: r.name,
+        ssid: r.ssid,
+        routerType: r.routerType,
+        branchId: r.branchId,
+      }));
+    const msgSettings = getMessagingSettingsRow();
+    res.json({
+      plans,
+      routers,
+      supportPhone: msgSettings.businessPhone,
+      supportWhatsapp: msgSettings.businessWhatsapp,
+      serverTimeIso: new Date().toISOString(),
+    });
+  });
+
+  // Public Apply: Customer fills Name, Phone, Device Type, selects Plan -> goes to Staff "APPLIED VOUCHERS"
+  app.post('/api/public/hotspot/apply', (req, res) => {
+    const ip = getPublicClientIp(req);
+    if (!checkPublicPortalRateLimit(`apply:${ip}`, 10, 10 * 60_000)) {
+      res.status(429).json({
+        error: 'Maombi mengi mno kwa muda mfupi. Tafadhali subiri dakika chache au wasiliana na mhudumu.',
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      customerName?: unknown;
+      customerPhone?: unknown;
+      deviceType?: unknown;
+      deviceMac?: unknown;
+      planId?: unknown;
+      routerId?: unknown;
+      paymentPreference?: unknown;
+    };
+
+    const customerName = asStr(body.customerName).replace(/[<>]/g, '').trim();
+    const rawPhone = asStr(body.customerPhone).trim();
+    const phoneDigits = rawPhone.replace(/\D/g, '');
+    const deviceType = asStr(body.deviceType).replace(/[<>]/g, '').trim();
+    const deviceMac = asStr(body.deviceMac).trim().toUpperCase();
+    const planId = asStr(body.planId).trim();
+    const routerId = asStr(body.routerId).trim() || null;
+    const prefRaw = asStr(body.paymentPreference).trim().toUpperCase();
+    const paymentPreference: 'CASH_COUNTER' | 'MOBILE_MONEY' | 'HALOPESA' =
+      prefRaw === 'MOBILE_MONEY'
+        ? 'MOBILE_MONEY'
+        : prefRaw === 'HALOPESA'
+          ? 'HALOPESA'
+          : 'CASH_COUNTER';
+
+    if (customerName.length < 2 || customerName.length > 60) {
+      res.status(400).json({ error: 'Tafadhali jaza jina lako kamili (angalau herufi 2).' });
+      return;
+    }
+    if (phoneDigits.length < 9 || phoneDigits.length > 15) {
+      res.status(400).json({ error: 'Tafadhali weka namba ya simu sahihi (mfano: 07XX XXX XXX).' });
+      return;
+    }
+    if (deviceType.length < 2 || deviceType.length > 50) {
+      res.status(400).json({ error: 'Tafadhali taja aina ya simu au kifaa chako (mfano: Samsung A14, Tecno, iPhone).' });
+      return;
+    }
+    if (deviceMac && !/^([0-9A-F]{2}[:-]){5}([0-9A-F]{2})$/.test(deviceMac)) {
+      res.status(400).json({ error: 'Muundo wa MAC address si sahihi.' });
+      return;
+    }
+    if (!planId) {
+      res.status(400).json({ error: 'Tafadhali chagua kifurushi cha Wi-Fi.' });
+      return;
+    }
+
+    try {
+      const appRecord = createHotspotVoucherApplication({
+        customerName,
+        customerPhone: rawPhone,
+        deviceType,
+        deviceMac,
+        planId,
+        routerId,
+        paymentPreference,
+      });
+      const statusToken = signPublicApplicationToken(appRecord.id, appRecord.applicationCode);
+
+      res.status(201).json({
+        ok: true,
+        application: {
+          applicationCode: appRecord.applicationCode,
+          customerName: appRecord.customerName,
+          deviceType: appRecord.deviceType,
+          planName: appRecord.planName,
+          planPriceTzs: appRecord.planPriceTzs,
+          planDurationMinutes: appRecord.planDurationMinutes,
+          paymentPreference: appRecord.paymentPreference,
+          status: appRecord.status,
+          createdAt: appRecord.createdAt,
+        },
+        statusToken,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Imeshindwa kutuma ombi la vocha.',
+      });
+    }
+  });
+
+  // Public Status Poll: Customer checks if attendant has confirmed payment & issued voucher
+  app.get('/api/public/hotspot/application-status', (req, res) => {
+    const ip = getPublicClientIp(req);
+    if (!checkPublicPortalRateLimit(`poll:${ip}`, 120, 5 * 60_000)) {
+      res.status(429).json({ error: 'Maombi mengi mno. Subiri kidogo.' });
+      return;
+    }
+
+    const code = asStr(req.query.code).trim().toUpperCase();
+    const token = asStr(req.query.token).trim();
+    const phoneDigits = asStr(req.query.phone).replace(/\D/g, '');
+    if (!code) {
+      res.status(400).json({ error: 'Kodi ya ombi inahitajika.' });
+      return;
+    }
+
+    const found = findHotspotVoucherApplicationByCode(code);
+    if (!found) {
+      res.status(404).json({ error: 'Ombi halikupatikana.' });
+      return;
+    }
+
+    // Require either valid HMAC statusToken OR matching last 4 digits of phone
+    const expectedToken = signPublicApplicationToken(found.id, found.applicationCode);
+    const tokenValid =
+      token.length === expectedToken.length &&
+      crypto.timingSafeEqual(Buffer.from(token), Buffer.from(expectedToken));
+    const storedDigits = found.customerPhone.replace(/\D/g, '');
+    const phoneValid =
+      phoneDigits.length >= 4 &&
+      storedDigits.length >= 4 &&
+      storedDigits.slice(-4) === phoneDigits.slice(-4);
+
+    if (!tokenValid && !phoneValid) {
+      res.status(403).json({ error: 'Uthibitisho wa namba ya simu au token haukuoana.' });
+      return;
+    }
+
+    let sessionInfo: {
+      voucherCode: string;
+      status: string;
+      expiresAt: string;
+      remainingSeconds: number;
+    } | null = null;
+    if (found.status === 'APPROVED' && found.voucherCodeIssued) {
+      const sess = findHotspotSessionByVoucher(found.voucherCodeIssued);
+      if (sess) {
+        const expMs = Date.parse(sess.expiresAt);
+        sessionInfo = {
+          voucherCode: sess.voucherCode,
+          status: sess.status,
+          expiresAt: sess.expiresAt,
+          remainingSeconds: Number.isFinite(expMs) ? Math.max(0, Math.floor((expMs - Date.now()) / 1000)) : 0,
+        };
+      }
+    }
+
+    res.json({
+      applicationCode: found.applicationCode,
+      customerName: found.customerName,
+      planName: found.planName,
+      planPriceTzs: found.planPriceTzs,
+      status: found.status,
+      voucherCodeIssued: found.status === 'APPROVED' ? found.voucherCodeIssued : undefined,
+      session: sessionInfo,
+    });
+  });
+
+  // Public Voucher Verify: Customer checks remaining time/validity of their voucher code
+  app.post('/api/public/hotspot/verify-voucher', (req, res) => {
+    const ip = getPublicClientIp(req);
+    if (!checkPublicPortalRateLimit(`verify:${ip}`, 15, 5 * 60_000)) {
+      res.status(429).json({ error: 'Majaribio mengi mno. Subiri dakika 5.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      voucherCode?: unknown;
+    };
+    const voucherCode = asStr(body.voucherCode).trim().toUpperCase();
+    if (!voucherCode || voucherCode.length < 4 || voucherCode.length > 24) {
+      res.status(400).json({ error: 'Weka kodi sahihi ya vocha (mfano: AVL-1A2B3C).' });
+      return;
+    }
+
+    const session = findHotspotSessionByVoucher(voucherCode);
+    if (!session) {
+      res.status(404).json({ valid: false, error: 'Vocha hii haipo kwenye mfumo.' });
+      return;
+    }
+
+    const expMs = Date.parse(session.expiresAt);
+    const remainingSeconds = Number.isFinite(expMs) ? Math.max(0, Math.floor((expMs - Date.now()) / 1000)) : 0;
+
+    res.json({
+      valid: session.status === 'ACTIVE' && remainingSeconds > 0,
+      voucherCode: session.voucherCode,
+      planName: session.planName,
+      status: session.status,
+      expiresAt: session.expiresAt,
+      remainingSeconds,
+      routerName: session.routerName || 'Avalon Wi-Fi',
     });
   });
 

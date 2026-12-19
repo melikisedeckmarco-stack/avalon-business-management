@@ -2145,20 +2145,102 @@ export function registerBusinessRoutes(
     }
   });
 
-  function getTanzanianPresetCatalog(industry: string, businessName: string) {
-    const text = ((industry || '') + ' ' + (businessName || '')).toUpperCase();
-    if (text.includes('PHARMACY') || text.includes('DLDM') || text.includes('DAWA') || text.includes('MEDICAL') || text.includes('DISPENSARY')) {
+  function getTanzanianPresetCatalog(industry: string, businessName: string, customTopic?: string) {
+    const text = ((industry || '') + ' ' + (businessName || '') + ' ' + (customTopic || '')).toUpperCase();
+    if (
+      text.includes('PHARMACY') ||
+      text.includes('DLDM') ||
+      text.includes('DAWA') ||
+      text.includes('MEDICAL') ||
+      text.includes('DISPENSARY') ||
+      text.includes('HOSPITAL') ||
+      text.includes('AFYA') ||
+      text.includes('CLINIC') ||
+      text.includes('DRUG')
+    ) {
       return {
         categories: [
-          { name: 'Dawa Muhimu (Essential Medicines)', colorHex: '#1849ab' },
-          { name: 'Vifaa vya Kwanza & Huduma (OTC & First Aid)', colorHex: '#059669' },
-          { name: 'Antibiotics & Anti-malarials', colorHex: '#0d9488' },
+          { name: 'Dawa za Maumivu, Homa & Misuli (Pain & Fever)', colorHex: '#dc2626' },
+          { name: 'Dawa za Mseto za Malaria (Antimalarials / ALU)', colorHex: '#d97706' },
+          { name: 'Antibiotics & Viua Vijasumu (Antibiotics)', colorHex: '#0284c7' },
+          { name: 'Tumbo, Minyoo & Usagaji (Gastro & Deworming)', colorHex: '#059669' },
+          { name: 'Kifua, Mafua & Mzio (Cough, Cold & Allergy)', colorHex: '#7c3aed' },
+          { name: 'Vitamini & Virutubisho (Vitamins & Supplements)', colorHex: '#ca8a04' },
+          { name: 'Vifaa Tiba, Kidonda & Huduma ya Kwanza (First Aid & Supplies)', colorHex: '#0d9488' },
         ],
         products: [
-          { name: 'Paracetamol 500mg Tablets (Tins of 100)', sku: 'PH-PARA-500', categoryName: 'Dawa Muhimu (Essential Medicines)', purchaseCostTzs: 2000, sellingPriceTzs: 3500, wholesalePriceTzs: 3000, unitOfMeasure: 'Tin', minStockLevel: 15, openingQty: 60 },
-          { name: 'Amoxicillin 250mg Capsules', sku: 'PH-AMOX-250', categoryName: 'Antibiotics & Anti-malarials', purchaseCostTzs: 4500, sellingPriceTzs: 7000, wholesalePriceTzs: 6000, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 40 },
-          { name: 'Zinc Sulfate 20mg Blister', sku: 'PH-ZNC-20', categoryName: 'Dawa Muhimu (Essential Medicines)', purchaseCostTzs: 1500, sellingPriceTzs: 2500, wholesalePriceTzs: 2100, unitOfMeasure: 'Pack', minStockLevel: 15, openingQty: 40 },
-          { name: 'Hand Sanitizer 500ml', sku: 'PH-SANI-500', categoryName: 'Vifaa vya Kwanza & Huduma (OTC & First Aid)', purchaseCostTzs: 4500, sellingPriceTzs: 7500, wholesalePriceTzs: 6500, unitOfMeasure: 'Bottle', minStockLevel: 10, openingQty: 30 }
+          // 1. Pain & Fever
+          { name: 'Paracetamol 500mg Tablets (Tin of 1000)', sku: 'MED-PARA-1000', categoryName: 'Dawa za Maumivu, Homa & Misuli (Pain & Fever)', purchaseCostTzs: 12000, sellingPriceTzs: 18000, wholesalePriceTzs: 15000, unitOfMeasure: 'Tin', minStockLevel: 5, openingQty: 25 },
+          { name: 'Paracetamol 500mg Blister (Strip of 10x10)', sku: 'MED-PARA-BLIS', categoryName: 'Dawa za Maumivu, Homa & Misuli (Pain & Fever)', purchaseCostTzs: 2500, sellingPriceTzs: 4500, wholesalePriceTzs: 3500, unitOfMeasure: 'Pack', minStockLevel: 10, openingQty: 50 },
+          { name: 'Panadol Extra Tablets (Box of 100)', sku: 'MED-PAND-100', categoryName: 'Dawa za Maumivu, Homa & Misuli (Pain & Fever)', purchaseCostTzs: 15000, sellingPriceTzs: 22000, wholesalePriceTzs: 18500, unitOfMeasure: 'Box', minStockLevel: 8, openingQty: 30 },
+          { name: 'Cold-Cap Capsules (Box of 200)', sku: 'MED-CLDC-200', categoryName: 'Dawa za Maumivu, Homa & Misuli (Pain & Fever)', purchaseCostTzs: 14000, sellingPriceTzs: 20000, wholesalePriceTzs: 17000, unitOfMeasure: 'Box', minStockLevel: 8, openingQty: 35 },
+          { name: 'Hedex Extra Strong Tablets (Box of 100)', sku: 'MED-HDX-100', categoryName: 'Dawa za Maumivu, Homa & Misuli (Pain & Fever)', purchaseCostTzs: 9000, sellingPriceTzs: 15000, wholesalePriceTzs: 12000, unitOfMeasure: 'Box', minStockLevel: 6, openingQty: 25 },
+          { name: 'Flucold Tablets (Box of 100)', sku: 'MED-FLUC-100', categoryName: 'Dawa za Maumivu, Homa & Misuli (Pain & Fever)', purchaseCostTzs: 8500, sellingPriceTzs: 13000, wholesalePriceTzs: 11000, unitOfMeasure: 'Box', minStockLevel: 6, openingQty: 30 },
+          { name: 'Diclofenac Potassium 50mg (Box of 100)', sku: 'MED-DICL-50', categoryName: 'Dawa za Maumivu, Homa & Misuli (Pain & Fever)', purchaseCostTzs: 4000, sellingPriceTzs: 7000, wholesalePriceTzs: 5500, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 40 },
+          { name: 'Ibuprofen 400mg Tablets (Box of 100)', sku: 'MED-IBUP-400', categoryName: 'Dawa za Maumivu, Homa & Misuli (Pain & Fever)', purchaseCostTzs: 4500, sellingPriceTzs: 7500, wholesalePriceTzs: 6000, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 40 },
+          { name: 'Indocid / Indomethacin 25mg (Box of 100)', sku: 'MED-INDO-25', categoryName: 'Dawa za Maumivu, Homa & Misuli (Pain & Fever)', purchaseCostTzs: 3500, sellingPriceTzs: 6000, wholesalePriceTzs: 5000, unitOfMeasure: 'Box', minStockLevel: 8, openingQty: 30 },
+          { name: 'Diclopar Tablets (Diclofenac + Paracetamol 100s)', sku: 'MED-DICP-100', categoryName: 'Dawa za Maumivu, Homa & Misuli (Pain & Fever)', purchaseCostTzs: 6000, sellingPriceTzs: 9500, wholesalePriceTzs: 8000, unitOfMeasure: 'Box', minStockLevel: 6, openingQty: 25 },
+
+          // 2. Malaria
+          { name: 'ALU (Artemether Lumefantrine 20/120) Watu Wazima 24 Tabs', sku: 'MED-ALU-ADLT', categoryName: 'Dawa za Mseto za Malaria (Antimalarials / ALU)', purchaseCostTzs: 2500, sellingPriceTzs: 4500, wholesalePriceTzs: 3500, unitOfMeasure: 'Pack', minStockLevel: 15, openingQty: 60 },
+          { name: 'ALU (Artemether Lumefantrine 20/120) Watoto 9-14 Yrs 18 Tabs', sku: 'MED-ALU-18T', categoryName: 'Dawa za Mseto za Malaria (Antimalarials / ALU)', purchaseCostTzs: 2200, sellingPriceTzs: 4000, wholesalePriceTzs: 3000, unitOfMeasure: 'Pack', minStockLevel: 10, openingQty: 40 },
+          { name: 'ALU (Artemether Lumefantrine 20/120) Watoto 3-8 Yrs 12 Tabs', sku: 'MED-ALU-12T', categoryName: 'Dawa za Mseto za Malaria (Antimalarials / ALU)', purchaseCostTzs: 1800, sellingPriceTzs: 3500, wholesalePriceTzs: 2500, unitOfMeasure: 'Pack', minStockLevel: 10, openingQty: 40 },
+          { name: 'ALU (Artemether Lumefantrine 20/120) Watoto Chini ya 3 Yrs 6 Tabs', sku: 'MED-ALU-6T', categoryName: 'Dawa za Mseto za Malaria (Antimalarials / ALU)', purchaseCostTzs: 1500, sellingPriceTzs: 3000, wholesalePriceTzs: 2200, unitOfMeasure: 'Pack', minStockLevel: 10, openingQty: 35 },
+          { name: 'P-Alaxin Tablets (Dihydroartemisinin + Piperaquine Adult)', sku: 'MED-PALX-ADT', categoryName: 'Dawa za Mseto za Malaria (Antimalarials / ALU)', purchaseCostTzs: 6500, sellingPriceTzs: 9500, wholesalePriceTzs: 8000, unitOfMeasure: 'Pack', minStockLevel: 8, openingQty: 30 },
+          { name: 'Malafin / Fansidar SP Tablets (3 Tabs Pack)', sku: 'MED-SP-FANS', categoryName: 'Dawa za Mseto za Malaria (Antimalarials / ALU)', purchaseCostTzs: 1500, sellingPriceTzs: 3000, wholesalePriceTzs: 2200, unitOfMeasure: 'Pack', minStockLevel: 10, openingQty: 40 },
+          { name: 'Quinine Sulphate 300mg Tablets (Tin of 1000)', sku: 'MED-QUIN-300', categoryName: 'Dawa za Mseto za Malaria (Antimalarials / ALU)', purchaseCostTzs: 38000, sellingPriceTzs: 55000, wholesalePriceTzs: 48000, unitOfMeasure: 'Tin', minStockLevel: 2, openingQty: 8 },
+
+          // 3. Antibiotics
+          { name: 'Amoxicillin 250mg Capsules (Box of 100)', sku: 'MED-AMOX-250', categoryName: 'Antibiotics & Viua Vijasumu (Antibiotics)', purchaseCostTzs: 4500, sellingPriceTzs: 7000, wholesalePriceTzs: 6000, unitOfMeasure: 'Box', minStockLevel: 12, openingQty: 50 },
+          { name: 'Amoxicillin 500mg Capsules (Box of 100)', sku: 'MED-AMOX-500', categoryName: 'Antibiotics & Viua Vijasumu (Antibiotics)', purchaseCostTzs: 7500, sellingPriceTzs: 12000, wholesalePriceTzs: 10000, unitOfMeasure: 'Box', minStockLevel: 12, openingQty: 50 },
+          { name: 'Ampiclox 250mg Capsules (Box of 100)', sku: 'MED-AMPX-250', categoryName: 'Antibiotics & Viua Vijasumu (Antibiotics)', purchaseCostTzs: 6000, sellingPriceTzs: 9500, wholesalePriceTzs: 8000, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 40 },
+          { name: 'Ciprofloxacin 500mg Tablets (Box of 100)', sku: 'MED-CIPR-500', categoryName: 'Antibiotics & Viua Vijasumu (Antibiotics)', purchaseCostTzs: 6500, sellingPriceTzs: 10500, wholesalePriceTzs: 8500, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 40 },
+          { name: 'Metronidazole / Flagyl 200mg (Tin of 1000)', sku: 'MED-METR-200', categoryName: 'Antibiotics & Viua Vijasumu (Antibiotics)', purchaseCostTzs: 14000, sellingPriceTzs: 22000, wholesalePriceTzs: 18000, unitOfMeasure: 'Tin', minStockLevel: 4, openingQty: 15 },
+          { name: 'Metronidazole / Flagyl 400mg (Box of 100)', sku: 'MED-METR-400', categoryName: 'Antibiotics & Viua Vijasumu (Antibiotics)', purchaseCostTzs: 4000, sellingPriceTzs: 6500, wholesalePriceTzs: 5200, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 40 },
+          { name: 'Erythromycin 250mg Tablets (Box of 100)', sku: 'MED-ERYT-250', categoryName: 'Antibiotics & Viua Vijasumu (Antibiotics)', purchaseCostTzs: 6500, sellingPriceTzs: 10000, wholesalePriceTzs: 8000, unitOfMeasure: 'Box', minStockLevel: 8, openingQty: 30 },
+          { name: 'Cotrimoxazole / Septrin 480mg (Box of 100)', sku: 'MED-SEPT-480', categoryName: 'Antibiotics & Viua Vijasumu (Antibiotics)', purchaseCostTzs: 4500, sellingPriceTzs: 7000, wholesalePriceTzs: 5800, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 40 },
+          { name: 'Doxycycline 100mg Capsules (Box of 100)', sku: 'MED-DOXY-100', categoryName: 'Antibiotics & Viua Vijasumu (Antibiotics)', purchaseCostTzs: 4500, sellingPriceTzs: 7500, wholesalePriceTzs: 6000, unitOfMeasure: 'Box', minStockLevel: 8, openingQty: 30 },
+          { name: 'Azithromycin 500mg Tablets (Pack of 3 Tabs)', sku: 'MED-AZIT-500', categoryName: 'Antibiotics & Viua Vijasumu (Antibiotics)', purchaseCostTzs: 3500, sellingPriceTzs: 6000, wholesalePriceTzs: 4800, unitOfMeasure: 'Pack', minStockLevel: 10, openingQty: 35 },
+
+          // 4. Gastrointestinal & Deworming
+          { name: 'Albendazole 400mg Chewable (Dawa ya Minyoo - Box of 50)', sku: 'MED-ALBN-400', categoryName: 'Tumbo, Minyoo & Usagaji (Gastro & Deworming)', purchaseCostTzs: 6000, sellingPriceTzs: 10000, wholesalePriceTzs: 8000, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 45 },
+          { name: 'Mebendazole 100mg Tablets (Tin of 1000)', sku: 'MED-MEBN-100', categoryName: 'Tumbo, Minyoo & Usagaji (Gastro & Deworming)', purchaseCostTzs: 15000, sellingPriceTzs: 24000, wholesalePriceTzs: 20000, unitOfMeasure: 'Tin', minStockLevel: 4, openingQty: 15 },
+          { name: 'ORS (Oral Rehydration Salts) Sachets (Box of 50)', sku: 'MED-ORS-50S', categoryName: 'Tumbo, Minyoo & Usagaji (Gastro & Deworming)', purchaseCostTzs: 12500, sellingPriceTzs: 20000, wholesalePriceTzs: 16000, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 40 },
+          { name: 'Zinc Sulfate 20mg Dispersible (Box of 100)', sku: 'MED-ZINC-20', categoryName: 'Tumbo, Minyoo & Usagaji (Gastro & Deworming)', purchaseCostTzs: 2500, sellingPriceTzs: 4500, wholesalePriceTzs: 3500, unitOfMeasure: 'Box', minStockLevel: 12, openingQty: 50 },
+          { name: 'Omeprazole 20mg Capsules (Box of 100)', sku: 'MED-OMEP-20', categoryName: 'Tumbo, Minyoo & Usagaji (Gastro & Deworming)', purchaseCostTzs: 5500, sellingPriceTzs: 9000, wholesalePriceTzs: 7500, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 40 },
+          { name: 'Magnesium Trisilicate Antacid (Tin of 1000)', sku: 'MED-MGTR-1000', categoryName: 'Tumbo, Minyoo & Usagaji (Gastro & Deworming)', purchaseCostTzs: 13000, sellingPriceTzs: 20000, wholesalePriceTzs: 16500, unitOfMeasure: 'Tin', minStockLevel: 5, openingQty: 20 },
+          { name: 'Actal / Gestid Antacid Chewable (Box of 100)', sku: 'MED-GEST-100', categoryName: 'Tumbo, Minyoo & Usagaji (Gastro & Deworming)', purchaseCostTzs: 5000, sellingPriceTzs: 8500, wholesalePriceTzs: 7000, unitOfMeasure: 'Box', minStockLevel: 8, openingQty: 30 },
+          { name: 'Loperamide 2mg Capsules (Box of 100)', sku: 'MED-LOPR-2MG', categoryName: 'Tumbo, Minyoo & Usagaji (Gastro & Deworming)', purchaseCostTzs: 4000, sellingPriceTzs: 6500, wholesalePriceTzs: 5200, unitOfMeasure: 'Box', minStockLevel: 6, openingQty: 25 },
+          { name: 'Buscopan / Hyoscine Butylbromide 10mg (Box of 100)', sku: 'MED-BUSC-10', categoryName: 'Tumbo, Minyoo & Usagaji (Gastro & Deworming)', purchaseCostTzs: 8000, sellingPriceTzs: 13000, wholesalePriceTzs: 10500, unitOfMeasure: 'Box', minStockLevel: 6, openingQty: 25 },
+
+          // 5. Cough, Cold & Allergy
+          { name: 'Cetirizine 10mg Tablets (Box of 100)', sku: 'MED-CETR-10', categoryName: 'Kifua, Mafua & Mzio (Cough, Cold & Allergy)', purchaseCostTzs: 4000, sellingPriceTzs: 6500, wholesalePriceTzs: 5200, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 40 },
+          { name: 'Chlorpheniramine / Piriton 4mg (Tin of 1000)', sku: 'MED-PIRT-4MG', categoryName: 'Kifua, Mafua & Mzio (Cough, Cold & Allergy)', purchaseCostTzs: 9000, sellingPriceTzs: 15000, wholesalePriceTzs: 12000, unitOfMeasure: 'Tin', minStockLevel: 5, openingQty: 20 },
+          { name: 'Salbutamol 4mg Tablets (Tin of 1000)', sku: 'MED-SALB-4MG', categoryName: 'Kifua, Mafua & Mzio (Cough, Cold & Allergy)', purchaseCostTzs: 11000, sellingPriceTzs: 18000, wholesalePriceTzs: 14000, unitOfMeasure: 'Tin', minStockLevel: 4, openingQty: 15 },
+          { name: 'Benylin / Broncholyte Cough Syrup 100ml', sku: 'MED-COUF-100', categoryName: 'Kifua, Mafua & Mzio (Cough, Cold & Allergy)', purchaseCostTzs: 3500, sellingPriceTzs: 5500, wholesalePriceTzs: 4500, unitOfMeasure: 'Bottle', minStockLevel: 8, openingQty: 30 },
+          { name: 'Salbutamol Inhaler 100mcg (Ventolin Inhaler)', sku: 'MED-VENT-INH', categoryName: 'Kifua, Mafua & Mzio (Cough, Cold & Allergy)', purchaseCostTzs: 7500, sellingPriceTzs: 12000, wholesalePriceTzs: 9500, unitOfMeasure: 'Piece', minStockLevel: 6, openingQty: 20 },
+          { name: 'Vicks VapoRub / Inhaler Menthol Balm', sku: 'MED-VCKS-BLM', categoryName: 'Kifua, Mafua & Mzio (Cough, Cold & Allergy)', purchaseCostTzs: 2500, sellingPriceTzs: 4000, wholesalePriceTzs: 3200, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 35 },
+
+          // 6. Vitamins & Supplements
+          { name: 'Multivitamin Tablets (Tin of 1000)', sku: 'MED-MVIT-1000', categoryName: 'Vitamini & Virutubisho (Vitamins & Supplements)', purchaseCostTzs: 14000, sellingPriceTzs: 22000, wholesalePriceTzs: 18000, unitOfMeasure: 'Tin', minStockLevel: 5, openingQty: 20 },
+          { name: 'Vitamin C 100mg Chewable (Tin of 1000)', sku: 'MED-VITC-100', categoryName: 'Vitamini & Virutubisho (Vitamins & Supplements)', purchaseCostTzs: 12000, sellingPriceTzs: 18000, wholesalePriceTzs: 15000, unitOfMeasure: 'Tin', minStockLevel: 6, openingQty: 25 },
+          { name: 'Vitamin C 500mg Effervescent (Tube of 20)', sku: 'MED-VITC-EFF', categoryName: 'Vitamini & Virutubisho (Vitamins & Supplements)', purchaseCostTzs: 4500, sellingPriceTzs: 7500, wholesalePriceTzs: 6000, unitOfMeasure: 'Tube', minStockLevel: 8, openingQty: 30 },
+          { name: 'Fefol (Iron + Folic Acid) Spansules (Box of 100)', sku: 'MED-FEFL-100', categoryName: 'Vitamini & Virutubisho (Vitamins & Supplements)', purchaseCostTzs: 6500, sellingPriceTzs: 10500, wholesalePriceTzs: 8500, unitOfMeasure: 'Box', minStockLevel: 8, openingQty: 30 },
+          { name: 'Vitamin B-Complex Tablets (Tin of 1000)', sku: 'MED-BCOM-1000', categoryName: 'Vitamini & Virutubisho (Vitamins & Supplements)', purchaseCostTzs: 13000, sellingPriceTzs: 20000, wholesalePriceTzs: 16500, unitOfMeasure: 'Tin', minStockLevel: 5, openingQty: 20 },
+
+          // 7. First Aid & Supplies
+          { name: 'Methylated Spirit 100ml (Chupa ya Usafi)', sku: 'MED-SPRT-100', categoryName: 'Vifaa Tiba, Kidonda & Huduma ya Kwanza (First Aid & Supplies)', purchaseCostTzs: 1500, sellingPriceTzs: 2500, wholesalePriceTzs: 2000, unitOfMeasure: 'Bottle', minStockLevel: 15, openingQty: 50 },
+          { name: 'Povidone Iodine 10% Solution 100ml (Betadine)', sku: 'MED-IODN-100', categoryName: 'Vifaa Tiba, Kidonda & Huduma ya Kwanza (First Aid & Supplies)', purchaseCostTzs: 2500, sellingPriceTzs: 4000, wholesalePriceTzs: 3200, unitOfMeasure: 'Bottle', minStockLevel: 10, openingQty: 40 },
+          { name: 'Hydrogen Peroxide 6% 100ml', sku: 'MED-PERX-100', categoryName: 'Vifaa Tiba, Kidonda & Huduma ya Kwanza (First Aid & Supplies)', purchaseCostTzs: 1800, sellingPriceTzs: 3000, wholesalePriceTzs: 2400, unitOfMeasure: 'Bottle', minStockLevel: 8, openingQty: 30 },
+          { name: 'Cotton Wool / Pamba Safi ya Hospitali 100g Roll', sku: 'MED-COTT-100', categoryName: 'Vifaa Tiba, Kidonda & Huduma ya Kwanza (First Aid & Supplies)', purchaseCostTzs: 2000, sellingPriceTzs: 3500, wholesalePriceTzs: 2800, unitOfMeasure: 'Roll', minStockLevel: 12, openingQty: 45 },
+          { name: 'Crepe Bandage 3 inch (Kitita cha 12)', sku: 'MED-BAND-3IN', categoryName: 'Vifaa Tiba, Kidonda & Huduma ya Kwanza (First Aid & Supplies)', purchaseCostTzs: 9000, sellingPriceTzs: 15000, wholesalePriceTzs: 12000, unitOfMeasure: 'Pack', minStockLevel: 6, openingQty: 25 },
+          { name: 'Plasters Adhesive Strips (Box of 100)', sku: 'MED-PLAS-100', categoryName: 'Vifaa Tiba, Kidonda & Huduma ya Kwanza (First Aid & Supplies)', purchaseCostTzs: 3500, sellingPriceTzs: 6000, wholesalePriceTzs: 4800, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 40 },
+          { name: 'Disposable Surgical Gloves Latex (Box of 100)', sku: 'MED-GLOV-100', categoryName: 'Vifaa Tiba, Kidonda & Huduma ya Kwanza (First Aid & Supplies)', purchaseCostTzs: 10000, sellingPriceTzs: 16000, wholesalePriceTzs: 13000, unitOfMeasure: 'Box', minStockLevel: 8, openingQty: 30 },
+          { name: 'Disposable Syringes 2ml with Needle (Box of 100)', sku: 'MED-SYRN-2ML', categoryName: 'Vifaa Tiba, Kidonda & Huduma ya Kwanza (First Aid & Supplies)', purchaseCostTzs: 12000, sellingPriceTzs: 18000, wholesalePriceTzs: 15000, unitOfMeasure: 'Box', minStockLevel: 6, openingQty: 25 },
+          { name: 'Disposable Syringes 5ml with Needle (Box of 100)', sku: 'MED-SYRN-5ML', categoryName: 'Vifaa Tiba, Kidonda & Huduma ya Kwanza (First Aid & Supplies)', purchaseCostTzs: 14000, sellingPriceTzs: 20000, wholesalePriceTzs: 17000, unitOfMeasure: 'Box', minStockLevel: 6, openingQty: 25 },
+          { name: 'Digital Clinical Thermometer', sku: 'MED-THERM-DIG', categoryName: 'Vifaa Tiba, Kidonda & Huduma ya Kwanza (First Aid & Supplies)', purchaseCostTzs: 4500, sellingPriceTzs: 8000, wholesalePriceTzs: 6500, unitOfMeasure: 'Piece', minStockLevel: 5, openingQty: 20 },
+          { name: 'HCG Pregnancy Test Strips (Box of 50)', sku: 'MED-PREG-50S', categoryName: 'Vifaa Tiba, Kidonda & Huduma ya Kwanza (First Aid & Supplies)', purchaseCostTzs: 10000, sellingPriceTzs: 18000, wholesalePriceTzs: 14000, unitOfMeasure: 'Box', minStockLevel: 8, openingQty: 30 },
+          { name: 'Condoms Dume / Salama (Box of 3x12)', sku: 'MED-COND-DUM', categoryName: 'Vifaa Tiba, Kidonda & Huduma ya Kwanza (First Aid & Supplies)', purchaseCostTzs: 8000, sellingPriceTzs: 14000, wholesalePriceTzs: 11000, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 35 },
         ]
       };
     }
@@ -2167,7 +2249,8 @@ export function registerBusinessRoutes(
       text.includes('UMEME') ||
       text.includes('ELECTRIC') ||
       text.includes('CABLE') ||
-      text.includes('WIRING')
+      text.includes('WIRING') ||
+      text.includes('SOLAR')
     ) {
       return {
         categories: [
@@ -2179,69 +2262,172 @@ export function registerBusinessRoutes(
         ],
         products: [
           { name: 'Waya wa Single Core 1.5mm (Kwa Mita)', sku: 'ELC-WIRE-1.5M', categoryName: 'Nyaya & Cables (Wire)', purchaseCostTzs: 500, sellingPriceTzs: 800, wholesalePriceTzs: 650, unitOfMeasure: 'Meter', minStockLevel: 50, openingQty: 200 },
+          { name: 'Waya wa Single Core 1.5mm (Roll 100m)', sku: 'ELC-WIRE-1.5R', categoryName: 'Nyaya & Cables (Wire)', purchaseCostTzs: 38000, sellingPriceTzs: 48000, wholesalePriceTzs: 43000, unitOfMeasure: 'Roll', minStockLevel: 4, openingQty: 20 },
           { name: 'Waya wa Single Core 2.5mm (Roll 100m)', sku: 'ELC-WIRE-2.5R', categoryName: 'Nyaya & Cables (Wire)', purchaseCostTzs: 62000, sellingPriceTzs: 78000, wholesalePriceTzs: 72000, unitOfMeasure: 'Roll', minStockLevel: 3, openingQty: 15 },
+          { name: 'Twin & Earth Cable 2.5mm (Roll 100m)', sku: 'ELC-TE-2.5', categoryName: 'Nyaya & Cables (Wire)', purchaseCostTzs: 95000, sellingPriceTzs: 120000, wholesalePriceTzs: 110000, unitOfMeasure: 'Roll', minStockLevel: 2, openingQty: 10 },
           { name: 'Twin & Earth Cable 4.0mm (Roll 100m)', sku: 'ELC-TE-4.0', categoryName: 'Nyaya & Cables (Wire)', purchaseCostTzs: 135000, sellingPriceTzs: 165000, wholesalePriceTzs: 152000, unitOfMeasure: 'Roll', minStockLevel: 2, openingQty: 8 },
           { name: 'Double Switched Socket 13A (DP)', sku: 'ELC-SOK-13A2', categoryName: 'Swichi & Soketi (Switches & Sockets)', purchaseCostTzs: 4500, sellingPriceTzs: 7000, wholesalePriceTzs: 6000, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 40 },
-          { name: '1-Gang / 2-Gang Light Switch', sku: 'ELC-SW-1G2G', categoryName: 'Swichi & Soketi (Switches & Sockets)', purchaseCostTzs: 2500, sellingPriceTzs: 4000, wholesalePriceTzs: 3300, unitOfMeasure: 'Piece', minStockLevel: 12, openingQty: 50 },
-          { name: 'Circuit Breaker (MCB) 16A / 32A', sku: 'ELC-MCB-1632', categoryName: 'Breakers, Main Switch & DB', purchaseCostTzs: 6500, sellingPriceTzs: 10000, wholesalePriceTzs: 8500, unitOfMeasure: 'Piece', minStockLevel: 8, openingQty: 25 },
-          { name: 'LED Bulb 12W / 18W Pin & Screw', sku: 'ELC-LED-18W', categoryName: 'Taa & Balbu (LED Lighting)', purchaseCostTzs: 2800, sellingPriceTzs: 4500, wholesalePriceTzs: 3800, unitOfMeasure: 'Piece', minStockLevel: 15, openingQty: 60 },
+          { name: 'Single Switched Socket 13A (SP)', sku: 'ELC-SOK-13A1', categoryName: 'Swichi & Soketi (Switches & Sockets)', purchaseCostTzs: 3000, sellingPriceTzs: 5000, wholesalePriceTzs: 4200, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 35 },
+          { name: '1-Gang 1-Way Light Switch', sku: 'ELC-SW-1G1W', categoryName: 'Swichi & Soketi (Switches & Sockets)', purchaseCostTzs: 2000, sellingPriceTzs: 3500, wholesalePriceTzs: 2800, unitOfMeasure: 'Piece', minStockLevel: 15, openingQty: 60 },
+          { name: '2-Gang 1-Way Light Switch', sku: 'ELC-SW-2G1W', categoryName: 'Swichi & Soketi (Switches & Sockets)', purchaseCostTzs: 2800, sellingPriceTzs: 4500, wholesalePriceTzs: 3800, unitOfMeasure: 'Piece', minStockLevel: 12, openingQty: 50 },
+          { name: '3-Gang 1-Way Light Switch', sku: 'ELC-SW-3G1W', categoryName: 'Swichi & Soketi (Switches & Sockets)', purchaseCostTzs: 3500, sellingPriceTzs: 5500, wholesalePriceTzs: 4500, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 40 },
+          { name: 'Circuit Breaker (MCB) 10A / 16A Single Pole', sku: 'ELC-MCB-16SP', categoryName: 'Breakers, Main Switch & DB', purchaseCostTzs: 5500, sellingPriceTzs: 8500, wholesalePriceTzs: 7000, unitOfMeasure: 'Piece', minStockLevel: 8, openingQty: 30 },
+          { name: 'Circuit Breaker (MCB) 32A Single Pole', sku: 'ELC-MCB-32SP', categoryName: 'Breakers, Main Switch & DB', purchaseCostTzs: 6500, sellingPriceTzs: 10000, wholesalePriceTzs: 8500, unitOfMeasure: 'Piece', minStockLevel: 8, openingQty: 25 },
+          { name: 'Main Switch Double Pole 63A', sku: 'ELC-MS-63DP', categoryName: 'Breakers, Main Switch & DB', purchaseCostTzs: 14000, sellingPriceTzs: 22000, wholesalePriceTzs: 18000, unitOfMeasure: 'Piece', minStockLevel: 4, openingQty: 15 },
+          { name: 'Consumer Unit / DB Box 6-Way Metal Clad', sku: 'ELC-DB-6W', categoryName: 'Breakers, Main Switch & DB', purchaseCostTzs: 28000, sellingPriceTzs: 40000, wholesalePriceTzs: 35000, unitOfMeasure: 'Piece', minStockLevel: 3, openingQty: 10 },
+          { name: 'Changeover Switch 63A 2-Pole (Manual)', sku: 'ELC-CHNG-63', categoryName: 'Breakers, Main Switch & DB', purchaseCostTzs: 22000, sellingPriceTzs: 32000, wholesalePriceTzs: 27000, unitOfMeasure: 'Piece', minStockLevel: 3, openingQty: 8 },
+          { name: 'LED Bulb 9W Pin / Screw (B22/E27)', sku: 'ELC-LED-9W', categoryName: 'Taa & Balbu (LED Lighting)', purchaseCostTzs: 1800, sellingPriceTzs: 3000, wholesalePriceTzs: 2400, unitOfMeasure: 'Piece', minStockLevel: 20, openingQty: 80 },
+          { name: 'LED Bulb 15W Pin / Screw', sku: 'ELC-LED-15W', categoryName: 'Taa & Balbu (LED Lighting)', purchaseCostTzs: 2500, sellingPriceTzs: 4000, wholesalePriceTzs: 3300, unitOfMeasure: 'Piece', minStockLevel: 15, openingQty: 60 },
+          { name: 'LED Panel Light 18W Round / Square Ceiling', sku: 'ELC-PAN-18W', categoryName: 'Taa & Balbu (LED Lighting)', purchaseCostTzs: 6000, sellingPriceTzs: 9500, wholesalePriceTzs: 8000, unitOfMeasure: 'Piece', minStockLevel: 8, openingQty: 30 },
+          { name: 'LED Floodlight 50W Outdoor IP66', sku: 'ELC-FLD-50W', categoryName: 'Taa & Balbu (LED Lighting)', purchaseCostTzs: 18000, sellingPriceTzs: 28000, wholesalePriceTzs: 24000, unitOfMeasure: 'Piece', minStockLevel: 4, openingQty: 15 },
           { name: 'Conduit Pipe PVC 20mm (3m)', sku: 'ELC-COND-20', categoryName: 'Conduit, PVC & Zana za Umeme', purchaseCostTzs: 2200, sellingPriceTzs: 3500, wholesalePriceTzs: 3000, unitOfMeasure: 'Piece', minStockLevel: 20, openingQty: 80 },
-          { name: 'Digital Clamp Meter / Tester', sku: 'ELC-TOOL-CLMP', categoryName: 'Conduit, PVC & Zana za Umeme', purchaseCostTzs: 28000, sellingPriceTzs: 42000, wholesalePriceTzs: 36000, unitOfMeasure: 'Piece', minStockLevel: 2, openingQty: 6 },
+          { name: 'Conduit Pipe PVC 25mm (3m)', sku: 'ELC-COND-25', categoryName: 'Conduit, PVC & Zana za Umeme', purchaseCostTzs: 2800, sellingPriceTzs: 4500, wholesalePriceTzs: 3800, unitOfMeasure: 'Piece', minStockLevel: 15, openingQty: 60 },
+          { name: 'Insulation Tape 3M Black / Red / Blue', sku: 'ELC-TAPE-3M', categoryName: 'Conduit, PVC & Zana za Umeme', purchaseCostTzs: 800, sellingPriceTzs: 1500, wholesalePriceTzs: 1200, unitOfMeasure: 'Roll', minStockLevel: 20, openingQty: 80 },
+          { name: 'Extension Cable 4-Way 3M with Surge Protection', sku: 'ELC-EXT-4W', categoryName: 'Conduit, PVC & Zana za Umeme', purchaseCostTzs: 8500, sellingPriceTzs: 13000, wholesalePriceTzs: 11000, unitOfMeasure: 'Piece', minStockLevel: 6, openingQty: 25 },
+          { name: 'Digital Clamp Meter / Multimeter Tester', sku: 'ELC-TOOL-CLMP', categoryName: 'Conduit, PVC & Zana za Umeme', purchaseCostTzs: 28000, sellingPriceTzs: 42000, wholesalePriceTzs: 36000, unitOfMeasure: 'Piece', minStockLevel: 2, openingQty: 6 },
+          { name: 'Screwdriver Set Electrical Insulated 1000V', sku: 'ELC-TOOL-SCREW', categoryName: 'Conduit, PVC & Zana za Umeme', purchaseCostTzs: 12000, sellingPriceTzs: 18000, wholesalePriceTzs: 15000, unitOfMeasure: 'Set', minStockLevel: 3, openingQty: 10 },
         ]
       };
     }
-    if (text.includes('HARDWARE') || text.includes('UJENZI') || text.includes('VYUMA')) {
+    if (
+      text.includes('HARDWARE') ||
+      text.includes('UJENZI') ||
+      text.includes('VYUMA') ||
+      text.includes('MABOMBA') ||
+      text.includes('BUILDING')
+    ) {
       return {
         categories: [
-          { name: 'Vifaa vya Ujenzi (Building & Steel)', colorHex: '#1849ab' },
-          { name: 'Rangi & Mabomba (Paints & Plumbing)', colorHex: '#059669' },
-          { name: 'Zana & Vifaa Vidogo (Tools & Hardware)', colorHex: '#d97706' },
+          { name: 'Vifaa vya Ujenzi & Nondo (Building & Steel)', colorHex: '#1849ab' },
+          { name: 'Mabomba & Viungio (Plumbing & PPR/PVC)', colorHex: '#0284c7' },
+          { name: 'Rangi, Brashi & Tiner (Paints & Finishing)', colorHex: '#059669' },
+          { name: 'Makufuli, Misumari & Zana (Hardware & Tools)', colorHex: '#d97706' },
         ],
         products: [
-          { name: 'Misumari ya 3 inch (Nails 3")', sku: 'HDW-NAIL-3', categoryName: 'Vifaa vya Ujenzi (Building & Steel)', purchaseCostTzs: 3500, sellingPriceTzs: 4500, wholesalePriceTzs: 4000, unitOfMeasure: 'Kg', minStockLevel: 20, openingQty: 100 },
-          { name: 'Rangi ya Mafuta (Crown Oil Paint 4L)', sku: 'HDW-PAINT-4L', categoryName: 'Rangi & Mabomba (Paints & Plumbing)', purchaseCostTzs: 32000, sellingPriceTzs: 42000, wholesalePriceTzs: 38000, unitOfMeasure: 'Tin', minStockLevel: 5, openingQty: 25 },
-          { name: 'PVC Water Pipe 1 inch', sku: 'HDW-PIPE-1IN', categoryName: 'Rangi & Mabomba (Paints & Plumbing)', purchaseCostTzs: 6000, sellingPriceTzs: 8500, wholesalePriceTzs: 7500, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 40 },
-          { name: 'Kufuli kubwa (Master Lock Brass 50mm)', sku: 'HDW-LOCK-50', categoryName: 'Zana & Vifaa Vidogo (Tools & Hardware)', purchaseCostTzs: 8000, sellingPriceTzs: 12000, wholesalePriceTzs: 10500, unitOfMeasure: 'Piece', minStockLevel: 6, openingQty: 30 },
-          { name: 'Nyaya za Umeme 1.5mm (Electrical Wire 100m)', sku: 'HDW-WIRE-1.5', categoryName: 'Zana & Vifaa Vidogo (Tools & Hardware)', purchaseCostTzs: 45000, sellingPriceTzs: 58000, wholesalePriceTzs: 53000, unitOfMeasure: 'Roll', minStockLevel: 3, openingQty: 12 }
+          { name: 'Cement Twiga Extra 42.5N (Mfuko 50kg)', sku: 'HDW-CMT-TWG', categoryName: 'Vifaa vya Ujenzi & Nondo (Building & Steel)', purchaseCostTzs: 17500, sellingPriceTzs: 21000, wholesalePriceTzs: 19500, unitOfMeasure: 'Bag', minStockLevel: 20, openingQty: 100 },
+          { name: 'Cement Simba Portland 32.5R (Mfuko 50kg)', sku: 'HDW-CMT-SMB', categoryName: 'Vifaa vya Ujenzi & Nondo (Building & Steel)', purchaseCostTzs: 16500, sellingPriceTzs: 19500, wholesalePriceTzs: 18200, unitOfMeasure: 'Bag', minStockLevel: 20, openingQty: 100 },
+          { name: 'Nondo Y10 (High Tensile Ribbed 10mm)', sku: 'HDW-STEEL-Y10', categoryName: 'Vifaa vya Ujenzi & Nondo (Building & Steel)', purchaseCostTzs: 17000, sellingPriceTzs: 21500, wholesalePriceTzs: 19800, unitOfMeasure: 'Piece', minStockLevel: 15, openingQty: 60 },
+          { name: 'Nondo Y12 (High Tensile Ribbed 12mm)', sku: 'HDW-STEEL-Y12', categoryName: 'Vifaa vya Ujenzi & Nondo (Building & Steel)', purchaseCostTzs: 24000, sellingPriceTzs: 29500, wholesalePriceTzs: 27500, unitOfMeasure: 'Piece', minStockLevel: 15, openingQty: 50 },
+          { name: 'Binding Wire / Waya wa Kufungia Nondo (Roll 25kg)', sku: 'HDW-BWIRE-25', categoryName: 'Vifaa vya Ujenzi & Nondo (Building & Steel)', purchaseCostTzs: 65000, sellingPriceTzs: 82000, wholesalePriceTzs: 74000, unitOfMeasure: 'Roll', minStockLevel: 3, openingQty: 12 },
+          { name: 'Mabati ya Rangi Geji 28 (Mita 3)', sku: 'HDW-IRON-G28', categoryName: 'Vifaa vya Ujenzi & Nondo (Building & Steel)', purchaseCostTzs: 28000, sellingPriceTzs: 35000, wholesalePriceTzs: 32000, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 40 },
+          { name: 'PPR Water Pipe 20mm (4m PN20)', sku: 'HDW-PPR-20', categoryName: 'Mabomba & Viungio (Plumbing & PPR/PVC)', purchaseCostTzs: 5000, sellingPriceTzs: 7500, wholesalePriceTzs: 6500, unitOfMeasure: 'Piece', minStockLevel: 15, openingQty: 60 },
+          { name: 'PPR Water Pipe 25mm (4m PN20)', sku: 'HDW-PPR-25', categoryName: 'Mabomba & Viungio (Plumbing & PPR/PVC)', purchaseCostTzs: 7500, sellingPriceTzs: 11000, wholesalePriceTzs: 9500, unitOfMeasure: 'Piece', minStockLevel: 12, openingQty: 40 },
+          { name: 'PVC Waste Pipe 4 inch (110mm 4m)', sku: 'HDW-PVC-4IN', categoryName: 'Mabomba & Viungio (Plumbing & PPR/PVC)', purchaseCostTzs: 16000, sellingPriceTzs: 23000, wholesalePriceTzs: 20000, unitOfMeasure: 'Piece', minStockLevel: 8, openingQty: 30 },
+          { name: 'PVC Water Pipe 1 inch (Class C 6m)', sku: 'HDW-PVC-1IN', categoryName: 'Mabomba & Viungio (Plumbing & PPR/PVC)', purchaseCostTzs: 6500, sellingPriceTzs: 9500, wholesalePriceTzs: 8200, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 40 },
+          { name: 'Gate Valve Brass 1/2" / 3/4"', sku: 'HDW-VALV-BRS', categoryName: 'Mabomba & Viungio (Plumbing & PPR/PVC)', purchaseCostTzs: 5500, sellingPriceTzs: 8500, wholesalePriceTzs: 7200, unitOfMeasure: 'Piece', minStockLevel: 8, openingQty: 25 },
+          { name: 'Thread Tape / Tepu ya Maji (Box of 10)', sku: 'HDW-TAPE-THRD', categoryName: 'Mabomba & Viungio (Plumbing & PPR/PVC)', purchaseCostTzs: 4000, sellingPriceTzs: 7000, wholesalePriceTzs: 5500, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 30 },
+          { name: 'Rangi ya Weather Guard Emulsion 20L (Crown / Coral)', sku: 'HDW-PNT-WG20', categoryName: 'Rangi, Brashi & Tiner (Paints & Finishing)', purchaseCostTzs: 75000, sellingPriceTzs: 95000, wholesalePriceTzs: 87000, unitOfMeasure: 'Tin', minStockLevel: 4, openingQty: 15 },
+          { name: 'Rangi ya Mafuta Gloss Paint 4L', sku: 'HDW-PNT-GLS4', categoryName: 'Rangi, Brashi & Tiner (Paints & Finishing)', purchaseCostTzs: 28000, sellingPriceTzs: 38000, wholesalePriceTzs: 34000, unitOfMeasure: 'Tin', minStockLevel: 6, openingQty: 20 },
+          { name: 'Tiner ya Rangi (Thinner 5L Gallon)', sku: 'HDW-THIN-5L', categoryName: 'Rangi, Brashi & Tiner (Paints & Finishing)', purchaseCostTzs: 16000, sellingPriceTzs: 22000, wholesalePriceTzs: 19000, unitOfMeasure: 'Gallon', minStockLevel: 6, openingQty: 20 },
+          { name: 'Paint Brush 3 inch (Brashi ya Rangi)', sku: 'HDW-BRSH-3IN', categoryName: 'Rangi, Brashi & Tiner (Paints & Finishing)', purchaseCostTzs: 2000, sellingPriceTzs: 3500, wholesalePriceTzs: 2800, unitOfMeasure: 'Piece', minStockLevel: 15, openingQty: 50 },
+          { name: 'Paint Roller with Handle 9 inch', sku: 'HDW-ROLL-9IN', categoryName: 'Rangi, Brashi & Tiner (Paints & Finishing)', purchaseCostTzs: 4500, sellingPriceTzs: 7000, wholesalePriceTzs: 6000, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 30 },
+          { name: 'Misumari ya 3 inch (Nails 3" - Kg)', sku: 'HDW-NAIL-3IN', categoryName: 'Makufuli, Misumari & Zana (Hardware & Tools)', purchaseCostTzs: 3500, sellingPriceTzs: 4800, wholesalePriceTzs: 4200, unitOfMeasure: 'Kg', minStockLevel: 25, openingQty: 100 },
+          { name: 'Misumari ya Mabati / Roofing Nails with Washer (Kg)', sku: 'HDW-NAIL-ROOF', categoryName: 'Makufuli, Misumari & Zana (Hardware & Tools)', purchaseCostTzs: 4200, sellingPriceTzs: 5800, wholesalePriceTzs: 5000, unitOfMeasure: 'Kg', minStockLevel: 20, openingQty: 80 },
+          { name: 'Kufuli Tri-Circle Brass 50mm Heavy Duty', sku: 'HDW-LOCK-50TC', categoryName: 'Makufuli, Misumari & Zana (Hardware & Tools)', purchaseCostTzs: 7500, sellingPriceTzs: 11000, wholesalePriceTzs: 9500, unitOfMeasure: 'Piece', minStockLevel: 8, openingQty: 30 },
+          { name: 'Mortise Lock / Kifuli cha Mlango cha Chuma (Handle & Cylinder)', sku: 'HDW-LOCK-MORT', categoryName: 'Makufuli, Misumari & Zana (Hardware & Tools)', purchaseCostTzs: 18000, sellingPriceTzs: 26000, wholesalePriceTzs: 22000, unitOfMeasure: 'Set', minStockLevel: 5, openingQty: 15 },
+          { name: 'Nyundo ya Chuma (Claw Hammer Steel Handle)', sku: 'HDW-TOOL-HAMR', categoryName: 'Makufuli, Misumari & Zana (Hardware & Tools)', purchaseCostTzs: 7000, sellingPriceTzs: 11000, wholesalePriceTzs: 9000, unitOfMeasure: 'Piece', minStockLevel: 6, openingQty: 20 },
+          { name: 'Measuring Tape 5m / Futa ya Mita 5', sku: 'HDW-TOOL-TAPE', categoryName: 'Makufuli, Misumari & Zana (Hardware & Tools)', purchaseCostTzs: 3000, sellingPriceTzs: 5000, wholesalePriceTzs: 4000, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 35 },
+          { name: 'Gypsum Powder 25kg (Mfuko)', sku: 'HDW-GYP-25KG', categoryName: 'Vifaa vya Ujenzi & Nondo (Building & Steel)', purchaseCostTzs: 14000, sellingPriceTzs: 18500, wholesalePriceTzs: 16500, unitOfMeasure: 'Bag', minStockLevel: 8, openingQty: 30 },
+          { name: 'Gypsum Screws Box of 1000 (Black 1 inch)', sku: 'HDW-GYP-SCRW', categoryName: 'Makufuli, Misumari & Zana (Hardware & Tools)', purchaseCostTzs: 6500, sellingPriceTzs: 10000, wholesalePriceTzs: 8500, unitOfMeasure: 'Box', minStockLevel: 6, openingQty: 25 },
         ]
       };
     }
-    if (text.includes('STATIONERY') || text.includes('VITABU') || text.includes('KALAMU')) {
+    if (
+      text.includes('STATIONERY') ||
+      text.includes('VITABU') ||
+      text.includes('KALAMU') ||
+      text.includes('OFISI') ||
+      text.includes('PRINTING')
+    ) {
       return {
         categories: [
           { name: 'Kalamu & Karatasi (Pens & Paper)', colorHex: '#1849ab' },
-          { name: 'Daftari & Vitabu (Notebooks)', colorHex: '#0d9488' },
+          { name: 'Daftari & Vitabu (Notebooks & Registers)', colorHex: '#0d9488' },
           { name: 'Vifaa vya Ofisi (Office Supplies)', colorHex: '#d97706' },
         ],
         products: [
-          { name: 'Counter Book 200 Pages', sku: 'STAT-CB-200', categoryName: 'Daftari & Vitabu (Notebooks)', purchaseCostTzs: 2500, sellingPriceTzs: 3500, wholesalePriceTzs: 3000, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 50 },
-          { name: 'A4 Photocopy Paper Ream (75gsm)', sku: 'STAT-A4-75', categoryName: 'Kalamu & Karatasi (Pens & Paper)', purchaseCostTzs: 9500, sellingPriceTzs: 13000, wholesalePriceTzs: 11500, unitOfMeasure: 'Ream', minStockLevel: 5, openingQty: 30 },
-          { name: 'BIC Blue Ballpoint Pens (Box of 50)', sku: 'STAT-BIC-BLU', categoryName: 'Kalamu & Karatasi (Pens & Paper)', purchaseCostTzs: 6500, sellingPriceTzs: 9000, wholesalePriceTzs: 8000, unitOfMeasure: 'Box', minStockLevel: 8, openingQty: 20 },
-          { name: 'Stapler Heavy Duty & Pins', sku: 'STAT-STAPLER', categoryName: 'Vifaa vya Ofisi (Office Supplies)', purchaseCostTzs: 4500, sellingPriceTzs: 7000, wholesalePriceTzs: 6000, unitOfMeasure: 'Piece', minStockLevel: 4, openingQty: 15 },
-          { name: 'Manila Folders (Pack of 10)', sku: 'STAT-FOLD-10', categoryName: 'Vifaa vya Ofisi (Office Supplies)', purchaseCostTzs: 2000, sellingPriceTzs: 3500, wholesalePriceTzs: 3000, unitOfMeasure: 'Pack', minStockLevel: 10, openingQty: 40 }
+          { name: 'A4 Photocopy Paper Ream (Double A / Rotatrim 75gsm)', sku: 'STAT-A4-REAM', categoryName: 'Kalamu & Karatasi (Pens & Paper)', purchaseCostTzs: 9500, sellingPriceTzs: 13500, wholesalePriceTzs: 11800, unitOfMeasure: 'Ream', minStockLevel: 10, openingQty: 50 },
+          { name: 'BIC Blue Ballpoint Pens (Box of 50)', sku: 'STAT-BIC-BLU', categoryName: 'Kalamu & Karatasi (Pens & Paper)', purchaseCostTzs: 6500, sellingPriceTzs: 9500, wholesalePriceTzs: 8200, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 40 },
+          { name: 'BIC Black Ballpoint Pens (Box of 50)', sku: 'STAT-BIC-BLK', categoryName: 'Kalamu & Karatasi (Pens & Paper)', purchaseCostTzs: 6500, sellingPriceTzs: 9500, wholesalePriceTzs: 8200, unitOfMeasure: 'Box', minStockLevel: 8, openingQty: 30 },
+          { name: 'BIC Red Ballpoint Pens (Box of 50)', sku: 'STAT-BIC-RED', categoryName: 'Kalamu & Karatasi (Pens & Paper)', purchaseCostTzs: 6500, sellingPriceTzs: 9500, wholesalePriceTzs: 8200, unitOfMeasure: 'Box', minStockLevel: 6, openingQty: 20 },
+          { name: 'Counter Book 2-Quire (192 Pages Hardcover)', sku: 'STAT-CB-2Q', categoryName: 'Daftari & Vitabu (Notebooks & Registers)', purchaseCostTzs: 2400, sellingPriceTzs: 3500, wholesalePriceTzs: 3000, unitOfMeasure: 'Piece', minStockLevel: 15, openingQty: 60 },
+          { name: 'Counter Book 3-Quire (288 Pages Hardcover)', sku: 'STAT-CB-3Q', categoryName: 'Daftari & Vitabu (Notebooks & Registers)', purchaseCostTzs: 3200, sellingPriceTzs: 4800, wholesalePriceTzs: 4000, unitOfMeasure: 'Piece', minStockLevel: 12, openingQty: 50 },
+          { name: 'Counter Book 4-Quire (384 Pages Hardcover)', sku: 'STAT-CB-4Q', categoryName: 'Daftari & Vitabu (Notebooks & Registers)', purchaseCostTzs: 4000, sellingPriceTzs: 6000, wholesalePriceTzs: 5000, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 40 },
+          { name: 'Daftari ya Mazoezi A4 (Exercise Book 120 Pages)', sku: 'STAT-EXB-A4', categoryName: 'Daftari & Vitabu (Notebooks & Registers)', purchaseCostTzs: 1200, sellingPriceTzs: 2000, wholesalePriceTzs: 1600, unitOfMeasure: 'Piece', minStockLevel: 25, openingQty: 100 },
+          { name: 'HB Pencils (Box of 12)', sku: 'STAT-PENC-12', categoryName: 'Kalamu & Karatasi (Pens & Paper)', purchaseCostTzs: 1800, sellingPriceTzs: 3000, wholesalePriceTzs: 2400, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 40 },
+          { name: 'Ruler 30cm Plastic / Rula (Dozen)', sku: 'STAT-RULR-12', categoryName: 'Kalamu & Karatasi (Pens & Paper)', purchaseCostTzs: 2500, sellingPriceTzs: 4500, wholesalePriceTzs: 3600, unitOfMeasure: 'Pack', minStockLevel: 8, openingQty: 30 },
+          { name: 'Stapler Kangaro Heavy Duty (No. 24/6 - 26/6)', sku: 'STAT-STAP-HD', categoryName: 'Vifaa vya Ofisi (Office Supplies)', purchaseCostTzs: 4500, sellingPriceTzs: 7500, wholesalePriceTzs: 6200, unitOfMeasure: 'Piece', minStockLevel: 5, openingQty: 20 },
+          { name: 'Staple Pins Kangaro 24/6 (Box of 1000)', sku: 'STAT-PINS-24', categoryName: 'Vifaa vya Ofisi (Office Supplies)', purchaseCostTzs: 600, sellingPriceTzs: 1200, wholesalePriceTzs: 900, unitOfMeasure: 'Box', minStockLevel: 20, openingQty: 80 },
+          { name: 'Paper Punch Heavy Duty 2-Hole (Kangaro DP-600)', sku: 'STAT-PNCH-2H', categoryName: 'Vifaa vya Ofisi (Office Supplies)', purchaseCostTzs: 6000, sellingPriceTzs: 9500, wholesalePriceTzs: 8000, unitOfMeasure: 'Piece', minStockLevel: 4, openingQty: 15 },
+          { name: 'Lever Arch Box File (Faili Kubwa la Chuma)', sku: 'STAT-FILE-BOX', categoryName: 'Vifaa vya Ofisi (Office Supplies)', purchaseCostTzs: 3500, sellingPriceTzs: 5500, wholesalePriceTzs: 4500, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 40 },
+          { name: 'Spring File Paper (Pakiti ya 10)', sku: 'STAT-FILE-SPR', categoryName: 'Vifaa vya Ofisi (Office Supplies)', purchaseCostTzs: 4000, sellingPriceTzs: 6500, wholesalePriceTzs: 5200, unitOfMeasure: 'Pack', minStockLevel: 8, openingQty: 30 },
+          { name: 'Manila Cardboard Folders A4 (Pack of 25)', sku: 'STAT-MAN-25', categoryName: 'Vifaa vya Ofisi (Office Supplies)', purchaseCostTzs: 4500, sellingPriceTzs: 7500, wholesalePriceTzs: 6000, unitOfMeasure: 'Pack', minStockLevel: 8, openingQty: 30 },
+          { name: 'Sticky Notes 3x3 Yellow (Padi)', sku: 'STAT-STCK-3X', categoryName: 'Vifaa vya Ofisi (Office Supplies)', purchaseCostTzs: 1200, sellingPriceTzs: 2500, wholesalePriceTzs: 1800, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 40 },
+          { name: 'Whiteboard Marker Pens (Set of 4 Colors)', sku: 'STAT-MARK-4C', categoryName: 'Kalamu & Karatasi (Pens & Paper)', purchaseCostTzs: 3000, sellingPriceTzs: 5000, wholesalePriceTzs: 4000, unitOfMeasure: 'Set', minStockLevel: 8, openingQty: 30 },
+          { name: 'Laminating Pouches A4 100 Micron (Pack of 100)', sku: 'STAT-LAM-A4', categoryName: 'Vifaa vya Ofisi (Office Supplies)', purchaseCostTzs: 15000, sellingPriceTzs: 24000, wholesalePriceTzs: 19500, unitOfMeasure: 'Pack', minStockLevel: 3, openingQty: 12 },
+          { name: 'Stamp Pad Ink Blue / Black 30ml', sku: 'STAT-INK-30M', categoryName: 'Vifaa vya Ofisi (Office Supplies)', purchaseCostTzs: 1500, sellingPriceTzs: 2500, wholesalePriceTzs: 2000, unitOfMeasure: 'Bottle', minStockLevel: 8, openingQty: 25 },
         ]
       };
     }
-    if (text.includes('SALON') || text.includes('SALUNI') || text.includes('NYWELE') || text.includes('VIPODOZI')) {
+    if (
+      text.includes('SALON') ||
+      text.includes('SALUNI') ||
+      text.includes('NYWELE') ||
+      text.includes('VIPODOZI') ||
+      text.includes('COSMETICS') ||
+      text.includes('BEAUTY')
+    ) {
       return {
         categories: [
-          { name: 'Dawa & Vifaa vya Nywele (Hair Products)', colorHex: '#db2777' },
-          { name: 'Vipodozi & Huduma (Cosmetics & Care)', colorHex: '#7c3aed' },
+          { name: 'Dawa & Matibabu ya Nywele (Hair Relaxers & Treatments)', colorHex: '#db2777' },
+          { name: 'Mafuta, Shampoos & Sprays (Oils & Shampoos)', colorHex: '#7c3aed' },
+          { name: 'Vipodozi, Mafuta ya Ngozi & Manukato (Skincare & Perfumes)', colorHex: '#ea580c' },
+          { name: 'Zana za Saluni & Vinyozi (Tools & Accessories)', colorHex: '#475569' },
         ],
         products: [
-          { name: 'Dark and Lovely Relaxer Kit', sku: 'SLN-DN-REL', categoryName: 'Dawa & Vifaa vya Nywele (Hair Products)', purchaseCostTzs: 6500, sellingPriceTzs: 10000, wholesalePriceTzs: 8500, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 30 },
-          { name: 'Olive Oil Hair Shampoo 473ml', sku: 'SLN-SHAM-473', categoryName: 'Dawa & Vifaa vya Nywele (Hair Products)', purchaseCostTzs: 9000, sellingPriceTzs: 14000, wholesalePriceTzs: 12000, unitOfMeasure: 'Bottle', minStockLevel: 6, openingQty: 20 },
-          { name: 'Hair Styling Gel 500g', sku: 'SLN-GEL-500', categoryName: 'Vipodozi & Huduma (Cosmetics & Care)', purchaseCostTzs: 4000, sellingPriceTzs: 7000, wholesalePriceTzs: 6000, unitOfMeasure: 'Container', minStockLevel: 8, openingQty: 25 },
-          { name: 'Weave Oil Spray', sku: 'SLN-WEAVE-OIL', categoryName: 'Dawa & Vifaa vya Nywele (Hair Products)', purchaseCostTzs: 5000, sellingPriceTzs: 8000, wholesalePriceTzs: 7000, unitOfMeasure: 'Bottle', minStockLevel: 6, openingQty: 24 }
+          { name: 'Dark and Lovely Moisture Plus Relaxer Regular', sku: 'SLN-DN-REG', categoryName: 'Dawa & Matibabu ya Nywele (Hair Relaxers & Treatments)', purchaseCostTzs: 6500, sellingPriceTzs: 10500, wholesalePriceTzs: 8800, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 35 },
+          { name: 'Dark and Lovely Relaxer Super Kit', sku: 'SLN-DN-SUP', categoryName: 'Dawa & Matibabu ya Nywele (Hair Relaxers & Treatments)', purchaseCostTzs: 7000, sellingPriceTzs: 11000, wholesalePriceTzs: 9200, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 35 },
+          { name: 'Mega Growth Deep Strengthening Treatment 250g', sku: 'SLN-MG-TRT', categoryName: 'Dawa & Matibabu ya Nywele (Hair Relaxers & Treatments)', purchaseCostTzs: 5500, sellingPriceTzs: 9000, wholesalePriceTzs: 7500, unitOfMeasure: 'Container', minStockLevel: 8, openingQty: 25 },
+          { name: 'Olive Oil Neutralizing Shampoo 1 Litre', sku: 'SLN-SHAM-1L', categoryName: 'Mafuta, Shampoos & Sprays (Oils & Shampoos)', purchaseCostTzs: 12000, sellingPriceTzs: 18000, wholesalePriceTzs: 15000, unitOfMeasure: 'Bottle', minStockLevel: 6, openingQty: 20 },
+          { name: 'Olive Oil Hair Sheen Spray 472ml', sku: 'SLN-SPRY-OOS', categoryName: 'Mafuta, Shampoos & Sprays (Oils & Shampoos)', purchaseCostTzs: 7500, sellingPriceTzs: 12000, wholesalePriceTzs: 10000, unitOfMeasure: 'Bottle', minStockLevel: 8, openingQty: 25 },
+          { name: 'Castor Oil Black Jamaican 100ml', sku: 'SLN-OIL-CST', categoryName: 'Mafuta, Shampoos & Sprays (Oils & Shampoos)', purchaseCostTzs: 5000, sellingPriceTzs: 8500, wholesalePriceTzs: 7000, unitOfMeasure: 'Bottle', minStockLevel: 10, openingQty: 30 },
+          { name: 'Weave Oil Spray Condition & Sheen 250ml', sku: 'SLN-WV-SPRY', categoryName: 'Mafuta, Shampoos & Sprays (Oils & Shampoos)', purchaseCostTzs: 4500, sellingPriceTzs: 7500, wholesalePriceTzs: 6200, unitOfMeasure: 'Bottle', minStockLevel: 8, openingQty: 25 },
+          { name: 'Nivea Nourishing Body Lotion 400ml', sku: 'SLN-NIV-400', categoryName: 'Vipodozi, Mafuta ya Ngozi & Manukato (Skincare & Perfumes)', purchaseCostTzs: 9500, sellingPriceTzs: 15000, wholesalePriceTzs: 12500, unitOfMeasure: 'Bottle', minStockLevel: 8, openingQty: 25 },
+          { name: 'Cocoa Butter Petroleum Jelly 250ml (Vaseline)', sku: 'SLN-VAS-250', categoryName: 'Vipodozi, Mafuta ya Ngozi & Manukato (Skincare & Perfumes)', purchaseCostTzs: 3500, sellingPriceTzs: 6000, wholesalePriceTzs: 4800, unitOfMeasure: 'Container', minStockLevel: 10, openingQty: 35 },
+          { name: 'Fair & White Gold Body Milk 500ml', sku: 'SLN-FW-GOLD', categoryName: 'Vipodozi, Mafuta ya Ngozi & Manukato (Skincare & Perfumes)', purchaseCostTzs: 24000, sellingPriceTzs: 35000, wholesalePriceTzs: 30000, unitOfMeasure: 'Bottle', minStockLevel: 4, openingQty: 12 },
+          { name: 'Smart Collection Perfumes 15ml (Pocket)', sku: 'SLN-PERF-15M', categoryName: 'Vipodozi, Mafuta ya Ngozi & Manukato (Skincare & Perfumes)', purchaseCostTzs: 2500, sellingPriceTzs: 5000, wholesalePriceTzs: 3800, unitOfMeasure: 'Piece', minStockLevel: 15, openingQty: 50 },
+          { name: 'Hair Dryer Salon Heavy Duty 2200W', sku: 'SLN-DRY-2200', categoryName: 'Zana za Saluni & Vinyozi (Tools & Accessories)', purchaseCostTzs: 35000, sellingPriceTzs: 55000, wholesalePriceTzs: 46000, unitOfMeasure: 'Piece', minStockLevel: 2, openingQty: 6 },
+          { name: 'Kinyozi Clipper Wahl Super Taper Pro', sku: 'SLN-CLIP-WAHL', categoryName: 'Zana za Saluni & Vinyozi (Tools & Accessories)', purchaseCostTzs: 45000, sellingPriceTzs: 70000, wholesalePriceTzs: 60000, unitOfMeasure: 'Piece', minStockLevel: 2, openingQty: 6 },
+          { name: 'Dingling RF-609 Cordless Hair Clipper', sku: 'SLN-CLIP-DING', categoryName: 'Zana za Saluni & Vinyozi (Tools & Accessories)', purchaseCostTzs: 18000, sellingPriceTzs: 28000, wholesalePriceTzs: 23500, unitOfMeasure: 'Piece', minStockLevel: 3, openingQty: 10 },
+          { name: 'Hair Pins Black Bob Pins (Pakiti ya 100)', sku: 'SLN-PIN-100', categoryName: 'Zana za Saluni & Vinyozi (Tools & Accessories)', purchaseCostTzs: 1500, sellingPriceTzs: 3000, wholesalePriceTzs: 2200, unitOfMeasure: 'Pack', minStockLevel: 15, openingQty: 40 },
+          { name: 'After Shave Cologne Splash 400ml', sku: 'SLN-AFTR-400', categoryName: 'Zana za Saluni & Vinyozi (Tools & Accessories)', purchaseCostTzs: 4500, sellingPriceTzs: 8000, wholesalePriceTzs: 6500, unitOfMeasure: 'Bottle', minStockLevel: 6, openingQty: 20 },
         ]
       };
     }
+    // Default: FMCG, Groceries, Mini-Supermarket
     return {
       categories: [
-        { name: 'Bidhaa za Jumla (General Goods)', colorHex: '#1849ab' },
+        { name: 'Vyakula Vikuu & Nafaka (Staples & Grains)', colorHex: '#1849ab' },
+        { name: 'Mafuta, Sukari & Viungo (Oils, Sugar & Spices)', colorHex: '#d97706' },
+        { name: 'Sabuni & Usafi wa Nyumbani (Detergents & Cleaners)', colorHex: '#059669' },
+        { name: 'Vinywaji & Maji (Beverages & Soft Drinks)', colorHex: '#0284c7' },
       ],
       products: [
-        { name: 'General Stock Item', sku: 'GEN-ITEM-1', categoryName: 'Bidhaa za Jumla (General Goods)', purchaseCostTzs: 1000, sellingPriceTzs: 1500, wholesalePriceTzs: 1200, unitOfMeasure: 'Piece', minStockLevel: 10, openingQty: 50 }
+        { name: 'Mchele Supa Kyela / Mbeya (Mfuko 25kg)', sku: 'GROC-RICE-25K', categoryName: 'Vyakula Vikuu & Nafaka (Staples & Grains)', purchaseCostTzs: 52000, sellingPriceTzs: 65000, wholesalePriceTzs: 59000, unitOfMeasure: 'Bag', minStockLevel: 8, openingQty: 30 },
+        { name: 'Mchele Supa Grade 1 (Kilo 1)', sku: 'GROC-RICE-1KG', categoryName: 'Vyakula Vikuu & Nafaka (Staples & Grains)', purchaseCostTzs: 2200, sellingPriceTzs: 2800, wholesalePriceTzs: 2500, unitOfMeasure: 'Kg', minStockLevel: 25, openingQty: 100 },
+        { name: 'Unga wa Sembe Azam / Pembe (Mfuko 25kg)', sku: 'GROC-SMB-25K', categoryName: 'Vyakula Vikuu & Nafaka (Staples & Grains)', purchaseCostTzs: 26000, sellingPriceTzs: 32000, wholesalePriceTzs: 29500, unitOfMeasure: 'Bag', minStockLevel: 8, openingQty: 30 },
+        { name: 'Unga wa Ngano Azam White Flour (Bale 12x2kg)', sku: 'GROC-WHT-12X2', categoryName: 'Vyakula Vikuu & Nafaka (Staples & Grains)', purchaseCostTzs: 38000, sellingPriceTzs: 46000, wholesalePriceTzs: 42000, unitOfMeasure: 'Bale', minStockLevel: 5, openingQty: 20 },
+        { name: 'Sukari ya Kilombero / TPC (Mfuko 50kg)', sku: 'GROC-SUG-50K', categoryName: 'Mafuta, Sukari & Viungo (Oils, Sugar & Spices)', purchaseCostTzs: 130000, sellingPriceTzs: 155000, wholesalePriceTzs: 142000, unitOfMeasure: 'Bag', minStockLevel: 4, openingQty: 15 },
+        { name: 'Sukari Nyeupe (Kilo 1)', sku: 'GROC-SUG-1KG', categoryName: 'Mafuta, Sukari & Viungo (Oils, Sugar & Spices)', purchaseCostTzs: 2700, sellingPriceTzs: 3400, wholesalePriceTzs: 3000, unitOfMeasure: 'Kg', minStockLevel: 20, openingQty: 80 },
+        { name: 'Mafuta ya Kula Korie / Safi (Dumu 20L)', sku: 'GROC-OIL-20L', categoryName: 'Mafuta, Sukari & Viungo (Oils, Sugar & Spices)', purchaseCostTzs: 64000, sellingPriceTzs: 76000, wholesalePriceTzs: 70000, unitOfMeasure: 'Container', minStockLevel: 5, openingQty: 20 },
+        { name: 'Mafuta ya Kula Korie (Chupa 1L)', sku: 'GROC-OIL-1L', categoryName: 'Mafuta, Sukari & Viungo (Oils, Sugar & Spices)', purchaseCostTzs: 3800, sellingPriceTzs: 4800, wholesalePriceTzs: 4300, unitOfMeasure: 'Bottle', minStockLevel: 15, openingQty: 50 },
+        { name: 'Chai Bora Green Label Majani (Box of 50 Sachets)', sku: 'GROC-TEA-50S', categoryName: 'Mafuta, Sukari & Viungo (Oils, Sugar & Spices)', purchaseCostTzs: 3500, sellingPriceTzs: 5000, wholesalePriceTzs: 4200, unitOfMeasure: 'Box', minStockLevel: 10, openingQty: 40 },
+        { name: 'Sabuni ya Unga Omo / Ariel 1kg', sku: 'GROC-OMO-1KG', categoryName: 'Sabuni & Usafi wa Nyumbani (Detergents & Cleaners)', purchaseCostTzs: 4000, sellingPriceTzs: 5500, wholesalePriceTzs: 4800, unitOfMeasure: 'Pack', minStockLevel: 12, openingQty: 40 },
+        { name: 'Sabuni ya Kipande Mbuni / Jamaa (Box of 20 Bars)', sku: 'GROC-SOAP-BX20', categoryName: 'Sabuni & Usafi wa Nyumbani (Detergents & Cleaners)', purchaseCostTzs: 24000, sellingPriceTzs: 32000, wholesalePriceTzs: 28000, unitOfMeasure: 'Box', minStockLevel: 5, openingQty: 20 },
+        { name: 'Maji ya Kilimanjaro / Uhai 1.5L (Carton ya 6)', sku: 'GROC-WTR-1.5L', categoryName: 'Vinywaji & Maji (Beverages & Soft Drinks)', purchaseCostTzs: 4500, sellingPriceTzs: 6500, wholesalePriceTzs: 5500, unitOfMeasure: 'Carton', minStockLevel: 10, openingQty: 40 },
+        { name: 'Maji ya Kunywa 500ml (Carton ya 12)', sku: 'GROC-WTR-500M', categoryName: 'Vinywaji & Maji (Beverages & Soft Drinks)', purchaseCostTzs: 4000, sellingPriceTzs: 6000, wholesalePriceTzs: 5000, unitOfMeasure: 'Carton', minStockLevel: 12, openingQty: 50 },
+        { name: 'Coca-Cola / Fanta 350ml Plastic (Crate ya 24)', sku: 'GROC-SODA-24', categoryName: 'Vinywaji & Maji (Beverages & Soft Drinks)', purchaseCostTzs: 12000, sellingPriceTzs: 16800, wholesalePriceTzs: 14400, unitOfMeasure: 'Crate', minStockLevel: 6, openingQty: 25 },
+        { name: 'Azam Energy Drink / Malti 330ml Can (Carton ya 24)', sku: 'GROC-ENRG-24', categoryName: 'Vinywaji & Maji (Beverages & Soft Drinks)', purchaseCostTzs: 14000, sellingPriceTzs: 20000, wholesalePriceTzs: 17000, unitOfMeasure: 'Carton', minStockLevel: 6, openingQty: 25 },
       ]
     };
   }
@@ -2253,7 +2439,7 @@ export function registerBusinessRoutes(
       res.status(403).json({ error: 'Permission denied: cannot generate AI catalog.' });
       return;
     }
-    const body = req.body as { businessId?: unknown; branchId?: unknown };
+    const body = req.body as { businessId?: unknown; branchId?: unknown; customTopic?: unknown; prompt?: unknown };
     const businessId = user.role === 'OWNER' ? asStr(body.businessId) : user.businessId || '';
     if (!canAccessBusiness(user, businessId)) {
       res.status(403).json({ error: 'Cross-business catalog generation denied.' });
@@ -2267,6 +2453,8 @@ export function registerBusinessRoutes(
         res.status(404).json({ error: 'Business not found.' });
         return;
       }
+
+      const customTopic = asStr(body.customTopic || body.prompt).trim();
 
       let catalogData: {
         categories?: Array<{ name: string; colorHex?: string }>;
@@ -2291,9 +2479,32 @@ export function registerBusinessRoutes(
             httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
           });
 
-          const prompt = `Search the web for popular real-world Tanzanian products, items, and categories for a business named "${biz.name}" in the industry type "${biz.industry}" (e.g. Stationery, Salon, Hardware / Vifaa vya Ujenzi, Pharmacy / Madawa ya Binadamu, Grocery, Supermarket, Spare Parts).
-Provide comprehensive categories (with name and colorHex e.g. #1849ab) and products (with name, sku, categoryName, purchaseCostTzs, sellingPriceTzs, wholesalePriceTzs, unitOfMeasure e.g. Piece, Pack, Carton, Bottle, Box, Kg, Dozen, minStockLevel, openingQty).
-All prices must be realistic Tanzanian Shillings (TZS) in current market rates. Include Swahili and English familiar naming commonly used in Tanzania. Return valid JSON only.`;
+          const topicDirective = customTopic
+            ? `Special Target Focus: "${customTopic}". Ensure products are tailored directly to this specification.`
+            : `Industry Focus: "${biz.industry}".`;
+
+          const prompt = `You are an expert Tanzanian commerce and pharmacy specialist. Search the web for popular real-world Tanzanian retail products, medicines, hardware, or goods for:
+Business Name: "${biz.name}"
+${topicDirective}
+Market / Location: Tanzania (Dar es Salaam, Mwanza, Arusha, Mbeya, Dodoma).
+Currency: Tanzanian Shillings (TZS).
+
+CRITICAL REQUIREMENTS:
+1. Generate an EXTENSIVE, DEEP CATALOG OF AT LEAST 35 TO 50 REALISTIC PRODUCTS. Do not generate only 3 to 5 items!
+2. Group them into 5 to 7 logical categories with vibrant colorHex codes (e.g. #dc2626, #1849ab, #059669, #0d9488, #d97706, #7c3aed, #475569).
+3. If this relates to DLDM (Duka la Dawa Muhimu / Part II Poisons), Pharmacy, Dispensary, or Medical goods:
+   - Include genuine, TMDA-registered medicines sold widely in Tanzania:
+     * Dawa za Malaria (ALU 20/120 mseto for adult 24 tabs, children 18, 12, 6 tabs, P-Alaxin, Malafin/SP)
+     * Dawa za Maumivu & Homa (Paracetamol 500mg tins of 1000 and blisters, Panadol Extra, Cold-Cap, Hedex, Flucold, Diclofenac 50mg, Ibuprofen 400mg, Indocid 25mg, Diclopar)
+     * Antibiotics (Amoxicillin 250mg & 500mg, Ampiclox, Ciprofloxacin 500mg, Metronidazole/Flagyl 200mg & 400mg, Erythromycin 250mg, Cotrimoxazole/Septrin 480mg, Doxycycline 100mg, Azithromycin 500mg)
+     * Dawa za Minyoo & Tumbo (Albendazole 400mg chewable, Mebendazole 100mg, ORS sachets, Zinc Sulfate 20mg, Omeprazole 20mg, Antacids/Gestid, Buscopan)
+     * Kifua & Mzio (Cetirizine 10mg, Chlorpheniramine/Piriton 4mg, Salbutamol 4mg tabs & Inhaler, Benylin cough syrups)
+     * Vitamini (Multivitamin tins, Vitamin C 100mg & 500mg, Fefol iron+folic acid, Vitamin B-Complex)
+     * Vifaa Tiba & Huduma ya Kwanza (Methylated Spirit, Povidone Iodine 10%, Hydrogen Peroxide, Cotton wool 100g, Crepe bandage, Plasters, Surgical gloves, Syringes 2ml & 5ml with needles, Digital thermometer, Pregnancy test strips).
+4. For Hardware, Electrical, Stationery, Salon, or Groceries: Provide deep, authentic 35-50 Tanzanian branded items with realistic buying prices (purchaseCostTzs), selling prices (sellingPriceTzs), and wholesale prices (wholesalePriceTzs) in TZS.
+5. Provide clear units of measure (e.g. "Tin", "Box", "Blister", "Pack", "Bottle", "Piece", "Roll", "Kg", "Ream", "Tube", "Bag").
+
+Return STRICTLY valid JSON conforming to the schema.`;
 
           const interaction = await Promise.race([
             ai.interactions.create({
@@ -2342,7 +2553,7 @@ All prices must be realistic Tanzanian Shillings (TZS) in current market rates. 
               store: false,
             }),
             new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error('AI catalog lookup timed out')), 25000)
+              setTimeout(() => reject(new Error('AI catalog lookup timed out')), 35000)
             ),
           ]);
 
@@ -2355,8 +2566,35 @@ All prices must be realistic Tanzanian Shillings (TZS) in current market rates. 
         }
       }
 
+      const presetData = getTanzanianPresetCatalog(biz.industry, biz.name, customTopic);
+
+      // If AI didn't return or returned a small list (< 20 products), enrich with preset catalog
       if (!catalogData || !Array.isArray(catalogData.products) || catalogData.products.length === 0) {
-        catalogData = getTanzanianPresetCatalog(biz.industry, biz.name);
+        catalogData = presetData;
+      } else if (catalogData.products.length < 25) {
+        // AI returned too few products: merge preset items to ensure a rich, deep catalog
+        const existingNames = new Set(catalogData.products.map((p) => p.name.trim().toLowerCase()));
+        const existingSkus = new Set(catalogData.products.map((p) => normCode(p.sku)));
+
+        const mergedCats = [...(catalogData.categories || [])];
+        const existingCatNames = new Set(mergedCats.map((c) => c.name.trim().toLowerCase()));
+        for (const cat of presetData.categories) {
+          if (!existingCatNames.has(cat.name.trim().toLowerCase())) {
+            mergedCats.push(cat);
+            existingCatNames.add(cat.name.trim().toLowerCase());
+          }
+        }
+        catalogData.categories = mergedCats;
+
+        for (const item of presetData.products) {
+          const lower = item.name.trim().toLowerCase();
+          const sku = normCode(item.sku);
+          if (!existingNames.has(lower) && !existingSkus.has(sku)) {
+            catalogData.products.push(item);
+            existingNames.add(lower);
+            existingSkus.add(sku);
+          }
+        }
       }
 
       const branchId = asStr(body.branchId) || state.branches.find((b) => b.businessId === businessId)?.id || '';

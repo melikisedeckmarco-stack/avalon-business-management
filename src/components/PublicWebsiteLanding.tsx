@@ -33,10 +33,12 @@ interface PublicProfileData {
 
 interface PublicWebsiteLandingProps {
   onOpenLogin: () => void;
+  onOpenWifiPortal?: () => void;
 }
 
 export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
   onOpenLogin,
+  onOpenWifiPortal,
 }) => {
   const { lang, setLang, t } = useLanguage();
   const [liveProfile, setLiveProfile] = useState<PublicProfileData | null>(null);
@@ -365,6 +367,16 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                         </div>
                       ))}
                     </div>
+                    {onOpenWifiPortal && (
+                      <button
+                        type="button"
+                        onClick={onOpenWifiPortal}
+                        className="w-full min-h-[42px] rounded-xl bg-[#071942] hover:bg-[#0d2763] text-amber-400 text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                      >
+                        <Wifi className="w-4 h-4" />
+                        <span>{t('Nunua Vocha ya Wi-Fi Sasa', 'Buy Wi-Fi Voucher Now')}</span>
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

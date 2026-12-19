@@ -68,7 +68,7 @@ interface ProductsCatalogViewProps {
       openingQty?: number;
     }>;
   }) => Promise<{ ok: boolean; importedCount?: number; error?: string }>;
-  onAiAutoCatalog?: (payload: { businessId: string; branchId: string }) => Promise<{ ok: boolean; addedCategories?: number; addedProducts?: number; error?: string }>;
+  onAiAutoCatalog?: (payload: { businessId: string; branchId: string; customTopic?: string }) => Promise<{ ok: boolean; addedCategories?: number; addedProducts?: number; error?: string }>;
 }
 
 const SAMPLE_CSV = `name,sku,barcode,category,purchaseCostTzs,sellingPriceTzs,wholesalePriceTzs,unitOfMeasure,minStockLevel,openingQty
@@ -154,23 +154,28 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   const [csvText, setCsvText] = useState(SAMPLE_CSV);
   const [csvBranchId, setCsvBranchId] = useState(branches[0]?.id || '');
   const [isAiGeneratingCatalog, setIsAiGeneratingCatalog] = useState(false);
+  const [showAiModal, setShowAiModal] = useState(false);
+  const [aiTopic, setAiTopic] = useState('');
 
-  const handleAiAutoCatalogClick = async () => {
+  const handleAiAutoCatalogSubmit = async (customTopic?: string) => {
     if (!onAiAutoCatalog) return;
     setIsAiGeneratingCatalog(true);
     setFeedback(null);
+    const topicToUse = (customTopic !== undefined ? customTopic : aiTopic).trim();
     try {
       const res = await onAiAutoCatalog({
         businessId: business.id,
         branchId: selectedBranchId !== 'ALL' ? selectedBranchId : branches[0]?.id || '',
+        customTopic: topicToUse || undefined,
       });
       if (!res.ok) {
         setFeedback({ type: 'err', text: res.error || 'Imeshindwa kuzalisha katalogi ya AI.' });
         return;
       }
+      setShowAiModal(false);
       setFeedback({
         type: 'ok',
-        text: `SUCCESSFUL: AI imejaza makundi ${res.addedCategories ?? 0} na bidhaa ${res.addedProducts ?? 0} za ${business.name} kupitia Google Search!`,
+        text: `SUCCESSFUL: AI imejaza makundi ${res.addedCategories ?? 0} na bidhaa ${res.addedProducts ?? 0} halisi za Tanzania kwa ${business.name}${topicToUse ? ` (${topicToUse})` : ''}!`,
       });
     } catch {
       setFeedback({ type: 'err', text: 'Hitilafu ya mtandao wakati wa kuzalisha katalogi ya AI.' });
@@ -687,15 +692,31 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
               {onAiAutoCatalog && (
                 <button
                   type="button"
-                  onClick={() => void handleAiAutoCatalogClick()}
+                  onClick={() => {
+                    if (!aiTopic) {
+                      const combined = (business.industry + ' ' + business.name).toLowerCase();
+                      if (/pharmacy|dldm|dawa|afya|hospital|dispensary/i.test(combined)) {
+                        setAiTopic('DLDM and pharmacy goods (Madawa ya Binadamu)');
+                      } else if (/hardware|ujenzi|vyuma|mabomba/i.test(combined)) {
+                        setAiTopic('Hardware na vifaa vya ujenzi na mabomba');
+                      } else if (/electrical|umeme|solar/i.test(combined)) {
+                        setAiTopic('Vifaa vya umeme, nyaya na taa LED');
+                      } else if (/stationery|vitabu|ofisi/i.test(combined)) {
+                        setAiTopic('Stationery na vifaa vya ofisi na shule');
+                      } else if (/salon|saluni|vipodozi/i.test(combined)) {
+                        setAiTopic('Saluni, vipodozi na huduma za nywele');
+                      }
+                    }
+                    setShowAiModal(true);
+                  }}
                   disabled={isAiGeneratingCatalog}
                   className="min-h-[44px] px-3.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 disabled:opacity-60 text-royal-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-sm transition-colors"
                 >
                   <Sparkles className="w-4 h-4 text-royal-950 shrink-0" />
                   <span>
                     {isAiGeneratingCatalog
-                      ? '🤖 AI Inatafuta Google...'
-                      : '🤖 Jaza AI Catalog (Google)'}
+                      ? '🤖 AI Inajaza Bidhaa...'
+                      : '🤖 Jaza AI Catalog (Deep)'}
                   </span>
                 </button>
               )}
@@ -1890,6 +1911,155 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* AI Deep Catalog Modal */}
+      {showAiModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 flex items-center justify-center text-amber-700">
+                  <Sparkles className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="font-display text-base font-bold text-royal-950">
+                    Jaza AI Catalog (Deep Search & Presets)
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Biashara: <span className="font-semibold text-slate-800">{business.name}</span> · Sekta: {business.industry}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAiModal(false)}
+                disabled={isAiGeneratingCatalog}
+                className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <label className="block text-xs font-semibold text-slate-700">
+                Chagua Aina ya Biashara ya Kitanzania (Quick Presets):
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {[
+                  {
+                    label: '💊 DLDM & Pharmacy Goods (Dawa za Binadamu)',
+                    topic: 'DLDM and pharmacy goods (Madawa ya Binadamu)',
+                    desc: 'ALU mseto, Panadol, Amoxicillin, Cipro, ORS, Spirit, Pamba, n.k.',
+                  },
+                  {
+                    label: '🧱 Hardware & Vifaa vya Ujenzi',
+                    topic: 'Hardware na vifaa vya ujenzi na mabomba',
+                    desc: 'Saruji, Nondo, Misumari, Rangi, Mabomba PPR/PVC',
+                  },
+                  {
+                    label: '⚡ Vifaa vya Umeme & Cables',
+                    topic: 'Vifaa vya umeme, nyaya na taa LED',
+                    desc: 'Nyaya 1.5/2.5/4mm, Swichi, Soketi, Breakers, Taa LED',
+                  },
+                  {
+                    label: '📚 Stationery & Vifaa vya Ofisi',
+                    topic: 'Stationery na vifaa vya ofisi na shule',
+                    desc: 'Reams A4, Counter Books, BIC pens, Faili, Stapler',
+                  },
+                  {
+                    label: '💇‍♀️ Saluni & Vipodozi',
+                    topic: 'Saluni, vipodozi na huduma za nywele',
+                    desc: 'Relaxers, Shampoos, Mafuta ya ngozi, Vinyozi clippers',
+                  },
+                  {
+                    label: '🛒 Duka la Vyakula & FMCG',
+                    topic: 'Duka la vyakula, nafaka na supermarket',
+                    desc: 'Mchele Kyela, Unga Sembe, Sukari, Mafuta, Sabuni, Vinywaji',
+                  },
+                ].map((item) => (
+                  <button
+                    key={item.topic}
+                    type="button"
+                    disabled={isAiGeneratingCatalog}
+                    onClick={() => {
+                      setAiTopic(item.topic);
+                    }}
+                    className={`p-2.5 rounded-xl border text-left cursor-pointer transition-all ${
+                      aiTopic === item.topic
+                        ? 'border-amber-500 bg-amber-50/80 ring-2 ring-amber-400/40 text-royal-950 font-semibold'
+                        : 'border-slate-200 bg-slate-50 hover:bg-slate-100/80 text-slate-700'
+                    }`}
+                  >
+                    <div className="text-xs font-bold leading-tight">{item.label}</div>
+                    <div className="text-[10px] text-slate-500 mt-0.5">{item.desc}</div>
+                  </button>
+                ))}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Au Andika Maombi Maalum (Custom Search Prompt):
+                </label>
+                <input
+                  type="text"
+                  value={aiTopic}
+                  onChange={(e) => setAiTopic(e.target.value)}
+                  placeholder="Mfano: fill dldm and pharmacy goods au vifaa vya ujenzi"
+                  disabled={isAiGeneratingCatalog}
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-royal-800 focus:ring-2 focus:ring-royal-800/10"
+                />
+              </div>
+
+              <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-900 space-y-1">
+                <div className="font-bold flex items-center gap-1.5 text-royal-950">
+                  <span>✨ Utafutaji wa Kina wa AI (Deep Search & TMDA Presets)</span>
+                </div>
+                <p className="text-[11px] text-slate-700 leading-relaxed">
+                  Mfumo hautoi tena bidhaa 3 au 5! Utazalisha <strong>bidhaa halisi 35 hadi 50+</strong> zilizopangwa kwenye makundi 5-7, zikiwa na kodi za SKU, bei za jumla na rejareja za Kitanzania (TZS), na vipimo sanifu (Box, Tin, Blister, Pack, Piece, n.k.).
+                </p>
+              </div>
+
+              {isAiGeneratingCatalog && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center gap-2 animate-pulse">
+                  <div className="w-4 h-4 border-2 border-amber-600 border-t-transparent rounded-full animate-spin shrink-0" />
+                  <span>
+                    🤖 AI inatafuta kwenye Google na kusajili bidhaa 35-50+ za Kitanzania... Tafadhali subiri sekunde chache.
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowAiModal(false)}
+                disabled={isAiGeneratingCatalog}
+                className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-40"
+              >
+                Ghairi
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleAiAutoCatalogSubmit()}
+                disabled={isAiGeneratingCatalog}
+                className="min-h-[44px] px-5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-white text-xs font-bold cursor-pointer disabled:opacity-60 flex items-center gap-2 shadow-sm"
+              >
+                {isAiGeneratingCatalog ? (
+                  <>
+                    <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    <span>Inazalisha Bidhaa...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-4 h-4 text-white" />
+                    <span>🚀 Jaza Bidhaa 35-50+ Sasa</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
