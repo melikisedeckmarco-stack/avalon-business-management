@@ -68,11 +68,13 @@ export default defineConfig(() => {
           // Strictly reject caching of /api/* calls, public /welcome landing page, and SEO files
           navigateFallbackDenylist: [
             /^\/api\//,
+            /^\/assets\//,
             /^\/welcome(\/|$)/,
             /^\/welcome\.html/,
             /^\/robots\.txt$/,
             /^\/sitemap\.xml$/,
             /^\/google[a-z0-9]+\.html$/i,
+            /\.(css|js|mjs|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|json|webmanifest)$/i,
           ],
           runtimeCaching: [
             {

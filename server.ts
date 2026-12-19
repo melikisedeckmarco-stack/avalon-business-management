@@ -4365,6 +4365,30 @@ async function startServer() {
 
   // Vite dev middleware or static dist serving
   if (!shouldServeDist) {
+    app.get(['/sw.js', '/dev-sw.js'], (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.send(
+        `self.addEventListener('install', () => self.skipWaiting());\n` +
+        `self.addEventListener('activate', (e) => {\n` +
+        `  e.waitUntil((\n` +
+        `    caches.keys().then((ks) => Promise.all(ks.map((k) => caches.delete(k))))\n` +
+        `      .then(() => self.registration.unregister())\n` +
+        `      .then(() => self.clients.matchAll({ type: 'window' }))\n` +
+        `      .then((cs) => cs.forEach((c) => c.navigate(c.url)))\n` +
+        `  ));\n` +
+        `});\n`
+      );
+    });
+    app.get('/assets/*', (req, res, next) => {
+      const publicDir = path.resolve(__dirname, 'public');
+      const publicCandidate = path.resolve(publicDir, req.path.replace(/^\/+/, ''));
+      if (publicCandidate.startsWith(publicDir + path.sep) && fs.existsSync(publicCandidate)) {
+        next();
+        return;
+      }
+      res.status(404).type('text/plain').send('Dev asset not found.');
+    });
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -4426,8 +4450,9 @@ async function startServer() {
           const cacheControl =
             resolved.endsWith('index.html') ||
             resolved.endsWith('sw.js') ||
+            resolved.endsWith('registerSW.js') ||
             resolved.endsWith('manifest.webmanifest')
-              ? 'no-cache'
+              ? 'no-store, no-cache, must-revalidate'
               : resolved.includes(`${path.sep}assets${path.sep}`)
               ? 'public, max-age=604800, immutable'
               : 'public, max-age=3600';
@@ -4473,17 +4498,25 @@ async function startServer() {
             if (
               filePath.endsWith('index.html') ||
               filePath.endsWith('sw.js') ||
+              filePath.endsWith('registerSW.js') ||
               filePath.endsWith('manifest.webmanifest')
             ) {
-              res.setHeader('Cache-Control', 'no-cache');
+              res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
             } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
               res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
             }
           },
         })
       );
-      app.get('*', (_req, res) => {
-        res.setHeader('Cache-Control', 'no-cache');
+      app.get('*', (req, res) => {
+        if (
+          req.path.startsWith('/assets/') ||
+          /\.(css|js|mjs|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|json|webmanifest)$/i.test(req.path)
+        ) {
+          res.status(404).type('text/plain').send('Asset not found.');
+          return;
+        }
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
         res.sendFile(path.join(distDir, 'index.html'));
       });
     }
