@@ -315,11 +315,12 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
 
   useEffect(() => {
     if (!receiptModalSale) return;
-    const cust = bizCustomers.find((c) => c.id === receiptModalSale.customerId);
-    if (cust) {
-      setReceiptCustomerPhone((prev) => prev || cust.phone || '');
-      setReceiptCustomerEmail((prev) => prev || cust.email || '');
-    }
+    const cust = receiptModalSale.customerId
+      ? bizCustomers.find((c) => c.id === receiptModalSale.customerId)
+      : undefined;
+    setReceiptCustomerPhone(cust?.phone || '');
+    setReceiptCustomerEmail(cust?.email || '');
+    setReceiptSendNotice(null);
   }, [receiptModalSale, bizCustomers]);
 
   const getBranchQty = (productId: string, variantId: string | null): number => {
@@ -2175,23 +2176,6 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                   </span>
                 )}
               </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <input
-                type="tel"
-                value={receiptCustomerPhone}
-                onChange={(e) => setReceiptCustomerPhone(e.target.value)}
-                placeholder="Simu ya Mteja (SMS / WhatsApp)"
-                className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs font-mono"
-              />
-              <input
-                type="email"
-                value={receiptCustomerEmail}
-                onChange={(e) => setReceiptCustomerEmail(e.target.value)}
-                placeholder="Email ya Mteja (Risiti ya Email)"
-                className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs"
-              />
             </div>
 
             <input
