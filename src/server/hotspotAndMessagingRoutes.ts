@@ -25,6 +25,9 @@ import {
   verifyDeviceBridgeToken,
   verifyHotspotRouterToken,
   deleteHotspotSession,
+  deleteHotspotPlan,
+  deleteHotspotRouter,
+  deleteOutboxMessage,
   deleteSavedContact,
   enqueueOutboxMessage,
   listUnifiedContacts,
@@ -741,16 +744,77 @@ export function registerHotspotAndMessagingRoutes(
 
   app.delete('/api/hotspot/sessions/:id', requireAuth, (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    if (user.role !== 'OWNER' && user.role !== 'MANAGER') {
-      res.status(403).json({ error: 'Ni Owner au Manager pekee anayeweza kufuta kabisa rekodi ya Hotspot.' });
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta kabisa rekodi ya Hotspot.' });
       return;
     }
-    const deleted = deleteHotspotSession(asStr(req.params.id));
+    const id = asStr(req.params.id).trim();
+    const deleted = deleteHotspotSession(id);
     if (!deleted) {
       res.status(404).json({ error: 'Hotspot session haikupatikana.' });
       return;
     }
-    res.json({ ok: true });
+    appendMoneyAuditDirect({
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      branchId: 'ALL',
+      deviceId: user.deviceId,
+      action: 'TRANSACTION_REVERSED',
+      summary: `Owner deleted hotspot session ${id}`,
+      severity: 'WARNING',
+    });
+    res.json({ ok: true, deletedId: id });
+  });
+
+  app.delete('/api/hotspot/plans/:id', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta kifurushi cha Hotspot.' });
+      return;
+    }
+    const id = asStr(req.params.id).trim();
+    const deleted = deleteHotspotPlan(id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Kifurushi hakikupatikana.' });
+      return;
+    }
+    appendMoneyAuditDirect({
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      branchId: 'ALL',
+      deviceId: user.deviceId,
+      action: 'BRANCH_UPDATED',
+      summary: `Owner deleted hotspot plan ${id}`,
+      severity: 'WARNING',
+    });
+    res.json({ ok: true, deletedId: id });
+  });
+
+  app.delete('/api/hotspot/routers/:id', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta router ya Hotspot.' });
+      return;
+    }
+    const id = asStr(req.params.id).trim();
+    const deleted = deleteHotspotRouter(id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Router haikupatikana.' });
+      return;
+    }
+    appendMoneyAuditDirect({
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      branchId: 'ALL',
+      deviceId: user.deviceId,
+      action: 'BRANCH_UPDATED',
+      summary: `Owner deleted hotspot router ${id}`,
+      severity: 'WARNING',
+    });
+    res.json({ ok: true, deletedId: id });
   });
 
   // Router Sync / Auto-Disconnect Agent Endpoint (authenticated via per-router Bearer token)
@@ -879,8 +943,8 @@ export function registerHotspotAndMessagingRoutes(
 
   app.delete('/api/messages/contacts/:id', requireAuth, (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    if (user.role !== 'OWNER' && user.role !== 'MANAGER') {
-      res.status(403).json({ error: 'Ni Owner au Manager pekee anayeweza kufuta contact.' });
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta contact.' });
       return;
     }
     const id = asStr(req.params.id).trim();
@@ -893,7 +957,17 @@ export function registerHotspotAndMessagingRoutes(
       res.status(404).json({ error: 'Contact haikupatikana.' });
       return;
     }
-    res.json({ ok: true });
+    appendMoneyAuditDirect({
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      branchId: 'ALL',
+      deviceId: user.deviceId,
+      action: 'BRANCH_UPDATED',
+      summary: `Owner deleted saved contact ${id}`,
+      severity: 'WARNING',
+    });
+    res.json({ ok: true, deletedId: id });
   });
 
   app.patch('/api/messages/settings', requireAuth, (req: AuthedRequest, res) => {
@@ -1158,6 +1232,31 @@ export function registerHotspotAndMessagingRoutes(
     }
     const updated = await dispatchOutboxItem(item);
     res.json({ message: updated });
+  });
+
+  app.delete('/api/messages/:id', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta rekodi ya ujumbe.' });
+      return;
+    }
+    const id = asStr(req.params.id).trim();
+    const deleted = deleteOutboxMessage(id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Ujumbe haukupatikana.' });
+      return;
+    }
+    appendMoneyAuditDirect({
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      branchId: 'ALL',
+      deviceId: user.deviceId,
+      action: 'BRANCH_UPDATED',
+      summary: `Owner deleted outbox message ${id}`,
+      severity: 'WARNING',
+    });
+    res.json({ ok: true, deletedId: id });
   });
 
   // =========================================================================

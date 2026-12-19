@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Cloud,
   Database,
+  Download,
   ExternalLink,
   KeyRound,
   Laptop,
@@ -2649,15 +2650,47 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                         {Math.round(bak.sizeBytes / 1024)} KB · {t('Hali:', 'Status:')} {bak.status}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => void handleTestRestore(bak.id)}
-                      className="min-h-[36px] px-3 rounded-lg border border-slate-200 hover:bg-slate-50 font-semibold text-royal-900 inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-auto disabled:opacity-60"
-                    >
-                      <UserCheck className="w-3.5 h-3.5" />
-                      <span>{t('Jaribu Urejeshaji', 'Test Isolated Restore')}</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={async () => {
+                          try {
+                            const res = await authFetch(`/api/admin/backups/${bak.id}/download`);
+                            if (!res.ok) {
+                              const data = (await res.json().catch(() => ({}))) as { error?: string };
+                              setFeedback({ type: 'err', text: data.error || t('Imeshindikana kupakua backup.', 'Failed to download backup.') });
+                              return;
+                            }
+                            const blob = await res.blob();
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = bak.fileName;
+                            document.body.appendChild(a);
+                            a.click();
+                            a.remove();
+                            URL.revokeObjectURL(url);
+                            setFeedback({ type: 'ok', text: t(`Imepakuliwa: ${bak.fileName}`, `Downloaded: ${bak.fileName}`) });
+                          } catch {
+                            setFeedback({ type: 'err', text: t('Hitilafu ya mtandao kupakua backup.', 'Network error downloading backup.') });
+                          }
+                        }}
+                        className="min-h-[36px] px-3 rounded-lg bg-royal-900 hover:bg-royal-800 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        <Download className="w-3.5 h-3.5 text-amber-400" />
+                        <span>{t('Pakua', 'Download')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => void handleTestRestore(bak.id)}
+                        className="min-h-[36px] px-3 rounded-lg border border-slate-200 hover:bg-slate-50 font-semibold text-royal-900 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        <UserCheck className="w-3.5 h-3.5" />
+                        <span>{t('Jaribu Urejeshaji', 'Test Isolated Restore')}</span>
+                      </button>
+                    </div>
                   </div>
                 ))}
                 {(backupSummary?.recentBackups || []).length === 0 && (

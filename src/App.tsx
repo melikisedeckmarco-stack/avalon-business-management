@@ -1501,6 +1501,26 @@ export default function App() {
     }
   };
 
+  const handleDeleteTransaction = async (
+    txId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (isOffline) {
+      return { ok: false, error: 'Kufuta muamala kunahitaji intaneti (online).' };
+    }
+    try {
+      const res = await authFetch(`/api/transactions/${txId}`, {
+        method: 'DELETE',
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok)
+        return { ok: false, error: data.error || 'Delete rejected.' };
+      await refreshServerState();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error deleting transaction.' };
+    }
+  };
+
   const handleAdjustFloat = async (payload: {
     branchId: string;
     target: ProviderId | 'CASH_VAULT';
@@ -2202,6 +2222,7 @@ export default function App() {
               onUpdateStatus={handleUpdateTransactionStatus}
               onEditNote={handleEditNote}
               onReverseTransaction={handleReverseTransaction}
+              onDeleteTransaction={user.role === 'OWNER' ? handleDeleteTransaction : undefined}
               onRetrySyncFailed={handleRetrySyncFailed}
               onExportAudit={(count) => handleExportAudit(count, 'Ledger')}
             />
@@ -2512,6 +2533,7 @@ export default function App() {
                   }).then(() => refreshBusinessState());
                 }
               }}
+              onSendDirectMessage={handleSendDirectMessage}
             />
           )}
 

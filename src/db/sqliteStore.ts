@@ -5251,3 +5251,39 @@ export function deleteHotspotSession(sessionId: string): boolean {
   const res = db.prepare(`DELETE FROM hotspot_sessions WHERE id = ?`).run(sessionId);
   return Number(res.changes || 0) > 0;
 }
+
+export function deleteHotspotPlan(planId: string): boolean {
+  const db = ensureDb();
+  const res = db.prepare(`DELETE FROM hotspot_plans WHERE id = ?`).run(planId);
+  return Number(res.changes || 0) > 0;
+}
+
+export function deleteHotspotRouter(routerId: string): boolean {
+  const db = ensureDb();
+  const res = db.prepare(`DELETE FROM hotspot_routers WHERE id = ?`).run(routerId);
+  return Number(res.changes || 0) > 0;
+}
+
+export function deleteOutboxMessage(messageId: string): boolean {
+  const db = ensureDb();
+  const res = db.prepare(`DELETE FROM message_outbox WHERE id = ?`).run(messageId);
+  return Number(res.changes || 0) > 0;
+}
+
+export function deleteGpsWaypoints(options?: { userId?: string; beforeIso?: string }): number {
+  const db = ensureDb();
+  const clauses: string[] = [];
+  const args: string[] = [];
+  if (options?.userId) {
+    clauses.push(`user_id = ?`);
+    args.push(options.userId);
+  }
+  if (options?.beforeIso) {
+    clauses.push(`recorded_at < ?`);
+    args.push(options.beforeIso);
+  }
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const res = db.prepare(`DELETE FROM gps_waypoints ${where}`).run(...args);
+  return Number(res.changes || 0);
+}
+

@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Building2,
+  MapPin,
   MessageCircle,
   Phone,
   ShieldCheck,
@@ -12,6 +13,23 @@ import {
 } from 'lucide-react';
 import avalonEagleLogo from '../assets/avalon-eagle.png';
 import { useLanguage } from '../i18n';
+import { formatTzs } from '../utils/formatters';
+
+interface PublicProfileData {
+  agencyBranches: Array<{ name: string; region: string; address: string }>;
+  businesses: Array<{
+    name: string;
+    industry: string;
+    branches: Array<{ name: string; region: string; address: string }>;
+  }>;
+  hotspotPlans: Array<{
+    name: string;
+    durationMinutes: number;
+    priceTzs: number;
+    speedLimitMbps: number;
+  }>;
+  hotspotSupportPhone?: string;
+}
 
 interface PublicWebsiteLandingProps {
   onOpenLogin: () => void;
@@ -21,6 +39,22 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
   onOpenLogin,
 }) => {
   const { lang, setLang, t } = useLanguage();
+  const [liveProfile, setLiveProfile] = useState<PublicProfileData | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetch('/api/public/company-profile')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: PublicProfileData | null) => {
+        if (active && data) setLiveProfile(data);
+      })
+      .catch(() => {
+        // Silent fallback to static landing copy
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col">
@@ -264,6 +298,77 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
               </p>
             </div>
           </div>
+
+          {liveProfile &&
+            (liveProfile.agencyBranches.length > 0 ||
+              liveProfile.businesses.length > 0 ||
+              liveProfile.hotspotPlans.length > 0) && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 pt-2">
+                {(liveProfile.agencyBranches.length > 0 || liveProfile.businesses.length > 0) && (
+                  <div className="bg-white rounded-2xl p-6 border border-slate-200 space-y-4">
+                    <div className="flex items-center gap-2">
+                      <MapPin className="w-5 h-5 text-[#071942]" />
+                      <h3 className="font-display text-lg font-extrabold text-[#071942]">
+                        {t('Matawi & Biashara Zetu', 'Our Live Branches & Businesses')}
+                      </h3>
+                    </div>
+                    <div className="space-y-2.5 text-xs">
+                      {liveProfile.agencyBranches.map((b, idx) => (
+                        <div key={`ab-${idx}`} className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100 last:border-0">
+                          <div>
+                            <div className="font-bold text-[#071942]">{b.name}</div>
+                            <div className="text-slate-500">{b.address || b.region}</div>
+                          </div>
+                          <span className="font-semibold text-amber-700 shrink-0">{t('Wakala', 'Agency')}</span>
+                        </div>
+                      ))}
+                      {liveProfile.businesses.map((biz, idx) => (
+                        <div key={`biz-${idx}`} className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100 last:border-0">
+                          <div>
+                            <div className="font-bold text-[#071942]">{biz.name}</div>
+                            <div className="text-slate-500">
+                              {biz.branches.length > 0
+                                ? biz.branches.map((br) => `${br.name}${br.region ? ` (${br.region})` : ''}`).join(' · ')
+                                : biz.industry}
+                            </div>
+                          </div>
+                          <span className="font-semibold text-emerald-700 shrink-0">{biz.industry}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {liveProfile.hotspotPlans.length > 0 && (
+                  <div className="bg-white rounded-2xl p-6 border border-slate-200 space-y-4">
+                    <div className="flex items-center gap-2">
+                      <Wifi className="w-5 h-5 text-[#071942]" />
+                      <h3 className="font-display text-lg font-extrabold text-[#071942]">
+                        {t('Vifurushi vya Wi-Fi Hotspot', 'Wi-Fi Hotspot Plans & Prices')}
+                      </h3>
+                    </div>
+                    <div className="divide-y divide-slate-100 text-xs">
+                      {liveProfile.hotspotPlans.map((p, idx) => (
+                        <div key={`hp-${idx}`} className="py-2.5 flex items-center justify-between gap-3">
+                          <div>
+                            <div className="font-bold text-[#071942]">{p.name}</div>
+                            <div className="text-slate-500">
+                              {p.durationMinutes >= 60
+                                ? `${Math.round((p.durationMinutes / 60) * 10) / 10} ${t('saa', 'hrs')}`
+                                : `${p.durationMinutes} ${t('dakika', 'min')}`}{' '}
+                              · {p.speedLimitMbps} Mbps
+                            </div>
+                          </div>
+                          <div className="font-mono font-extrabold text-sm text-[#071942] tabular-nums">
+                            {formatTzs(p.priceTzs)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
           <div className="rounded-2xl bg-[#071942] text-white p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>

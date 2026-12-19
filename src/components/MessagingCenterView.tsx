@@ -10,6 +10,7 @@ import {
   Send,
   Settings2,
   Smartphone,
+  Trash2,
 } from 'lucide-react';
 import type {
   MessageChannel,
@@ -27,6 +28,7 @@ import {
 } from '../utils/messagingClient.ts';
 import { ContactPickerButton } from './ContactPickerButton.tsx';
 import { WhatsAppBridgeCard } from './WhatsAppBridgeCard.tsx';
+import { ConfirmDeleteModal } from './ConfirmDeleteModal.tsx';
 
 interface MessagingCenterViewProps {
   user: UserAccount;
@@ -249,6 +251,36 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
     if (res.ok && data.bridgeToken) {
       setRevealedBridgeToken(data.bridgeToken);
       await loadState();
+    }
+  };
+
+  const [pendingDeleteMsg, setPendingDeleteMsg] = useState<MessageOutboxItem | null>(null);
+  const [deletingMsg, setDeletingMsg] = useState(false);
+
+  const handleConfirmDeleteMsg = async () => {
+    if (!isOwner || isOffline || !pendingDeleteMsg) return;
+    setDeletingMsg(true);
+    try {
+      const res = await authFetch(`/api/messages/${pendingDeleteMsg.id}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setFeedback({
+          type: 'err',
+          msg: data.error || t('Imeshindikana kufuta ujumbe.', 'Could not delete message.'),
+        });
+        return;
+      }
+      setMessages((prev) => prev.filter((m) => m.id !== pendingDeleteMsg.id));
+      setFeedback({
+        type: 'ok',
+        msg: t('Ujumbe umefutwa kwenye foleni.', 'Message deleted from outbox.'),
+      });
+      setPendingDeleteMsg(null);
+      onOutboxUpdated?.();
+    } finally {
+      setDeletingMsg(false);
     }
   };
 
@@ -629,9 +661,21 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
                           : t('FOLENI', 'QUEUED')}
                       </span>
                     </div>
-                    <span className="text-[11px] text-slate-400">
-                      {formatDateTime(m.sentAt || m.createdAt)}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] text-slate-400">
+                        {formatDateTime(m.sentAt || m.createdAt)}
+                      </span>
+                      {isOwner && (
+                        <button
+                          type="button"
+                          onClick={() => setPendingDeleteMsg(m)}
+                          title={t('Futa ujumbe huu (Owner pekee)', 'Delete message (Owner only)')}
+                          className="w-7 h-7 rounded-lg border border-slate-200 hover:bg-red-50 hover:border-red-200 text-slate-400 hover:text-red-700 inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <p className="text-slate-600 whitespace-pre-line line-clamp-3">{m.body}</p>
                   {m.lastError && m.status !== 'SENT' && (
@@ -914,6 +958,17 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
           </section>
         </div>
       )}
+      <ConfirmDeleteModal
+        isOpen={Boolean(pendingDeleteMsg)}
+        itemLabel={
+          pendingDeleteMsg
+            ? `${pendingDeleteMsg.channel} -> ${pendingDeleteMsg.recipient}`
+            : ''
+        }
+        isDeleting={deletingMsg}
+        onCancel={() => setPendingDeleteMsg(null)}
+        onConfirm={() => void handleConfirmDeleteMsg()}
+      />
     </div>
   );
 };

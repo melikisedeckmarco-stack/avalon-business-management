@@ -815,7 +815,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                   >
                     {c.name} ({count})
                   </button>
-                  {canManage && onDeleteCategory && (
+                  {user.role === 'OWNER' && onDeleteCategory && (
                     isConfirming ? (
                       <div className="inline-flex items-center gap-1 ml-1">
                         <button
@@ -1033,7 +1033,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                                 <span>{t('Hifadhi', 'Archive')}</span>
                               </button>
                             )}
-                            {onDeleteProduct && (
+                            {user.role === 'OWNER' && onDeleteProduct && (
                               <button
                                 type="button"
                                 onClick={() => setProductToDelete(p)}

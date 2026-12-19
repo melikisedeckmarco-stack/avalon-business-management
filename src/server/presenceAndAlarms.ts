@@ -7,6 +7,7 @@ import {
   cancelDeviceAlarm,
   createDeviceAlarm,
   deleteGpsAnchor,
+  deleteGpsWaypoints,
   findAuthSessionBySid,
   findDeviceAlarmById,
   findStoredUserById,
@@ -938,6 +939,24 @@ export function registerPresenceAndAlarmRoutes(
       serverTime: new Date().toISOString(),
     });
     res.json({ ok: true, id });
+  });
+
+  // REST: Owner-only clear historical GPS trail waypoints
+  app.delete('/api/gps/trail', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can delete GPS trail history.' });
+      return;
+    }
+    const userId = asTrimmedString(req.query.userId, 128) || undefined;
+    const beforeIso = asTrimmedString(req.query.beforeIso, 64) || undefined;
+    const deletedCount = deleteGpsWaypoints({ userId, beforeIso });
+    broadcastToOwners({
+      type: 'presence:changed',
+      userId: actor.id,
+      serverTime: new Date().toISOString(),
+    });
+    res.json({ ok: true, deletedCount });
   });
 
   // REST: Staff/Owner device heartbeat (also serves as fallback if WS is blocked)

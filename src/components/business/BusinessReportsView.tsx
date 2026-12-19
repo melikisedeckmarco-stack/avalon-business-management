@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { Download, Printer } from 'lucide-react';
+import { Download, MessageCircle, Printer, TrendingUp } from 'lucide-react';
 import type { Business, BusinessAppState, BusinessBranch } from '../../businessTypes.ts';
 import { useLanguage } from '../../i18n.tsx';
 import type { UserAccount } from '../../types.ts';
-import { formatDateTime, formatTzs } from '../../utils/formatters.ts';
+import { formatDateTime, formatPhoneForWhatsApp, formatTzs } from '../../utils/formatters.ts';
 import {
   computeBusinessMetrics,
   getDateRangeBounds,
@@ -11,6 +11,7 @@ import {
   isPostedPosSale,
 } from '../../utils/posStorage.ts';
 import { exportGenericCsv } from '../../utils/storage.ts';
+import type { DirectMessagePayload, DirectMessageResult } from '../../utils/messagingClient.ts';
 
 interface BusinessReportsViewProps {
   user: UserAccount;
@@ -20,6 +21,7 @@ interface BusinessReportsViewProps {
   onSelectBranch: (id: string) => void;
   state: BusinessAppState;
   onExportAudit: (businessId: string, reportType: string, count: number) => void;
+  onSendDirectMessage?: (payload: DirectMessagePayload) => Promise<DirectMessageResult>;
 }
 
 type ReportTab =
@@ -42,6 +44,7 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
   onSelectBranch,
   state,
   onExportAudit,
+  onSendDirectMessage,
 }) => {
   const { t } = useLanguage();
   const canExport =
@@ -57,6 +60,13 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
 
   const [reportTab, setReportTab] = useState<ReportTab>('SUMMARY');
   const [preset, setPreset] = useState<'TODAY' | '7D' | '30D' | 'ALL' | 'CUSTOM'>('30D');
+  const [profitGranularity, setProfitGranularity] = useState<'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY'>('DAILY');
+  const [sendingZReport, setSendingZReport] = useState(false);
+  const [zReportNotice, setZReportNotice] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+    fallbackUrl?: string;
+  } | null>(null);
   const [customFrom, setCustomFrom] = useState(
     new Date(Date.now() - 29 * 86400_000).toISOString().slice(0, 10)
   );
@@ -87,11 +97,114 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
     [branches]
   );
 
-  // Sales by Product
+  // All posted sales & expenses in business/branch scope (for Daily/Weekly/Monthly/Yearly profit summaries)
+  const allSalesInScope = useMemo(() => {
+    return state.sales.filter((s) => {
+      if (!isPostedPosSale(s)) return false;
+      if (s.businessId !== business.id) return false;
+      if (selectedBranchId !== 'ALL' && s.branchId !== selectedBranchId) return false;
+      return true;
+    });
+  }, [state.sales, business.id, selectedBranchId]);
+
+  const allExpensesInScope = useMemo(() => {
+    return state.expenses.filter((e) => {
+      if (e.businessId !== business.id) return false;
+      if (selectedBranchId !== 'ALL' && e.branchId !== selectedBranchId) return false;
+      return true;
+    });
+  }, [state.expenses, business.id, selectedBranchId]);
+
+  // Quick KPI summaries: Today, This Week, This Month, This Year
+  const periodQuickTotals = useMemo(() => {
+    const now = new Date();
+    const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const dayOfWeek = (now.getDay() + 6) % 7; // Monday = 0
+    const startOfWeek = startOfDay - dayOfWeek * 86_400_000;
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    const startOfYear = new Date(now.getFullYear(), 0, 1).getTime();
+    const endNow = Date.now() + 86_400_000;
+
+    return {
+      today: computeBusinessMetrics(state, business.id, selectedBranchId, { startMs: startOfDay, endMs: endNow }),
+      week: computeBusinessMetrics(state, business.id, selectedBranchId, { startMs: startOfWeek, endMs: endNow }),
+      month: computeBusinessMetrics(state, business.id, selectedBranchId, { startMs: startOfMonth, endMs: endNow }),
+      year: computeBusinessMetrics(state, business.id, selectedBranchId, { startMs: startOfYear, endMs: endNow }),
+    };
+  }, [state, business.id, selectedBranchId]);
+
+  // Profit trend rows grouped by Daily / Weekly / Monthly / Yearly
+  const periodTrendRows = useMemo(() => {
+    const bucketKey = (iso: string): { key: string; label: string } => {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return { key: 'unknown', label: 'Unknown' };
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      if (profitGranularity === 'YEARLY') {
+        return { key: `${y}`, label: `${y}` };
+      }
+      if (profitGranularity === 'MONTHLY') {
+        const monthName = d.toLocaleString('en-GB', { month: 'short', year: 'numeric' });
+        return { key: `${y}-${m}`, label: monthName };
+      }
+      if (profitGranularity === 'WEEKLY') {
+        const start = new Date(y, d.getMonth(), d.getDate());
+        const offset = (start.getDay() + 6) % 7;
+        start.setDate(start.getDate() - offset);
+        const wy = start.getFullYear();
+        const wm = String(start.getMonth() + 1).padStart(2, '0');
+        const wd = String(start.getDate()).padStart(2, '0');
+        return { key: `${wy}-${wm}-${wd}`, label: `Wiki ${wd}/${wm}/${wy}` };
+      }
+      return { key: `${y}-${m}-${day}`, label: `${day}/${m}/${y}` };
+    };
+
+    const map = new Map<
+      string,
+      { key: string; label: string; receipts: number; netSales: number; tax: number; cogs: number; expenses: number }
+    >();
+
+    for (const s of allSalesInScope) {
+      const { key, label } = bucketKey(s.completedAt || s.createdAt);
+      const refundedAmt = getSaleRefundedTotal(s);
+      const keptRatio = s.totalTzs > 0 ? Math.max(0, s.totalTzs - refundedAmt) / s.totalTzs : 1;
+      const netSale = Math.max(0, s.totalTzs - refundedAmt);
+      const tax = Math.round(s.taxTotalTzs * keptRatio);
+      const cogs = s.items.reduce((acc, li) => acc + Math.round(li.unitCostTzs * Math.max(0, li.quantity - li.refundedQty)), 0);
+      const prev = map.get(key) || { key, label, receipts: 0, netSales: 0, tax: 0, cogs: 0, expenses: 0 };
+      prev.receipts += 1;
+      prev.netSales += netSale;
+      prev.tax += tax;
+      prev.cogs += cogs;
+      map.set(key, prev);
+    }
+
+    for (const e of allExpensesInScope) {
+      const { key, label } = bucketKey(e.createdAt);
+      const prev = map.get(key) || { key, label, receipts: 0, netSales: 0, tax: 0, cogs: 0, expenses: 0 };
+      prev.expenses += e.amountTzs;
+      map.set(key, prev);
+    }
+
+    const rows = [...map.values()]
+      .sort((a, b) => b.key.localeCompare(a.key))
+      .map((r) => {
+        const netExTax = Math.max(0, r.netSales - r.tax);
+        const grossProfit = netExTax - r.cogs;
+        const netProfit = grossProfit - r.expenses;
+        const marginPct = netExTax > 0 ? Math.round((grossProfit / netExTax) * 1000) / 10 : 0;
+        return { ...r, grossProfit, netProfit, marginPct };
+      });
+    const maxItems = profitGranularity === 'DAILY' ? 31 : profitGranularity === 'WEEKLY' ? 16 : profitGranularity === 'MONTHLY' ? 24 : 10;
+    return rows.slice(0, maxItems);
+  }, [allSalesInScope, allExpensesInScope, profitGranularity]);
+
+  // Sales & Profit by Product (including unit cost, unit selling price, profit per unit, margin %)
   const byProductRows = useMemo(() => {
     const map = new Map<
       string,
-      { name: string; sku: string; qty: number; netRevenue: number; cogs: number }
+      { productId: string; name: string; sku: string; qty: number; netRevenue: number; cogs: number }
     >();
     for (const s of salesInScope) {
       for (const li of s.items) {
@@ -106,6 +219,7 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
           prev.cogs += cost;
         } else {
           map.set(li.productId, {
+            productId: li.productId,
             name: li.productName,
             sku: li.sku,
             qty: netQty,
@@ -115,7 +229,16 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
         }
       }
     }
-    return [...map.values()].sort((a, b) => b.netRevenue - a.netRevenue);
+    return [...map.values()]
+      .map((r) => {
+        const profit = r.netRevenue - r.cogs;
+        const avgSell = r.qty > 0 ? Math.round(r.netRevenue / r.qty) : 0;
+        const avgCost = r.qty > 0 ? Math.round(r.cogs / r.qty) : 0;
+        const profitPerUnit = avgSell - avgCost;
+        const marginPct = r.netRevenue > 0 ? Math.round((profit / r.netRevenue) * 1000) / 10 : 0;
+        return { ...r, profit, avgSell, avgCost, profitPerUnit, marginPct };
+      })
+      .sort((a, b) => b.profit - a.profit);
   }, [salesInScope]);
 
   // Sales by Category
@@ -207,14 +330,14 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
         'Product',
         'Units Sold',
         'Net Revenue (TZS)',
-        ...(canViewCost ? ['COGS (TZS)', 'Gross Profit (TZS)'] : []),
+        ...(canViewCost ? ['Avg Cost/Unit', 'Avg Price/Unit', 'Profit/Unit', 'COGS (TZS)', 'Total Profit (TZS)', 'Margin %'] : []),
       ];
       rows = byProductRows.map((r) => [
         r.sku,
         r.name,
         r.qty,
         r.netRevenue,
-        ...(canViewCost ? [r.cogs, r.netRevenue - r.cogs] : []),
+        ...(canViewCost ? [r.avgCost, r.avgSell, r.profitPerUnit, r.cogs, r.profit, r.marginPct] : []),
       ]);
     } else if (reportTab === 'BY_CATEGORY') {
       headers = ['Category', 'Units', 'Net Revenue (TZS)'];
@@ -265,6 +388,68 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
 
     exportGenericCsv(headers, rows, `${business.code.toLowerCase()}-${reportTab.toLowerCase()}`);
     onExportAudit(business.id, reportTab, rows.length);
+  };
+
+  const handleExportPeriodProfitCsv = () => {
+    if (!canExport || !canViewCost) return;
+    const headers = ['Period', 'Receipts', 'Net Sales (TZS)', 'COGS (TZS)', 'Gross Profit (TZS)', 'Expenses (TZS)', 'Net Profit (TZS)', 'Margin %'];
+    const rows = periodTrendRows.map((r) => [
+      r.label, r.receipts, r.netSales, r.cogs, r.grossProfit, r.expenses, r.netProfit, r.marginPct,
+    ]);
+    exportGenericCsv(headers, rows, `${business.code.toLowerCase()}-profit-${profitGranularity.toLowerCase()}`);
+    onExportAudit(business.id, `PROFIT_${profitGranularity}`, rows.length);
+  };
+
+  const handleSendDailyWhatsAppReport = async () => {
+    const todayM = periodQuickTotals.today;
+    const weekM = periodQuickTotals.week;
+    const monthM = periodQuickTotals.month;
+    const ownerPhone = user.phone || '0613601119';
+    const body = [
+      `AVALON RIPOTI YA FAIDA (${business.name})`,
+      `Tarehe: ${new Date().toLocaleDateString('en-GB')}`,
+      `--- LEO ---`,
+      `Risiti: ${todayM.receiptCount}`,
+      `Mauzo Halisi: ${formatTzs(todayM.netSalesTzs)}`,
+      `Gharama (COGS): ${formatTzs(todayM.cogsTzs)}`,
+      `Faida Ghafi: ${formatTzs(todayM.grossProfitTzs)}`,
+      `Matumizi: ${formatTzs(todayM.expensesTotalTzs)}`,
+      `FAIDA HALISI LEO: ${formatTzs(todayM.estimatedNetProfitTzs)}`,
+      `--- MUHTASARI ---`,
+      `Faida Wiki Hii: ${formatTzs(weekM.estimatedNetProfitTzs)}`,
+      `Faida Mwezi Huu: ${formatTzs(monthM.estimatedNetProfitTzs)}`,
+    ].join('\n');
+
+    setSendingZReport(true);
+    setZReportNotice(null);
+    try {
+      if (onSendDirectMessage) {
+        const res = await onSendDirectMessage({
+          channel: 'WHATSAPP',
+          recipient: ownerPhone,
+          subject: `Ripoti ya Faida ${business.name}`,
+          body,
+        });
+        if (res.ok) {
+          setZReportNotice({
+            type: 'ok',
+            text:
+              res.mode === 'SENT'
+                ? t('Ripoti ya faida ya leo imetumwa WhatsApp moja kwa moja!', 'Daily profit report sent via WhatsApp!')
+                : t('Ripoti imewekwa kwenye foleni ya WhatsApp (Outbox).', 'Daily profit report queued in WhatsApp outbox.'),
+          });
+          return;
+        }
+      }
+      const waUrl = `https://wa.me/${formatPhoneForWhatsApp(ownerPhone)}?text=${encodeURIComponent(body)}`;
+      setZReportNotice({
+        type: 'ok',
+        text: t('Bonyeza kiungo hapa chini kufungua WhatsApp na ripoti yako ya faida.', 'Click the link below to open WhatsApp with your profit report.'),
+        fallbackUrl: waUrl,
+      });
+    } finally {
+      setSendingZReport(false);
+    }
   };
 
   const REPORT_TABS: Array<{ id: ReportTab; label: string; hide?: boolean }> = [
@@ -336,6 +521,17 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
               <span>{t('Pakua CSV', 'Export CSV')}</span>
             </button>
           )}
+          {canViewCost && (
+            <button
+              type="button"
+              disabled={sendingZReport}
+              onClick={() => void handleSendDailyWhatsAppReport()}
+              className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              <span>{sendingZReport ? t('Inatuma...', 'Sending...') : t('Tuma Faida WhatsApp', 'WhatsApp Z-Report')}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => window.print()}
@@ -346,6 +542,28 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
           </button>
         </div>
       </div>
+
+      {zReportNotice && (
+        <div
+          className={`rounded-xl px-4 py-2.5 text-xs font-semibold flex flex-wrap items-center justify-between gap-2 no-print ${
+            zReportNotice.type === 'ok'
+              ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border border-red-200 text-red-800'
+          }`}
+        >
+          <span>{zReportNotice.text}</span>
+          {zReportNotice.fallbackUrl && (
+            <a
+              href={zReportNotice.fallbackUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-1 rounded-lg bg-emerald-600 text-white font-bold hover:bg-emerald-700"
+            >
+              {t('Fungua WhatsApp', 'Open WhatsApp')}
+            </a>
+          )}
+        </div>
+      )}
 
       {preset === 'CUSTOM' && (
         <div className="flex flex-wrap gap-3 bg-white border border-slate-200 rounded-xl p-3 text-xs no-print">
@@ -425,25 +643,47 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
                   <th className="py-3 px-4">{t('Bidhaa', 'Product')}</th>
-                  <th className="py-3 px-4 text-right">{t('Idadi Iliyouzwa', 'Units Sold')}</th>
+                  <th className="py-3 px-4 text-right">{t('Idadi', 'Units')}</th>
+                  {canViewCost && <th className="py-3 px-4 text-right">{t('Bei Kununua/1', 'Avg Cost/1')}</th>}
+                  <th className="py-3 px-4 text-right">{t('Bei Kuuzia/1', 'Avg Sell/1')}</th>
+                  {canViewCost && <th className="py-3 px-4 text-right">{t('Faida/1', 'Profit/1')}</th>}
                   <th className="py-3 px-4 text-right">{t('Mapato Halisi', 'Net Revenue')}</th>
-                  {canViewCost && <th className="py-3 px-4 text-right">{t('Faida Ghafi', 'Gross Profit')}</th>}
+                  {canViewCost && <th className="py-3 px-4 text-right">{t('Faida Jumla', 'Total Profit')}</th>}
+                  {canViewCost && <th className="py-3 px-4 text-right">{t('Margin', 'Margin')}</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {byProductRows.map((r) => (
-                  <tr key={r.sku}>
+                  <tr key={r.productId}>
                     <td className="py-3 px-4">
                       <div className="font-semibold text-royal-950">{r.name}</div>
                       <div className="text-[11px] font-mono text-slate-500">{r.sku}</div>
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums">{r.qty}</td>
+                    {canViewCost && (
+                      <td className="py-3 px-4 text-right font-mono text-slate-600 tabular-nums">
+                        {formatTzs(r.avgCost)}
+                      </td>
+                    )}
+                    <td className="py-3 px-4 text-right font-mono text-slate-800 tabular-nums">
+                      {formatTzs(r.avgSell)}
+                    </td>
+                    {canViewCost && (
+                      <td className="py-3 px-4 text-right font-mono font-semibold text-emerald-700 tabular-nums">
+                        {formatTzs(r.profitPerUnit)}
+                      </td>
+                    )}
                     <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
                       {formatTzs(r.netRevenue)}
                     </td>
                     {canViewCost && (
                       <td className="py-3 px-4 text-right font-mono font-bold text-emerald-700 tabular-nums">
-                        {formatTzs(r.netRevenue - r.cogs)}
+                        {formatTzs(r.profit)}
+                      </td>
+                    )}
+                    {canViewCost && (
+                      <td className="py-3 px-4 text-right font-mono font-semibold text-royal-900 tabular-nums">
+                        {r.marginPct}%
                       </td>
                     )}
                   </tr>
@@ -606,35 +846,192 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
       )}
 
       {reportTab === 'PROFIT_COGS' && canViewCost && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 grid grid-cols-2 lg:grid-cols-5 gap-3 text-xs tabular-nums">
-          <div className="bg-slate-50 rounded-xl p-3">
-            <div className="text-slate-500">{t('Mauzo Halisi (na kodi)', 'Net Sales (incl. tax)')}</div>
-            <div className="font-mono font-bold text-base text-royal-950 mt-1">
-              {formatTzs(metrics.netSalesTzs)}
+        <div className="space-y-5">
+          {/* Quick Period Profit Cards: Today, Week, Month, Year */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs tabular-nums">
+            {[
+              { label: t('Faida ya Leo', 'Today Profit'), data: periodQuickTotals.today, accent: 'border-t-emerald-500' },
+              { label: t('Faida Wiki Hii', 'This Week Profit'), data: periodQuickTotals.week, accent: 'border-t-blue-500' },
+              { label: t('Faida Mwezi Huu', 'This Month Profit'), data: periodQuickTotals.month, accent: 'border-t-amber-500' },
+              { label: t('Faida Mwaka Huu', 'This Year Profit'), data: periodQuickTotals.year, accent: 'border-t-royal-900' },
+            ].map((card) => (
+              <div key={card.label} className={`bg-white border border-slate-200 border-t-4 ${card.accent} rounded-2xl p-4 space-y-1.5`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-royal-950">{card.label}</span>
+                  <TrendingUp className="w-4 h-4 text-emerald-600" />
+                </div>
+                <div className="font-display text-xl font-extrabold text-emerald-700">
+                  {formatTzs(card.data.estimatedNetProfitTzs)}
+                </div>
+                <div className="text-[11px] text-slate-600 space-y-0.5 pt-1 border-t border-slate-100">
+                  <div className="flex justify-between"><span>{t('Mauzo:', 'Sales:')}</span><span className="font-mono font-semibold">{formatTzs(card.data.netSalesTzs)}</span></div>
+                  <div className="flex justify-between"><span>{t('COGS:', 'COGS:')}</span><span className="font-mono">{formatTzs(card.data.cogsTzs)}</span></div>
+                  <div className="flex justify-between"><span>{t('Faida Ghafi:', 'Gross:')}</span><span className="font-mono font-semibold text-emerald-700">{formatTzs(card.data.grossProfitTzs)}</span></div>
+                  <div className="flex justify-between"><span>{t('Matumizi:', 'Expenses:')}</span><span className="font-mono text-red-700">{formatTzs(card.data.expensesTotalTzs)}</span></div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Selected Date Range Summary */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 grid grid-cols-2 lg:grid-cols-5 gap-3 text-xs tabular-nums">
+            <div className="bg-slate-50 rounded-xl p-3">
+              <div className="text-slate-500">{t('Mauzo Halisi (na kodi)', 'Net Sales (incl. tax)')}</div>
+              <div className="font-mono font-bold text-base text-royal-950 mt-1">
+                {formatTzs(metrics.netSalesTzs)}
+              </div>
+            </div>
+            <div className="bg-slate-50 rounded-xl p-3">
+              <div className="text-slate-500">{t('Gharama ya Bidhaa (COGS)', 'Cost of Goods Sold')}</div>
+              <div className="font-mono font-bold text-base text-slate-800 mt-1">
+                {formatTzs(metrics.cogsTzs)}
+              </div>
+            </div>
+            <div className="bg-slate-50 rounded-xl p-3">
+              <div className="text-slate-500">{t('Faida Ghafi (bila kodi)', 'Gross Profit (ex. tax)')}</div>
+              <div className="font-mono font-bold text-base text-emerald-700 mt-1">
+                {formatTzs(metrics.grossProfitTzs)}
+              </div>
+            </div>
+            <div className="bg-slate-50 rounded-xl p-3">
+              <div className="text-slate-500">{t('Matumizi ya Biashara', 'Business Expenses')}</div>
+              <div className="font-mono font-bold text-base text-red-700 mt-1">
+                {formatTzs(metrics.expensesTotalTzs)}
+              </div>
+            </div>
+            <div className="bg-royal-950 text-white rounded-xl p-3">
+              <div className="text-blue-200">{t('Faida Halisi (Kipindi)', 'Estimated Net Profit')}</div>
+              <div className="font-mono font-bold text-base text-amber-300 mt-1">
+                {formatTzs(metrics.estimatedNetProfitTzs)}
+              </div>
             </div>
           </div>
-          <div className="bg-slate-50 rounded-xl p-3">
-            <div className="text-slate-500">{t('Gharama ya Bidhaa (COGS)', 'Cost of Goods Sold')}</div>
-            <div className="font-mono font-bold text-base text-slate-800 mt-1">
-              {formatTzs(metrics.cogsTzs)}
+
+          {/* Daily / Weekly / Monthly / Yearly Profit Trend Table */}
+          <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-bold text-royal-950">
+                {t('Faida ya Jumla ya Mauzo kwa Kipindi', 'Total Sales Profit by Period')}
+              </h3>
+              <div className="flex flex-wrap items-center gap-1.5 no-print">
+                {([
+                  ['DAILY', t('Kila Siku', 'Daily')],
+                  ['WEEKLY', t('Kila Wiki', 'Weekly')],
+                  ['MONTHLY', t('Kila Mwezi', 'Monthly')],
+                  ['YEARLY', t('Kila Mwaka', 'Yearly')],
+                ] as const).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setProfitGranularity(key)}
+                    className={`min-h-[32px] px-2.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                      profitGranularity === key
+                        ? 'bg-royal-900 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+                {canExport && (
+                  <button
+                    type="button"
+                    onClick={handleExportPeriodProfitCsv}
+                    className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-white text-royal-950 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>CSV</span>
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
+                    <th className="py-3 px-4">{t('Kipindi', 'Period')}</th>
+                    <th className="py-3 px-4 text-right">{t('Risiti', 'Receipts')}</th>
+                    <th className="py-3 px-4 text-right">{t('Mauzo Halisi', 'Net Sales')}</th>
+                    <th className="py-3 px-4 text-right">{t('Gharama (COGS)', 'COGS')}</th>
+                    <th className="py-3 px-4 text-right">{t('Faida Ghafi', 'Gross Profit')}</th>
+                    <th className="py-3 px-4 text-right">{t('Matumizi', 'Expenses')}</th>
+                    <th className="py-3 px-4 text-right">{t('Faida Halisi', 'Net Profit')}</th>
+                    <th className="py-3 px-4 text-right">Margin</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {periodTrendRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-8 text-center text-slate-500">
+                        {t('Hakuna mauzo bado.', 'No sales data yet.')}
+                      </td>
+                    </tr>
+                  ) : (
+                    periodTrendRows.map((r) => (
+                      <tr key={r.key} className="hover:bg-slate-50/70">
+                        <td className="py-2.5 px-4 font-semibold text-royal-950 whitespace-nowrap">{r.label}</td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums">{r.receipts}</td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums">{formatTzs(r.netSales)}</td>
+                        <td className="py-2.5 px-4 text-right font-mono text-slate-600 tabular-nums">{formatTzs(r.cogs)}</td>
+                        <td className="py-2.5 px-4 text-right font-mono font-semibold text-emerald-700 tabular-nums">{formatTzs(r.grossProfit)}</td>
+                        <td className="py-2.5 px-4 text-right font-mono text-red-700 tabular-nums">{formatTzs(r.expenses)}</td>
+                        <td className={`py-2.5 px-4 text-right font-mono font-bold tabular-nums ${r.netProfit >= 0 ? 'text-emerald-800' : 'text-red-700'}`}>
+                          {formatTzs(r.netProfit)}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono text-royal-900 tabular-nums">{r.marginPct}%</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
-          <div className="bg-slate-50 rounded-xl p-3">
-            <div className="text-slate-500">{t('Faida Ghafi (bila kodi)', 'Gross Profit (ex. tax)')}</div>
-            <div className="font-mono font-bold text-base text-emerald-700 mt-1">
-              {formatTzs(metrics.grossProfitTzs)}
+
+          {/* Per-Product Profit Table */}
+          <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 font-display text-sm font-bold text-royal-950">
+              {t('Faida Iliyopatikana kwa Kila Bidhaa', 'Profit Earned Per Product')}
             </div>
-          </div>
-          <div className="bg-slate-50 rounded-xl p-3">
-            <div className="text-slate-500">{t('Matumizi ya Biashara', 'Business Expenses')}</div>
-            <div className="font-mono font-bold text-base text-red-700 mt-1">
-              {formatTzs(metrics.expensesTotalTzs)}
-            </div>
-          </div>
-          <div className="bg-royal-950 text-white rounded-xl p-3">
-            <div className="text-blue-200">{t('Makadirio ya Faida Halisi', 'Estimated Net Profit')}</div>
-            <div className="font-mono font-bold text-base text-amber-300 mt-1">
-              {formatTzs(metrics.estimatedNetProfitTzs)}
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
+                    <th className="py-3 px-4">{t('Bidhaa', 'Product')}</th>
+                    <th className="py-3 px-4 text-right">{t('Idadi', 'Units')}</th>
+                    <th className="py-3 px-4 text-right">{t('Bei Kununua/1', 'Avg Cost/1')}</th>
+                    <th className="py-3 px-4 text-right">{t('Bei Kuuzia/1', 'Avg Sell/1')}</th>
+                    <th className="py-3 px-4 text-right">{t('Faida/1', 'Profit/1')}</th>
+                    <th className="py-3 px-4 text-right">{t('Jumla COGS', 'Total COGS')}</th>
+                    <th className="py-3 px-4 text-right">{t('Faida Jumla', 'Total Profit')}</th>
+                    <th className="py-3 px-4 text-right">Margin</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {byProductRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-8 text-center text-slate-500">
+                        {t('Hakuna mauzo ya bidhaa kwenye kipindi hiki.', 'No product sales in this date range.')}
+                      </td>
+                    </tr>
+                  ) : (
+                    byProductRows.map((r) => (
+                      <tr key={r.productId}>
+                        <td className="py-2.5 px-4">
+                          <div className="font-semibold text-royal-950">{r.name}</div>
+                          <div className="text-[11px] font-mono text-slate-500">{r.sku}</div>
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums">{r.qty}</td>
+                        <td className="py-2.5 px-4 text-right font-mono text-slate-600 tabular-nums">{formatTzs(r.avgCost)}</td>
+                        <td className="py-2.5 px-4 text-right font-mono text-slate-800 tabular-nums">{formatTzs(r.avgSell)}</td>
+                        <td className="py-2.5 px-4 text-right font-mono font-semibold text-emerald-700 tabular-nums">{formatTzs(r.profitPerUnit)}</td>
+                        <td className="py-2.5 px-4 text-right font-mono text-slate-600 tabular-nums">{formatTzs(r.cogs)}</td>
+                        <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-700 tabular-nums">{formatTzs(r.profit)}</td>
+                        <td className="py-2.5 px-4 text-right font-mono font-semibold text-royal-900 tabular-nums">{r.marginPct}%</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>

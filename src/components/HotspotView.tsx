@@ -7,6 +7,7 @@ import {
   KeyRound,
   Plus,
   PowerOff,
+  Printer,
   RefreshCw,
   Router,
   Send,
@@ -26,6 +27,7 @@ import type { Branch, UserAccount } from '../types.ts';
 import { formatDateTime, formatTzs } from '../utils/formatters.ts';
 import { sendDirectMessage } from '../utils/messagingClient.ts';
 import { useLanguage } from '../i18n.tsx';
+import { ConfirmDeleteModal } from './ConfirmDeleteModal.tsx';
 
 interface HotspotViewProps {
   user: UserAccount;
@@ -115,7 +117,14 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
 
   const canConfigure = user.role === 'OWNER' || user.role === 'MANAGER';
   const canTransact = user.role !== 'AUDITOR';
-  const canDeleteSession = user.role === 'OWNER' || user.role === 'MANAGER';
+  const canDelete = user.role === 'OWNER';
+  const [pendingDelete, setPendingDelete] = useState<{
+    kind: 'SESSION' | 'PLAN' | 'ROUTER';
+    id: string;
+    label: string;
+  } | null>(null);
+  const [deletingItem, setDeletingItem] = useState(false);
+  const [printVoucher, setPrintVoucher] = useState<HotspotSession | null>(null);
 
   const loadState = useCallback(async () => {
     if (isOffline) {
@@ -316,27 +325,50 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
     });
   };
 
-  const handleDeleteSession = async (session: HotspotSession) => {
-    if (!canDeleteSession || isOffline) return;
-    const res = await authFetch(`/api/hotspot/sessions/${session.id}`, {
-      method: 'DELETE',
-    });
-    if (!res.ok) {
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
+  const handleConfirmDelete = async () => {
+    if (!canDelete || isOffline || !pendingDelete) return;
+    setDeletingItem(true);
+    try {
+      const endpoint =
+        pendingDelete.kind === 'SESSION'
+          ? `/api/hotspot/sessions/${pendingDelete.id}`
+          : pendingDelete.kind === 'PLAN'
+          ? `/api/hotspot/plans/${pendingDelete.id}`
+          : `/api/hotspot/routers/${pendingDelete.id}`;
+      const res = await authFetch(endpoint, { method: 'DELETE' });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setFeedback({
+          type: 'err',
+          msg: data.error || t('Imeshindikana kufuta rekodi.', 'Could not delete record.'),
+        });
+        return;
+      }
+      if (pendingDelete.kind === 'SESSION') {
+        setSessions((prev) => prev.filter((s) => s.id !== pendingDelete.id));
+      } else if (pendingDelete.kind === 'PLAN') {
+        setPlans((prev) => prev.filter((p) => p.id !== pendingDelete.id));
+      } else {
+        setRouters((prev) => prev.filter((r) => r.id !== pendingDelete.id));
+      }
       setFeedback({
-        type: 'err',
-        msg: data.error || t('Imeshindikana kufuta rekodi.', 'Could not delete session record.'),
+        type: 'ok',
+        msg: t(
+          `"${pendingDelete.label}" imefutwa kabisa kwenye mfumo.`,
+          `"${pendingDelete.label}" has been permanently deleted.`
+        ),
       });
-      return;
+      setPendingDelete(null);
+    } finally {
+      setDeletingItem(false);
     }
-    setSessions((prev) => prev.filter((s) => s.id !== session.id));
-    setFeedback({
-      type: 'ok',
-      msg: t(
-        `Voucher ${session.voucherCode} imefutwa kabisa kwenye mfumo.`,
-        `Voucher ${session.voucherCode} has been permanently deleted.`
-      ),
-    });
+  };
+
+  const handlePrintVoucher = (session: HotspotSession) => {
+    setPrintVoucher(session);
+    window.setTimeout(() => {
+      window.print();
+    }, 120);
   };
 
   const handleSendSessionMessage = async (
@@ -917,11 +949,25 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                                 <span>SMS</span>
                               </button>
                             )}
-                            {canDeleteSession && (
+                            <button
+                              type="button"
+                              onClick={() => handlePrintVoucher(s)}
+                              title={t('Chapisha risiti ya voucher (Thermal 58mm)', 'Print voucher receipt (Thermal 58mm)')}
+                              className="min-h-[38px] w-[38px] rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 inline-flex items-center justify-center cursor-pointer"
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                            </button>
+                            {canDelete && (
                               <button
                                 type="button"
-                                onClick={() => void handleDeleteSession(s)}
-                                title={t('Futa kabisa rekodi hii', 'Delete session record permanently')}
+                                onClick={() =>
+                                  setPendingDelete({
+                                    kind: 'SESSION',
+                                    id: s.id,
+                                    label: `Voucher ${s.voucherCode} (${s.customerName})`,
+                                  })
+                                }
+                                title={t('Futa kabisa rekodi hii (Owner pekee)', 'Delete record permanently (Owner only)')}
                                 className="min-h-[38px] w-[38px] rounded-lg border border-slate-200 bg-white hover:bg-red-50 hover:border-red-200 text-slate-400 hover:text-red-700 inline-flex items-center justify-center cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -959,8 +1005,26 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                       {t(`Dakika ${p.durationMinutes} · Kasi ${p.speedLimitMbps} Mbps`, `${p.durationMinutes} min · Speed ${p.speedLimitMbps} Mbps`)}
                     </div>
                   </div>
-                  <div className="font-mono font-bold text-royal-950 tabular-nums">
-                    {formatTzs(p.priceTzs)}
+                  <div className="flex items-center gap-2">
+                    <div className="font-mono font-bold text-royal-950 tabular-nums">
+                      {formatTzs(p.priceTzs)}
+                    </div>
+                    {canDelete && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPendingDelete({
+                            kind: 'PLAN',
+                            id: p.id,
+                            label: `${p.name} (${formatTzs(p.priceTzs)})`,
+                          })
+                        }
+                        title={t('Futa kifurushi (Owner pekee)', 'Delete plan (Owner only)')}
+                        className="w-8 h-8 rounded-lg border border-slate-200 hover:bg-red-50 hover:border-red-200 text-slate-400 hover:text-red-700 inline-flex items-center justify-center cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -1092,14 +1156,32 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                       {r.routerType.replace('_', ' ')} · {r.ipOrHost || '192.168.1.1'}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleRotateRouterToken(r)}
-                    className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-royal-900 inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <KeyRound className="w-3.5 h-3.5" />
-                    <span>{t('Token ya Sync', 'Sync Token')}</span>
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleRotateRouterToken(r)}
+                      className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-royal-900 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>{t('Token ya Sync', 'Sync Token')}</span>
+                    </button>
+                    {canDelete && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPendingDelete({
+                            kind: 'ROUTER',
+                            id: r.id,
+                            label: `${r.name} (${r.ssid})`,
+                          })
+                        }
+                        title={t('Futa router (Owner pekee)', 'Delete router (Owner only)')}
+                        className="w-[34px] h-[34px] rounded-lg border border-slate-200 hover:bg-red-50 hover:border-red-200 text-slate-400 hover:text-red-700 inline-flex items-center justify-center cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -1164,6 +1246,35 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
           </section>
         </div>
       )}
+
+      {printVoucher && (
+        <div className="hidden print:block thermal-receipt-print font-mono text-[11px] leading-snug text-black p-2 max-w-[300px] mx-auto">
+          <div className="text-center border-b border-dashed border-black pb-2 mb-2">
+            <div className="font-bold text-sm">AVALON WI-FI HOTSPOT</div>
+            <div>0613 601 119 / 0747 401 119</div>
+          </div>
+          <div className="space-y-1">
+            <div>Voucher: <strong>{printVoucher.voucherCode}</strong></div>
+            <div>Mteja: {printVoucher.customerName}</div>
+            {printVoucher.customerPhone && <div>Simu: {printVoucher.customerPhone}</div>}
+            <div>Kifurushi: {printVoucher.planName}</div>
+            <div>Malipo: {formatTzs(printVoucher.amountTzs)} ({printVoucher.paymentMethod})</div>
+            <div>Imeanza: {formatDateTime(printVoucher.startedAt)}</div>
+            <div>Inaisha: {formatDateTime(printVoucher.expiresAt)}</div>
+          </div>
+          <div className="text-center border-t border-dashed border-black pt-2 mt-2 text-[10px]">
+            Asante kwa kutumia AVALON Wi-Fi!
+          </div>
+        </div>
+      )}
+
+      <ConfirmDeleteModal
+        isOpen={Boolean(pendingDelete)}
+        itemLabel={pendingDelete?.label || ''}
+        isDeleting={deletingItem}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => void handleConfirmDelete()}
+      />
     </div>
   );
 };

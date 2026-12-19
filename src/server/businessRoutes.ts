@@ -1516,8 +1516,8 @@ export function registerBusinessRoutes(
 
   app.delete('/api/business/categories/:id', requireAuth, (req: AuthedBizRequest, res) => {
     const user = req.authUser!;
-    if (!hasBizPerm(user, 'canManageProducts')) {
-      res.status(403).json({ error: 'Permission denied: cannot delete categories.' });
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta kategoria.' });
       return;
     }
     try {
@@ -1875,8 +1875,8 @@ export function registerBusinessRoutes(
 
   app.delete('/api/business/products/:id', requireAuth, (req: AuthedBizRequest, res) => {
     const user = req.authUser!;
-    if (!hasBizPerm(user, 'canManageProducts')) {
-      res.status(403).json({ error: 'Permission denied: cannot delete products.' });
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta bidhaa.' });
       return;
     }
     try {
@@ -4367,24 +4367,331 @@ All prices must be realistic Tanzanian Shillings (TZS) in current market rates. 
     }
   });
 
-  // Explicit guard: completed sales cannot be permanently deleted
+  // Permanent POS sale deletion (strictly Owner only; restores unrefunded stock & credit, audited)
   app.delete('/api/business/sales/:id', requireAuth, (req: AuthedBizRequest, res) => {
     const user = req.authUser!;
-    withDbTransaction(() => {
-      const state = getBusinessState();
-      logBizDenied(
-        state,
-        user,
-        user.businessId || 'ALL',
-        user.branchId || 'ALL',
-        `Attempted permanent deletion of POS sale ${req.params.id}`
-      );
-      saveBusinessState(state);
-    });
-    res.status(405).json({
-      error:
-        'Completed POS sales are immutable and cannot be deleted. Use Refund instead.',
-    });
+    if (user.role !== 'OWNER') {
+      withDbTransaction(() => {
+        const state = getBusinessState();
+        logBizDenied(
+          state,
+          user,
+          user.businessId || 'ALL',
+          user.branchId || 'ALL',
+          `Attempted permanent deletion of POS sale ${req.params.id}`
+        );
+        saveBusinessState(state);
+      });
+      res.status(403).json({
+        error: 'Ni Owner pekee anayeweza kufuta mauzo. Wafanyakazi watumie Refund ikihitajika.',
+      });
+      return;
+    }
+
+    const saleId = asStr(req.params.id).trim();
+    try {
+      const deleted = withDbTransaction(() => {
+        const state = getBusinessState();
+        const sale = state.sales.find((s) => s.id === saleId);
+        if (!sale) throw { status: 404, message: 'Sale not found.' };
+
+        const now = new Date().toISOString();
+        // Restore unrefunded stock for posted sales
+        if (sale.status === 'COMPLETED' || sale.status === 'PARTIAL_REFUND') {
+          for (const li of sale.items) {
+            const unrefundedQty = Math.max(0, li.quantity - (li.refundedQty || 0));
+            if (unrefundedQty <= 0) continue;
+            const prod = state.products.find((p) => p.id === li.productId);
+            if (prod && !prod.trackStock) continue;
+            const inv = state.inventory.find(
+              (i) =>
+                i.branchId === sale.branchId &&
+                i.productId === li.productId &&
+                (i.variantId || null) === (li.variantId || null)
+            );
+            if (inv) {
+              inv.quantityOnHand += unrefundedQty;
+              inv.updatedAt = now;
+            }
+          }
+          // Reverse credit balance owed if sale used CUSTOMER_CREDIT
+          if (sale.customerId) {
+            const creditPaid = (sale.payments || [])
+              .filter((p) => p.method === 'CREDIT')
+              .reduce((acc, p) => acc + p.amountTzs, 0);
+            if (creditPaid > 0) {
+              const cust = state.customers.find((c) => c.id === sale.customerId);
+              if (cust) {
+                cust.creditBalanceTzs = Math.max(0, cust.creditBalanceTzs - creditPaid);
+              }
+            }
+          }
+        }
+
+        state.sales = state.sales.filter((s) => s.id !== saleId);
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: sale.businessId,
+          branchId: sale.branchId,
+          deviceId: user.deviceId,
+          action: 'POS_SALE_REFUNDED',
+          summary: `Owner permanently deleted POS sale ${sale.receiptNumber} (${formatTzs(sale.totalTzs)})`,
+          severity: 'WARNING',
+        });
+        saveBusinessState(state);
+        return sale;
+      });
+      res.json({ ok: true, deletedId: deleted.id });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Failed to delete sale.' });
+    }
+  });
+
+  // Owner-only delete endpoints for all remaining business entities
+  app.delete('/api/business/suppliers/:id', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta msambazaji.' });
+      return;
+    }
+    const id = asStr(req.params.id).trim();
+    try {
+      withDbTransaction(() => {
+        const state = getBusinessState();
+        const target = state.suppliers.find((x) => x.id === id);
+        if (!target) throw { status: 404, message: 'Supplier not found.' };
+        state.suppliers = state.suppliers.filter((x) => x.id !== id);
+        appendBizAudit(state, {
+          userId: user.id, userName: user.name, userRole: user.role,
+          businessId: target.businessId, branchId: 'ALL', deviceId: user.deviceId,
+          action: 'BUSINESS_UPDATED', summary: `Owner deleted supplier ${target.name}`, severity: 'WARNING',
+        });
+        saveBusinessState(state);
+      });
+      res.json({ ok: true, deletedId: id });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Delete failed.' });
+    }
+  });
+
+  app.delete('/api/business/purchase-orders/:id', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta oda ya manunuzi (PO).' });
+      return;
+    }
+    const id = asStr(req.params.id).trim();
+    try {
+      withDbTransaction(() => {
+        const state = getBusinessState();
+        const target = state.purchaseOrders.find((x) => x.id === id);
+        if (!target) throw { status: 404, message: 'Purchase order not found.' };
+        state.purchaseOrders = state.purchaseOrders.filter((x) => x.id !== id);
+        appendBizAudit(state, {
+          userId: user.id, userName: user.name, userRole: user.role,
+          businessId: target.businessId, branchId: target.branchId, deviceId: user.deviceId,
+          action: 'PO_CREATED', summary: `Owner deleted purchase order ${target.poNumber}`, severity: 'WARNING',
+        });
+        saveBusinessState(state);
+      });
+      res.json({ ok: true, deletedId: id });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Delete failed.' });
+    }
+  });
+
+  app.delete('/api/business/supplier-payments/:id', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta malipo ya msambazaji.' });
+      return;
+    }
+    const id = asStr(req.params.id).trim();
+    try {
+      withDbTransaction(() => {
+        const state = getBusinessState();
+        const target = state.supplierPayments.find((x) => x.id === id);
+        if (!target) throw { status: 404, message: 'Supplier payment not found.' };
+        state.supplierPayments = state.supplierPayments.filter((x) => x.id !== id);
+        appendBizAudit(state, {
+          userId: user.id, userName: user.name, userRole: user.role,
+          businessId: target.businessId, branchId: 'ALL', deviceId: user.deviceId,
+          action: 'SUPPLIER_PAYMENT_RECORDED', summary: `Owner deleted supplier payment ${target.id} (${formatTzs(target.amountTzs)})`, severity: 'WARNING',
+        });
+        saveBusinessState(state);
+      });
+      res.json({ ok: true, deletedId: id });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Delete failed.' });
+    }
+  });
+
+  app.delete('/api/business/customers/:id', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta mteja.' });
+      return;
+    }
+    const id = asStr(req.params.id).trim();
+    try {
+      withDbTransaction(() => {
+        const state = getBusinessState();
+        const target = state.customers.find((x) => x.id === id);
+        if (!target) throw { status: 404, message: 'Customer not found.' };
+        state.customers = state.customers.filter((x) => x.id !== id);
+        appendBizAudit(state, {
+          userId: user.id, userName: user.name, userRole: user.role,
+          businessId: target.businessId, branchId: 'ALL', deviceId: user.deviceId,
+          action: 'CUSTOMER_CREATED', summary: `Owner deleted customer ${target.name}`, severity: 'WARNING',
+        });
+        saveBusinessState(state);
+      });
+      res.json({ ok: true, deletedId: id });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Delete failed.' });
+    }
+  });
+
+  app.delete('/api/business/expenses/:id', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta rekodi ya matumizi.' });
+      return;
+    }
+    const id = asStr(req.params.id).trim();
+    try {
+      withDbTransaction(() => {
+        const state = getBusinessState();
+        const target = state.expenses.find((x) => x.id === id);
+        if (!target) throw { status: 404, message: 'Expense not found.' };
+        state.expenses = state.expenses.filter((x) => x.id !== id);
+        appendBizAudit(state, {
+          userId: user.id, userName: user.name, userRole: user.role,
+          businessId: target.businessId, branchId: target.branchId, deviceId: user.deviceId,
+          action: 'EXPENSE_RECORDED', summary: `Owner deleted expense ${target.category} (${formatTzs(target.amountTzs)})`, severity: 'WARNING',
+        });
+        saveBusinessState(state);
+      });
+      res.json({ ok: true, deletedId: id });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Delete failed.' });
+    }
+  });
+
+  app.delete('/api/business/shifts/:id', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta rekodi ya zamu.' });
+      return;
+    }
+    const id = asStr(req.params.id).trim();
+    try {
+      withDbTransaction(() => {
+        const state = getBusinessState();
+        const target = state.shifts.find((x) => x.id === id);
+        if (!target) throw { status: 404, message: 'Shift not found.' };
+        state.shifts = state.shifts.filter((x) => x.id !== id);
+        appendBizAudit(state, {
+          userId: user.id, userName: user.name, userRole: user.role,
+          businessId: target.businessId, branchId: target.branchId, deviceId: user.deviceId,
+          action: 'POS_SHIFT_CLOSED', summary: `Owner deleted shift ${target.id} (${target.openedByName})`, severity: 'WARNING',
+        });
+        saveBusinessState(state);
+      });
+      res.json({ ok: true, deletedId: id });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Delete failed.' });
+    }
+  });
+
+  app.delete('/api/business/employees/:id', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta mfanyakazi.' });
+      return;
+    }
+    const id = asStr(req.params.id).trim();
+    try {
+      withDbTransaction(() => {
+        const state = getBusinessState();
+        const target = state.employees.find((x) => x.id === id);
+        if (!target) throw { status: 404, message: 'Employee not found.' };
+        state.employees = state.employees.filter((x) => x.id !== id);
+        appendBizAudit(state, {
+          userId: user.id, userName: user.name, userRole: user.role,
+          businessId: target.businessId || 'ALL', branchId: target.branchId || 'ALL', deviceId: user.deviceId,
+          action: 'EMPLOYEE_PERMISSIONS_UPDATED', summary: `Owner removed employee ${target.name} from business roster`, severity: 'WARNING',
+        });
+        saveBusinessState(state);
+      });
+      res.json({ ok: true, deletedId: id });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Delete failed.' });
+    }
+  });
+
+  app.delete('/api/business/transfers/:id', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta rekodi ya uhamisho wa stoo.' });
+      return;
+    }
+    const id = asStr(req.params.id).trim();
+    try {
+      withDbTransaction(() => {
+        const state = getBusinessState();
+        const target = state.stockTransfers.find((x) => x.id === id);
+        if (!target) throw { status: 404, message: 'Transfer not found.' };
+        state.stockTransfers = state.stockTransfers.filter((x) => x.id !== id);
+        appendBizAudit(state, {
+          userId: user.id, userName: user.name, userRole: user.role,
+          businessId: target.businessId, branchId: target.fromBranchId, deviceId: user.deviceId,
+          action: 'STOCK_ADJUSTED', summary: `Owner deleted stock transfer ${target.transferNumber}`, severity: 'WARNING',
+        });
+        saveBusinessState(state);
+      });
+      res.json({ ok: true, deletedId: id });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Delete failed.' });
+    }
+  });
+
+  app.delete('/api/business/stock-counts/:id', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta rekodi ya kuhesabu stoo.' });
+      return;
+    }
+    const id = asStr(req.params.id).trim();
+    try {
+      withDbTransaction(() => {
+        const state = getBusinessState();
+        const target = state.stockCounts.find((x) => x.id === id);
+        if (!target) throw { status: 404, message: 'Stock count not found.' };
+        state.stockCounts = state.stockCounts.filter((x) => x.id !== id);
+        appendBizAudit(state, {
+          userId: user.id, userName: user.name, userRole: user.role,
+          businessId: target.businessId, branchId: target.branchId, deviceId: user.deviceId,
+          action: 'STOCK_COUNT_CONFIRMED', summary: `Owner deleted stock count ${target.countNumber}`, severity: 'WARNING',
+        });
+        saveBusinessState(state);
+      });
+      res.json({ ok: true, deletedId: id });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Delete failed.' });
+    }
   });
 
   // 16. POS Offline Sync Endpoint (deduplication, atomic stock deduction, anti-spoofing)

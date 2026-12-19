@@ -308,7 +308,7 @@ export const ContactPickerButton: React.FC<ContactPickerButtonProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const canImport = userRole !== 'AUDITOR';
-  const canDelete = userRole === 'OWNER' || userRole === 'MANAGER';
+  const canDelete = userRole === 'OWNER';
 
   const supportsPhonePicker = useMemo(() => {
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;

@@ -15,6 +15,7 @@ import {
   exportStoredUsersWithMfa,
   findAuthSessionBySid,
   findStoredUserById,
+  getBackupHistoryById,
   getBranchAndBusinessNamesLight,
   getBusinessState,
   getDbIntegrityReport,
@@ -22,6 +23,7 @@ import {
   getMoneyState,
   getStoredUsers,
   getSyncVersions,
+  isPathWithinRoot,
   listHotspotPlans,
   listUserAuthSessions,
   pingDatabase,
@@ -3283,23 +3285,58 @@ async function startServer() {
     }
   );
 
-  // Explicit guard: confirmed financial transactions cannot be deleted
+  // Permanent transaction deletion (strictly Owner only, audited with snapshot)
   app.delete('/api/transactions/:id', requireAuth, (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    withDbTransaction(() => {
-      const state = getMoneyState();
-      logPermissionDenied(
-        state,
-        user,
-        user.branchId || 'ALL',
-        `Attempted permanent deletion of transaction ${req.params.id}`
-      );
-      saveMoneyState(state);
-    });
-    res.status(405).json({
-      error:
-        'Confirmed financial transactions cannot be permanently deleted. Issue a reversal entry instead.',
-    });
+    if (user.role !== 'OWNER') {
+      withDbTransaction(() => {
+        const state = getMoneyState();
+        logPermissionDenied(
+          state,
+          user,
+          user.branchId || 'ALL',
+          `Attempted permanent deletion of transaction ${req.params.id}`
+        );
+        saveMoneyState(state);
+      });
+      res.status(403).json({
+        error: 'Ni Owner pekee anayeweza kufuta muamala. Wafanyakazi watumie Reversal ikihitajika.',
+      });
+      return;
+    }
+
+    const txId = asStr(req.params.id).trim();
+    if (!txId) {
+      res.status(400).json({ error: 'Transaction ID is required.' });
+      return;
+    }
+
+    try {
+      const deleted = withDbTransaction(() => {
+        const state = getMoneyState();
+        const target = state.transactions.find((t) => t.id === txId);
+        if (!target) {
+          throw { status: 404, message: 'Transaction not found.' };
+        }
+        state.transactions = state.transactions.filter((t) => t.id !== txId);
+        appendMoneyAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          branchId: target.branchId,
+          deviceId: user.deviceId,
+          action: 'TRANSACTION_REVERSED',
+          summary: `Owner deleted transaction ${target.reference} (${target.provider} ${target.type} ${formatTzs(target.amountTzs)}, comm=${target.confirmedProfitTzs ?? target.estimatedCommissionTzs})`,
+          severity: 'WARNING',
+        });
+        saveMoneyState(state);
+        return target;
+      });
+      res.json({ ok: true, deletedId: deleted.id });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Transaction deletion failed.' });
+    }
   });
 
   // Float / Vault adjustments (Owner & Manager only)
@@ -3425,6 +3462,40 @@ async function startServer() {
     } catch (err: unknown) {
       const e = err as { status?: number; message?: string };
       res.status(e.status || 400).json({ error: e.message || 'Adjustment failed.' });
+    }
+  });
+
+  // Delete float adjustment (strictly Owner only, audited)
+  app.delete('/api/floats/adjustments/:id', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta rekodi ya marekebisho ya float.' });
+      return;
+    }
+    const adjId = asStr(req.params.id).trim();
+    try {
+      const deleted = withDbTransaction(() => {
+        const state = getMoneyState();
+        const target = state.floatAdjustments.find((a) => a.id === adjId);
+        if (!target) throw { status: 404, message: 'Float adjustment not found.' };
+        state.floatAdjustments = state.floatAdjustments.filter((a) => a.id !== adjId);
+        appendMoneyAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          branchId: target.branchId,
+          deviceId: user.deviceId,
+          action: 'FLOAT_ADJUSTMENT',
+          summary: `Owner deleted float adjustment ${target.id} (${target.target} ${formatTzs(target.amountTzs)})`,
+          severity: 'WARNING',
+        });
+        saveMoneyState(state);
+        return target;
+      });
+      res.json({ ok: true, deletedId: deleted.id });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Delete failed.' });
     }
   });
 
@@ -3583,6 +3654,40 @@ async function startServer() {
     } catch (err: unknown) {
       const e = err as { status?: number; message?: string };
       res.status(e.status || 400).json({ error: e.message || 'Reconciliation failed.' });
+    }
+  });
+
+  // Delete reconciliation record (strictly Owner only, audited)
+  app.delete('/api/reconciliations/:id', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta rekodi ya usuluhishi.' });
+      return;
+    }
+    const recId = asStr(req.params.id).trim();
+    try {
+      const deleted = withDbTransaction(() => {
+        const state = getMoneyState();
+        const target = state.reconciliations.find((r) => r.id === recId);
+        if (!target) throw { status: 404, message: 'Reconciliation not found.' };
+        state.reconciliations = state.reconciliations.filter((r) => r.id !== recId);
+        appendMoneyAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          branchId: target.branchId,
+          deviceId: user.deviceId,
+          action: 'RECONCILIATION_RECORDED',
+          summary: `Owner deleted reconciliation ${target.id} (${target.status})`,
+          severity: 'WARNING',
+        });
+        saveMoneyState(state);
+        return target;
+      });
+      res.json({ ok: true, deletedId: deleted.id });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Delete failed.' });
     }
   });
 
@@ -4006,6 +4111,52 @@ async function startServer() {
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Backup creation failed.',
+      });
+    }
+  });
+
+  // Owner-only secure backup file download (strictly confined inside resolveBackupDir())
+  app.get('/api/admin/backups/:id/download', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can download database backups.' });
+      return;
+    }
+    const backupId = asStr(req.params.id).trim();
+    if (!backupId || backupId.length > 128) {
+      res.status(400).json({ error: 'Invalid backup ID.' });
+      return;
+    }
+    try {
+      const rec = getBackupHistoryById(backupId);
+      if (!rec) {
+        res.status(404).json({ error: 'Backup record not found.' });
+        return;
+      }
+      const backupDir = path.resolve(resolveBackupDir());
+      const safeFileName = path.basename(rec.fileName);
+      const targetPath = path.resolve(backupDir, safeFileName);
+      if (!isPathWithinRoot(targetPath, backupDir, false) || !fs.existsSync(targetPath)) {
+        res.status(404).json({ error: 'Backup file not found on disk.' });
+        return;
+      }
+      appendMoneyAuditDirect({
+        userId: user.id,
+        userName: user.name,
+        userRole: user.role,
+        branchId: 'ALL',
+        deviceId: user.deviceId,
+        action: 'REPORT_EXPORTED',
+        summary: `Owner downloaded database backup ${safeFileName}`,
+        severity: 'INFO',
+      });
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFileName.replace(/["\r\n]/g, '')}"`);
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.sendFile(targetPath);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to download backup.',
       });
     }
   });

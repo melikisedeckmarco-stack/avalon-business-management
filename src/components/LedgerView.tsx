@@ -6,6 +6,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Trash2,
   X,
 } from 'lucide-react';
 import { PROVIDERS } from '../data/demoData';
@@ -28,6 +29,7 @@ import {
   TRANSACTION_TYPE_LABELS,
 } from '../utils/formatters';
 import { exportTransactionsCsv } from '../utils/storage';
+import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 
 interface LedgerViewProps {
   user: UserAccount;
@@ -47,6 +49,7 @@ interface LedgerViewProps {
     txId: string,
     reason: string
   ) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteTransaction?: (txId: string) => Promise<{ ok: boolean; error?: string }>;
   onRetrySyncFailed: (txId: string) => Promise<{ ok: boolean; error?: string }>;
   onExportAudit: (count: number) => void;
 }
@@ -60,6 +63,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   onUpdateStatus,
   onEditNote,
   onReverseTransaction,
+  onDeleteTransaction,
   onRetrySyncFailed,
   onExportAudit,
 }) => {
@@ -101,8 +105,28 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
 
   const [reversingTxId, setReversingTxId] = useState<string | null>(null);
   const [reversalReason, setReversalReason] = useState('');
+  const [pendingDeleteTx, setPendingDeleteTx] = useState<Transaction | null>(null);
+  const [deletingTx, setDeletingTx] = useState(false);
 
+  const isOwner = user.role === 'OWNER';
   const isManagerOrOwner = user.role === 'OWNER' || user.role === 'MANAGER';
+
+  const handleConfirmDeleteTx = async () => {
+    if (!isOwner || !onDeleteTransaction || !pendingDeleteTx) return;
+    setDeletingTx(true);
+    try {
+      const res = await onDeleteTransaction(pendingDeleteTx.id);
+      if (res.ok) {
+        setActionSuccess(t(`Muamala ${pendingDeleteTx.reference} imefutwa kabisa.`, `Transaction ${pendingDeleteTx.reference} deleted.`));
+        setActionError(null);
+        setPendingDeleteTx(null);
+      } else {
+        setActionError(res.error || t('Imeshindikana kufuta muamala.', 'Could not delete transaction.'));
+      }
+    } finally {
+      setDeletingTx(false);
+    }
+  };
   const canEditNote = (tx: Transaction) => {
     if (user.role === 'AUDITOR') return false;
     if (isManagerOrOwner) return true;
@@ -616,6 +640,16 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                       {t('Hariri Maelezo', 'Edit Note')}
                     </button>
                   )}
+                  {isOwner && onDeleteTransaction && tx.syncStatus === 'SYNCED' && !isOffline && (
+                    <button
+                      type="button"
+                      onClick={() => setPendingDeleteTx(tx)}
+                      className="min-h-[36px] px-3 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-red-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{t('Futa', 'Delete')}</span>
+                    </button>
+                  )}
                 </div>
 
                 <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
@@ -778,6 +812,16 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                                 <RotateCcw className="w-3.5 h-3.5" />
                               </button>
                             )}
+                          {isOwner && onDeleteTransaction && tx.syncStatus === 'SYNCED' && !isOffline && (
+                            <button
+                              type="button"
+                              onClick={() => setPendingDeleteTx(tx)}
+                              title={t('Futa kabisa muamala (Owner pekee)', 'Delete transaction permanently (Owner only)')}
+                              className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-red-50 hover:border-red-200 text-slate-400 hover:text-red-700 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -788,6 +832,17 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           </div>
         </>
       )}
+      <ConfirmDeleteModal
+        isOpen={Boolean(pendingDeleteTx)}
+        itemLabel={
+          pendingDeleteTx
+            ? `${pendingDeleteTx.reference} (${formatTzs(pendingDeleteTx.amountTzs)})`
+            : ''
+        }
+        isDeleting={deletingTx}
+        onCancel={() => setPendingDeleteTx(null)}
+        onConfirm={() => void handleConfirmDeleteTx()}
+      />
     </div>
   );
 };
