@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Allow: /welcome
+Disallow: /api/
+
+Sitemap: https://avalon-tz.duckdns.org/sitemap.xml

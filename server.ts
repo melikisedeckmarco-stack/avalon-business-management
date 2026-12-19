@@ -529,6 +529,7 @@ async function startServer() {
       [
         'User-agent: *',
         'Allow: /',
+        'Allow: /welcome',
         'Disallow: /api/',
         `Sitemap: ${baseUrl}/sitemap.xml`,
       ].join('\n')
@@ -544,8 +545,9 @@ async function startServer() {
     res.type('application/xml').send(
       `<?xml version="1.0" encoding="UTF-8"?>\n` +
         `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
-        `  <url>\n    <loc>${safeBaseUrl}/</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>1.0</priority>\n  </url>\n` +
-        `  <url>\n    <loc>${safeBaseUrl}/?view=company</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.9</priority>\n  </url>\n` +
+        `  <url>\n    <loc>${safeBaseUrl}/welcome</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>1.0</priority>\n  </url>\n` +
+        `  <url>\n    <loc>${safeBaseUrl}/</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.9</priority>\n  </url>\n` +
+        `  <url>\n    <loc>${safeBaseUrl}/?view=company</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>\n` +
         `</urlset>`
     );
   });
