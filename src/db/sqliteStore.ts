@@ -27,6 +27,11 @@ import type {
 import { BUSINESS_DEMO_USERS, INITIAL_BUSINESS_STATE } from '../data/businessDemoData.ts';
 import { DEMO_USERS, INITIAL_DEMO_STATE } from '../data/demoData.ts';
 import type {
+  AlarmStatus,
+  DeviceAlarmRecord,
+  LocationSource,
+} from '../presenceTypes.ts';
+import type {
   HotspotPlan,
   HotspotRouter,
   HotspotRouterType,
@@ -1063,6 +1068,58 @@ function runMigrations(db: DatabaseSync): void {
         `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
       ).run('007_hotspot_and_messaging_outbox', nowIso);
 
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied008 = db
+    .prepare(`SELECT version FROM schema_migrations WHERE version = ?`)
+    .get('008_device_presence_and_alarms');
+  if (!applied008) {
+    const nowIso = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS device_presence (
+          sid TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          lat REAL,
+          lng REAL,
+          accuracy_m REAL,
+          location_label TEXT,
+          location_source TEXT NOT NULL DEFAULT 'NONE',
+          location_updated_at TEXT,
+          app_route TEXT,
+          heartbeat_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_device_presence_user
+          ON device_presence(user_id);
+
+        CREATE TABLE IF NOT EXISTS device_alarms (
+          id TEXT PRIMARY KEY,
+          target_user_id TEXT NOT NULL,
+          target_sid TEXT,
+          sender_user_id TEXT NOT NULL,
+          sender_name TEXT NOT NULL,
+          message TEXT NOT NULL,
+          status TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          acked_at TEXT,
+          acked_sid TEXT,
+          acked_device_label TEXT,
+          expires_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_device_alarms_target_status
+          ON device_alarms(target_user_id, status, expires_at);
+        CREATE INDEX IF NOT EXISTS idx_device_alarms_created
+          ON device_alarms(created_at DESC);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('008_device_presence_and_alarms', nowIso);
       db.exec('COMMIT;');
     } catch (err) {
       db.exec('ROLLBACK;');
@@ -4188,4 +4245,395 @@ export function pullQueuedMessagesForDevice(
   return rows.map(mapOutboxRow);
 }
 
+// ---------------------------------------------------------------------------
+// Live Device Presence, Location & Remote Alarms (Migration 008)
+// ---------------------------------------------------------------------------
 
+export interface StoredDevicePresence {
+  sid: string;
+  userId: string;
+  lat: number | null;
+  lng: number | null;
+  accuracyM: number | null;
+  locationLabel: string | null;
+  locationSource: LocationSource;
+  locationUpdatedAt: string | null;
+  appRoute: string | null;
+  heartbeatAt: string;
+}
+
+function normalizeLocationSource(val: unknown): LocationSource {
+  if (val === 'GPS' || val === 'BRANCH' || val === 'IP') return val;
+  return 'NONE';
+}
+
+function normalizeAlarmStatus(val: unknown): AlarmStatus {
+  if (val === 'ACKED' || val === 'CANCELLED') return val;
+  return 'RINGING';
+}
+
+function mapPresenceRow(row: {
+  sid: string;
+  user_id: string;
+  lat: number | null;
+  lng: number | null;
+  accuracy_m: number | null;
+  location_label: string | null;
+  location_source: string;
+  location_updated_at: string | null;
+  app_route: string | null;
+  heartbeat_at: string;
+}): StoredDevicePresence {
+  return {
+    sid: row.sid,
+    userId: row.user_id,
+    lat: typeof row.lat === 'number' && Number.isFinite(row.lat) ? row.lat : null,
+    lng: typeof row.lng === 'number' && Number.isFinite(row.lng) ? row.lng : null,
+    accuracyM:
+      typeof row.accuracy_m === 'number' && Number.isFinite(row.accuracy_m)
+        ? row.accuracy_m
+        : null,
+    locationLabel: row.location_label || null,
+    locationSource: normalizeLocationSource(row.location_source),
+    locationUpdatedAt: row.location_updated_at || null,
+    appRoute: row.app_route || null,
+    heartbeatAt: row.heartbeat_at,
+  };
+}
+
+function mapAlarmRow(row: {
+  id: string;
+  target_user_id: string;
+  target_sid: string | null;
+  sender_user_id: string;
+  sender_name: string;
+  message: string;
+  status: string;
+  created_at: string;
+  acked_at: string | null;
+  acked_sid: string | null;
+  acked_device_label: string | null;
+  expires_at: number;
+}): DeviceAlarmRecord {
+  return {
+    id: row.id,
+    targetUserId: row.target_user_id,
+    targetSid: row.target_sid || null,
+    senderUserId: row.sender_user_id,
+    senderName: row.sender_name,
+    message: row.message,
+    status: normalizeAlarmStatus(row.status),
+    createdAt: row.created_at,
+    ackedAt: row.acked_at || null,
+    ackedSid: row.acked_sid || null,
+    ackedDeviceLabel: row.acked_device_label || null,
+    expiresAt: Number(row.expires_at),
+  };
+}
+
+export function upsertDevicePresence(params: {
+  sid: string;
+  userId: string;
+  lat?: number | null;
+  lng?: number | null;
+  accuracyM?: number | null;
+  locationLabel?: string | null;
+  locationSource?: LocationSource;
+  appRoute?: string | null;
+  nowIso?: string;
+}): StoredDevicePresence {
+  const db = ensureDb();
+  const nowIso = params.nowIso || new Date().toISOString();
+  const existing = getDevicePresenceBySid(params.sid);
+
+  const hasCoords =
+    typeof params.lat === 'number' &&
+    Number.isFinite(params.lat) &&
+    params.lat >= -90 &&
+    params.lat <= 90 &&
+    typeof params.lng === 'number' &&
+    Number.isFinite(params.lng) &&
+    params.lng >= -180 &&
+    params.lng <= 180;
+
+  let nextLat = existing?.lat ?? null;
+  let nextLng = existing?.lng ?? null;
+  let nextAcc = existing?.accuracyM ?? null;
+  let nextLabel = existing?.locationLabel ?? null;
+  let nextSource: LocationSource = existing?.locationSource ?? 'NONE';
+  let nextLocAt = existing?.locationUpdatedAt ?? null;
+
+  if (hasCoords) {
+    const movedSignificantly =
+      nextLat === null ||
+      nextLng === null ||
+      Math.abs(nextLat - (params.lat as number)) > 0.001 ||
+      Math.abs(nextLng - (params.lng as number)) > 0.001;
+    nextLat = params.lat as number;
+    nextLng = params.lng as number;
+    nextAcc =
+      typeof params.accuracyM === 'number' &&
+      Number.isFinite(params.accuracyM) &&
+      params.accuracyM >= 0
+        ? Math.min(100_000, Math.round(params.accuracyM))
+        : null;
+    nextSource = params.locationSource === 'IP' ? 'IP' : 'GPS';
+    nextLocAt = nowIso;
+    if (params.locationLabel) {
+      nextLabel = params.locationLabel.slice(0, 140);
+    } else if (movedSignificantly) {
+      // Clear stale label when coordinates shifted significantly
+      nextLabel = null;
+    }
+  } else if (
+    nextSource === 'NONE' &&
+    params.locationSource &&
+    params.locationSource !== 'NONE' &&
+    params.locationLabel
+  ) {
+    nextSource = params.locationSource;
+    nextLabel = params.locationLabel.slice(0, 140);
+    nextLocAt = nowIso;
+  }
+
+  const nextRoute =
+    typeof params.appRoute === 'string' && params.appRoute.trim()
+      ? params.appRoute.trim().slice(0, 64)
+      : existing?.appRoute ?? null;
+
+  db.prepare(`
+    INSERT INTO device_presence (
+      sid, user_id, lat, lng, accuracy_m, location_label,
+      location_source, location_updated_at, app_route, heartbeat_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(sid) DO UPDATE SET
+      user_id = excluded.user_id,
+      lat = excluded.lat,
+      lng = excluded.lng,
+      accuracy_m = excluded.accuracy_m,
+      location_label = excluded.location_label,
+      location_source = excluded.location_source,
+      location_updated_at = excluded.location_updated_at,
+      app_route = excluded.app_route,
+      heartbeat_at = excluded.heartbeat_at
+  `).run(
+    params.sid,
+    params.userId,
+    nextLat,
+    nextLng,
+    nextAcc,
+    nextLabel,
+    nextSource,
+    nextLocAt,
+    nextRoute,
+    nowIso
+  );
+
+  return {
+    sid: params.sid,
+    userId: params.userId,
+    lat: nextLat,
+    lng: nextLng,
+    accuracyM: nextAcc,
+    locationLabel: nextLabel,
+    locationSource: nextSource,
+    locationUpdatedAt: nextLocAt,
+    appRoute: nextRoute,
+    heartbeatAt: nowIso,
+  };
+}
+
+export function updateDevicePresenceLabel(sid: string, label: string): void {
+  const db = ensureDb();
+  const cleanLabel = label.trim().slice(0, 140);
+  if (!cleanLabel) return;
+  db.prepare(`UPDATE device_presence SET location_label = ? WHERE sid = ?`).run(
+    cleanLabel,
+    sid
+  );
+}
+
+export function getDevicePresenceBySid(sid: string): StoredDevicePresence | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(
+      `SELECT sid, user_id, lat, lng, accuracy_m, location_label, location_source, location_updated_at, app_route, heartbeat_at
+       FROM device_presence WHERE sid = ?`
+    )
+    .get(sid) as Parameters<typeof mapPresenceRow>[0] | undefined;
+  return row ? mapPresenceRow(row) : null;
+}
+
+export function listAllDevicePresence(): StoredDevicePresence[] {
+  const db = ensureDb();
+  const rows = db
+    .prepare(
+      `SELECT sid, user_id, lat, lng, accuracy_m, location_label, location_source, location_updated_at, app_route, heartbeat_at
+       FROM device_presence`
+    )
+    .all() as Parameters<typeof mapPresenceRow>[0][];
+  return rows.map(mapPresenceRow);
+}
+
+export function createDeviceAlarm(params: {
+  id?: string;
+  targetUserId: string;
+  targetSid?: string | null;
+  senderUserId: string;
+  senderName: string;
+  message: string;
+  ttlMs?: number;
+}): DeviceAlarmRecord {
+  const db = ensureDb();
+  const nowMs = Date.now();
+  const createdAt = new Date(nowMs).toISOString();
+  const expiresAt = nowMs + (params.ttlMs ?? 15 * 60 * 1000);
+  const id = (params.id || crypto.randomUUID()).trim();
+  const targetSid = params.targetSid ? params.targetSid.trim() : null;
+  const senderName = params.senderName.trim().slice(0, 100) || 'Owner';
+  const message = params.message.trim().slice(0, 240) || 'Owner anakuhitaji mara moja.';
+
+  db.prepare(`
+    INSERT INTO device_alarms (
+      id, target_user_id, target_sid, sender_user_id, sender_name,
+      message, status, created_at, acked_at, acked_sid, acked_device_label, expires_at
+    ) VALUES (?, ?, ?, ?, ?, ?, 'RINGING', ?, NULL, NULL, NULL, ?)
+  `).run(
+    id,
+    params.targetUserId,
+    targetSid,
+    params.senderUserId,
+    senderName,
+    message,
+    createdAt,
+    expiresAt
+  );
+
+  return {
+    id,
+    targetUserId: params.targetUserId,
+    targetSid,
+    senderUserId: params.senderUserId,
+    senderName,
+    message,
+    status: 'RINGING',
+    createdAt,
+    ackedAt: null,
+    ackedSid: null,
+    ackedDeviceLabel: null,
+    expiresAt,
+  };
+}
+
+export function findDeviceAlarmById(id: string): DeviceAlarmRecord | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(
+      `SELECT id, target_user_id, target_sid, sender_user_id, sender_name,
+              message, status, created_at, acked_at, acked_sid, acked_device_label, expires_at
+       FROM device_alarms WHERE id = ?`
+    )
+    .get(id) as Parameters<typeof mapAlarmRow>[0] | undefined;
+  return row ? mapAlarmRow(row) : null;
+}
+
+export function listActiveAlarmsForUser(
+  userId: string,
+  sid?: string | null,
+  nowMs = Date.now()
+): DeviceAlarmRecord[] {
+  const db = ensureDb();
+  const rows = (
+    sid
+      ? db
+          .prepare(
+            `SELECT id, target_user_id, target_sid, sender_user_id, sender_name,
+                    message, status, created_at, acked_at, acked_sid, acked_device_label, expires_at
+             FROM device_alarms
+             WHERE target_user_id = ?
+               AND status = 'RINGING'
+               AND expires_at > ?
+               AND (target_sid IS NULL OR target_sid = ?)
+             ORDER BY created_at DESC`
+          )
+          .all(userId, nowMs, sid)
+      : db
+          .prepare(
+            `SELECT id, target_user_id, target_sid, sender_user_id, sender_name,
+                    message, status, created_at, acked_at, acked_sid, acked_device_label, expires_at
+             FROM device_alarms
+             WHERE target_user_id = ?
+               AND status = 'RINGING'
+               AND expires_at > ?
+             ORDER BY created_at DESC`
+          )
+          .all(userId, nowMs)
+  ) as Parameters<typeof mapAlarmRow>[0][];
+  return rows.map(mapAlarmRow);
+}
+
+export function listRecentAlarmsForFleet(
+  sinceMs = Date.now() - 24 * 60 * 60 * 1000
+): DeviceAlarmRecord[] {
+  const db = ensureDb();
+  const sinceIso = new Date(sinceMs).toISOString();
+  const rows = db
+    .prepare(
+      `SELECT id, target_user_id, target_sid, sender_user_id, sender_name,
+              message, status, created_at, acked_at, acked_sid, acked_device_label, expires_at
+       FROM device_alarms
+       WHERE created_at >= ?
+       ORDER BY created_at DESC
+       LIMIT 200`
+    )
+    .all(sinceIso) as Parameters<typeof mapAlarmRow>[0][];
+  return rows.map(mapAlarmRow);
+}
+
+export function ackDeviceAlarm(params: {
+  id: string;
+  targetUserId: string;
+  ackedSid?: string | null;
+  ackedDeviceLabel?: string | null;
+}): DeviceAlarmRecord | null {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  const cleanLabel = params.ackedDeviceLabel
+    ? sanitizeDeviceLabelForStorage(params.ackedDeviceLabel).slice(0, 120)
+    : null;
+  const res = db
+    .prepare(
+      `UPDATE device_alarms
+       SET status = 'ACKED', acked_at = ?, acked_sid = ?, acked_device_label = ?
+       WHERE id = ? AND target_user_id = ? AND status = 'RINGING'`
+    )
+    .run(nowIso, params.ackedSid || null, cleanLabel, params.id, params.targetUserId);
+  if (!Number(res.changes || 0)) {
+    const existing = findDeviceAlarmById(params.id);
+    if (existing && existing.targetUserId === params.targetUserId) {
+      return existing;
+    }
+    return null;
+  }
+  return findDeviceAlarmById(params.id);
+}
+
+export function cancelDeviceAlarm(id: string): DeviceAlarmRecord | null {
+  const db = ensureDb();
+  const res = db
+    .prepare(
+      `UPDATE device_alarms SET status = 'CANCELLED' WHERE id = ? AND status = 'RINGING'`
+    )
+    .run(id);
+  if (!Number(res.changes || 0)) {
+    return findDeviceAlarmById(id);
+  }
+  return findDeviceAlarmById(id);
+}
+
+export function purgeOldDeviceAlarms(olderThanMs = Date.now() - 7 * 24 * 60 * 60 * 1000): number {
+  const db = ensureDb();
+  const cutoffIso = new Date(olderThanMs).toISOString();
+  const res = db.prepare(`DELETE FROM device_alarms WHERE created_at < ?`).run(cutoffIso);
+  return Number(res.changes || 0);
+}

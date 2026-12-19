@@ -88,6 +88,11 @@ import {
   startHotspotAndMessagingWorkers,
   stopHotspotAndMessagingWorkers,
 } from './src/server/hotspotAndMessagingRoutes.ts';
+import {
+  disconnectSessionSockets,
+  disconnectUserSockets,
+  registerPresenceAndAlarmRoutes,
+} from './src/server/presenceAndAlarms.ts';
 import type { Business, Product } from './src/businessTypes.ts';
 import type {
   AuditLogEntry,
@@ -1499,6 +1504,7 @@ async function startServer() {
     const reason =
       targetSession.userId === actor.id ? 'USER_REVOKED_DEVICE' : 'OWNER_REVOKED_DEVICE';
     const revoked = revokeAuthSessionBySid(sid, reason);
+    disconnectSessionSockets(sid);
     const revokedCurrent = sid === req.authSessionId;
 
     if (hasMoneyModuleAccess(actor)) {
@@ -1532,6 +1538,9 @@ async function startServer() {
     const deviceId = req.authDeviceId || user.deviceId;
     if (req.authToken) {
       revokeSessionToken(req.authToken, 'USER_LOGOUT');
+    }
+    if (req.authSessionId) {
+      disconnectSessionSockets(req.authSessionId);
     }
     if (hasMoneyModuleAccess(user)) {
       withDbTransaction(() => {
@@ -1570,6 +1579,7 @@ async function startServer() {
     }
     const reason = targetUserId === actor.id ? 'USER_REVOKE_ALL' : 'ADMIN_REVOKE';
     const validAfterMs = revokeAllUserSessions(targetUserId, reason);
+    disconnectUserSockets(targetUserId);
     if (hasMoneyModuleAccess(actor)) {
       withDbTransaction(() => {
         const state = getMoneyState();
@@ -2096,6 +2106,7 @@ async function startServer() {
 
     if (!nextActive) {
       revokeAllUserSessions(targetId, 'STAFF_DEACTIVATED');
+      disconnectUserSockets(targetId);
     }
 
     appendMoneyAuditDirect({
@@ -2131,6 +2142,7 @@ async function startServer() {
     }
     const saved = upsertStoredUser(existing.profile, newAccessCode, { isDemoAccount: false });
     revokeAllUserSessions(targetId, 'ADMIN_RESET_ACCESS_CODE');
+    disconnectUserSockets(targetId);
 
     appendMoneyAuditDirect({
       userId: actor.id,
@@ -2177,6 +2189,7 @@ async function startServer() {
     }
 
     revokeAllUserSessions(targetId, 'ADMIN_DELETE_STAFF');
+    disconnectUserSockets(targetId);
     const deleted = deleteStoredUser(targetId);
     if (!deleted) {
       res.status(404).json({ error: 'Staff account could not be deleted.' });
@@ -4141,6 +4154,15 @@ async function startServer() {
   // Mount MODULE 3 & 4: HOTSPOT WI-FI & DIRECT MESSAGING OUTBOX routes
   registerHotspotAndMessagingRoutes(app, requireAuth);
 
+  const httpServer = http.createServer(app);
+  // Mount LIVE DEVICE PRESENCE, GPS LOCATION & REMOTE ALARM routes + WebSocket
+  const presenceHub = registerPresenceAndAlarmRoutes(
+    app,
+    httpServer,
+    requireAuth,
+    trustProxy
+  );
+
   // Explicit API 404 handler before SPA fallback
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
@@ -4163,7 +4185,6 @@ async function startServer() {
     next(err);
   });
 
-  const httpServer = http.createServer(app);
   let viteServer: { close: () => Promise<void> } | null = null;
 
   // Vite dev middleware or static dist serving
@@ -4308,6 +4329,7 @@ async function startServer() {
     shuttingDown = true;
     stopScheduledBackupRunner();
     stopHotspotAndMessagingWorkers();
+    presenceHub.stop();
     const forceTimer = setTimeout(() => {
       try {
         closeDb();

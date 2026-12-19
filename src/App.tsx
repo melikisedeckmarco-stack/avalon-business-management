@@ -4,7 +4,9 @@ import { AccountAndAdminModal } from './components/AccountAndAdminModal';
 import { AppShell } from './components/AppShell';
 import { AuditLogsView, BranchesView } from './components/BranchesAndAuditView';
 import { DashboardView } from './components/DashboardView';
+import { DeviceAlarmOverlay } from './components/DeviceAlarmOverlay';
 import { FloatManagementView } from './components/FloatManagementView';
+import { useDevicePresence } from './hooks/useDevicePresence';
 import { HotspotView } from './components/HotspotView';
 import { LedgerView } from './components/LedgerView';
 import { LoginScreen } from './components/LoginScreen';
@@ -257,6 +259,20 @@ export default function App() {
       ),
     [user]
   );
+
+  const currentPresenceRoute =
+    activeModule === 'BUSINESS_MANAGEMENT'
+      ? activeBizRoute
+      : activeModule === 'OWNER_CONSOLIDATED'
+      ? 'OWNER_CONSOLIDATED'
+      : activeRoute;
+  const devicePresence = useDevicePresence({
+    user,
+    authToken,
+    isOffline,
+    appRoute: currentPresenceRoute,
+    authFetch,
+  });
 
   const clearSessionState = useCallback(() => {
     clearOfflineSnapshot();
@@ -2513,6 +2529,17 @@ export default function App() {
         onDisconnectGoogleCloud={handleDisconnectGoogleCloud}
         onFreshStart={handleFreshStart}
         onPurgeDemoData={handlePurgeDemoData}
+        isRealtimeConnected={devicePresence.isRealtimeConnected}
+        gpsStatus={devicePresence.gpsStatus}
+        lastCoords={devicePresence.lastCoords}
+        lastLocationError={devicePresence.lastLocationError}
+        lastPresenceEventAt={devicePresence.lastPresenceEventAt}
+        onRequestGps={devicePresence.requestLocationShare}
+        onTestAlarmSound={devicePresence.testAlarmSound}
+      />
+      <DeviceAlarmOverlay
+        alarms={devicePresence.activeAlarms}
+        onAcknowledge={devicePresence.ackAlarm}
       />
       <PWAOfflineBanner isOffline={isOffline} />
     </AppShell>

@@ -2,15 +2,20 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { User as FirebaseUser } from 'firebase/auth';
 import { SuccessNoticeBanner } from './SuccessNoticeBanner';
 import {
+  BellRing,
   Camera,
   CheckCircle2,
   Cloud,
   Database,
+  ExternalLink,
   KeyRound,
   Laptop,
   LockKeyhole,
+  MapPin,
+  Navigation,
   Phone,
   Plus,
+  Radio,
   RefreshCw,
   ShieldCheck,
   Smartphone,
@@ -20,10 +25,21 @@ import {
   UserCheck,
   UserPlus,
   Users,
+  Volume2,
   X,
 } from 'lucide-react';
 import type { Business, BusinessBranch, PosTerminal } from '../businessTypes.ts';
 import type { Branch, UserAccount, UserRole } from '../types.ts';
+import type {
+  AdminPresenceSnapshot,
+  DeviceLocationInfo,
+  PresenceSessionInfo,
+  PresenceStaffSummary,
+} from '../presenceTypes.ts';
+import type {
+  GpsCoordsSnapshot,
+  GpsPermissionStatus,
+} from '../hooks/useDevicePresence.ts';
 import { formatDateTime } from '../utils/formatters.ts';
 import { useLanguage } from '../i18n.tsx';
 
@@ -160,6 +176,13 @@ interface AccountAndAdminModalProps {
       removedDemoBusinesses: number;
     };
   }>;
+  isRealtimeConnected?: boolean;
+  gpsStatus?: GpsPermissionStatus;
+  lastCoords?: GpsCoordsSnapshot | null;
+  lastLocationError?: string | null;
+  lastPresenceEventAt?: number;
+  onRequestGps?: () => Promise<{ ok: boolean; error?: string }>;
+  onTestAlarmSound?: () => void;
 }
 
 export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
@@ -184,6 +207,13 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   onDisconnectGoogleCloud,
   onFreshStart,
   onPurgeDemoData,
+  isRealtimeConnected = false,
+  gpsStatus = 'UNKNOWN',
+  lastCoords = null,
+  lastLocationError = null,
+  lastPresenceEventAt = 0,
+  onRequestGps,
+  onTestAlarmSound,
 }) => {
   const { t } = useLanguage();
   const isOwner = user.role === 'OWNER';
@@ -208,6 +238,19 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   const [mfaSetupSecret, setMfaSetupSecret] = useState<string | null>(null);
   const [mfaVerifyCode, setMfaVerifyCode] = useState('');
   const [mfaRecoveryCodes, setMfaRecoveryCodes] = useState<string[] | null>(null);
+
+  // Live Presence, Location & Remote Alarms (Owner fleet view)
+  const [presenceSnap, setPresenceSnap] = useState<AdminPresenceSnapshot | null>(null);
+  const [requestingGps, setRequestingGps] = useState(false);
+  const [alarmTarget, setAlarmTarget] = useState<{
+    userId: string;
+    userName: string;
+    sid?: string | null;
+    deviceLabel?: string | null;
+  } | null>(null);
+  const [alarmMessage, setAlarmMessage] = useState('');
+  const [sendingAlarm, setSendingAlarm] = useState(false);
+  const [cancellingAlarmId, setCancellingAlarmId] = useState<string | null>(null);
 
   // Unified Staff Management (seed immediately from cached parent list for zero-wait mobile load)
   const [staffList, setStaffList] = useState<StaffRecord[]>(() => initialStaffAccounts || []);
@@ -278,11 +321,27 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     }
   }, [authFetch]);
 
+  const loadPresence = useCallback(async () => {
+    if (!isOwner) return;
+    try {
+      const res = await authFetch('/api/admin/presence');
+      if (res.ok) {
+        const data = (await res.json()) as AdminPresenceSnapshot;
+        setPresenceSnap(data);
+      }
+    } catch {
+      // Transient fetch issue
+    }
+  }, [authFetch, isOwner]);
+
   const loadFleetSessions = useCallback(async () => {
     if (!isOwner) return;
     setLoading(true);
     try {
-      const res = await authFetch('/api/auth/sessions?all=true');
+      const [res] = await Promise.all([
+        authFetch('/api/auth/sessions?all=true'),
+        loadPresence(),
+      ]);
       if (res.ok) {
         const data = (await res.json()) as { sessions?: AuthSessionRecord[] };
         setFleetSessions(data.sessions || []);
@@ -290,13 +349,16 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [authFetch, isOwner]);
+  }, [authFetch, isOwner, loadPresence]);
 
   const loadStaff = useCallback(async (quiet = false) => {
     if (!isOwner) return;
     if (!quiet) setLoading(true);
     try {
-      const res = await authFetch('/api/admin/staff');
+      const [res] = await Promise.all([
+        authFetch('/api/admin/staff'),
+        loadPresence(),
+      ]);
       if (res.ok) {
         const data = (await res.json()) as { staff?: StaffRecord[] };
         const nextStaff = data.staff || [];
@@ -306,7 +368,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     } finally {
       if (!quiet) setLoading(false);
     }
-  }, [authFetch, isOwner, onStaffAccountsChange]);
+  }, [authFetch, isOwner, onStaffAccountsChange, loadPresence]);
 
   const loadBackups = useCallback(async () => {
     if (!isOwner) return;
@@ -330,7 +392,193 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     if (tab === 'BACKUPS') void loadBackups();
   }, [isOpen, tab, loadMySessions, loadFleetSessions, loadStaff, loadBackups, staffList.length]);
 
+  // Instant real-time refresh whenever a staff device connects, moves, or ACKs an alarm
+  useEffect(() => {
+    if (!isOpen || !isOwner || (tab !== 'STAFF' && tab !== 'FLEET')) return;
+    if (lastPresenceEventAt > 0) {
+      void loadPresence();
+    }
+  }, [isOpen, isOwner, tab, lastPresenceEventAt, loadPresence]);
+
+  // Gentle safety poll every 20s while Owner inspects STAFF or FLEET
+  useEffect(() => {
+    if (!isOpen || !isOwner || (tab !== 'STAFF' && tab !== 'FLEET')) return;
+    const timer = window.setInterval(() => {
+      void loadPresence();
+    }, 20_000);
+    return () => window.clearInterval(timer);
+  }, [isOpen, isOwner, tab, loadPresence]);
+
   if (!isOpen) return null;
+
+  const presenceByUserId = new Map<string, PresenceStaffSummary>();
+  const presenceBySid = new Map<string, PresenceSessionInfo>();
+  if (presenceSnap) {
+    for (const s of presenceSnap.staff) presenceByUserId.set(s.userId, s);
+    for (const sess of presenceSnap.fleetSessions) presenceBySid.set(sess.sid, sess);
+  }
+
+  const openAlarmComposer = (target: {
+    userId: string;
+    userName: string;
+    sid?: string | null;
+    deviceLabel?: string | null;
+  }) => {
+    setAlarmTarget(target);
+    setAlarmMessage(
+      t('Owner anakuhitaji mara moja. Tafadhali wasiliana nasi.', 'Owner needs you urgently. Please respond right away.')
+    );
+  };
+
+  const handleSendAlarm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!alarmTarget) return;
+    setSendingAlarm(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/admin/alarms', {
+        method: 'POST',
+        body: JSON.stringify({
+          targetUserId: alarmTarget.userId,
+          targetSid: alarmTarget.sid || null,
+          message:
+            alarmMessage.trim() ||
+            t('Owner anakuhitaji mara moja.', 'Owner needs you urgently.'),
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        deliveredOnlineCount?: number;
+      };
+      if (!res.ok) {
+        setFeedback({
+          type: 'err',
+          text: data.error || t('Imeshindwa kutuma alarm.', 'Failed to send alarm.'),
+        });
+        return;
+      }
+      const delivered = Number(data.deliveredOnlineCount || 0);
+      setFeedback({
+        type: 'ok',
+        text:
+          delivered > 0
+            ? t(
+                `Alarm imepigwa kwa ${alarmTarget.userName} (vifaa ${delivered} vimepokea papo hapo).`,
+                `Alarm ringing on ${alarmTarget.userName}'s device (${delivered} delivered live).`
+              )
+            : t(
+                `Alarm imehifadhiwa kwa ${alarmTarget.userName}. Itapiga mara tu kifaa chake kitakapofunguka online.`,
+                `Alarm queued for ${alarmTarget.userName}. It will ring as soon as their device comes online.`
+              ),
+      });
+      setAlarmTarget(null);
+      await loadPresence();
+    } catch {
+      setFeedback({
+        type: 'err',
+        text: t('Hitilafu ya mtandao wakati wa kutuma alarm.', 'Network error while sending alarm.'),
+      });
+    } finally {
+      setSendingAlarm(false);
+    }
+  };
+
+  const handleCancelAlarm = async (alarmId: string) => {
+    setCancellingAlarmId(alarmId);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/alarms/${encodeURIComponent(alarmId)}/cancel`, {
+        method: 'POST',
+      });
+      if (!res.ok) {
+        const data = (await res.json()) as { error?: string };
+        setFeedback({
+          type: 'err',
+          text: data.error || t('Imeshindwa kuzima alarm.', 'Failed to cancel alarm.'),
+        });
+        return;
+      }
+      setFeedback({
+        type: 'ok',
+        text: t('Alarm imezimwa.', 'Alarm cancelled.'),
+      });
+      await loadPresence();
+    } finally {
+      setCancellingAlarmId(null);
+    }
+  };
+
+  const handleEnableGpsClick = async () => {
+    if (!onRequestGps) return;
+    setRequestingGps(true);
+    setFeedback(null);
+    try {
+      const res = await onRequestGps();
+      if (res.ok) {
+        setFeedback({
+          type: 'ok',
+          text: t(
+            'Mahali pa GPS vimepatikana na kusasishwa moja kwa moja.',
+            'GPS location captured and synced live.'
+          ),
+        });
+      }
+    } finally {
+      setRequestingGps(false);
+    }
+  };
+
+  const renderLocationBadge = (loc: DeviceLocationInfo | undefined) => {
+    if (!loc || loc.source === 'NONE') {
+      return (
+        <span className="inline-flex items-center gap-1 text-slate-400">
+          <MapPin className="w-3 h-3 shrink-0" />
+          <span>{t('Mahali bado haijasajiliwa', 'Location not reported yet')}</span>
+        </span>
+      );
+    }
+    const mapsUrl =
+      loc.lat !== null && loc.lng !== null
+        ? `https://www.google.com/maps?q=${encodeURIComponent(`${loc.lat},${loc.lng}`)}`
+        : null;
+    if (loc.source === 'GPS' && loc.lat !== null && loc.lng !== null) {
+      return (
+        <span className="inline-flex flex-wrap items-center gap-1.5 text-royal-900">
+          <MapPin className="w-3 h-3 text-emerald-600 shrink-0" />
+          <span className="font-semibold">
+            {loc.label || `${loc.lat.toFixed(4)}, ${loc.lng.toFixed(4)}`}
+          </span>
+          {loc.accuracyM !== null && (
+            <span className="text-[11px] text-slate-500">
+              (±{loc.accuracyM}m)
+            </span>
+          )}
+          {mapsUrl && (
+            <a
+              href={mapsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-0.5 text-[11px] font-bold text-blue-700 hover:underline"
+            >
+              <span>{t('Fungua Ramani', 'Open Map')}</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 text-slate-500">
+        <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
+        <span>
+          {loc.label || t('Tawi', 'Branch')}{' '}
+          <span className="text-[11px] text-amber-700">
+            ({t('GPS haijaruhusiwa', 'GPS not enabled')})
+          </span>
+        </span>
+      </span>
+    );
+  };
 
   const handleSelfAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1271,6 +1519,80 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                 </section>
               )}
 
+              <section className="border border-slate-200 rounded-2xl p-4 space-y-3 bg-slate-50/70">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <h3 className="font-display font-bold text-sm text-royal-950 flex items-center gap-2">
+                      <Navigation className="w-4 h-4 text-emerald-600" />
+                      <span>{t('Mahali pa Kifaa & Sauti ya Alarm', 'Device Location & Alarm Sound')}</span>
+                    </h3>
+                    <div className="text-xs text-slate-600 flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-semibold">
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            isRealtimeConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-400'
+                          }`}
+                        />
+                        {isRealtimeConnected
+                          ? t('Imeunganishwa Moja kwa Moja (Online)', 'Live Connected (Online)')
+                          : t('Inaunganisha...', 'Connecting...')}
+                      </span>
+                      <span className="text-slate-400">·</span>
+                      <span>
+                        {gpsStatus === 'GRANTED' && lastCoords
+                          ? `${t('GPS Halisi:', 'GPS Active:')} ${lastCoords.lat.toFixed(4)}, ${lastCoords.lng.toFixed(4)}${lastCoords.accuracyM !== null ? ` (±${lastCoords.accuracyM}m)` : ''}`
+                          : gpsStatus === 'DENIED'
+                          ? t('GPS imezuiwa kwenye kivinjari', 'GPS blocked in browser')
+                          : t('GPS haijawashwa bado', 'GPS not enabled yet')}
+                      </span>
+                      {lastCoords && (
+                        <a
+                          href={`https://www.google.com/maps?q=${encodeURIComponent(`${lastCoords.lat},${lastCoords.lng}`)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-0.5 text-[11px] font-bold text-blue-700 hover:underline"
+                        >
+                          <span>{t('Fungua Ramani', 'Open Map')}</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                    {lastLocationError && (
+                      <div className="text-[11px] text-amber-800">{lastLocationError}</div>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onRequestGps && (
+                      <button
+                        type="button"
+                        disabled={requestingGps}
+                        onClick={() => void handleEnableGpsClick()}
+                        className="min-h-[36px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        <MapPin className="w-3.5 h-3.5" />
+                        <span>
+                          {requestingGps
+                            ? t('Inatafuta GPS...', 'Getting GPS...')
+                            : gpsStatus === 'GRANTED'
+                            ? t('Sasisha Mahali (GPS)', 'Refresh GPS')
+                            : t('Ruhusu Mahali (GPS)', 'Share Location (GPS)')}
+                        </span>
+                      </button>
+                    )}
+                    {onTestAlarmSound && (
+                      <button
+                        type="button"
+                        onClick={onTestAlarmSound}
+                        className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-royal-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Volume2 className="w-3.5 h-3.5 text-red-600" />
+                        <span>{t('Jaribu Sauti ya Alarm', 'Test Alarm Sound')}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </section>
+
               <section className="border border-slate-200 rounded-2xl p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
@@ -1439,11 +1761,33 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                   </h3>
                   <p className="text-xs text-slate-500">
                     {t(
-                      'Unda, sasisha ruhusa za moduli/matawi, badili namba ya siri, au sitisha wafanyakazi.',
-                      'Create, update module/branch permissions, reset credentials, or deactivate staff.'
+                      'Fuatilia nani yuko online, eneo lake la sasa, na pigisha alarm kifaa chake papo hapo.',
+                      'Track live online status, device location, and ring remote alarms instantly.'
                     )}
                   </p>
                 </div>
+                {presenceSnap && (
+                  <div className="inline-flex items-center gap-3 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-900">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Radio className="w-3.5 h-3.5 text-emerald-600 animate-pulse" />
+                      <span>
+                        {t('Online Sasa:', 'Online Now:')} {presenceSnap.onlineUsersCount}/{presenceSnap.staff.length}
+                      </span>
+                    </span>
+                    <span className="text-emerald-300">|</span>
+                    <span>
+                      {t('Vifaa:', 'Devices:')} {presenceSnap.onlineDevicesCount}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void loadPresence()}
+                      className="text-emerald-700 hover:text-emerald-950 cursor-pointer"
+                      aria-label={t('Onyesha upya hali ya hewani', 'Refresh presence')}
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center gap-2">
                   {staffList.some((emp) => emp.isDemoAccount) && (
                     confirmPurgeDemo ? (
@@ -1786,114 +2130,266 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                 </form>
               )}
 
-              <div className="border border-slate-200 rounded-2xl divide-y divide-slate-100">
-                {staffList.map((emp) => (
-                  <div
-                    key={emp.id}
-                    className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-                  >
-                    <div className="flex items-start gap-3 min-w-0">
-                      {emp.avatarUrl ? (
-                        <img
-                          src={emp.avatarUrl}
-                          alt={emp.name}
-                          referrerPolicy="no-referrer"
-                          className="w-9 h-9 rounded-xl object-cover border border-slate-200 shrink-0"
-                        />
-                      ) : (
-                        <div className="w-9 h-9 rounded-xl bg-slate-100 text-royal-950 font-bold flex items-center justify-center shrink-0">
-                          {emp.name.slice(0, 2).toUpperCase()}
-                        </div>
-                      )}
-                      <div className="min-w-0">
-                        <div className="font-bold text-royal-950 flex flex-wrap items-center gap-1.5">
-                          <span>{emp.name}</span>
-                          <span className="font-mono text-[11px] font-semibold text-royal-800">
-                            · {emp.role}
-                          </span>
-                          <span className="text-slate-500 font-normal">
-                            · {emp.moduleAccess || 'MONEY_SERVICES'}
-                          </span>
-                          {emp.active === false && (
-                            <span className="text-red-700 font-bold">· {t('IMESITISHWA', 'DEACTIVATED')}</span>
+              {alarmTarget && (
+                <form
+                  onSubmit={handleSendAlarm}
+                  className="border-2 border-red-300 bg-red-50 rounded-2xl p-4 space-y-3 text-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="font-bold text-red-950 flex items-center gap-1.5 text-sm">
+                        <BellRing className="w-4 h-4 text-red-600" />
+                        <span>
+                          {t(
+                            `Pigisha Alarm: ${alarmTarget.userName}`,
+                            `Ring Alarm: ${alarmTarget.userName}`
                           )}
-                          {emp.isDemoAccount && (
-                            <span className="text-amber-700 font-semibold">· {t('Akaunti ya Majaribio', 'Demo Account')}</span>
-                          )}
-                        </div>
-                        <div className="text-slate-500 mt-0.5 truncate">
-                          {emp.email}
-                          {emp.username ? ` · @${emp.username}` : ''}
-                          {emp.phone ? ` · ${emp.phone}` : ''} · {emp.branchName}
-                        </div>
+                          {alarmTarget.deviceLabel ? ` · ${alarmTarget.deviceLabel}` : ''}
+                        </span>
+                      </div>
+                      <div className="text-red-800 mt-0.5">
+                        {t(
+                          'Kifaa kilicho online kitalia kwa sauti kubwa na kuonyesha ujumbe huu mpaka abonyeze "Nimeona".',
+                          'The online device will sound a loud alert until the staff member taps Got It.'
+                        )}
                       </div>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => setAlarmTarget(null)}
+                      className="text-red-700 hover:text-red-950 p-1 cursor-pointer"
+                      aria-label={t('Funga', 'Close')}
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      t('Owner anakuhitaji mara moja.', 'Owner needs you immediately.'),
+                      t('Tafadhali piga simu ofisini sasa hivi.', 'Please call the office right now.'),
+                      t('Angalia ujumbe wako wa WhatsApp.', 'Check your WhatsApp messages.'),
+                      t('Njoo kaunta / ofisini.', 'Please come to the counter/office.'),
+                    ].map((preset) => (
                       <button
+                        key={preset}
                         type="button"
-                        onClick={() => openEditStaff(emp)}
-                        className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 font-semibold text-slate-700 cursor-pointer"
+                        onClick={() => setAlarmMessage(preset)}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-red-200 text-red-900 hover:bg-red-100 font-medium cursor-pointer"
                       >
-                        {t('Hariri', 'Edit')}
+                        {preset}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setResetTarget(emp);
-                          setResetCodeValue('');
-                        }}
-                        className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 font-semibold text-royal-900 cursor-pointer"
-                      >
-                        {t('Badili Namba', 'Reset Code')}
-                      </button>
-                      {emp.id !== user.id && (
-                        <>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      maxLength={240}
+                      value={alarmMessage}
+                      onChange={(e) => setAlarmMessage(e.target.value)}
+                      placeholder={t('Andika ujumbe wa alarm...', 'Type alarm message...')}
+                      className="flex-1 h-10 px-3 rounded-xl border border-red-300 bg-white text-royal-950"
+                    />
+                    <button
+                      type="submit"
+                      disabled={sendingAlarm}
+                      className="min-h-[40px] px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      <BellRing className="w-4 h-4" />
+                      <span>
+                        {sendingAlarm
+                          ? t('Inapiga...', 'Ringing...')
+                          : t('Pigisha Sasa', 'Send Alarm')}
+                      </span>
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="border border-slate-200 rounded-2xl divide-y divide-slate-100">
+                {staffList.map((emp) => {
+                  const p = presenceByUserId.get(emp.id);
+                  const isEmpOnline = Boolean(p?.isOnline);
+                  const activeAlarm = p?.activeAlarm || null;
+                  const lastAlarm = p?.lastAlarm || null;
+                  return (
+                    <div
+                      key={emp.id}
+                      className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="relative shrink-0">
+                          {emp.avatarUrl ? (
+                            <img
+                              src={emp.avatarUrl}
+                              alt={emp.name}
+                              referrerPolicy="no-referrer"
+                              className="w-9 h-9 rounded-xl object-cover border border-slate-200"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-xl bg-slate-100 text-royal-950 font-bold flex items-center justify-center">
+                              {emp.name.slice(0, 2).toUpperCase()}
+                            </div>
+                          )}
+                          <span
+                            title={isEmpOnline ? 'Online' : 'Offline'}
+                            className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-white ${
+                              isEmpOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300'
+                            }`}
+                          />
+                        </div>
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="font-bold text-royal-950 flex flex-wrap items-center gap-1.5">
+                            <span>{emp.name}</span>
+                            <span className="font-mono text-[11px] font-semibold text-royal-800">
+                              · {emp.role}
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 text-[11px] font-bold ${
+                                isEmpOnline ? 'text-emerald-700' : 'text-slate-400'
+                              }`}
+                            >
+                              ·{' '}
+                              {isEmpOnline
+                                ? t(
+                                    `ONLINE${p && p.onlineDeviceCount > 1 ? ` (${p.onlineDeviceCount} vifaa)` : ''}`,
+                                    `ONLINE${p && p.onlineDeviceCount > 1 ? ` (${p.onlineDeviceCount} devices)` : ''}`
+                                  )
+                                : t('Offline', 'Offline')}
+                            </span>
+                            {emp.active === false && (
+                              <span className="text-red-700 font-bold">· {t('IMESITISHWA', 'DEACTIVATED')}</span>
+                            )}
+                            {emp.isDemoAccount && (
+                              <span className="text-amber-700 font-semibold">· {t('Akaunti ya Majaribio', 'Demo Account')}</span>
+                            )}
+                          </div>
+                          <div className="text-slate-500 truncate">
+                            {emp.email}
+                            {emp.username ? ` · @${emp.username}` : ''}
+                            {emp.phone ? ` · ${emp.phone}` : ''} · {emp.branchName}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                            {renderLocationBadge(p?.latestLocation)}
+                            {p?.lastSeenAt && !isEmpOnline && (
+                              <span className="text-slate-400 tabular-nums">
+                                {t('Mwisho:', 'Last seen:')} {formatDateTime(p.lastSeenAt)}
+                              </span>
+                            )}
+                            {p?.latestDeviceLabel && isEmpOnline && (
+                              <span className="text-slate-500">{p.latestDeviceLabel}</span>
+                            )}
+                          </div>
+                          {activeAlarm ? (
+                            <div className="inline-flex flex-wrap items-center gap-2 text-[11px] font-bold text-red-700 bg-red-50 border border-red-200 rounded-lg px-2 py-1 mt-1">
+                              <BellRing className="w-3 h-3 animate-pulse" />
+                              <span>{t('ALARM INAPIGA...', 'ALARM RINGING...')}</span>
+                              <button
+                                type="button"
+                                disabled={cancellingAlarmId === activeAlarm.id}
+                                onClick={() => void handleCancelAlarm(activeAlarm.id)}
+                                className="underline text-red-900 cursor-pointer disabled:opacity-60"
+                              >
+                                {t('Zima', 'Cancel')}
+                              </button>
+                            </div>
+                          ) : lastAlarm && lastAlarm.status === 'ACKED' && lastAlarm.ackedAt ? (
+                            <div className="text-[11px] text-emerald-700 font-medium">
+                              {t(
+                                `Alarm ya mwisho imeonekana (${formatDateTime(lastAlarm.ackedAt)})`,
+                                `Last alarm acknowledged (${formatDateTime(lastAlarm.ackedAt)})`
+                              )}
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {emp.active !== false && (
                           <button
                             type="button"
-                            disabled={submitting}
-                            onClick={() => void handleToggleStaffActive(emp)}
-                            className={`min-h-[34px] px-2.5 rounded-lg border font-semibold cursor-pointer disabled:opacity-60 ${
-                              emp.active === false
-                                ? 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
-                                : 'border-amber-200 text-amber-800 hover:bg-amber-50'
+                            onClick={() =>
+                              openAlarmComposer({
+                                userId: emp.id,
+                                userName: emp.name,
+                              })
+                            }
+                            className={`min-h-[34px] px-2.5 rounded-lg border font-bold inline-flex items-center gap-1 cursor-pointer ${
+                              isEmpOnline
+                                ? 'border-red-300 bg-red-600 hover:bg-red-700 text-white'
+                                : 'border-red-200 text-red-700 hover:bg-red-50'
                             }`}
                           >
-                            {emp.active === false ? t('Washa Tena', 'Reactivate') : t('Sitisha', 'Deactivate')}
+                            <BellRing className="w-3.5 h-3.5" />
+                            <span>{t('Pigisha Alarm', 'Ring Alarm')}</span>
                           </button>
-                          {confirmDeleteStaffId === emp.id ? (
-                            <>
-                              <button
-                                type="button"
-                                disabled={submitting}
-                                onClick={() => void handleDeleteStaff(emp)}
-                                className="min-h-[34px] px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold cursor-pointer disabled:opacity-60"
-                              >
-                                {submitting ? t('Inafuta...', 'Deleting...') : t('Thibitisha Futa', 'Confirm Delete')}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteStaffId(null)}
-                                className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 text-slate-600 font-semibold cursor-pointer"
-                              >
-                                {t('Ghairi', 'Cancel')}
-                              </button>
-                            </>
-                          ) : (
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openEditStaff(emp)}
+                          className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 font-semibold text-slate-700 cursor-pointer"
+                        >
+                          {t('Hariri', 'Edit')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResetTarget(emp);
+                            setResetCodeValue('');
+                          }}
+                          className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 font-semibold text-royal-900 cursor-pointer"
+                        >
+                          {t('Badili Namba', 'Reset Code')}
+                        </button>
+                        {emp.id !== user.id && (
+                          <>
                             <button
                               type="button"
-                              onClick={() => setConfirmDeleteStaffId(emp.id)}
-                              className="min-h-[34px] px-2.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              disabled={submitting}
+                              onClick={() => void handleToggleStaffActive(emp)}
+                              className={`min-h-[34px] px-2.5 rounded-lg border font-semibold cursor-pointer disabled:opacity-60 ${
+                                emp.active === false
+                                  ? 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
+                                  : 'border-amber-200 text-amber-800 hover:bg-amber-50'
+                              }`}
                             >
-                              <Trash2 className="w-3 h-3" />
-                              <span>{t('Futa', 'Delete')}</span>
+                              {emp.active === false ? t('Washa Tena', 'Reactivate') : t('Sitisha', 'Deactivate')}
                             </button>
-                          )}
-                        </>
-                      )}
+                            {confirmDeleteStaffId === emp.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={submitting}
+                                  onClick={() => void handleDeleteStaff(emp)}
+                                  className="min-h-[34px] px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold cursor-pointer disabled:opacity-60"
+                                >
+                                  {submitting ? t('Inafuta...', 'Deleting...') : t('Thibitisha Futa', 'Confirm Delete')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteStaffId(null)}
+                                  className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 text-slate-600 font-semibold cursor-pointer"
+                                >
+                                  {t('Ghairi', 'Cancel')}
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteStaffId(emp.id)}
+                                className="min-h-[34px] px-2.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>{t('Futa', 'Delete')}</span>
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1901,15 +2397,15 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
           {/* TAB 3: FLEET SESSIONS (OWNER ONLY) */}
           {tab === 'FLEET' && isOwner && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="font-display font-bold text-sm text-royal-950">
                     {t('Vifaa Vyote vya Wafanyakazi Vilivyounganishwa', 'All Connected Staff Devices')} ({fleetSessions.length})
                   </h3>
                   <p className="text-xs text-slate-500">
                     {t(
-                      'Tenganisha kwa mbali kifaa au simu yoyote iliyopotea, kuibiwa, au kuachwa bila uangalizi.',
-                      'Remotely disconnect any lost, stolen, or unattended terminal or phone.'
+                      'Angalia kifaa kilicho online, mahali kilipo, pigisha alarm au tenga kifaa chochote kwa mbali.',
+                      'Inspect online devices, live location, ring a specific device alarm, or revoke remotely.'
                     )}
                   </p>
                 </div>
@@ -1922,32 +2418,122 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                   <span>{t('Onyesha Upya', 'Refresh')}</span>
                 </button>
               </div>
-              <div className="border border-slate-200 rounded-2xl divide-y divide-slate-100 text-xs">
-                {fleetSessions.map((s) => (
-                  <div
-                    key={s.sid}
-                    className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-                  >
-                    <div>
-                      <div className="font-bold text-royal-950">
-                        {s.userName} · {s.userRole} ·{' '}
-                        <span className="font-normal text-slate-600">{s.deviceLabel}</span>
-                      </div>
-                      <div className="text-slate-500 font-mono text-[11px] tabular-nums mt-0.5">
-                        {s.deviceId} · IP {s.ipAddress || 'n/a'} · {formatDateTime(s.lastSeenAt)}
-                        {s.isCurrent ? ` · (${t('Kikao cha Sasa', 'Current Session')})` : ''}
-                      </div>
+
+              {alarmTarget && (
+                <form
+                  onSubmit={handleSendAlarm}
+                  className="border-2 border-red-300 bg-red-50 rounded-2xl p-4 space-y-2.5 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-bold text-red-950 flex items-center gap-1.5">
+                      <BellRing className="w-4 h-4 text-red-600" />
+                      <span>
+                        {t(
+                          `Pigisha Alarm: ${alarmTarget.userName}`,
+                          `Ring Alarm: ${alarmTarget.userName}`
+                        )}
+                        {alarmTarget.deviceLabel ? ` · ${alarmTarget.deviceLabel}` : ''}
+                      </span>
                     </div>
                     <button
                       type="button"
-                      onClick={() => void handleRevokeSession(s.sid, s.isCurrent, 'FLEET')}
-                      className="min-h-[34px] px-3 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 font-semibold inline-flex items-center gap-1 cursor-pointer self-start sm:self-auto"
+                      onClick={() => setAlarmTarget(null)}
+                      className="text-red-700 cursor-pointer"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>{t('Sitisha', 'Revoke')}</span>
+                      <X className="w-4 h-4" />
                     </button>
                   </div>
-                ))}
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      maxLength={240}
+                      value={alarmMessage}
+                      onChange={(e) => setAlarmMessage(e.target.value)}
+                      placeholder={t('Andika ujumbe wa alarm...', 'Type alarm message...')}
+                      className="flex-1 h-10 px-3 rounded-xl border border-red-300 bg-white text-royal-950"
+                    />
+                    <button
+                      type="submit"
+                      disabled={sendingAlarm}
+                      className="min-h-[40px] px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      <BellRing className="w-4 h-4" />
+                      <span>{sendingAlarm ? t('Inapiga...', 'Ringing...') : t('Pigisha Sasa', 'Send Alarm')}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="border border-slate-200 rounded-2xl divide-y divide-slate-100 text-xs">
+                {fleetSessions.map((s) => {
+                  const ps = presenceBySid.get(s.sid);
+                  const isDevOnline = Boolean(ps?.isOnline);
+                  return (
+                    <div
+                      key={s.sid}
+                      className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="font-bold text-royal-950 flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`w-2 h-2 rounded-full ${
+                              isDevOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300'
+                            }`}
+                          />
+                          <span>{s.userName}</span>
+                          <span>· {s.userRole}</span>
+                          <span className="font-normal text-slate-600">· {s.deviceLabel}</span>
+                          <span
+                            className={`text-[11px] font-bold ${
+                              isDevOnline ? 'text-emerald-700' : 'text-slate-400'
+                            }`}
+                          >
+                            · {isDevOnline ? 'ONLINE' : 'Offline'}
+                          </span>
+                        </div>
+                        <div className="text-slate-500 font-mono text-[11px] tabular-nums">
+                          {s.deviceId} · IP {s.ipAddress || 'n/a'} · {formatDateTime(ps?.lastSeenAt || s.lastSeenAt)}
+                          {s.isCurrent ? ` · (${t('Kikao cha Sasa', 'Current Session')})` : ''}
+                        </div>
+                        <div className="text-[11px] flex flex-wrap items-center gap-x-3 gap-y-1">
+                          {renderLocationBadge(ps?.location)}
+                          {ps?.appRoute && (
+                            <span className="text-slate-400 font-mono">{ps.appRoute}</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 self-start sm:self-auto shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openAlarmComposer({
+                              userId: s.userId,
+                              userName: s.userName || 'Staff',
+                              sid: s.sid,
+                              deviceLabel: s.deviceLabel,
+                            })
+                          }
+                          className={`min-h-[34px] px-2.5 rounded-lg border font-bold inline-flex items-center gap-1 cursor-pointer ${
+                            isDevOnline
+                              ? 'border-red-300 bg-red-600 hover:bg-red-700 text-white'
+                              : 'border-red-200 text-red-700 hover:bg-red-50'
+                          }`}
+                        >
+                          <BellRing className="w-3.5 h-3.5" />
+                          <span>{t('Alarm', 'Alarm')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRevokeSession(s.sid, s.isCurrent, 'FLEET')}
+                          className="min-h-[34px] px-3 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{t('Sitisha', 'Revoke')}</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
                 {fleetSessions.length === 0 && (
                   <div className="p-4 text-slate-500">{t('Hakuna vikao vya vifaa vilivyo wazi.', 'No fleet sessions active.')}</div>
                 )}
