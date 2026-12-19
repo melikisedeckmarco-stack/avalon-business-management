@@ -95,6 +95,10 @@ import {
   disconnectUserSockets,
   registerPresenceAndAlarmRoutes,
 } from './src/server/presenceAndAlarms.ts';
+import {
+  startServerSelfHealer,
+  stopServerSelfHealer,
+} from './src/server/selfHealer.ts';
 import type { Business, Product } from './src/businessTypes.ts';
 import type {
   AuditLogEntry,
@@ -4363,6 +4367,8 @@ async function startServer() {
 
   let viteServer: { close: () => Promise<void> } | null = null;
 
+  let clearDistGzipCache: (() => void) | undefined;
+
   // Vite dev middleware or static dist serving
   if (!shouldServeDist) {
     app.get(['/sw.js', '/dev-sw.js'], (_req, res) => {
@@ -4403,6 +4409,7 @@ async function startServer() {
   } else {
     if (fs.existsSync(distDir)) {
       const gzipCache = new Map<string, { mtimeMs: number; buf: Buffer; mime: string; cacheControl: string }>();
+      clearDistGzipCache = () => gzipCache.clear();
       const mimeByExt: Record<string, string> = {
         '.html': 'text/html; charset=utf-8',
         '.js': 'application/javascript; charset=utf-8',
@@ -4523,6 +4530,11 @@ async function startServer() {
   }
 
   startHotspotAndMessagingWorkers();
+  startServerSelfHealer({
+    distDir,
+    shouldServeDist,
+    onDistChanged: clearDistGzipCache,
+  });
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`AVALON BUSINESS MANAGEMENT SYSTEM listening on http://0.0.0.0:${PORT}`);
@@ -4534,6 +4546,7 @@ async function startServer() {
     shuttingDown = true;
     stopScheduledBackupRunner();
     stopHotspotAndMessagingWorkers();
+    stopServerSelfHealer();
     presenceHub.stop();
     const forceTimer = setTimeout(() => {
       try {

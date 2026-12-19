@@ -5699,3 +5699,107 @@ export function deleteGpsWaypoints(options?: { userId?: string; beforeIso?: stri
   return Number(res.changes || 0);
 }
 
+export function runSafeDbMaintenance(): {
+  dbHealthy: boolean;
+  reconnected: boolean;
+  walCheckpointed: boolean;
+  expiredAuthSessionsPruned: number;
+  stalePresencePruned: number;
+  expiredAlarmsPruned: number;
+  outboxRequeued: number;
+} {
+  let reconnected = false;
+  try {
+    if (!pingDatabase()) {
+      closeDb();
+      reconnected = pingDatabase();
+    }
+  } catch {
+    try {
+      closeDb();
+      reconnected = pingDatabase();
+    } catch {
+      return {
+        dbHealthy: false,
+        reconnected: false,
+        walCheckpointed: false,
+        expiredAuthSessionsPruned: 0,
+        stalePresencePruned: 0,
+        expiredAlarmsPruned: 0,
+        outboxRequeued: 0,
+      };
+    }
+  }
+
+  const db = ensureDb();
+  let walCheckpointed = false;
+  try {
+    db.exec('PRAGMA wal_checkpoint(PASSIVE);');
+    walCheckpointed = true;
+  } catch {
+    walCheckpointed = false;
+  }
+
+  const nowMs = Date.now();
+  const sevenDaysAgoMs = nowMs - 7 * 24 * 3600_000;
+  const oneDayAgoIso = new Date(nowMs - 24 * 3600_000).toISOString();
+  const nowIso = new Date(nowMs).toISOString();
+
+  let expiredAuthSessionsPruned = 0;
+  let stalePresencePruned = 0;
+  let expiredAlarmsPruned = 0;
+  let outboxRequeued = 0;
+
+  try {
+    const authRes = db
+      .prepare(`DELETE FROM auth_sessions WHERE expires_at < ?`)
+      .run(sevenDaysAgoMs);
+    expiredAuthSessionsPruned = Number(authRes.changes || 0);
+  } catch {
+    // Non-fatal
+  }
+
+  try {
+    const presRes = db
+      .prepare(`DELETE FROM device_presence WHERE heartbeat_at < ?`)
+      .run(oneDayAgoIso);
+    stalePresencePruned = Number(presRes.changes || 0);
+  } catch {
+    // Non-fatal
+  }
+
+  try {
+    const alarmRes = db
+      .prepare(`DELETE FROM device_alarms WHERE status != 'ACTIVE' AND expires_at < ?`)
+      .run(sevenDaysAgoMs);
+    expiredAlarmsPruned = Number(alarmRes.changes || 0);
+  } catch {
+    // Non-fatal
+  }
+
+  try {
+    const outRes = db
+      .prepare(
+        `UPDATE message_outbox
+         SET status = 'QUEUED'
+         WHERE status = 'FAILED'
+           AND attempts < 3
+           AND next_retry_at IS NOT NULL
+           AND next_retry_at <= ?`
+      )
+      .run(nowIso);
+    outboxRequeued = Number(outRes.changes || 0);
+  } catch {
+    // Non-fatal
+  }
+
+  return {
+    dbHealthy: true,
+    reconnected,
+    walCheckpointed,
+    expiredAuthSessionsPruned,
+    stalePresencePruned,
+    expiredAlarmsPruned,
+    outboxRequeued,
+  };
+}
