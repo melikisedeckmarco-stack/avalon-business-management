@@ -1,4 +1,5 @@
 import type http from 'node:http';
+import { isIP } from 'node:net';
 import type express from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
@@ -68,6 +69,44 @@ const socketsBySid = new Map<string, Set<PresenceSocketMeta>>();
 const geocodeCache = new Map<string, string>();
 const geocodeInFlight = new Set<string>();
 let lastGeocodeRequestAt = 0;
+
+interface IpGeoEntry {
+  label: string;
+  lat: number | null;
+  lng: number | null;
+  expiresAtMs: number;
+}
+const ipGeoCache = new Map<string, IpGeoEntry>();
+const ipGeoInFlight = new Set<string>();
+const IP_GEO_TTL_MS = 12 * 60 * 60 * 1000;
+
+function isPublicRoutableIp(rawIp: string): boolean {
+  const ip = rawIp.trim().replace(/^::ffff:/i, '');
+  const version = isIP(ip);
+  if (version === 4) {
+    const parts = ip.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return false;
+    }
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+    if (a >= 224) return false;
+    return true;
+  }
+  if (version === 6) {
+    const lower = ip.toLowerCase();
+    if (lower === '::' || lower === '::1') return false;
+    if (lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80')) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
 
 function asTrimmedString(val: unknown, maxLen: number): string {
   return typeof val === 'string' ? val.trim().slice(0, maxLen) : '';
@@ -369,9 +408,107 @@ function recordHeartbeat(params: {
 
   if (lat !== null && lng !== null && !cachedLabel) {
     maybeReverseGeocodeInBackground(params.sid, params.userId, lat, lng);
+  } else if (updated.locationSource !== 'GPS' && params.ipAddress) {
+    maybeLookupIpLocationInBackground(params.sid, params.userId, params.ipAddress);
   }
 
   return updated;
+}
+
+function maybeLookupIpLocationInBackground(
+  sid: string,
+  userId: string,
+  rawIp: string
+): void {
+  const ip = rawIp.trim().replace(/^::ffff:/i, '');
+  if (!isPublicRoutableIp(ip)) return;
+
+  const nowMs = Date.now();
+  const cached = ipGeoCache.get(ip);
+  if (cached && cached.expiresAtMs > nowMs) {
+    upsertDevicePresence({
+      sid,
+      userId,
+      lat: cached.lat,
+      lng: cached.lng,
+      locationLabel: cached.label,
+      locationSource: 'IP',
+    });
+    return;
+  }
+  if (ipGeoInFlight.has(ip)) return;
+  ipGeoInFlight.add(ip);
+
+  const url = `https://ipwho.is/${encodeURIComponent(ip)}?fields=success,city,region,country,latitude,longitude`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+
+  void fetch(url, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal: controller.signal,
+  })
+    .then(async (res) => {
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        success?: boolean;
+        city?: string;
+        region?: string;
+        country?: string;
+        latitude?: number;
+        longitude?: number;
+      };
+      if (!data.success) return;
+      const parts = [data.city, data.region, data.country]
+        .map((p) => (typeof p === 'string' ? p.trim() : ''))
+        .filter(Boolean);
+      const uniqueParts = parts.filter((p, idx) => parts.indexOf(p) === idx);
+      const label = uniqueParts.slice(0, 2).join(', ');
+      if (!label) return;
+      const lat =
+        typeof data.latitude === 'number' && Number.isFinite(data.latitude)
+          ? Number(data.latitude.toFixed(4))
+          : null;
+      const lng =
+        typeof data.longitude === 'number' && Number.isFinite(data.longitude)
+          ? Number(data.longitude.toFixed(4))
+          : null;
+
+      if (ipGeoCache.size >= 200) {
+        const firstKey = ipGeoCache.keys().next().value;
+        if (firstKey) ipGeoCache.delete(firstKey);
+      }
+      ipGeoCache.set(ip, {
+        label: label.slice(0, 140),
+        lat,
+        lng,
+        expiresAtMs: Date.now() + IP_GEO_TTL_MS,
+      });
+
+      upsertDevicePresence({
+        sid,
+        userId,
+        lat,
+        lng,
+        locationLabel: label,
+        locationSource: 'IP',
+      });
+
+      broadcastToOwners({
+        type: 'presence:changed',
+        userId,
+        sid,
+        locationLabel: label.slice(0, 140),
+        serverTime: new Date().toISOString(),
+      });
+    })
+    .catch(() => {
+      // Ignore network hiccups; branch fallback remains available
+    })
+    .finally(() => {
+      clearTimeout(timer);
+      ipGeoInFlight.delete(ip);
+    });
 }
 
 function buildAdminPresenceSnapshot(currentSid?: string): AdminPresenceSnapshot {

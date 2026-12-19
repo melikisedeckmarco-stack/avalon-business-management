@@ -6,6 +6,7 @@ import { AuditLogsView, BranchesView } from './components/BranchesAndAuditView';
 import { DashboardView } from './components/DashboardView';
 import { DeviceAlarmOverlay } from './components/DeviceAlarmOverlay';
 import { FloatManagementView } from './components/FloatManagementView';
+import { GpsLocationPromptBar } from './components/GpsLocationPromptBar';
 import { useDevicePresence } from './hooks/useDevicePresence';
 import { HotspotView } from './components/HotspotView';
 import { LedgerView } from './components/LedgerView';
@@ -2537,6 +2538,12 @@ export default function App() {
         onRequestGps={devicePresence.requestLocationShare}
         onTestAlarmSound={devicePresence.testAlarmSound}
       />
+      {!isOffline && devicePresence.activeAlarms.length === 0 && (
+        <GpsLocationPromptBar
+          gpsStatus={devicePresence.gpsStatus}
+          onRequestGps={devicePresence.requestLocationShare}
+        />
+      )}
       <DeviceAlarmOverlay
         alarms={devicePresence.activeAlarms}
         onAcknowledge={devicePresence.ackAlarm}

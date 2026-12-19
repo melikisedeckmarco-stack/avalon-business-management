@@ -567,13 +567,37 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
         </span>
       );
     }
+    if (loc.source === 'IP') {
+      return (
+        <span className="inline-flex flex-wrap items-center gap-1.5 text-blue-900">
+          <MapPin className="w-3 h-3 text-blue-600 shrink-0" />
+          <span className="font-semibold">
+            {loc.label || t('Eneo la mtandao', 'Network area')}
+          </span>
+          <span className="text-[11px] text-slate-500">
+            ({t('makadirio ya IP · washa GPS kwa usahihi zaidi', 'IP estimate · enable GPS for exact spot')})
+          </span>
+          {mapsUrl && (
+            <a
+              href={mapsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-0.5 text-[11px] font-bold text-blue-700 hover:underline"
+            >
+              <span>{t('Ramani', 'Map')}</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
+        </span>
+      );
+    }
     return (
       <span className="inline-flex items-center gap-1 text-slate-500">
         <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
         <span>
           {loc.label || t('Tawi', 'Branch')}{' '}
           <span className="text-[11px] text-amber-700">
-            ({t('GPS haijaruhusiwa', 'GPS not enabled')})
+            ({t('GPS haijawashwa', 'GPS not enabled')})
           </span>
         </span>
       </span>

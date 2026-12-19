@@ -4363,7 +4363,9 @@ export function upsertDevicePresence(params: {
   let nextSource: LocationSource = existing?.locationSource ?? 'NONE';
   let nextLocAt = existing?.locationUpdatedAt ?? null;
 
-  if (hasCoords) {
+  const incomingSource: LocationSource = params.locationSource || 'NONE';
+
+  if (hasCoords && !(incomingSource === 'IP' && nextSource === 'GPS')) {
     const movedSignificantly =
       nextLat === null ||
       nextLng === null ||
@@ -4377,7 +4379,7 @@ export function upsertDevicePresence(params: {
       params.accuracyM >= 0
         ? Math.min(100_000, Math.round(params.accuracyM))
         : null;
-    nextSource = params.locationSource === 'IP' ? 'IP' : 'GPS';
+    nextSource = incomingSource === 'IP' ? 'IP' : 'GPS';
     nextLocAt = nowIso;
     if (params.locationLabel) {
       nextLabel = params.locationLabel.slice(0, 140);
@@ -4386,12 +4388,11 @@ export function upsertDevicePresence(params: {
       nextLabel = null;
     }
   } else if (
-    nextSource === 'NONE' &&
-    params.locationSource &&
-    params.locationSource !== 'NONE' &&
+    ((nextSource === 'NONE' && incomingSource !== 'NONE') ||
+      (nextSource === 'BRANCH' && incomingSource === 'IP')) &&
     params.locationLabel
   ) {
-    nextSource = params.locationSource;
+    nextSource = incomingSource;
     nextLabel = params.locationLabel.slice(0, 140);
     nextLocAt = nowIso;
   }
