@@ -12,6 +12,7 @@ import { useDevicePresence } from './hooks/useDevicePresence';
 import { HotspotView } from './components/HotspotView';
 import { LedgerView } from './components/LedgerView';
 import { LoginScreen } from './components/LoginScreen';
+import { PublicWebsiteLanding } from './components/PublicWebsiteLanding';
 import { MessagingCenterView } from './components/MessagingCenterView';
 import { auth, signInWithGoogle, signOutFirebase } from './firebase';
 import {
@@ -182,6 +183,25 @@ export default function App() {
   const [outboxPendingCount, setOutboxPendingCount] = useState<number>(() =>
     loadLocalOfflineOutbox().length
   );
+  const [showLoginView, setShowLoginView] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.location.pathname === '/login' ||
+      window.location.search.includes('view=login')
+    );
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      setShowLoginView(
+        window.location.pathname === '/login' ||
+          window.location.search.includes('view=login')
+      );
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   // Persist offline queues safely on device
   useEffect(() => {
@@ -1932,9 +1952,38 @@ export default function App() {
   }
 
   if (!user) {
+    if (!showLoginView) {
+      return (
+        <>
+          <PublicWebsiteLanding
+            onOpenLogin={() => {
+              setShowLoginView(true);
+              if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+                window.history.pushState({}, '', '/login');
+              }
+            }}
+          />
+          <PWAOfflineBanner isOffline={isOffline} />
+        </>
+      );
+    }
     return (
       <>
-        <LoginScreen onLoginSuccess={handleLoginSuccess} isOffline={isOffline} />
+        <LoginScreen
+          onLoginSuccess={(payload) => {
+            if (typeof window !== 'undefined' && window.location.pathname === '/login') {
+              window.history.replaceState({}, '', '/');
+            }
+            handleLoginSuccess(payload);
+          }}
+          onBackToWebsite={() => {
+            setShowLoginView(false);
+            if (typeof window !== 'undefined' && window.location.pathname === '/login') {
+              window.history.pushState({}, '', '/');
+            }
+          }}
+          isOffline={isOffline}
+        />
         <PWAOfflineBanner isOffline={isOffline} />
       </>
     );

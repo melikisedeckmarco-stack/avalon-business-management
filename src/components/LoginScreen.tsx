@@ -41,11 +41,13 @@ import {
 
 interface LoginScreenProps {
   onLoginSuccess: (payload: { token: string | null; user: UserAccount }) => void;
+  onBackToWebsite?: () => void;
   isOffline?: boolean;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   onLoginSuccess,
+  onBackToWebsite,
   isOffline = false,
 }) => {
   const { t } = useLanguage();
@@ -727,12 +729,22 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </div>
             </div>
           )}
-          <a
-            href="/welcome"
-            className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-300 hover:text-amber-200 hover:underline"
-          >
-            <span>Tovuti ya AVALON &amp; Maelekezo ya Kuweka App &rarr;</span>
-          </a>
+          {onBackToWebsite ? (
+            <button
+              type="button"
+              onClick={onBackToWebsite}
+              className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-300 hover:text-amber-200 hover:underline cursor-pointer"
+            >
+              <span>&larr; {t('Rudi kwenye Tovuti ya AVALON', 'Back to AVALON Website')}</span>
+            </button>
+          ) : (
+            <a
+              href="/welcome"
+              className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-300 hover:text-amber-200 hover:underline"
+            >
+              <span>Tovuti ya AVALON &amp; Maelekezo ya Kuweka App &rarr;</span>
+            </a>
+          )}
           <div className="flex items-start gap-2.5">
             <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
             <span>
