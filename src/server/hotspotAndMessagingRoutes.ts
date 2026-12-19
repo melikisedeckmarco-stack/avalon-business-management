@@ -909,6 +909,89 @@ export function registerHotspotAndMessagingRoutes(
     });
   });
 
+  // MikroTik RouterOS v6 & v7 Zero-Touch Auto-Sync Script Endpoint (Bearer Token Protected)
+  // MikroTik /system scheduler fetches this every 15s and runs `/import file-name=avalon-sync.rsc`
+  const MAC_STRICT_RE = /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/;
+  const ID_STRICT_RE = /^[a-zA-Z0-9_-]{3,64}$/;
+
+  app.get('/api/hotspot/mikrotik-sync', (req, res) => {
+    const authHeader = asStr(req.headers.authorization);
+    const token = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : asStr(req.headers['x-avalon-router-token']).trim();
+    const routerId = asStr(req.query.routerId).trim();
+    const verifiedRouter = verifyHotspotRouterToken(routerId, token);
+    if (!verifiedRouter) {
+      res.status(401).type('text/plain').send('# Unauthorized: invalid routerId or Bearer token\n');
+      return;
+    }
+
+    const syncData = listHotspotSessionsForRouterSync(verifiedRouter.id);
+    const lines: string[] = [
+      `# AVALON WI-FI MIKROTIK AUTO-SYNC (${verifiedRouter.id})`,
+      `# Generated: ${new Date().toISOString()}`,
+    ];
+
+    for (const s of syncData.activeSessions) {
+      const safeId = ID_STRICT_RE.test(s.id) ? s.id : '';
+      const mac = (s.customerMac || '').trim().toUpperCase();
+      if (!safeId || !MAC_STRICT_RE.test(mac)) continue;
+      const commentTag = `avalon:${safeId}`;
+      lines.push(
+        `:if ([:len [/ip hotspot ip-binding find comment="${commentTag}"]] = 0) do={ /ip hotspot ip-binding add mac-address=${mac} type=bypassed comment="${commentTag}" }`
+      );
+    }
+
+    const ackIds: string[] = [];
+    for (const s of syncData.pendingDisconnects) {
+      const safeId = ID_STRICT_RE.test(s.id) ? s.id : '';
+      const mac = (s.customerMac || '').trim().toUpperCase();
+      if (safeId) {
+        const commentTag = `avalon:${safeId}`;
+        lines.push(`/ip hotspot ip-binding remove [find comment="${commentTag}"]`);
+        ackIds.push(safeId);
+      }
+      if (MAC_STRICT_RE.test(mac)) {
+        lines.push(`/ip hotspot active remove [find mac-address="${mac}"]`);
+      }
+    }
+
+    if (ackIds.length > 0) {
+      const host = asStr(req.headers['x-forwarded-host']).split(',')[0].trim() || asStr(req.headers.host);
+      const proto = req.protocol === 'https' || asStr(req.headers['x-forwarded-proto']).includes('https') ? 'https' : 'http';
+      if (host && /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(host)) {
+        const ackUrl = `${proto}://${host}/api/hotspot/mikrotik-ack?routerId=${encodeURIComponent(verifiedRouter.id)}&ids=${encodeURIComponent(ackIds.join(','))}`;
+        lines.push(
+          `:do { /tool fetch url="${ackUrl}" http-header-field="Authorization: Bearer ${token}" keep-result=no } on-error={}`
+        );
+      }
+    }
+
+    res.type('text/plain; charset=utf-8').send(lines.join('\n') + '\n');
+  });
+
+  app.all('/api/hotspot/mikrotik-ack', (req, res) => {
+    const authHeader = asStr(req.headers.authorization);
+    const token = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : asStr(req.headers['x-avalon-router-token']).trim();
+    const routerId = asStr(req.query.routerId).trim() || asStr(req.body?.routerId).trim();
+    const verifiedRouter = verifyHotspotRouterToken(routerId, token);
+    if (!verifiedRouter) {
+      res.status(401).json({ error: 'Invalid routerId or Bearer bridge token.' });
+      return;
+    }
+    const rawIds = asStr(req.query.ids).trim() || asStr(req.body?.ids).trim();
+    const ids = rawIds
+      .split(',')
+      .map((x) => x.trim())
+      .filter((x) => ID_STRICT_RE.test(x));
+    if (ids.length > 0) {
+      markHotspotSessionsRouterSynced(ids);
+    }
+    res.json({ ok: true, acknowledged: ids.length });
+  });
+
   // Multi-router Captive Portal Voucher Verification & MAC Binding (Bearer Token Protected)
   // MikroTik / Huawei / ZTE / TP-Link Omada / OpenWrt gateway calls this when user enters voucher.
   app.post('/api/hotspot/router-verify-voucher', (req, res) => {
@@ -1327,14 +1410,22 @@ export function registerHotspotAndMessagingRoutes(
 
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
       voucherCode?: unknown;
+      deviceMac?: unknown;
+      routerId?: unknown;
     };
     const voucherCode = asStr(body.voucherCode).trim().toUpperCase();
+    const deviceMac = asStr(body.deviceMac).trim().toUpperCase();
+    const routerId = asStr(body.routerId).trim() || undefined;
     if (!voucherCode || voucherCode.length < 4 || voucherCode.length > 24) {
       res.status(400).json({ error: 'Weka kodi sahihi ya vocha (mfano: AVL-1A2B3C).' });
       return;
     }
+    if (deviceMac && !/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(deviceMac)) {
+      res.status(400).json({ error: 'Muundo wa MAC address si sahihi.' });
+      return;
+    }
 
-    const session = findHotspotSessionByVoucher(voucherCode);
+    let session = findHotspotSessionByVoucher(voucherCode);
     if (!session) {
       res.status(404).json({ valid: false, error: 'Vocha hii haipo kwenye mfumo.' });
       return;
@@ -1342,15 +1433,41 @@ export function registerHotspotAndMessagingRoutes(
 
     const expMs = Date.parse(session.expiresAt);
     const remainingSeconds = Number.isFinite(expMs) ? Math.max(0, Math.floor((expMs - Date.now()) / 1000)) : 0;
+    const isActive = session.status === 'ACTIVE' && remainingSeconds > 0;
+
+    let deviceBound = false;
+    if (isActive && deviceMac) {
+      if (session.customerMac && session.customerMac !== deviceMac) {
+        res.status(403).json({
+          valid: false,
+          error: 'Vocha hii tayari imefungwa kwenye kifaa kingine.',
+        });
+        return;
+      }
+      if (!session.customerMac) {
+        const routers = routerId ? listHotspotRouters() : [];
+        const matchedRouter = routerId ? routers.find((r) => r.id === routerId) : undefined;
+        session =
+          bindHotspotSessionDevice(
+            session.id,
+            deviceMac,
+            ip,
+            matchedRouter?.id || routerId,
+            matchedRouter?.name
+          ) || session;
+        deviceBound = true;
+      }
+    }
 
     res.json({
-      valid: session.status === 'ACTIVE' && remainingSeconds > 0,
+      valid: isActive,
       voucherCode: session.voucherCode,
       planName: session.planName,
       status: session.status,
       expiresAt: session.expiresAt,
       remainingSeconds,
       routerName: session.routerName || 'Avalon Wi-Fi',
+      deviceBound,
     });
   });
 

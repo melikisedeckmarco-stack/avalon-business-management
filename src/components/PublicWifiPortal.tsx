@@ -145,6 +145,7 @@ export const PublicWifiPortal: React.FC = () => {
     expiresAt?: string;
     remainingSeconds?: number;
     routerName?: string;
+    deviceBound?: boolean;
     error?: string;
   } | null>(null);
 
@@ -304,7 +305,11 @@ export const PublicWifiPortal: React.FC = () => {
       const res = await fetch('/api/public/hotspot/verify-voucher', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ voucherCode: verifyInput.trim().toUpperCase() }),
+        body: JSON.stringify({
+          voucherCode: verifyInput.trim().toUpperCase(),
+          deviceMac: captiveMeta.mac || undefined,
+          routerId: selectedRouterId || captiveMeta.routerId || undefined,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -875,9 +880,19 @@ export const PublicWifiPortal: React.FC = () => {
                         {t('Router:', 'Router:')} {verifyResult.routerName}
                       </div>
                       {verifyResult.valid && typeof verifyResult.remainingSeconds === 'number' ? (
-                        <div className="font-mono font-bold text-sm text-emerald-700">
-                          {t('Muda Uliobaki:', 'Remaining:')}{' '}
-                          {formatRemaining(verifyResult.remainingSeconds)}
+                        <div className="space-y-1">
+                          <div className="font-mono font-bold text-sm text-emerald-700">
+                            {t('Muda Uliobaki:', 'Remaining:')}{' '}
+                            {formatRemaining(verifyResult.remainingSeconds)}
+                          </div>
+                          {verifyResult.deviceBound && (
+                            <div className="text-[11px] font-semibold text-emerald-800">
+                              {t(
+                                '✓ Kifaa chako kimeunganishwa na vocha hii! Subiri sekunde 10–15 intaneti ifunguke.',
+                                '✓ Your device is now linked! Internet access unlocks within 10–15 seconds.'
+                              )}
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <div className="font-bold text-rose-700">

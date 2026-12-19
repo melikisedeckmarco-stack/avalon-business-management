@@ -14,11 +14,13 @@ import {
   Settings2,
   ShieldAlert,
   Smartphone,
+  Terminal,
   Ticket,
   Timer,
   Trash2,
   UserCheck,
   Wifi,
+  X,
   XCircle,
 } from 'lucide-react';
 import type {
@@ -62,6 +64,52 @@ function formatCountdown(expiresAtIso: string, nowMs: number): {
     remainingMs: diff,
     isExpiringSoon: diff > 0 && diff <= 15 * 60_000,
   };
+}
+
+function buildMikrotikAutoSetupScript(params: {
+  serverOrigin: string;
+  routerId: string;
+  ssid: string;
+  token: string;
+}): string {
+  const cleanOrigin = params.serverOrigin.trim().replace(/\/+$/, '') || 'https://YOUR-AVALON-URL';
+  let serverHost = 'YOUR-AVALON-URL';
+  try {
+    serverHost = new URL(cleanOrigin).hostname;
+  } catch {
+    serverHost = cleanOrigin.replace(/^https?:\/\//i, '').split('/')[0] || 'YOUR-AVALON-URL';
+  }
+  const safeSsid = params.ssid.replace(/"/g, '').trim() || 'AVALON-WIFI';
+  const portalRedirectUrl = `${cleanOrigin}/wifi?router=${params.routerId}&mac=$(mac)&ip=$(ip)&ssid=${encodeURIComponent(safeSsid)}`;
+  const syncUrl = `${cleanOrigin}/api/hotspot/mikrotik-sync?routerId=${params.routerId}`;
+  const loginHtml = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=${portalRedirectUrl}"></head><body>Redirecting to Avalon Wi-Fi...</body></html>`;
+
+  return [
+    `# ====================================================================`,
+    `# AVALON WI-FI · MIKROTIK ZERO-TOUCH SETUP SCRIPT (RouterOS v6 & v7)`,
+    `# Router ID: ${params.routerId} | Wi-Fi SSID: ${safeSsid}`,
+    `# ====================================================================`,
+    ``,
+    `# 1. Ruhusu wateja kufungua ukurasa wa Avalon (/wifi) kabla ya kulipa (Walled Garden)`,
+    `:do { /ip hotspot walled-garden remove [find comment="avalon-portal"] } on-error={}`,
+    `/ip hotspot walled-garden add dst-host="${serverHost}" action=allow comment="avalon-portal"`,
+    `:do { /ip hotspot walled-garden ip remove [find comment="avalon-portal"] } on-error={}`,
+    `/ip hotspot walled-garden ip add dst-host="${serverHost}" action=accept comment="avalon-portal"`,
+    ``,
+    `# 2. Elekeza mteja moja kwa moja kwenye /wifi akibonyeza Wi-Fi ya ${safeSsid}`,
+    `:do { /file set "hotspot/login.html" contents="${loginHtml.replace(/"/g, '\\"')}" } on-error={}`,
+    `:do { /file set "flash/hotspot/login.html" contents="${loginHtml.replace(/"/g, '\\"')}" } on-error={}`,
+    ``,
+    `# 3. Tengeneza Sensor ya kuwasha na kukata intaneti kila sekunde 15`,
+    `:do { /system script remove [find name="avalon-wifi-sync"] } on-error={}`,
+    `/system script add name="avalon-wifi-sync" policy=read,write,test source=":do { /tool fetch url=\\"${syncUrl}\\" http-header-field=\\"Authorization: Bearer ${params.token}\\" dst-path=avalon-sync.rsc; /import file-name=avalon-sync.rsc } on-error={}"`,
+    `:do { /system scheduler remove [find name="avalon-wifi-sync-15s"] } on-error={}`,
+    `/system scheduler add name="avalon-wifi-sync-15s" interval=15s on-event="/system script run avalon-wifi-sync"`,
+    ``,
+    `# 4. Jaribu kuwasiliana na Avalon server mara moja sasa`,
+    `/system script run avalon-wifi-sync`,
+    `:put "AVALON WI-FI SYNC TAYARI!"`,
+  ].join('\n');
 }
 
 export const HotspotView: React.FC<HotspotViewProps> = ({
@@ -123,8 +171,14 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
   const [revealedRouterToken, setRevealedRouterToken] = useState<{
     routerId: string;
     routerName: string;
+    ssid: string;
     token: string;
   } | null>(null);
+  const [routerPlainTokens, setRouterPlainTokens] = useState<Record<string, string>>({});
+  const [scriptModalRouter, setScriptModalRouter] = useState<HotspotRouter | null>(null);
+  const [scriptServerOrigin, setScriptServerOrigin] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.origin : 'https://avalon.example.com'
+  );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const canConfigure = user.role === 'OWNER' || user.role === 'MANAGER';
@@ -575,9 +629,11 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       setRouterSsid('');
       setRouterNotes('');
       if (data.plainBridgeToken) {
+        setRouterPlainTokens((prev) => ({ ...prev, [data.router!.id]: data.plainBridgeToken! }));
         setRevealedRouterToken({
           routerId: data.router.id,
           routerName: data.router.name,
+          ssid: data.router.ssid,
           token: data.plainBridgeToken,
         });
       }
@@ -608,9 +664,11 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       plainBridgeToken?: string | null;
     };
     if (res.ok && data.plainBridgeToken) {
+      setRouterPlainTokens((prev) => ({ ...prev, [router.id]: data.plainBridgeToken! }));
       setRevealedRouterToken({
         routerId: router.id,
         routerName: router.name,
+        ssid: router.ssid,
         token: data.plainBridgeToken,
       });
     }
@@ -1527,7 +1585,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
 
             <div className="divide-y divide-slate-100">
               {routers.map((r) => (
-                <div key={r.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                <div key={r.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div>
                     <div className="font-bold text-royal-950">
                       {r.name} · <span className="font-mono">{r.ssid}</span>
@@ -1536,7 +1594,15 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                       {r.routerType.replace(/_/g, ' ')} · {r.ipOrHost || '192.168.1.1'}
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setScriptModalRouter(r)}
+                      className="min-h-[34px] px-2.5 rounded-lg bg-royal-900 hover:bg-royal-800 text-amber-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Terminal className="w-3.5 h-3.5" />
+                      <span>{t('MikroTik Script', 'MikroTik Script')}</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() =>
@@ -1672,6 +1738,154 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => void handleConfirmDelete()}
       />
+
+      {scriptModalRouter && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-4 bg-royal-950 text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Terminal className="w-5 h-5 text-amber-400 shrink-0" />
+                <div>
+                  <h3 className="font-display font-bold text-sm sm:text-base">
+                    {t(
+                      `MikroTik Auto-Setup Script · ${scriptModalRouter.name}`,
+                      `MikroTik Auto-Setup Script · ${scriptModalRouter.name}`
+                    )}
+                  </h3>
+                  <p className="text-[11px] text-blue-200">
+                    SSID: <span className="font-mono">{scriptModalRouter.ssid}</span> · ID:{' '}
+                    <span className="font-mono">{scriptModalRouter.id}</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScriptModalRouter(null)}
+                className="p-1.5 rounded-lg hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              <div className="rounded-xl bg-blue-50 border border-blue-200 p-3.5 text-royal-950 space-y-1.5">
+                <div className="font-bold">
+                  {t('Hatua 4 Rahisi za Kuunganisha Bila Fundi:', '4 Simple Self-Setup Steps:')}
+                </div>
+                <ol className="list-decimal list-inside space-y-1 text-slate-700">
+                  <li>
+                    {t(
+                      'Chomeka kebo ya LAN kutoka kwenye router ya Halotel/Vodacom kwenda Port 1 (Internet) ya MikroTik.',
+                      'Plug a LAN cable from your Halotel/Vodacom router into Port 1 (Internet) on the MikroTik.'
+                    )}
+                  </li>
+                  <li>
+                    {t(
+                      'Unganisha kompyuta au simu na MikroTik kisha fungua Winbox au kivinjari (192.168.88.1) uwashe Hotspot kwenye Quick Set / IP -> Hotspot.',
+                      'Connect to MikroTik via Winbox or browser (192.168.88.1) and enable Hotspot Setup if not already enabled.'
+                    )}
+                  </li>
+                  <li>
+                    {t(
+                      'Hakikisha "Live Server URL" hapo chini ni anuani halisi ya mtandaoni ya Avalon (mfano https://...).',
+                      'Ensure the Live Server URL below points to your live public Avalon HTTPS URL.'
+                    )}
+                  </li>
+                  <li>
+                    {t(
+                      'Bonyeza "Nakili Script", fungua "New Terminal" ndani ya MikroTik, paste kisha bonyeza Enter.',
+                      'Click Copy Script, open "New Terminal" in MikroTik, paste, and press Enter.'
+                    )}
+                  </li>
+                </ol>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  {t('Live Server URL ya Avalon (inayopatikana mtandaoni):', 'Live Avalon Server URL:')}
+                </label>
+                <input
+                  type="url"
+                  value={scriptServerOrigin}
+                  onChange={(e) => setScriptServerOrigin(e.target.value)}
+                  placeholder="https://your-avalon-domain.run.app"
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
+                />
+                {scriptServerOrigin.includes('localhost') && (
+                  <p className="text-[11px] text-amber-700 font-semibold mt-1">
+                    {t(
+                      'Uko kwenye localhost: ukishapublish mfumo mtandaoni, badilisha URL hii iwe https://... ya server yako kabla ya kupaste kwenye MikroTik.',
+                      'You are viewing localhost: replace this with your live https://... domain before pasting into MikroTik.'
+                    )}
+                  </p>
+                )}
+              </div>
+
+              {!routerPlainTokens[scriptModalRouter.id] ? (
+                <div className="rounded-xl bg-amber-50 border border-amber-300 p-4 space-y-2.5">
+                  <div className="font-bold text-amber-950">
+                    {t(
+                      'Kwa usalama, Token ya router hii ilishahifadhiwa kwa siri (hashed). Bonyeza kitufe hapa chini kuzalisha Token mpya ili script ikamilike:',
+                      'For security, this router token is stored hashed. Generate a fresh token below to embed it in your copy-ready script:'
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!canConfigure || isOffline}
+                    onClick={() => void handleRotateRouterToken(scriptModalRouter)}
+                    className="min-h-[40px] px-4 rounded-xl bg-royal-900 hover:bg-royal-800 text-amber-300 text-xs font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    <span>{t('Zalisha Token & Fungua MikroTik Script', 'Generate Token & Build Script')}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-royal-950">
+                      {t('RouterOS Terminal Script (Copy & Paste):', 'RouterOS Terminal Script (Copy & Paste):')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void copyText(
+                          `mkscript-${scriptModalRouter.id}`,
+                          buildMikrotikAutoSetupScript({
+                            serverOrigin: scriptServerOrigin,
+                            routerId: scriptModalRouter.id,
+                            ssid: scriptModalRouter.ssid,
+                            token: routerPlainTokens[scriptModalRouter.id],
+                          })
+                        )
+                      }
+                      className="min-h-[36px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {copiedKey === `mkscript-${scriptModalRouter.id}` ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {copiedKey === `mkscript-${scriptModalRouter.id}`
+                          ? t('Imenakiliwa!', 'Copied!')
+                          : t('Nakili MikroTik Script', 'Copy MikroTik Script')}
+                      </span>
+                    </button>
+                  </div>
+                  <pre className="bg-slate-950 text-emerald-300 rounded-xl p-3.5 font-mono text-[11px] leading-relaxed overflow-x-auto whitespace-pre-wrap break-all max-h-72">
+                    {buildMikrotikAutoSetupScript({
+                      serverOrigin: scriptServerOrigin,
+                      routerId: scriptModalRouter.id,
+                      ssid: scriptModalRouter.ssid,
+                      token: routerPlainTokens[scriptModalRouter.id],
+                    })}
+                  </pre>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
