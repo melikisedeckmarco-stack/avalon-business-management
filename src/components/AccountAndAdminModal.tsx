@@ -183,6 +183,7 @@ interface AccountAndAdminModalProps {
   lastPresenceEventAt?: number;
   onRequestGps?: () => Promise<{ ok: boolean; error?: string }>;
   onTestAlarmSound?: () => void;
+  onOpenGpsCenter?: () => void;
 }
 
 export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
@@ -214,6 +215,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   lastPresenceEventAt = 0,
   onRequestGps,
   onTestAlarmSound,
+  onOpenGpsCenter,
 }) => {
   const { t } = useLanguage();
   const isOwner = user.role === 'OWNER';
@@ -1810,6 +1812,19 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
                     </button>
+                    {onOpenGpsCenter && (
+                      <>
+                        <span className="text-emerald-300">|</span>
+                        <button
+                          type="button"
+                          onClick={onOpenGpsCenter}
+                          className="inline-flex items-center gap-1 text-emerald-950 hover:underline font-bold cursor-pointer"
+                        >
+                          <Navigation className="w-3.5 h-3.5" />
+                          <span>{t('Ramani', 'Map')}</span>
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
                 <div className="flex flex-wrap items-center gap-2">

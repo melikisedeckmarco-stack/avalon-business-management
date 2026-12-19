@@ -6,24 +6,38 @@ import {
   ackDeviceAlarm,
   cancelDeviceAlarm,
   createDeviceAlarm,
+  deleteGpsAnchor,
   findAuthSessionBySid,
   findDeviceAlarmById,
   findStoredUserById,
+  getBranchAndBusinessNamesLight,
+  getLatestGpsWaypointForUser,
   getStoredUsers,
   listActiveAlarmsForUser,
   listAllDevicePresence,
+  listGpsAnchors,
+  listGpsWaypointsForUser,
+  listHotspotRouters,
   listRecentAlarmsForFleet,
   listUserAuthSessions,
   purgeOldDeviceAlarms,
+  purgeOldGpsWaypoints,
+  recordGpsWaypoint,
   touchAuthSessionLastSeen,
   updateDevicePresenceLabel,
   upsertDevicePresence,
+  upsertGpsAnchor,
   type StoredDevicePresence,
 } from '../db/sqliteStore.ts';
 import type {
   AdminPresenceSnapshot,
   DeviceAlarmRecord,
   DeviceLocationInfo,
+  GpsAnchorType,
+  GpsBranchRegistryItem,
+  GpsOverviewResponse,
+  GpsRouterRegistryItem,
+  GpsStaffLiveItem,
   LocationSource,
   PresenceSessionInfo,
   PresenceStaffSummary,
@@ -69,6 +83,24 @@ const socketsBySid = new Map<string, Set<PresenceSocketMeta>>();
 const geocodeCache = new Map<string, string>();
 const geocodeInFlight = new Set<string>();
 let lastGeocodeRequestAt = 0;
+
+// Lightweight latest speed/heading telemetry keyed by sid
+const motionBySid = new Map<string, { speedMps: number | null; headingDeg: number | null }>();
+
+function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) *
+      Math.cos(toRad(lat2)) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c);
+}
 
 interface IpGeoEntry {
   label: string;
@@ -377,6 +409,19 @@ function recordHeartbeat(params: {
     typeof accuracyRaw === 'number' && Number.isFinite(accuracyRaw) && accuracyRaw >= 0
       ? accuracyRaw
       : null;
+  const speedRaw = params.body.speedMps;
+  const speedMps =
+    typeof speedRaw === 'number' && Number.isFinite(speedRaw) && speedRaw >= 0 && speedRaw <= 150
+      ? Number(speedRaw.toFixed(2))
+      : null;
+  const headingRaw = params.body.headingDeg;
+  const headingDeg =
+    typeof headingRaw === 'number' && Number.isFinite(headingRaw)
+      ? Number((((headingRaw % 360) + 360) % 360).toFixed(1))
+      : null;
+  if (speedMps !== null || headingDeg !== null) {
+    motionBySid.set(params.sid, { speedMps, headingDeg });
+  }
   const rawSource = asTrimmedString(params.body.locationSource, 16).toUpperCase();
   const locationSource: LocationSource =
     lat !== null && lng !== null
@@ -400,6 +445,27 @@ function recordHeartbeat(params: {
     locationSource,
     appRoute,
   });
+
+  // Record breadcrumb trail when GPS fix is reasonably accurate & moved >= 15m (or >= 5 min)
+  if (lat !== null && lng !== null && (accuracyM === null || accuracyM <= 250)) {
+    const lastWp = getLatestGpsWaypointForUser(params.userId);
+    const nowMs = Date.now();
+    const lastMs = lastWp ? Date.parse(lastWp.recordedAt) : 0;
+    const distM = lastWp ? haversineMeters(lastWp.lat, lastWp.lng, lat, lng) : Infinity;
+    if (!lastWp || distM >= 15 || (Number.isFinite(lastMs) && nowMs - lastMs >= 5 * 60 * 1000)) {
+      recordGpsWaypoint({
+        userId: params.userId,
+        sid: params.sid,
+        lat,
+        lng,
+        accuracyM,
+        speedMps,
+        headingDeg,
+        source: 'GPS',
+        recordedAt: updated.heartbeatAt,
+      });
+    }
+  }
 
   touchAuthSessionLastSeen(params.sid, {
     minIntervalMs: 30_000,
@@ -661,8 +727,218 @@ export function registerPresenceAndAlarmRoutes(
   requireAuth: express.RequestHandler,
   trustProxy: number | false
 ): { stop: () => void } {
-  // Periodic cleanup of expired alarms older than 7 days
+  // Periodic cleanup of expired alarms & old GPS trail waypoints (keeps 512MB VPS DB lean)
   purgeOldDeviceAlarms();
+  purgeOldGpsWaypoints();
+
+  // REST: Built-in Precision GPS & GIS Overview (Staff see own + anchors; Owner sees full fleet)
+  app.get('/api/gps/overview', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    const isOwner = actor.role === 'OWNER';
+    const snap = buildAdminPresenceSnapshot(req.authSessionId);
+    const anchors = listGpsAnchors();
+    const routersRaw = listHotspotRouters();
+    const light = getBranchAndBusinessNamesLight();
+    const usersById = new Map(getStoredUsers().map((u) => [u.profile.id, u.profile]));
+
+    const anchorByEntityKey = new Map<string, typeof anchors[number]>();
+    for (const a of anchors) {
+      if (a.entityId) anchorByEntityKey.set(`${a.entityType}:${a.entityId}`, a);
+    }
+
+    const routers: GpsRouterRegistryItem[] = routersRaw.map((r) => ({
+      id: r.id,
+      name: r.name,
+      routerType: r.routerType,
+      ssid: r.ssid,
+      branchId: r.branchId || null,
+      ipOrHost: r.ipOrHost || null,
+      active: r.active,
+      anchor: anchorByEntityKey.get(`ROUTER:${r.id}`) || null,
+    }));
+
+    const branches: GpsBranchRegistryItem[] = [
+      ...light.moneyBranches.map((b) => ({
+        id: b.id,
+        name: b.name,
+        source: 'MONEY' as const,
+        locationLabel: b.code,
+        anchor: anchorByEntityKey.get(`BRANCH:${b.id}`) || null,
+      })),
+      ...light.bizBranches.map((b) => ({
+        id: b.id,
+        name: b.name,
+        source: 'BUSINESS' as const,
+        locationLabel: b.code,
+        anchor: anchorByEntityKey.get(`BRANCH:${b.id}`) || null,
+      })),
+    ];
+
+    const visibleStaff = isOwner
+      ? snap.staff
+      : snap.staff.filter((s) => s.userId === actor.id);
+
+    const staffLocations: GpsStaffLiveItem[] = visibleStaff.map((s) => {
+      const profile = usersById.get(s.userId);
+      const userSess = snap.fleetSessions.filter((sess) => sess.userId === s.userId);
+      const latestSess = userSess[0];
+      const motion = latestSess ? motionBySid.get(latestSess.sid) : undefined;
+
+      let nearestAnchorId: string | null = null;
+      let nearestAnchorName: string | null = null;
+      let nearestAnchorType: GpsAnchorType | null = null;
+      let distanceToNearestM: number | null = null;
+      let insideGeofence = false;
+
+      if (s.latestLocation.lat !== null && s.latestLocation.lng !== null && anchors.length > 0) {
+        for (const a of anchors) {
+          const d = haversineMeters(
+            s.latestLocation.lat,
+            s.latestLocation.lng,
+            a.lat,
+            a.lng
+          );
+          if (distanceToNearestM === null || d < distanceToNearestM) {
+            distanceToNearestM = d;
+            nearestAnchorId = a.id;
+            nearestAnchorName = a.name;
+            nearestAnchorType = a.entityType;
+            insideGeofence = d <= a.geofenceRadiusM;
+          }
+        }
+      }
+
+      return {
+        ...s,
+        speedMps: motion?.speedMps ?? null,
+        headingDeg: motion?.headingDeg ?? null,
+        nearestAnchorId,
+        nearestAnchorName,
+        nearestAnchorType,
+        distanceToNearestM,
+        insideGeofence,
+        avatarUrl: profile?.avatarUrl || null,
+      };
+    });
+
+    const payload: GpsOverviewResponse = {
+      serverTime: snap.serverTime,
+      isOwner,
+      staffLocations,
+      anchors,
+      routers,
+      branches,
+    };
+    res.json(payload);
+  });
+
+  // REST: 24h movement breadcrumb trail (Owner can query any staff; staff only their own)
+  app.get('/api/gps/trail', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    const reqUserId = asTrimmedString(req.query.userId, 128) || actor.id;
+    if (reqUserId !== actor.id && actor.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can inspect another employee trail.' });
+      return;
+    }
+    const hoursRaw = Number(req.query.hours || 24);
+    const hours = Number.isFinite(hoursRaw) ? Math.max(1, Math.min(168, hoursRaw)) : 24;
+    const waypoints = listGpsWaypointsForUser(reqUserId, hours, 400);
+    let totalDistanceM = 0;
+    for (let i = 1; i < waypoints.length; i += 1) {
+      totalDistanceM += haversineMeters(
+        waypoints[i - 1].lat,
+        waypoints[i - 1].lng,
+        waypoints[i].lat,
+        waypoints[i].lng
+      );
+    }
+    res.json({
+      userId: reqUserId,
+      hours,
+      totalDistanceM,
+      waypoints,
+    });
+  });
+
+  // REST: Owner-only create/update GPS anchor (Wi-Fi router, branch, or geofence zone)
+  app.post('/api/gps/anchors', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can pin or calibrate GPS anchors.' });
+      return;
+    }
+    const body =
+      req.body && typeof req.body === 'object'
+        ? (req.body as Record<string, unknown>)
+        : {};
+    const rawType = asTrimmedString(body.entityType, 16).toUpperCase();
+    const entityType: GpsAnchorType =
+      rawType === 'ROUTER' || rawType === 'BRANCH' ? rawType : 'ZONE';
+    const lat = asFiniteCoord(body.lat, -90, 90);
+    const lng = asFiniteCoord(body.lng, -180, 180);
+    if (lat === null || lng === null) {
+      res.status(400).json({ error: 'Valid latitude and longitude are required.' });
+      return;
+    }
+    const name = asTrimmedString(body.name, 120);
+    if (!name) {
+      res.status(400).json({ error: 'Anchor name is required.' });
+      return;
+    }
+    const geofenceRaw = Number(body.geofenceRadiusM);
+    const coverageRaw =
+      body.coverageRadiusM !== null && body.coverageRadiusM !== undefined
+        ? Number(body.coverageRadiusM)
+        : NaN;
+
+    const anchor = upsertGpsAnchor({
+      id: asTrimmedString(body.id, 128) || null,
+      entityType,
+      entityId: asTrimmedString(body.entityId, 128) || null,
+      name,
+      lat,
+      lng,
+      geofenceRadiusM: Number.isFinite(geofenceRaw) ? geofenceRaw : 100,
+      coverageRadiusM: Number.isFinite(coverageRaw) ? coverageRaw : undefined,
+      notes: asTrimmedString(body.notes, 300) || null,
+      updatedBy: actor.name,
+    });
+
+    broadcastToOwners({
+      type: 'presence:changed',
+      userId: actor.id,
+      anchorId: anchor.id,
+      serverTime: anchor.updatedAt,
+    });
+
+    res.status(201).json({ anchor });
+  });
+
+  // REST: Owner-only delete GPS anchor
+  app.delete('/api/gps/anchors/:id', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can remove GPS anchors.' });
+      return;
+    }
+    const id = asTrimmedString(req.params.id, 128);
+    if (!id) {
+      res.status(400).json({ error: 'Anchor ID is required.' });
+      return;
+    }
+    const deleted = deleteGpsAnchor(id);
+    if (!deleted) {
+      res.status(404).json({ error: 'GPS anchor not found.' });
+      return;
+    }
+    broadcastToOwners({
+      type: 'presence:changed',
+      userId: actor.id,
+      anchorDeletedId: id,
+      serverTime: new Date().toISOString(),
+    });
+    res.json({ ok: true, id });
+  });
 
   // REST: Staff/Owner device heartbeat (also serves as fallback if WS is blocked)
   app.post('/api/presence/heartbeat', requireAuth, (req: AuthedRequest, res) => {

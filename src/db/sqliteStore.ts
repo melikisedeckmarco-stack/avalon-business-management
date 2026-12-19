@@ -29,6 +29,9 @@ import { DEMO_USERS, INITIAL_DEMO_STATE } from '../data/demoData.ts';
 import type {
   AlarmStatus,
   DeviceAlarmRecord,
+  GpsAnchorRecord,
+  GpsAnchorType,
+  GpsWaypointRecord,
   LocationSource,
 } from '../presenceTypes.ts';
 import type {
@@ -1120,6 +1123,56 @@ function runMigrations(db: DatabaseSync): void {
       db.prepare(
         `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
       ).run('008_device_presence_and_alarms', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied009 = db
+    .prepare(`SELECT version FROM schema_migrations WHERE version = ?`)
+    .get('009_gps_gis_and_router_locations');
+  if (!applied009) {
+    const nowIso = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS gps_anchors (
+          id TEXT PRIMARY KEY,
+          entity_type TEXT NOT NULL,
+          entity_id TEXT,
+          name TEXT NOT NULL,
+          lat REAL NOT NULL,
+          lng REAL NOT NULL,
+          geofence_radius_m INTEGER NOT NULL DEFAULT 100,
+          coverage_radius_m INTEGER,
+          notes TEXT,
+          updated_by TEXT,
+          updated_at TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_gps_anchors_entity
+          ON gps_anchors(entity_type, entity_id)
+          WHERE entity_id IS NOT NULL;
+
+        CREATE TABLE IF NOT EXISTS gps_waypoints (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id TEXT NOT NULL,
+          sid TEXT NOT NULL,
+          lat REAL NOT NULL,
+          lng REAL NOT NULL,
+          accuracy_m REAL,
+          speed_mps REAL,
+          heading_deg REAL,
+          source TEXT NOT NULL DEFAULT 'GPS',
+          recorded_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_gps_waypoints_user_time
+          ON gps_waypoints(user_id, recorded_at DESC);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('009_gps_gis_and_router_locations', nowIso);
       db.exec('COMMIT;');
     } catch (err) {
       db.exec('ROLLBACK;');
@@ -4638,3 +4691,264 @@ export function purgeOldDeviceAlarms(olderThanMs = Date.now() - 7 * 24 * 60 * 60
   const res = db.prepare(`DELETE FROM device_alarms WHERE created_at < ?`).run(cutoffIso);
   return Number(res.changes || 0);
 }
+
+// ---------------------------------------------------------------------------
+// Precision GPS Anchors (Routers, Branches, Geofences) & Trails (Migration 009)
+// ---------------------------------------------------------------------------
+
+function normalizeAnchorType(val: unknown): GpsAnchorType {
+  if (val === 'ROUTER' || val === 'BRANCH') return val;
+  return 'ZONE';
+}
+
+function mapAnchorRow(row: {
+  id: string;
+  entity_type: string;
+  entity_id: string | null;
+  name: string;
+  lat: number;
+  lng: number;
+  geofence_radius_m: number;
+  coverage_radius_m: number | null;
+  notes: string | null;
+  updated_by: string | null;
+  updated_at: string;
+}): GpsAnchorRecord {
+  return {
+    id: row.id,
+    entityType: normalizeAnchorType(row.entity_type),
+    entityId: row.entity_id || null,
+    name: row.name,
+    lat: Number(row.lat),
+    lng: Number(row.lng),
+    geofenceRadiusM: Number(row.geofence_radius_m) || 100,
+    coverageRadiusM:
+      typeof row.coverage_radius_m === 'number' && Number.isFinite(row.coverage_radius_m)
+        ? Number(row.coverage_radius_m)
+        : null,
+    notes: row.notes || null,
+    updatedBy: row.updated_by || null,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapWaypointRow(row: {
+  id: number;
+  user_id: string;
+  sid: string;
+  lat: number;
+  lng: number;
+  accuracy_m: number | null;
+  speed_mps: number | null;
+  heading_deg: number | null;
+  source: string;
+  recorded_at: string;
+}): GpsWaypointRecord {
+  return {
+    id: Number(row.id),
+    userId: row.user_id,
+    sid: row.sid,
+    lat: Number(row.lat),
+    lng: Number(row.lng),
+    accuracyM:
+      typeof row.accuracy_m === 'number' && Number.isFinite(row.accuracy_m)
+        ? Number(row.accuracy_m)
+        : null,
+    speedMps:
+      typeof row.speed_mps === 'number' && Number.isFinite(row.speed_mps)
+        ? Number(row.speed_mps)
+        : null,
+    headingDeg:
+      typeof row.heading_deg === 'number' && Number.isFinite(row.heading_deg)
+        ? Number(row.heading_deg)
+        : null,
+    source: normalizeLocationSource(row.source),
+    recordedAt: row.recorded_at,
+  };
+}
+
+export function listGpsAnchors(): GpsAnchorRecord[] {
+  const db = ensureDb();
+  const rows = db
+    .prepare(
+      `SELECT id, entity_type, entity_id, name, lat, lng,
+              geofence_radius_m, coverage_radius_m, notes, updated_by, updated_at
+       FROM gps_anchors
+       ORDER BY entity_type ASC, name ASC`
+    )
+    .all() as Parameters<typeof mapAnchorRow>[0][];
+  return rows.map(mapAnchorRow);
+}
+
+export function upsertGpsAnchor(params: {
+  id?: string | null;
+  entityType: GpsAnchorType;
+  entityId?: string | null;
+  name: string;
+  lat: number;
+  lng: number;
+  geofenceRadiusM?: number;
+  coverageRadiusM?: number | null;
+  notes?: string | null;
+  updatedBy?: string | null;
+}): GpsAnchorRecord {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  const entityType = normalizeAnchorType(params.entityType);
+  const entityId = params.entityId ? params.entityId.trim().slice(0, 128) : null;
+  const name = params.name.trim().slice(0, 120) || 'GPS Pin';
+  const lat = Number(params.lat.toFixed(6));
+  const lng = Number(params.lng.toFixed(6));
+  const geofenceRadiusM = Math.max(
+    10,
+    Math.min(10_000, Math.round(params.geofenceRadiusM ?? 100))
+  );
+  const coverageRadiusM =
+    typeof params.coverageRadiusM === 'number' && Number.isFinite(params.coverageRadiusM)
+      ? Math.max(10, Math.min(5_000, Math.round(params.coverageRadiusM)))
+      : entityType === 'ROUTER'
+      ? 120
+      : null;
+  const notes = params.notes ? params.notes.trim().slice(0, 300) : null;
+  const updatedBy = params.updatedBy ? params.updatedBy.trim().slice(0, 120) : null;
+
+  let existingId: string | null = params.id ? params.id.trim() : null;
+  if (!existingId && entityId) {
+    const found = db
+      .prepare(
+        `SELECT id FROM gps_anchors WHERE entity_type = ? AND entity_id = ?`
+      )
+      .get(entityType, entityId) as { id?: string } | undefined;
+    if (found?.id) existingId = found.id;
+  }
+  const id = existingId || crypto.randomUUID();
+
+  db.prepare(`
+    INSERT INTO gps_anchors (
+      id, entity_type, entity_id, name, lat, lng,
+      geofence_radius_m, coverage_radius_m, notes, updated_by, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      entity_type = excluded.entity_type,
+      entity_id = excluded.entity_id,
+      name = excluded.name,
+      lat = excluded.lat,
+      lng = excluded.lng,
+      geofence_radius_m = excluded.geofence_radius_m,
+      coverage_radius_m = excluded.coverage_radius_m,
+      notes = excluded.notes,
+      updated_by = excluded.updated_by,
+      updated_at = excluded.updated_at
+  `).run(
+    id,
+    entityType,
+    entityId,
+    name,
+    lat,
+    lng,
+    geofenceRadiusM,
+    coverageRadiusM,
+    notes,
+    updatedBy,
+    nowIso
+  );
+
+  const row = db
+    .prepare(
+      `SELECT id, entity_type, entity_id, name, lat, lng,
+              geofence_radius_m, coverage_radius_m, notes, updated_by, updated_at
+       FROM gps_anchors WHERE id = ?`
+    )
+    .get(id) as Parameters<typeof mapAnchorRow>[0];
+  return mapAnchorRow(row);
+}
+
+export function deleteGpsAnchor(id: string): boolean {
+  const db = ensureDb();
+  const res = db.prepare(`DELETE FROM gps_anchors WHERE id = ?`).run(id);
+  return Number(res.changes || 0) > 0;
+}
+
+export function getLatestGpsWaypointForUser(userId: string): GpsWaypointRecord | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(
+      `SELECT id, user_id, sid, lat, lng, accuracy_m, speed_mps, heading_deg, source, recorded_at
+       FROM gps_waypoints
+       WHERE user_id = ?
+       ORDER BY recorded_at DESC, id DESC
+       LIMIT 1`
+    )
+    .get(userId) as Parameters<typeof mapWaypointRow>[0] | undefined;
+  return row ? mapWaypointRow(row) : null;
+}
+
+export function recordGpsWaypoint(params: {
+  userId: string;
+  sid: string;
+  lat: number;
+  lng: number;
+  accuracyM?: number | null;
+  speedMps?: number | null;
+  headingDeg?: number | null;
+  source: LocationSource;
+  recordedAt?: string;
+}): void {
+  const db = ensureDb();
+  const recordedAt = params.recordedAt || new Date().toISOString();
+  db.prepare(`
+    INSERT INTO gps_waypoints (
+      user_id, sid, lat, lng, accuracy_m, speed_mps, heading_deg, source, recorded_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    params.userId,
+    params.sid,
+    Number(params.lat.toFixed(6)),
+    Number(params.lng.toFixed(6)),
+    typeof params.accuracyM === 'number' && Number.isFinite(params.accuracyM)
+      ? Math.round(params.accuracyM)
+      : null,
+    typeof params.speedMps === 'number' && Number.isFinite(params.speedMps) && params.speedMps >= 0
+      ? Number(params.speedMps.toFixed(2))
+      : null,
+    typeof params.headingDeg === 'number' && Number.isFinite(params.headingDeg)
+      ? Number((((params.headingDeg % 360) + 360) % 360).toFixed(1))
+      : null,
+    params.source,
+    recordedAt
+  );
+}
+
+export function listGpsWaypointsForUser(
+  userId: string,
+  hours = 24,
+  limit = 400
+): GpsWaypointRecord[] {
+  const db = ensureDb();
+  const safeHours = Math.max(1, Math.min(168, hours));
+  const sinceIso = new Date(Date.now() - safeHours * 60 * 60 * 1000).toISOString();
+  const rows = db
+    .prepare(
+      `SELECT id, user_id, sid, lat, lng, accuracy_m, speed_mps, heading_deg, source, recorded_at
+       FROM gps_waypoints
+       WHERE user_id = ? AND recorded_at >= ?
+       ORDER BY recorded_at ASC, id ASC
+       LIMIT ?`
+    )
+    .all(userId, sinceIso, Math.max(10, Math.min(1000, limit))) as Parameters<
+    typeof mapWaypointRow
+  >[0][];
+  return rows.map(mapWaypointRow);
+}
+
+export function purgeOldGpsWaypoints(
+  olderThanMs = Date.now() - 7 * 24 * 60 * 60 * 1000
+): number {
+  const db = ensureDb();
+  const cutoffIso = new Date(olderThanMs).toISOString();
+  const res = db
+    .prepare(`DELETE FROM gps_waypoints WHERE recorded_at < ?`)
+    .run(cutoffIso);
+  return Number(res.changes || 0);
+}
+

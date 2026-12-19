@@ -12,6 +12,7 @@ import {
   LayoutDashboard,
   LogOut,
   Mail,
+  Navigation,
   Package,
   PlusCircle,
   RefreshCw,
@@ -297,6 +298,8 @@ export const AppShell: React.FC<AppShellProps> = ({
       ? 'AVALON HOTSPOT'
       : activeModule === 'MESSAGING_CENTER'
       ? 'AVALON UJUMBE'
+      : activeModule === 'GPS_CENTER'
+      ? 'AVALON GPS & GIS'
       : 'AVALON SYSTEM';
   const brandSubtitle =
     activeModule === 'MONEY_SERVICES'
@@ -305,6 +308,8 @@ export const AppShell: React.FC<AppShellProps> = ({
       ? 'Halotel Router Wi-Fi Billing'
       : activeModule === 'MESSAGING_CENTER'
       ? 'Email, SMS (0613601119) & Outbox'
+      : activeModule === 'GPS_CENTER'
+      ? t('Ramani, Routers & Geofencing', 'Live Map, Routers & Geofencing')
       : activeBusiness && activeModule === 'BUSINESS_MANAGEMENT'
       ? activeBusiness.name
       : 'Money Services & Multi-Business';
@@ -316,6 +321,8 @@ export const AppShell: React.FC<AppShellProps> = ({
       ? 'Wi-Fi Hotspot (Halotel)'
       : activeModule === 'MESSAGING_CENTER'
       ? 'Kituo cha Ujumbe & Risiti'
+      : activeModule === 'GPS_CENTER'
+      ? t('Kituo cha GPS & Ramani (GIS)', 'Live GPS & GIS Center')
       : activeModule === 'MONEY_SERVICES'
       ? allowedMoneyNav.find((n) => n.id === activeRoute)?.label || 'Money Services'
       : allowedBizNav.find((n) => n.id === activeBizRoute)?.label ||
@@ -391,6 +398,18 @@ export const AppShell: React.FC<AppShellProps> = ({
           >
             <Wifi className="w-4 h-4 shrink-0" />
             <span>{t('Wi-Fi Hotspot (Halotel)', 'Wi-Fi Hotspot')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectModule('GPS_CENTER')}
+            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+              activeModule === 'GPS_CENTER'
+                ? 'bg-amber-400 text-royal-950'
+                : 'text-blue-100 hover:bg-white/10'
+            }`}
+          >
+            <Navigation className="w-4 h-4 shrink-0" />
+            <span>{t('GPS & Ramani (GIS)', 'GPS & Live Map')}</span>
           </button>
           <button
             type="button"
@@ -538,6 +557,17 @@ export const AppShell: React.FC<AppShellProps> = ({
                 Mtumaji Email: <strong className="text-amber-300">avalonpossystem@gmail.com</strong>
                 <br />
                 Laini ya SMS/WA: <strong className="text-amber-300">0613601119</strong>
+              </p>
+            </div>
+          )}
+
+          {activeModule === 'GPS_CENTER' && (
+            <div className="px-2 space-y-2 text-[11px] text-blue-200/85 leading-relaxed">
+              <p>
+                {t(
+                  'Fuatilia wafanyakazi live, pima geofence za matawi, na weka pin sahihi za Wi-Fi routers kupitia Setilaiti.',
+                  'Track live staff locations, branch geofences, and pin Wi-Fi routers with satellite precision.'
+                )}
               </p>
             </div>
           )}
@@ -923,6 +953,17 @@ export const AppShell: React.FC<AppShellProps> = ({
                 }`}
               >
                 Wi-Fi Hotspot
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectModule('GPS_CENTER')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap ${
+                  activeModule === 'GPS_CENTER'
+                    ? 'bg-amber-400 text-royal-950'
+                    : 'bg-white/10 text-white'
+                }`}
+              >
+                GPS
               </button>
               <button
                 type="button"

@@ -2,6 +2,8 @@ export type LocationSource = 'GPS' | 'BRANCH' | 'IP' | 'NONE';
 
 export type AlarmStatus = 'RINGING' | 'ACKED' | 'CANCELLED';
 
+export type GpsAnchorType = 'ROUTER' | 'BRANCH' | 'ZONE';
+
 export interface DeviceLocationInfo {
   lat: number | null;
   lng: number | null;
@@ -69,4 +71,70 @@ export interface AdminPresenceSnapshot {
   onlineDevicesCount: number;
   staff: PresenceStaffSummary[];
   fleetSessions: PresenceSessionInfo[];
+}
+
+export interface GpsAnchorRecord {
+  id: string;
+  entityType: GpsAnchorType;
+  entityId: string | null;
+  name: string;
+  lat: number;
+  lng: number;
+  geofenceRadiusM: number;
+  coverageRadiusM: number | null;
+  notes: string | null;
+  updatedBy: string | null;
+  updatedAt: string;
+}
+
+export interface GpsWaypointRecord {
+  id: number;
+  userId: string;
+  sid: string;
+  lat: number;
+  lng: number;
+  accuracyM: number | null;
+  speedMps: number | null;
+  headingDeg: number | null;
+  source: LocationSource;
+  recordedAt: string;
+}
+
+export interface GpsStaffLiveItem extends PresenceStaffSummary {
+  speedMps: number | null;
+  headingDeg: number | null;
+  nearestAnchorId: string | null;
+  nearestAnchorName: string | null;
+  nearestAnchorType: GpsAnchorType | null;
+  distanceToNearestM: number | null;
+  insideGeofence: boolean;
+  avatarUrl: string | null;
+}
+
+export interface GpsRouterRegistryItem {
+  id: string;
+  name: string;
+  routerType: string;
+  ssid: string;
+  branchId: string | null;
+  ipOrHost: string | null;
+  active: boolean;
+  anchor: GpsAnchorRecord | null;
+}
+
+export interface GpsBranchRegistryItem {
+  id: string;
+  name: string;
+  source: 'MONEY' | 'BUSINESS';
+  locationLabel: string;
+  anchor: GpsAnchorRecord | null;
+}
+
+export interface GpsOverviewResponse {
+  serverTime: string;
+  isOwner: boolean;
+  staffLocations: GpsStaffLiveItem[];
+  anchors: GpsAnchorRecord[];
+  routers: GpsRouterRegistryItem[];
+  branches: GpsBranchRegistryItem[];
 }

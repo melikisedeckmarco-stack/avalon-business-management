@@ -10,7 +10,8 @@ export type AppModule =
   | 'BUSINESS_MANAGEMENT'
   | 'OWNER_CONSOLIDATED'
   | 'HOTSPOT_WIFI'
-  | 'MESSAGING_CENTER';
+  | 'MESSAGING_CENTER'
+  | 'GPS_CENTER';
 
 export type ProviderId =
   | 'M_PESA'

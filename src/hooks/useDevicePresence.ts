@@ -13,6 +13,8 @@ export interface GpsCoordsSnapshot {
   lat: number;
   lng: number;
   accuracyM: number | null;
+  speedMps?: number | null;
+  headingDeg?: number | null;
   updatedAt: string;
 }
 
@@ -194,6 +196,8 @@ export function useDevicePresence({
         lat: coords?.lat ?? null,
         lng: coords?.lng ?? null,
         accuracyM: coords?.accuracyM ?? null,
+        speedMps: coords?.speedMps ?? null,
+        headingDeg: coords?.headingDeg ?? null,
         locationSource: coords ? 'GPS' : 'BRANCH',
         appRoute: appRouteRef.current || null,
       };
@@ -224,8 +228,50 @@ export function useDevicePresence({
     [user, isOffline, authFetch, mergeActiveAlarms]
   );
 
+  const applyPositionSample = useCallback(
+    (pos: GeolocationPosition, forceUpdate = false): GpsCoordsSnapshot => {
+      const incomingAcc = Number.isFinite(pos.coords.accuracy)
+        ? Math.round(pos.coords.accuracy)
+        : null;
+      const snap: GpsCoordsSnapshot = {
+        lat: Number(pos.coords.latitude.toFixed(6)),
+        lng: Number(pos.coords.longitude.toFixed(6)),
+        accuracyM: incomingAcc,
+        speedMps:
+          typeof pos.coords.speed === 'number' && Number.isFinite(pos.coords.speed) && pos.coords.speed >= 0
+            ? Number(pos.coords.speed.toFixed(2))
+            : null,
+        headingDeg:
+          typeof pos.coords.heading === 'number' && Number.isFinite(pos.coords.heading)
+            ? Number((((pos.coords.heading % 360) + 360) % 360).toFixed(1))
+            : null,
+        updatedAt: new Date().toISOString(),
+      };
+      const prev = lastCoordsRef.current;
+      // Reject noisy low-accuracy jumps if we recently got a much sharper fix
+      const ageMs = prev ? Date.now() - Date.parse(prev.updatedAt) : Infinity;
+      const isMuchWorse =
+        !forceUpdate &&
+        prev &&
+        prev.accuracyM !== null &&
+        incomingAcc !== null &&
+        ageMs < 45_000 &&
+        incomingAcc > Math.max(80, prev.accuracyM * 3);
+      if (isMuchWorse) {
+        return prev;
+      }
+      setGpsStatus('GRANTED');
+      setLastCoords(snap);
+      lastCoordsRef.current = snap;
+      setLastLocationError(null);
+      void sendHeartbeat(snap);
+      return snap;
+    },
+    [sendHeartbeat]
+  );
+
   const readGpsOnce = useCallback(
-    (interactive: boolean): Promise<{ ok: boolean; error?: string }> => {
+    (interactive: boolean): Promise<{ ok: boolean; coords?: GpsCoordsSnapshot; error?: string }> => {
       if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
         setGpsStatus('UNAVAILABLE');
         setLastLocationError('Kifaa hiki hakina huduma ya GPS.');
@@ -234,20 +280,8 @@ export function useDevicePresence({
       return new Promise((resolve) => {
         navigator.geolocation.getCurrentPosition(
           (pos) => {
-            const snap: GpsCoordsSnapshot = {
-              lat: Number(pos.coords.latitude.toFixed(6)),
-              lng: Number(pos.coords.longitude.toFixed(6)),
-              accuracyM: Number.isFinite(pos.coords.accuracy)
-                ? Math.round(pos.coords.accuracy)
-                : null,
-              updatedAt: new Date().toISOString(),
-            };
-            setGpsStatus('GRANTED');
-            setLastCoords(snap);
-            lastCoordsRef.current = snap;
-            setLastLocationError(null);
-            void sendHeartbeat(snap);
-            resolve({ ok: true });
+            const snap = applyPositionSample(pos, interactive);
+            resolve({ ok: true, coords: snap });
           },
           (err) => {
             if (err.code === err.PERMISSION_DENIED) {
@@ -270,7 +304,76 @@ export function useDevicePresence({
         );
       });
     },
-    [sendHeartbeat]
+    [applyPositionSample]
+  );
+
+  // High-precision multi-sample lock (ideal for calibrating Wi-Fi routers & shops)
+  const captureHighPrecisionSample = useCallback(
+    (
+      maxWaitMs = 7000
+    ): Promise<{ ok: boolean; coords?: GpsCoordsSnapshot; samples?: number; error?: string }> => {
+      if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+        setGpsStatus('UNAVAILABLE');
+        return Promise.resolve({ ok: false, error: 'GPS unavailable' });
+      }
+      return new Promise((resolve) => {
+        let best: GeolocationPosition | null = null;
+        let samples = 0;
+        let settled = false;
+        let watchId: number | null = null;
+
+        const finish = (error?: string) => {
+          if (settled) return;
+          settled = true;
+          if (watchId !== null) {
+            navigator.geolocation.clearWatch(watchId);
+            watchId = null;
+          }
+          window.clearTimeout(timer);
+          if (best) {
+            const snap = applyPositionSample(best, true);
+            resolve({ ok: true, coords: snap, samples });
+          } else {
+            resolve({ ok: false, error: error || 'No GPS fix acquired' });
+          }
+        };
+
+        const timer = window.setTimeout(() => finish('Timeout waiting for GPS lock'), maxWaitMs);
+
+        try {
+          watchId = navigator.geolocation.watchPosition(
+            (pos) => {
+              samples += 1;
+              if (
+                !best ||
+                (Number.isFinite(pos.coords.accuracy) &&
+                  pos.coords.accuracy < (best.coords.accuracy || Infinity))
+              ) {
+                best = pos;
+              }
+              // Early exit once we get a razor-sharp <= 8m lock after at least 2 samples
+              if (samples >= 2 && Number.isFinite(pos.coords.accuracy) && pos.coords.accuracy <= 8) {
+                finish();
+              }
+            },
+            (err) => {
+              if (err.code === err.PERMISSION_DENIED) {
+                setGpsStatus('DENIED');
+                finish('Permission denied');
+              }
+            },
+            {
+              enableHighAccuracy: true,
+              timeout: maxWaitMs,
+              maximumAge: 0,
+            }
+          );
+        } catch (err) {
+          finish(err instanceof Error ? err.message : 'GPS error');
+        }
+      });
+    },
+    [applyPositionSample]
   );
 
   const requestLocationShare = useCallback(async () => {
@@ -281,7 +384,7 @@ export function useDevicePresence({
     return readGpsOnce(true);
   }, [readGpsOnce]);
 
-  // Monitor geolocation permission state and auto-fetch when already granted
+  // Monitor geolocation permission state and run continuous watchPosition when granted
   useEffect(() => {
     if (!user || isOffline) return;
     if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
@@ -291,13 +394,47 @@ export function useDevicePresence({
 
     let cancelled = false;
     let permObj: PermissionStatus | null = null;
+    let watchId: number | null = null;
+
+    const startWatch = () => {
+      if (watchId !== null || cancelled) return;
+      try {
+        watchId = navigator.geolocation.watchPosition(
+          (pos) => {
+            if (!cancelled) applyPositionSample(pos, false);
+          },
+          (err) => {
+            if (err.code === err.PERMISSION_DENIED && !cancelled) {
+              setGpsStatus('DENIED');
+              if (watchId !== null) {
+                navigator.geolocation.clearWatch(watchId);
+                watchId = null;
+              }
+            }
+          },
+          {
+            enableHighAccuracy: true,
+            timeout: 15000,
+            maximumAge: 10000,
+          }
+        );
+      } catch {
+        // Fallback to periodic getCurrentPosition below
+      }
+    };
+
     const onPermChange = () => {
       if (!permObj || cancelled) return;
       if (permObj.state === 'granted') {
         setGpsStatus('GRANTED');
         void readGpsOnce(false);
+        startWatch();
       } else if (permObj.state === 'denied') {
         setGpsStatus('DENIED');
+        if (watchId !== null) {
+          navigator.geolocation.clearWatch(watchId);
+          watchId = null;
+        }
       } else {
         setGpsStatus('PROMPT');
       }
@@ -326,9 +463,12 @@ export function useDevicePresence({
     return () => {
       cancelled = true;
       permObj?.removeEventListener?.('change', onPermChange);
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+      }
       window.clearInterval(gpsTimer);
     };
-  }, [user, isOffline, readGpsOnce]);
+  }, [user, isOffline, readGpsOnce, applyPositionSample]);
 
   // Clear state when signed out
   useEffect(() => {
@@ -545,6 +685,7 @@ export function useDevicePresence({
     lastLocationError,
     lastPresenceEventAt,
     requestLocationShare,
+    captureHighPrecisionSample,
     ackAlarm,
     testAlarmSound,
   };

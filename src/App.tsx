@@ -6,6 +6,7 @@ import { AuditLogsView, BranchesView } from './components/BranchesAndAuditView';
 import { DashboardView } from './components/DashboardView';
 import { DeviceAlarmOverlay } from './components/DeviceAlarmOverlay';
 import { FloatManagementView } from './components/FloatManagementView';
+import { GpsCommandCenterView } from './components/GpsCommandCenterView';
 import { GpsLocationPromptBar } from './components/GpsLocationPromptBar';
 import { useDevicePresence } from './hooks/useDevicePresence';
 import { HotspotView } from './components/HotspotView';
@@ -264,8 +265,11 @@ export default function App() {
   const currentPresenceRoute =
     activeModule === 'BUSINESS_MANAGEMENT'
       ? activeBizRoute
-      : activeModule === 'OWNER_CONSOLIDATED'
-      ? 'OWNER_CONSOLIDATED'
+      : activeModule === 'OWNER_CONSOLIDATED' ||
+        activeModule === 'GPS_CENTER' ||
+        activeModule === 'HOTSPOT_WIFI' ||
+        activeModule === 'MESSAGING_CENTER'
+      ? activeModule
       : activeRoute;
   const devicePresence = useDevicePresence({
     user,
@@ -1938,7 +1942,9 @@ export default function App() {
 
   // Enforce safe module & route boundaries
   const safeModule: AppModule =
-    activeModule === 'HOTSPOT_WIFI' || activeModule === 'MESSAGING_CENTER'
+    activeModule === 'HOTSPOT_WIFI' ||
+    activeModule === 'MESSAGING_CENTER' ||
+    activeModule === 'GPS_CENTER'
       ? activeModule
       : activeModule === 'OWNER_CONSOLIDATED' &&
         user.role !== 'OWNER' &&
@@ -2083,6 +2089,20 @@ export default function App() {
           authFetch={authFetch}
           isOffline={isOffline}
           onOutboxUpdated={() => void refreshOutboxCount()}
+        />
+      )}
+
+      {/* MODULE 5: BUILT-IN PRECISION GPS & GIS COMMAND CENTER */}
+      {safeModule === 'GPS_CENTER' && (
+        <GpsCommandCenterView
+          user={user}
+          authFetch={authFetch}
+          isRealtimeConnected={devicePresence.isRealtimeConnected}
+          gpsStatus={devicePresence.gpsStatus}
+          lastCoords={devicePresence.lastCoords}
+          lastPresenceEventAt={devicePresence.lastPresenceEventAt}
+          onRequestGps={devicePresence.requestLocationShare}
+          onCaptureHighPrecision={devicePresence.captureHighPrecisionSample}
         />
       )}
 
@@ -2537,6 +2557,10 @@ export default function App() {
         lastPresenceEventAt={devicePresence.lastPresenceEventAt}
         onRequestGps={devicePresence.requestLocationShare}
         onTestAlarmSound={devicePresence.testAlarmSound}
+        onOpenGpsCenter={() => {
+          setAdminModalState((prev) => ({ ...prev, open: false }));
+          setActiveModule('GPS_CENTER');
+        }}
       />
       {!isOffline && devicePresence.activeAlarms.length === 0 && (
         <GpsLocationPromptBar
