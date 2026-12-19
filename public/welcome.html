@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="sw">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AVALON SYSTEM — POS &amp; Miamala</title>
+  <meta name="description" content="Mfumo Mmoja wa Uwakala & Biashara Tanzania: M-Pesa, Airtel Money, Yas, HaloPesa, CRDB, NMB, Duka la Dawa, Hardware, Saluni, Stationery na Hotspot Wi-Fi." />
+  <meta property="og:title" content="AVALON SYSTEM — POS & Miamala" />
+  <meta property="og:description" content="Dhibiti miamala ya simu na benki pamoja na mauzo ya biashara zako zote kwenye mfumo mmoja salama." />
+  <meta name="theme-color" content="#071942" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { background: #f1f5f9; color: #1e293b; line-height: 1.55; }
+    nav {
+      background: #071942;
+      color: #fff;
+      padding: 1rem 5%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      border-bottom: 1px solid rgba(251, 191, 36, 0.22);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      font-weight: 800;
+      color: #fbbf24;
+      font-size: 1.1rem;
+      letter-spacing: 0.04em;
+      text-decoration: none;
+    }
+    .brand img { width: 32px; height: 32px; border-radius: 8px; }
+    .gold {
+      background: #fbbf24;
+      color: #071942;
+      padding: 0.68rem 1.35rem;
+      border-radius: 10px;
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 0.92rem;
+      display: inline-block;
+      transition: background 0.15s ease;
+    }
+    .gold:hover { background: #fcd34d; }
+    .hero {
+      background: linear-gradient(135deg, #071942 0%, #0b2459 100%);
+      color: #fff;
+      padding: 4rem 5%;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 2.5rem;
+      align-items: center;
+    }
+    .hero-inner { max-width: 1120px; margin: 0 auto; display: contents; }
+    .eyebrow {
+      color: #fbbf24;
+      font-weight: 700;
+      font-size: 0.78rem;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+    }
+    .hero h1 { font-size: clamp(1.9rem, 4vw, 2.5rem); line-height: 1.15; margin: 0.6rem 0 1rem; font-weight: 800; }
+    .hero p.lead { color: #cbd5e1; margin-bottom: 1.6rem; font-size: 1.02rem; max-width: 540px; }
+    .owner-info { margin-top: 1.4rem; font-size: 0.9rem; color: #fbbf24; font-weight: 600; }
+    .owner-info span { color: #e2e8f0; font-weight: 400; }
+    .owner-info a { color: #fff; text-decoration: none; }
+    .owner-info a:hover { text-decoration: underline; }
+    .card-w {
+      background: #fff;
+      color: #0f172a;
+      padding: 2rem;
+      border-radius: 16px;
+      box-shadow: 0 20px 45px rgba(7, 25, 66, 0.28);
+      max-width: 420px;
+      width: 100%;
+      justify-self: center;
+    }
+    .card-w h3 { font-size: 1.25rem; font-weight: 800; color: #071942; }
+    .card-w .sub { color: #64748b; font-size: 0.88rem; margin-top: 0.25rem; }
+    .dark-btn {
+      display: block;
+      text-align: center;
+      background: #071942;
+      color: #fff;
+      padding: 0.92rem 1rem;
+      border-radius: 10px;
+      text-decoration: none;
+      font-weight: 700;
+      margin: 1.25rem 0 0.75rem;
+      transition: background 0.15s ease;
+    }
+    .dark-btn:hover { background: #102a63; }
+    .secondary-link {
+      display: block;
+      text-align: center;
+      color: #071942;
+      font-size: 0.88rem;
+      font-weight: 600;
+      text-decoration: none;
+      padding: 0.35rem;
+    }
+    .secondary-link:hover { text-decoration: underline; }
+    .sec { padding: 3.75rem 5%; max-width: 1120px; margin: 0 auto; }
+    .sec h2 { font-size: 1.55rem; color: #071942; font-weight: 800; }
+    .sec .sec-sub { color: #475569; font-size: 0.95rem; margin-top: 0.35rem; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(235px, 1fr));
+      gap: 1.25rem;
+      margin-top: 1.75rem;
+    }
+    .box {
+      background: #fff;
+      padding: 1.5rem;
+      border-radius: 12px;
+      border-top: 4px solid #071942;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+    }
+    .box h3 { color: #071942; font-size: 1.05rem; margin-bottom: 0.45rem; }
+    .box p { color: #475569; font-size: 0.92rem; }
+    .box.gold-top { border-top-color: #fbbf24; }
+    .cta-bar {
+      margin-top: 2.25rem;
+      background: #071942;
+      color: #fff;
+      border-radius: 16px;
+      padding: 1.75rem 2rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+    .cta-bar p { color: #cbd5e1; font-size: 0.92rem; }
+    footer {
+      background: #050f26;
+      color: #cbd5e1;
+      text-align: center;
+      padding: 2.25rem 5%;
+      font-size: 0.92rem;
+    }
+    footer strong { color: #fbbf24; }
+    footer .phones { margin-top: 0.35rem; color: #e2e8f0; }
+    footer .phones a { color: #e2e8f0; text-decoration: none; }
+    .wa {
+      background: #16a34a;
+      color: #fff;
+      padding: 0.7rem 1.5rem;
+      border-radius: 10px;
+      text-decoration: none;
+      font-weight: 700;
+      display: inline-block;
+      margin-top: 1rem;
+      transition: background 0.15s ease;
+    }
+    .wa:hover { background: #15803d; }
+  </style>
+</head>
+<body>
+  <nav>
+    <a href="/welcome" class="brand">
+      <img src="/icon.svg" alt="AVALON" />
+      <span>AVALON SYSTEM</span>
+    </a>
+    <a href="/" class="gold">Fungua App &rarr;</a>
+  </nav>
+
+  <section class="hero">
+    <div style="max-width:580px;justify-self:center;width:100%;">
+      <small class="eyebrow">TANZANIA PLATFORM (TZS)</small>
+      <h1>Mfumo Mmoja wa Uwakala &amp; Biashara</h1>
+      <p class="lead">
+        Dhibiti miamala ya simu na benki pamoja na mauzo ya duka la dawa, hardware, saluni, stationery, risiti za WhatsApp/SMS na Hotspot Wi-Fi.
+      </p>
+      <a href="/" class="gold">Fungua App (Chrome / App) &rarr;</a>
+      <p class="owner-info">
+        Mmiliki: MERKISEDECK MARCO BANDIHAI<br />
+        <span>Simu: <a href="tel:+255613601119">0613 601 119</a> / <a href="tel:+255747401119">0747 401 119</a></span>
+      </p>
+    </div>
+
+    <div class="card-w">
+      <h3>Ingia Kwenye Mfumo</h3>
+      <p class="sub">Mfumo salama wa mtandaoni &amp; offline kwa wafanyakazi na mmiliki</p>
+      <a href="/" class="dark-btn">Fungua Avalon App Sasa &rarr;</a>
+      <a href="#install" class="secondary-link">Maelekezo ya Kuweka Kwenye Simu/PC &darr;</a>
+    </div>
+  </section>
+
+  <section class="sec" id="install">
+    <h2>Sekta &amp; Jinsi ya Kuweka App</h2>
+    <p class="sec-sub">Kila biashara na tawi lako vinaunganishwa kwenye akaunti moja ya AVALON.</p>
+    <div class="grid">
+      <div class="box">
+        <h3>Uwakala &amp; Benki</h3>
+        <p>M-Pesa, Airtel Money, Yas, HaloPesa, CRDB na NMB — pamoja na kusoma SMS kiotomatiki.</p>
+      </div>
+      <div class="box">
+        <h3>Duka la Dawa &amp; Hardware</h3>
+        <p>Fuatilia stoo, tarehe za mwisho wa dawa, faida, madeni na mauzo ya kila siku.</p>
+      </div>
+      <div class="box">
+        <h3>Saluni &amp; Stationery</h3>
+        <p>Rekodi huduma, kamisheni za wafanyakazi, risiti za WhatsApp/SMS/Email na mapato ya ofisi.</p>
+      </div>
+      <div class="box gold-top">
+        <h3>Weka Kwenye Simu / PC</h3>
+        <p>Fungua app kwenye Chrome, bonyeza menyu (&vellip;), kisha chagua <strong>Install app</strong> au <strong>Add to Home screen</strong>.</p>
+      </div>
+    </div>
+
+    <div class="cta-bar">
+      <div>
+        <strong style="font-size:1.1rem;color:#fbbf24;">Uko tayari kuanza kazi?</strong>
+        <p>Bonyeza kuingia kwenye dashibodi ya miamala, POS, ramani ya GPS au kituo cha ujumbe.</p>
+      </div>
+      <a href="/" class="gold">Ingia Sasa &rarr;</a>
+    </div>
+  </section>
+
+  <footer>
+    <p><strong>AVALON INVESTMENT</strong> &middot; MERKISEDECK MARCO BANDIHAI</p>
+    <p class="phones">Simu: <a href="tel:+255613601119">0613 601 119</a> / <a href="tel:+255747401119">0747 401 119</a></p>
+    <a href="https://wa.me/255613601119" target="_blank" rel="noopener noreferrer" class="wa">Wasiliana WhatsApp</a>
+  </footer>
+</body>
+</html>

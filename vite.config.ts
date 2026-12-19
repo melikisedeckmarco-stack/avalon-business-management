@@ -65,8 +65,8 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallback: '/index.html',
-          // Strictly reject caching of any /api/* calls (transactions, balances, auth, backups)
-          navigateFallbackDenylist: [/^\/api\//],
+          // Strictly reject caching of /api/* calls and public /welcome landing page
+          navigateFallbackDenylist: [/^\/api\//, /^\/welcome(\/|$)/, /^\/welcome\.html/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

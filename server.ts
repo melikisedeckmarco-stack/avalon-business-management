@@ -4185,13 +4185,26 @@ async function startServer() {
     next(err);
   });
 
-  let viteServer: { close: () => Promise<void> } | null = null;
-
-  // Vite dev middleware or static dist serving
+  // Public integrated landing website (AVALON SYSTEM — POS & Miamala)
   const distDir = path.resolve(__dirname, 'dist');
   const shouldServeDist =
     process.env.NODE_ENV === 'production' ||
     (process.env.AVALON_SERVE_DIST === 'true' && fs.existsSync(distDir));
+  app.get(['/welcome', '/welcome/'], (_req, res) => {
+    const prodWelcome = path.join(distDir, 'welcome.html');
+    const devWelcome = path.resolve(__dirname, 'public', 'welcome.html');
+    const target = shouldServeDist && fs.existsSync(prodWelcome) ? prodWelcome : devWelcome;
+    if (!fs.existsSync(target)) {
+      res.status(404).send('Welcome page not found.');
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile(target);
+  });
+
+  let viteServer: { close: () => Promise<void> } | null = null;
+
+  // Vite dev middleware or static dist serving
   if (!shouldServeDist) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
