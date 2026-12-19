@@ -48,6 +48,7 @@ export interface SmsImageScanResponse {
   suspiciousReason: string;
   provider: ProviderId | 'UNKNOWN';
   txType: TransactionType | 'UNKNOWN';
+  txTypeConfidence?: 'HIGH' | 'MEDIUM' | 'LOW';
   amountTzs: number;
   reference: string;
   customerIdentifier: string;
@@ -77,6 +78,9 @@ interface TransactionFormViewProps {
     imageBase64: string;
     mimeType: string;
   }) => Promise<{ ok: boolean; scan?: SmsImageScanResponse; error?: string }>;
+  onParseSmsTextAI?: (
+    text: string
+  ) => Promise<{ ok: boolean; scan?: SmsImageScanResponse; error?: string }>;
   onSendDirectMessage?: (payload: DirectMessagePayload) => Promise<DirectMessageResult>;
   onDone: () => void;
 }
@@ -174,6 +178,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   isOffline,
   onRecordTransaction,
   onScanSmsImage,
+  onParseSmsTextAI,
   onSendDirectMessage,
   onDone,
 }) => {
@@ -213,10 +218,19 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   const [smsScanError, setSmsScanError] = useState<string | null>(null);
   const [smsFraudWarning, setSmsFraudWarning] = useState<string | null>(null);
   const [isAiScanning, setIsAiScanning] = useState(false);
+  const [isAiTextParsing, setIsAiTextParsing] = useState(false);
+  const [autoDetectTxType, setAutoDetectTxType] = useState(false);
+  const [suggestedTxType, setSuggestedTxType] = useState<{
+    type: TransactionType;
+    confidence: 'HIGH' | 'MEDIUM' | 'LOW';
+  } | null>(null);
+  const [smsMissingRefHint, setSmsMissingRefHint] = useState(false);
+  const [smsAiNote, setSmsAiNote] = useState<string | null>(null);
 
   const applyExtractedSmsFields = (opts: {
     nextProvider: ProviderId | null;
     nextType: TransactionType | null;
+    txTypeConfidence?: 'HIGH' | 'MEDIUM' | 'LOW';
     amountTzs: number | null;
     reference: string;
     customerIdentifier: string;
@@ -224,21 +238,51 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
     isSuspiciousPersonalSender: boolean;
     suspiciousReason: string;
     sourceLabel: string;
+    clearAiNote?: boolean;
   }) => {
     const resolvedProvider = opts.nextProvider || provider;
     const isBank = resolvedProvider === 'CRDB' || resolvedProvider === 'NMB';
-    let resolvedType = opts.nextType || txType;
-    if (!isProviderAllowedForType(resolvedProvider, resolvedType)) {
-      resolvedType = isBank ? 'BANK_DEPOSIT' : 'CASH_IN';
+    const typeConf = opts.txTypeConfidence || 'MEDIUM';
+
+    let resolvedType = txType;
+    let nextSuggestion: { type: TransactionType; confidence: 'HIGH' | 'MEDIUM' | 'LOW' } | null = null;
+
+    if (autoDetectTxType && opts.nextType && typeConf !== 'LOW') {
+      resolvedType = opts.nextType;
+      if (!isProviderAllowedForType(resolvedProvider, resolvedType)) {
+        resolvedType = isBank ? 'BANK_DEPOSIT' : 'CASH_IN';
+      }
+    } else {
+      // Leave Cash In / Cash Out to the teller unless switching between Bank & Mobile requires a compatible type
+      if (!isProviderAllowedForType(resolvedProvider, resolvedType)) {
+        if (opts.nextType && isProviderAllowedForType(resolvedProvider, opts.nextType)) {
+          resolvedType = opts.nextType;
+        } else {
+          resolvedType = isBank ? 'BANK_DEPOSIT' : 'CASH_IN';
+        }
+      } else if (
+        opts.nextType &&
+        opts.nextType !== resolvedType &&
+        isProviderAllowedForType(resolvedProvider, opts.nextType) &&
+        typeConf !== 'LOW'
+      ) {
+        nextSuggestion = { type: opts.nextType, confidence: typeConf };
+      }
     }
 
     setProvider(resolvedProvider);
     setTxType(resolvedType);
+    setSuggestedTxType(nextSuggestion);
+
     if (opts.amountTzs && opts.amountTzs > 0) {
       setAmountInput(String(opts.amountTzs));
     }
-    if (opts.reference) {
-      setReference(opts.reference.toUpperCase());
+    const cleanRef = opts.reference ? opts.reference.trim().toUpperCase() : '';
+    if (cleanRef) {
+      setReference(cleanRef);
+      setSmsMissingRefHint(false);
+    } else {
+      setSmsMissingRefHint(true);
     }
     if (opts.customerIdentifier) {
       setCustomerIdentifier(opts.customerIdentifier);
@@ -246,28 +290,52 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
 
     setSmsScanError(null);
     setFormError(null);
+    if (opts.clearAiNote) {
+      setSmsAiNote(null);
+    }
 
     if (opts.isSuspiciousPersonalSender) {
       setSmsFraudWarning(
         opts.suspiciousReason ||
-          `TAHADHARI YA UTAPELI: Ujumbe huu umetumwa na namba ya kawaida (${opts.senderLabel || '07/06'}) badala ya msimbo rasmi wa mtandao! USITOE PESA kabla ya kuhakiki salio lako la Float!`
+          t(
+            `TAHADHARI YA UTAPELI: Ujumbe huu umetumwa na namba ya kawaida (${opts.senderLabel || '07/06'}) badala ya msimbo rasmi wa mtandao! USITOE PESA kabla ya kuhakiki salio lako la Float!`,
+            `FRAUD WARNING: This SMS came from a personal number (${opts.senderLabel || '07/06'}) instead of an official network shortcode! Do NOT pay out cash before verifying your Float balance!`
+          )
       );
     } else {
       setSmsFraudWarning(null);
     }
 
-    const senderBadge = opts.senderLabel ? ` · Mtumaji: ${opts.senderLabel}` : '';
-    const refBadge = opts.reference ? ` · Ref: ${opts.reference}` : '';
-    const amtBadge =
-      opts.amountTzs && opts.amountTzs > 0
-        ? `TZS ${opts.amountTzs.toLocaleString('en-US')}`
-        : t('Weka kiasi', 'Enter amount');
-    setSmsParseMsg(
-      `${opts.sourceLabel}: ${PROVIDER_NAMES[resolvedProvider]} (${getTxTypeLabel(resolvedType, lang)}) · ${amtBadge}${refBadge}${senderBadge}`
+    const parts: string[] = [];
+    parts.push(
+      opts.nextProvider
+        ? `${t('Mtandao', 'Network')}: ${PROVIDER_NAMES[resolvedProvider]}`
+        : `${t('Mtandao (chagua)', 'Network (check)')}: ${PROVIDER_NAMES[resolvedProvider]}`
     );
+    parts.push(
+      opts.amountTzs && opts.amountTzs > 0
+        ? `${t('Kiasi', 'Amount')}: TZS ${opts.amountTzs.toLocaleString('en-US')}`
+        : t('Kiasi: haijapatikana', 'Amount: not found')
+    );
+    parts.push(
+      cleanRef
+        ? `Ref: ${cleanRef}`
+        : t('Ref: haijapatikana (weka kwa mkono)', 'Ref: not found (enter manually)')
+    );
+    if (opts.customerIdentifier) {
+      parts.push(`${t('Mteja', 'Customer')}: ${opts.customerIdentifier}`);
+    }
+    if (opts.senderLabel) {
+      parts.push(`${t('Mtumaji', 'Sender')}: ${opts.senderLabel}`);
+    }
+
+    setSmsParseMsg(`${opts.sourceLabel} · ${parts.join(' · ')}`);
   };
 
-  const handleParseSmsText = (textToParse: string, sourceLabel = 'SMS imesomwa') => {
+  const handleParseSmsText = async (
+    textToParse: string,
+    sourceLabel = t('Usomaji wa haraka', 'Quick Parse')
+  ) => {
     const clean = textToParse.trim();
     if (!clean) {
       setSmsScanError(
@@ -279,10 +347,12 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       return false;
     }
 
+    // 1. Instant local parsing (0ms, works offline too)
     const parsed = parseAgentSmsText(clean, provider, txType);
     applyExtractedSmsFields({
       nextProvider: parsed.provider,
       nextType: parsed.txType,
+      txTypeConfidence: parsed.txTypeConfidence,
       amountTzs: parsed.amountTzs,
       reference: parsed.reference,
       customerIdentifier: parsed.customerIdentifier,
@@ -290,9 +360,45 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       isSuspiciousPersonalSender: parsed.isSuspiciousPersonalSender,
       suspiciousReason: parsed.suspiciousReason,
       sourceLabel,
+      clearAiNote: true,
     });
     setShowSmsModal(false);
     setSmsRawInput('');
+
+    // 2. Server-side Gemini AI refinement when online (improves network, dotted refs, principal vs balance/fee)
+    if (!isOffline && onParseSmsTextAI) {
+      setIsAiTextParsing(true);
+      try {
+        const aiRes = await onParseSmsTextAI(clean);
+        if (aiRes.ok && aiRes.scan) {
+          const scan = aiRes.scan;
+          applyExtractedSmsFields({
+            nextProvider: scan.provider === 'UNKNOWN' ? parsed.provider : scan.provider,
+            nextType: scan.txType === 'UNKNOWN' ? parsed.txType : scan.txType,
+            txTypeConfidence: scan.txTypeConfidence || parsed.txTypeConfidence,
+            amountTzs: scan.amountTzs > 0 ? scan.amountTzs : parsed.amountTzs,
+            reference: scan.reference || parsed.reference,
+            customerIdentifier: scan.customerIdentifier || parsed.customerIdentifier,
+            senderLabel: scan.senderLabel || parsed.senderLabel,
+            isSuspiciousPersonalSender:
+              scan.isSuspiciousPersonalSender || parsed.isSuspiciousPersonalSender,
+            suspiciousReason: scan.suspiciousReason || parsed.suspiciousReason,
+            sourceLabel: t(`AI Tambuzi (${scan.confidence})`, `AI Smart Fill (${scan.confidence})`),
+            clearAiNote: true,
+          });
+        } else {
+          setSmsAiNote(
+            aiRes.error ||
+              t(
+                'AI haikupatikana kwa sasa — fomu imejazwa kwa usomaji wa haraka wa kifaa. Kagua mtandao na namba ya muamala.',
+                'AI is currently unavailable — fields filled via quick local parser. Double-check network and reference.'
+              )
+          );
+        }
+      } finally {
+        setIsAiTextParsing(false);
+      }
+    }
     return true;
   };
 
@@ -318,7 +424,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
         setShowSmsModal(true);
         return;
       }
-      handleParseSmsText(clipText, 'Clipboard Auto-Fill');
+      void handleParseSmsText(clipText, t('Clipboard (haraka)', 'Clipboard (quick)'));
     } catch {
       setSmsScanError(
         t(
@@ -337,6 +443,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
 
     setSmsScanError(null);
     setSmsFraudWarning(null);
+    setSmsAiNote(null);
 
     if (!onScanSmsImage) {
       setSmsScanError(
@@ -371,13 +478,15 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       applyExtractedSmsFields({
         nextProvider: scan.provider === 'UNKNOWN' ? null : scan.provider,
         nextType: scan.txType === 'UNKNOWN' ? null : scan.txType,
+        txTypeConfidence: scan.txTypeConfidence || 'MEDIUM',
         amountTzs: scan.amountTzs > 0 ? scan.amountTzs : null,
         reference: scan.reference,
         customerIdentifier: scan.customerIdentifier,
         senderLabel: scan.senderLabel,
         isSuspiciousPersonalSender: scan.isSuspiciousPersonalSender,
         suspiciousReason: scan.suspiciousReason,
-        sourceLabel: `AI Camera (${scan.confidence})`,
+        sourceLabel: t(`AI Camera (${scan.confidence})`, `AI Camera (${scan.confidence})`),
+        clearAiNote: true,
       });
       setShowSmsModal(false);
     } catch {
@@ -393,7 +502,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   };
 
   const handleParseSms = () => {
-    handleParseSmsText(smsRawInput, 'SMS imesomwa');
+    void handleParseSmsText(smsRawInput, t('SMS (haraka)', 'SMS (quick)'));
   };
 
   const selectedBranch = useMemo(
@@ -668,6 +777,9 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       setSmsParseMsg(null);
       setSmsFraudWarning(null);
       setSmsScanError(null);
+      setSmsAiNote(null);
+      setSuggestedTxType(null);
+      setSmsMissingRefHint(false);
       if (typeof window !== 'undefined') {
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
@@ -771,20 +883,80 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       )}
 
       {smsParseMsg && (
-        <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 text-xs text-emerald-950 space-y-1">
-          <div className="flex items-center justify-between gap-2 font-semibold">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>{smsParseMsg}</span>
+        <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 text-xs text-emerald-950 space-y-2">
+          <div className="flex items-start justify-between gap-2 font-semibold">
+            <div className="flex items-start gap-2">
+              {isAiTextParsing ? (
+                <Loader2 className="w-4 h-4 text-royal-800 shrink-0 mt-0.5 animate-spin" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              )}
+              <div className="space-y-0.5">
+                <div>{smsParseMsg}</div>
+                {isAiTextParsing && (
+                  <div className="text-[11px] font-medium text-royal-800">
+                    {t(
+                      'AI Tambuzi inahakiki mtandao, kiasi halisi na namba ya muamala...',
+                      'AI is verifying the network, principal amount, and reference code...'
+                    )}
+                  </div>
+                )}
+                {smsAiNote && !isAiTextParsing && (
+                  <div className="text-[11px] font-medium text-amber-800">{smsAiNote}</div>
+                )}
+              </div>
             </div>
             <button
               type="button"
-              onClick={() => setSmsParseMsg(null)}
+              onClick={() => {
+                setSmsParseMsg(null);
+                setSmsAiNote(null);
+                setSuggestedTxType(null);
+                setSmsMissingRefHint(false);
+              }}
               className="text-emerald-700 hover:underline shrink-0 cursor-pointer"
             >
-              Funga
+              {t('Funga', 'Close')}
             </button>
           </div>
+
+          {suggestedTxType && suggestedTxType.type !== txType && (
+            <div className="pl-6 flex flex-wrap items-center gap-2">
+              <span className="text-[11px] text-slate-700">
+                {t('Pendekezo la aina ya muamala:', 'Suggested type:')}{' '}
+                <strong className="text-royal-950">
+                  {getTxTypeLabel(suggestedTxType.type, lang)}
+                </strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  handleTypeChange(suggestedTxType.type);
+                  setSuggestedTxType(null);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-royal-900 hover:bg-royal-800 text-white text-[11px] font-semibold cursor-pointer"
+              >
+                {t('Tumia', 'Apply')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSuggestedTxType(null)}
+                className="text-[11px] text-slate-500 hover:underline cursor-pointer"
+              >
+                {t('Acha nilivyochagua', 'Keep mine')}
+              </button>
+            </div>
+          )}
+
+          {smsMissingRefHint && (
+            <div className="pl-6 text-[11px] font-semibold text-amber-800">
+              {t(
+                'Kumbuka: Namba ya muamala (Ref) haikuonekana kwenye SMS — tafadhali ijaze mwenyewe kabla ya kuhifadhi.',
+                'Note: No reference code was found in the SMS — please enter it manually before saving.'
+              )}
+            </div>
+          )}
+
           <div className="text-[11px] text-emerald-800 pl-6">
             {t(
               'Kagua Mtumaji juu ya SMS ni Msimbo Rasmi (mfano M-PESA / Mixx by Yas / AirtelMoney / HaloPesa), siyo namba ya 07/06.',
@@ -799,12 +971,18 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           <div className="w-10 h-10 rounded-xl bg-amber-400 text-royal-950 flex items-center justify-center shrink-0">
             <Sparkles className="w-5 h-5" />
           </div>
-          <div>
+          <div className="flex-1 min-w-0">
             <h2 className="font-display font-bold text-sm sm:text-base text-amber-300">
-              ⚡ Smart SMS Auto-Fill (Chap &amp; Haraka)
+              {t(
+                'Smart SMS Auto-Fill (AI Tambuzi)',
+                'Smart SMS Auto-Fill (AI Enhanced)'
+              )}
             </h2>
             <p className="text-xs text-blue-100/85 mt-0.5 leading-relaxed">
-              Bonyeza <strong>Bandika Haraka</strong> (itatokea ruhusa ya &quot;Allow&quot; na kujaza fomu moja kwa moja) au tumia <strong>Kamera ya AI</strong> kupiga picha skrini ya simu ya pili kusoma M-Pesa, Yas/Tigo, Airtel, HaloPesa, CRDB au NMB!
+              {t(
+                'Inatambua Mtandao (M-Pesa, Mixx/Yas, Airtel, HaloPesa, CRDB, NMB), Kiasi halisi (bila ada/salio) na Namba ya Muamala kiotomatiki. Cash In / Cash Out inabaki kwako isipokuwa ukiiwasha hapa chini.',
+                'Automatically detects Network (M-Pesa, Mixx/Yas, Airtel, HaloPesa, CRDB, NMB), principal Amount (ignoring fee/balance), and Reference code. Cash In / Cash Out stays manual unless toggled on below.'
+              )}
             </p>
           </div>
         </div>
@@ -813,11 +991,19 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           <button
             type="button"
             onClick={() => void handleSmartClipboardPaste()}
-            disabled={isAiScanning}
+            disabled={isAiScanning || isAiTextParsing}
             className="min-h-[42px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-royal-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
           >
-            <ClipboardPaste className="w-4 h-4 shrink-0" />
-            <span>⚡ Bandika Haraka (Clipboard)</span>
+            {isAiTextParsing ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            ) : (
+              <ClipboardPaste className="w-4 h-4 shrink-0" />
+            )}
+            <span>
+              {isAiTextParsing
+                ? t('AI Inachambua SMS...', 'AI Parsing SMS...')
+                : t('Bandika Haraka (Clipboard)', 'Quick Paste (Clipboard)')}
+            </span>
           </button>
 
           <label
@@ -832,8 +1018,8 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
             )}
             <span>
               {isAiScanning
-                ? 'AI Inasoma Picha...'
-                : '📸 Piga Picha / Scan SMS'}
+                ? t('AI Inasoma Picha...', 'AI Scanning Photo...')
+                : t('Piga Picha / Scan SMS', 'Take Photo / Scan SMS')}
             </span>
             <input
               type="file"
@@ -853,9 +1039,24 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
             }}
             className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-blue-100 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
           >
-            <span>📥 Bandika Kwa Mkono</span>
+            <span>{t('Bandika Kwa Mkono', 'Paste Manually')}</span>
           </button>
         </div>
+
+        <label className="inline-flex items-center gap-2 text-[11px] text-blue-100/90 cursor-pointer select-none self-start">
+          <input
+            type="checkbox"
+            checked={autoDetectTxType}
+            onChange={(e) => setAutoDetectTxType(e.target.checked)}
+            className="rounded border-white/40 accent-amber-400"
+          />
+          <span>
+            {t(
+              'Tambua Cash In / Cash Out kiotomatiki (ikizimwa, mhudumu anachagua mwenyewe)',
+              'Auto-select Cash In / Cash Out (when off, teller chooses manually)'
+            )}
+          </span>
+        </label>
       </div>
 
       {showSmsModal && (
@@ -863,21 +1064,24 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           <div className="bg-white rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <h3 className="font-display font-bold text-royal-950 text-base">
-                Bandika au Scan Ujumbe wa Muamala (SMS)
+                {t('Bandika au Scan Ujumbe wa Muamala (SMS)', 'Paste or Scan Transaction SMS')}
               </h3>
               <button
                 type="button"
                 onClick={() => setShowSmsModal(false)}
                 className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer text-xs"
               >
-                Funga
+                {t('Funga', 'Close')}
               </button>
             </div>
 
             <div className="space-y-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-slate-600">
-                  Bandika SMS nzima au piga picha ya skrini ya simu ya wakala:
+                  {t(
+                    'Bandika SMS nzima — AI itatambua mtandao, kiasi na namba ya muamala:',
+                    'Paste the full SMS — AI extracts network, amount, and reference:'
+                  )}
                 </p>
                 <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-royal-900 text-xs font-semibold cursor-pointer border border-blue-200">
                   {isAiScanning ? (
@@ -887,8 +1091,8 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                   )}
                   <span>
                     {isAiScanning
-                      ? '🤖 AI Inachambua Picha...'
-                      : '📸 Piga Picha / Scan SMS'}
+                      ? t('AI Inachambua Picha...', 'AI Scanning Photo...')
+                      : t('Piga Picha / Scan SMS', 'Take Photo / Scan SMS')}
                   </span>
                   <input
                     type="file"
@@ -905,7 +1109,10 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                 value={smsRawInput}
                 onChange={(e) => setSmsRawInput(e.target.value)}
                 autoFocus
-                placeholder="Mfano: BI94XK812 Imethibitishwa. Umepokea TZS 50,000 kutoka kwa 0762XXXXXX..."
+                placeholder={t(
+                  'Mfano: UA94K21LMN Imethibitishwa. Umepokea TZS 50,000 kutoka kwa 0762XXXXXX...',
+                  'Example: CO241218.1930.H12345 Confirmed. You received TZS 50,000 from 0784XXXXXX...'
+                )}
                 className="w-full p-3 rounded-xl border border-slate-300 font-mono text-xs focus:ring-2 focus:ring-royal-900 focus:outline-hidden"
               />
             </div>
@@ -916,15 +1123,16 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                 onClick={() => setShowSmsModal(false)}
                 className="min-h-[38px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
               >
-                Ghairi
+                {t('Ghairi', 'Cancel')}
               </button>
               <button
                 type="button"
                 onClick={handleParseSms}
-                disabled={isAiScanning || !smsRawInput.trim()}
-                className="min-h-[38px] px-5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-royal-950 text-xs font-bold cursor-pointer"
+                disabled={isAiScanning || isAiTextParsing || !smsRawInput.trim()}
+                className="min-h-[38px] px-5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-royal-950 text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
               >
-                Chambua &amp; Jaza Fomu (Auto-Fill)
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{t('Chambua kwa AI & Jaza Fomu', 'Analyze with AI & Auto-Fill')}</span>
               </button>
             </div>
           </div>
@@ -1403,13 +1611,18 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                 type="text"
                 required
                 value={reference}
-                onChange={(e) => setReference(e.target.value)}
+                onChange={(e) => {
+                  setReference(e.target.value);
+                  if (e.target.value.trim()) setSmsMissingRefHint(false);
+                }}
                 className={`w-full h-11 px-3.5 rounded-xl border font-mono text-sm uppercase focus:outline-none focus:ring-2 ${
                   duplicateDetected
                     ? 'border-red-400 bg-red-50 focus:ring-red-500 text-red-900'
+                    : smsMissingRefHint
+                    ? 'border-amber-400 bg-amber-50 focus:ring-amber-500 text-royal-950'
                     : 'border-slate-300 bg-white focus:ring-royal-700 text-slate-900'
                 }`}
-                placeholder="e.g. MP904128 or FTX44102"
+                placeholder="e.g. UA94K21LMN / CO241218.1930.H12345"
               />
               {duplicateDetected && (
                 <p className="mt-1 text-xs text-red-700 font-medium">

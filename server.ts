@@ -77,7 +77,11 @@ import {
   testRestoreIsolated,
   verifyDatabaseBackup,
 } from './src/server/backupManager.ts';
-import { scanAgentSmsImage, SmsScannerError } from './src/server/smsScanner.ts';
+import {
+  parseAgentSmsTextWithAI,
+  scanAgentSmsImage,
+  SmsScannerError,
+} from './src/server/smsScanner.ts';
 import { registerBusinessRoutes } from './src/server/businessRoutes.ts';
 import {
   registerHotspotAndMessagingRoutes,
@@ -4098,6 +4102,35 @@ async function startServer() {
       }
       res.status(502).json({
         error: 'Failed to analyze SMS image with AI. Try pasting the SMS text instead.',
+      });
+    }
+  });
+
+  // AI-powered pasted SMS text parser (server-side Gemini text extraction)
+  app.post('/api/ai/parse-sms', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Auditor accounts are strictly read-only.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      text?: unknown;
+    };
+    const text = asStr(body.text).trim();
+    if (!text) {
+      res.status(400).json({ error: 'SMS text is required.' });
+      return;
+    }
+    try {
+      const scan = await parseAgentSmsTextWithAI(text);
+      res.json({ scan });
+    } catch (err) {
+      if (err instanceof SmsScannerError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(502).json({
+        error: 'Failed to analyze SMS text with AI.',
       });
     }
   });

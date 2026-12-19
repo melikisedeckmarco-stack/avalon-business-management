@@ -1280,6 +1280,43 @@ export default function App() {
     [isOffline, authFetch]
   );
 
+  const handleParseSmsTextAI = useCallback(
+    async (
+      text: string
+    ): Promise<{ ok: boolean; scan?: SmsImageScanResponse; error?: string }> => {
+      if (isOffline) {
+        return {
+          ok: false,
+          error:
+            'Upo Offline: imetumia usomaji wa haraka wa kifaa. Kagua mtandao na namba ya muamala.',
+        };
+      }
+      try {
+        const res = await authFetch('/api/ai/parse-sms', {
+          method: 'POST',
+          body: JSON.stringify({ text }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          scan?: SmsImageScanResponse;
+          error?: string;
+        };
+        if (!res.ok || !data.scan) {
+          return {
+            ok: false,
+            error: data.error || 'AI haikupatikana kwa sasa.',
+          };
+        }
+        return { ok: true, scan: data.scan };
+      } catch {
+        return {
+          ok: false,
+          error: 'Hitilafu ya mtandao kuwasiliana na AI.',
+        };
+      }
+    },
+    [isOffline, authFetch]
+  );
+
   const handleRetrySyncFailed = async (
     txId: string
   ): Promise<{ ok: boolean; error?: string }> => {
@@ -2062,6 +2099,7 @@ export default function App() {
               isOffline={isOffline}
               onRecordTransaction={handleRecordTransaction}
               onScanSmsImage={handleScanSmsImage}
+              onParseSmsTextAI={handleParseSmsTextAI}
               onSendDirectMessage={handleSendDirectMessage}
               onDone={() => setActiveRoute('DASHBOARD')}
             />
