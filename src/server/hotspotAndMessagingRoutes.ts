@@ -37,6 +37,15 @@ import type {
   MessagingSettings,
 } from '../hotspotAndMessagingTypes.ts';
 import type { UserAccount } from '../types.ts';
+import {
+  bootWhatsAppBridgeIfPaired,
+  disconnectWhatsAppBridge,
+  getWhatsAppBridgeStatus,
+  isWhatsAppBridgeConnected,
+  sendWhatsAppTextViaBridge,
+  setWhatsAppOnConnectedHandler,
+  startWhatsAppBridge,
+} from './whatsappBridge.ts';
 
 interface AuthedRequest extends express.Request {
   authUser?: UserAccount;
@@ -334,6 +343,30 @@ export async function dispatchOutboxItem(item: MessageOutboxItem): Promise<Messa
   }
 
   // WHATSAPP
+  if (isWhatsAppBridgeConnected()) {
+    const waRes = await sendWhatsAppTextViaBridge(item.recipient, item.body);
+    if (waRes.ok) {
+      return (
+        updateOutboxMessageStatus({
+          id: item.id,
+          status: 'SENT',
+          incrementAttempt: true,
+          lastError: null,
+          nextRetryAt: null,
+        }) || item
+      );
+    }
+    return (
+      updateOutboxMessageStatus({
+        id: item.id,
+        status: waRes.retryable ? 'QUEUED' : 'FAILED',
+        incrementAttempt: true,
+        lastError: waRes.error.slice(0, 220),
+        nextRetryAt: waRes.retryable ? new Date(Date.now() + 60_000).toISOString() : null,
+      }) || item
+    );
+  }
+
   const waWebhookUrl = (process.env.AVALON_WHATSAPP_WEBHOOK_URL || '').trim();
   if (!waWebhookUrl) {
     return (
@@ -343,7 +376,7 @@ export async function dispatchOutboxItem(item: MessageOutboxItem): Promise<Messa
         incrementAttempt: false,
         lastError:
           item.lastError ||
-          `Foleni tayari kutumwa WhatsApp (${settings.businessWhatsapp}).`,
+          `Foleni tayari kutumwa WhatsApp (${settings.businessWhatsapp}). Unganisha QR kwenye Ujumbe & Risiti.`,
         nextRetryAt: null,
       }) || item
     );
@@ -399,7 +432,13 @@ export async function flushQueuedMessages(): Promise<{ processed: number; sent: 
     // Only auto-retry in server worker when that channel has server dispatch configured
     if (item.channel === 'EMAIL' && !isSmtpConfigured()) continue;
     if (item.channel === 'SMS' && !(process.env.AVALON_SMS_WEBHOOK_URL || '').trim()) continue;
-    if (item.channel === 'WHATSAPP' && !(process.env.AVALON_WHATSAPP_WEBHOOK_URL || '').trim()) continue;
+    if (
+      item.channel === 'WHATSAPP' &&
+      !isWhatsAppBridgeConnected() &&
+      !(process.env.AVALON_WHATSAPP_WEBHOOK_URL || '').trim()
+    ) {
+      continue;
+    }
 
     const updated = await dispatchOutboxItem(item);
     if (updated.status === 'SENT') sent += 1;
@@ -411,6 +450,11 @@ let hotspotExpiryTimer: ReturnType<typeof setInterval> | null = null;
 let outboxRetryTimer: ReturnType<typeof setInterval> | null = null;
 
 export function startHotspotAndMessagingWorkers(): void {
+  setWhatsAppOnConnectedHandler(() => {
+    void flushQueuedMessages().catch(() => {});
+  });
+  bootWhatsAppBridgeIfPaired();
+
   if (!hotspotExpiryTimer) {
     hotspotExpiryTimer = setInterval(() => {
       try {
@@ -760,6 +804,7 @@ export function registerHotspotAndMessagingRoutes(
       smtpConfigured: isSmtpConfigured(),
       smsWebhookConfigured: Boolean((process.env.AVALON_SMS_WEBHOOK_URL || '').trim()),
       whatsappWebhookConfigured: Boolean((process.env.AVALON_WHATSAPP_WEBHOOK_URL || '').trim()),
+      whatsappBridgeConnected: isWhatsAppBridgeConnected(),
       updatedAt: rawSettings.updatedAt,
     };
     const channelFilter = asStr(req.query.channel).trim().toUpperCase() as MessageChannel | '';
@@ -883,9 +928,54 @@ export function registerHotspotAndMessagingRoutes(
         smtpConfigured: isSmtpConfigured(),
         smsWebhookConfigured: Boolean((process.env.AVALON_SMS_WEBHOOK_URL || '').trim()),
         whatsappWebhookConfigured: Boolean((process.env.AVALON_WHATSAPP_WEBHOOK_URL || '').trim()),
+        whatsappBridgeConnected: isWhatsAppBridgeConnected(),
         updatedAt: updated.updatedAt,
       },
     });
+  });
+
+  app.get('/api/messages/whatsapp-bridge/status', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const full = getWhatsAppBridgeStatus();
+    if (user.role !== 'OWNER') {
+      res.json({
+        state: full.state === 'CONNECTED' ? 'CONNECTED' : 'DISCONNECTED',
+        connectedPhone: null,
+        connectedName: null,
+        qrDataUrl: null,
+        hasSavedSession: full.hasSavedSession,
+        sentCountHour: full.sentCountHour,
+        maxPerHour: full.maxPerHour,
+        lastError: null,
+        lastConnectedAt: full.lastConnectedAt,
+        lastSentAt: full.lastSentAt,
+      });
+      return;
+    }
+    res.json(full);
+  });
+
+  app.post('/api/messages/whatsapp-bridge/connect', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kuunganisha WhatsApp QR.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      reset?: unknown;
+    };
+    const status = await startWhatsAppBridge({ resetSession: Boolean(body.reset) });
+    res.json(status);
+  });
+
+  app.post('/api/messages/whatsapp-bridge/disconnect', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kutenganisha WhatsApp.' });
+      return;
+    }
+    const status = await disconnectWhatsAppBridge(true);
+    res.json(status);
   });
 
   app.post('/api/messages/device-bridge-token', requireAuth, (req: AuthedRequest, res) => {

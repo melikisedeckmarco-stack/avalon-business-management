@@ -97,5 +97,27 @@ export interface MessagingSettings {
   smtpConfigured: boolean;
   smsWebhookConfigured: boolean;
   whatsappWebhookConfigured: boolean;
+  whatsappBridgeConnected?: boolean;
   updatedAt: string;
+}
+
+export type WhatsAppBridgeState =
+  | 'DISCONNECTED'
+  | 'CONNECTING'
+  | 'QR_READY'
+  | 'CONNECTED'
+  | 'LOGGED_OUT'
+  | 'ERROR';
+
+export interface WhatsAppBridgeStatus {
+  state: WhatsAppBridgeState;
+  connectedPhone: string | null;
+  connectedName: string | null;
+  qrDataUrl: string | null;
+  hasSavedSession: boolean;
+  sentCountHour: number;
+  maxPerHour: number;
+  lastError: string | null;
+  lastConnectedAt: string | null;
+  lastSentAt: string | null;
 }

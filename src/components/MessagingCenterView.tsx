@@ -26,6 +26,7 @@ import {
   type OfflineQueuedMessage,
 } from '../utils/messagingClient.ts';
 import { ContactPickerButton } from './ContactPickerButton.tsx';
+import { WhatsAppBridgeCard } from './WhatsAppBridgeCard.tsx';
 
 interface MessagingCenterViewProps {
   user: UserAccount;
@@ -403,6 +404,18 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
         >
           {feedback.msg}
         </div>
+      )}
+
+      {isOwner && (
+        <WhatsAppBridgeCard
+          authFetch={authFetch}
+          isOffline={isOffline}
+          onStatusChange={(connected) => {
+            setSettings((prev) =>
+              prev ? { ...prev, whatsappBridgeConnected: connected } : prev
+            );
+          }}
+        />
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
