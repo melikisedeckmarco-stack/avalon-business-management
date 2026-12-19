@@ -1179,6 +1179,38 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied010 = db
+    .prepare(`SELECT version FROM schema_migrations WHERE version = ?`)
+    .get('010_contacts_directory');
+  if (!applied010) {
+    const nowIso = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS app_contacts (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          phone TEXT,
+          email TEXT,
+          source TEXT NOT NULL DEFAULT 'MANUAL',
+          notes TEXT,
+          dedupe_key TEXT UNIQUE,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_app_contacts_name
+          ON app_contacts(name COLLATE NOCASE);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('010_contacts_directory', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -4951,4 +4983,265 @@ export function purgeOldGpsWaypoints(
     .run(cutoffIso);
   return Number(res.changes || 0);
 }
+
+// ---------------------------------------------------------------------------
+// Unified Registered Contacts Directory (Migration 010)
+// ---------------------------------------------------------------------------
+
+export type ContactSourceKind =
+  | 'MANUAL'
+  | 'IMPORTED_VCF'
+  | 'IMPORTED_CSV'
+  | 'PHONE_PICKER'
+  | 'CUSTOMER'
+  | 'STAFF'
+  | 'RECEIPT_HISTORY';
+
+export interface UnifiedContactItem {
+  id: string;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  source: ContactSourceKind;
+  notes: string | null;
+  deletable: boolean;
+}
+
+function normalizePhoneDedupe(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const digits = raw.replace(/\D/g, '');
+  if (digits.startsWith('255') && digits.length >= 12) {
+    return digits.slice(-9);
+  }
+  if (digits.startsWith('0') && digits.length >= 10) {
+    return digits.slice(-9);
+  }
+  return digits.length >= 7 ? digits : '';
+}
+
+function buildContactDedupeKey(phone: string | null, email: string | null, name: string): string {
+  const p = normalizePhoneDedupe(phone);
+  const e = (email || '').trim().toLowerCase();
+  if (p) return `p:${p}`;
+  if (e) return `e:${e}`;
+  return `n:${name.trim().toLowerCase().slice(0, 80)}`;
+}
+
+function normalizeSavedContactSource(raw: unknown): ContactSourceKind {
+  if (raw === 'IMPORTED_VCF' || raw === 'IMPORTED_CSV' || raw === 'PHONE_PICKER') {
+    return raw;
+  }
+  return 'MANUAL';
+}
+
+export function upsertContactsBatch(
+  entries: Array<{
+    name?: string;
+    phone?: string | null;
+    email?: string | null;
+    source?: string;
+    notes?: string | null;
+  }>
+): { savedCount: number; totalSaved: number } {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  let savedCount = 0;
+
+  withDbTransaction(() => {
+    const stmt = db.prepare(`
+      INSERT INTO app_contacts (
+        id, name, phone, email, source, notes, dedupe_key, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(dedupe_key) DO UPDATE SET
+        name = CASE WHEN length(excluded.name) > 0 THEN excluded.name ELSE app_contacts.name END,
+        phone = COALESCE(NULLIF(excluded.phone, ''), app_contacts.phone),
+        email = COALESCE(NULLIF(excluded.email, ''), app_contacts.email),
+        notes = COALESCE(NULLIF(excluded.notes, ''), app_contacts.notes),
+        updated_at = excluded.updated_at
+    `);
+
+    for (const raw of entries.slice(0, 500)) {
+      const phone = typeof raw.phone === 'string' ? raw.phone.trim().slice(0, 40) : '';
+      const email = typeof raw.email === 'string' ? raw.email.trim().toLowerCase().slice(0, 120) : '';
+      const validEmail = email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : '';
+      const validPhone = phone && phone.replace(/\D/g, '').length >= 7 ? phone : '';
+      if (!validPhone && !validEmail) continue;
+
+      const rawName = typeof raw.name === 'string' ? raw.name.trim().slice(0, 100) : '';
+      const name = rawName || validPhone || validEmail;
+      const source = normalizeSavedContactSource(raw.source);
+      const notes = typeof raw.notes === 'string' ? raw.notes.trim().slice(0, 160) : null;
+      const dedupeKey = buildContactDedupeKey(validPhone || null, validEmail || null, name);
+
+      stmt.run(
+        crypto.randomUUID(),
+        name,
+        validPhone || null,
+        validEmail || null,
+        source,
+        notes || null,
+        dedupeKey,
+        nowIso,
+        nowIso
+      );
+      savedCount += 1;
+    }
+  });
+
+  const countRow = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM app_contacts`)
+    .get() as { cnt?: number } | undefined;
+
+  return {
+    savedCount,
+    totalSaved: Number(countRow?.cnt || 0),
+  };
+}
+
+export function deleteSavedContact(id: string): boolean {
+  const db = ensureDb();
+  const res = db.prepare(`DELETE FROM app_contacts WHERE id = ?`).run(id);
+  return Number(res.changes || 0) > 0;
+}
+
+export function listUnifiedContacts(
+  query = '',
+  limit = 120
+): { contacts: UnifiedContactItem[]; totalSaved: number } {
+  const db = ensureDb();
+  const q = query.trim().toLowerCase();
+  const qDigits = q.replace(/\D/g, '');
+  const byKey = new Map<string, UnifiedContactItem>();
+
+  const register = (item: UnifiedContactItem) => {
+    const pKey = normalizePhoneDedupe(item.phone);
+    const eKey = (item.email || '').trim().toLowerCase();
+    const key = pKey ? `p:${pKey}` : eKey ? `e:${eKey}` : `n:${item.name.toLowerCase()}`;
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, item);
+      return;
+    }
+    if (!existing.phone && item.phone) existing.phone = item.phone;
+    if (!existing.email && item.email) existing.email = item.email;
+    if ((!existing.name || existing.name === existing.phone || existing.name === existing.email) && item.name) {
+      existing.name = item.name;
+    }
+  };
+
+  // 1. Saved / imported contacts (highest priority)
+  const savedRows = db
+    .prepare(
+      `SELECT id, name, phone, email, source, notes
+       FROM app_contacts
+       ORDER BY updated_at DESC
+       LIMIT 600`
+    )
+    .all() as Array<{
+    id: string;
+    name: string;
+    phone: string | null;
+    email: string | null;
+    source: string;
+    notes: string | null;
+  }>;
+
+  for (const r of savedRows) {
+    register({
+      id: r.id,
+      name: r.name,
+      phone: r.phone || null,
+      email: r.email || null,
+      source: normalizeSavedContactSource(r.source),
+      notes: r.notes || null,
+      deletable: true,
+    });
+  }
+
+  // 2. Registered POS Customers
+  const custRows = db
+    .prepare(`SELECT id, name, payload_json FROM biz_customers ORDER BY created_at DESC LIMIT 300`)
+    .all() as Array<{ id: string; name: string; payload_json: string }>;
+  for (const r of custRows) {
+    try {
+      const payload = JSON.parse(r.payload_json) as { phone?: string; email?: string };
+      const phone = typeof payload.phone === 'string' && payload.phone.trim() ? payload.phone.trim() : null;
+      const email = typeof payload.email === 'string' && payload.email.trim() ? payload.email.trim().toLowerCase() : null;
+      if (!phone && !email) continue;
+      register({
+        id: `cust:${r.id}`,
+        name: r.name,
+        phone,
+        email,
+        source: 'CUSTOMER',
+        notes: null,
+        deletable: false,
+      });
+    } catch {
+      // Ignore malformed row
+    }
+  }
+
+  // 3. Registered Staff Accounts
+  for (const u of getStoredUsers()) {
+    const phone = u.profile.phone?.trim() || null;
+    const email = u.profile.email?.trim().toLowerCase() || null;
+    if (!phone && !email) continue;
+    register({
+      id: `staff:${u.profile.id}`,
+      name: u.profile.name,
+      phone,
+      email,
+      source: 'STAFF',
+      notes: u.profile.role,
+      deletable: false,
+    });
+  }
+
+  // 4. Recent receipt / message recipients
+  const outboxRows = db
+    .prepare(
+      `SELECT DISTINCT channel, recipient
+       FROM message_outbox
+       WHERE length(trim(recipient)) > 0
+       ORDER BY rowid DESC
+       LIMIT 200`
+    )
+    .all() as Array<{ channel: string; recipient: string }>;
+  for (const r of outboxRows) {
+    const rec = r.recipient.trim();
+    const isEmail = rec.includes('@');
+    register({
+      id: `hist:${r.channel}:${rec}`,
+      name: rec,
+      phone: isEmail ? null : rec,
+      email: isEmail ? rec.toLowerCase() : null,
+      source: 'RECEIPT_HISTORY',
+      notes: null,
+      deletable: false,
+    });
+  }
+
+  let items = Array.from(byKey.values());
+  if (q) {
+    items = items.filter((item) => {
+      if (item.name.toLowerCase().includes(q)) return true;
+      if (item.email && item.email.toLowerCase().includes(q)) return true;
+      if (item.phone) {
+        if (item.phone.toLowerCase().includes(q)) return true;
+        if (qDigits.length >= 3 && item.phone.replace(/\D/g, '').includes(qDigits)) {
+          return true;
+        }
+      }
+      return false;
+    });
+  }
+
+  items.sort((a, b) => a.name.localeCompare(b.name));
+  return {
+    contacts: items.slice(0, Math.max(10, Math.min(300, limit))),
+    totalSaved: savedRows.length,
+  };
+}
+
 

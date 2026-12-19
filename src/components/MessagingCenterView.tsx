@@ -25,6 +25,7 @@ import {
   sendDirectMessage,
   type OfflineQueuedMessage,
 } from '../utils/messagingClient.ts';
+import { ContactPickerButton } from './ContactPickerButton.tsx';
 
 interface MessagingCenterViewProps {
   user: UserAccount;
@@ -284,6 +285,32 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start">
+          <ContactPickerButton
+            authFetch={authFetch}
+            userRole={user.role}
+            variant="manage"
+            label={t('Contacts / Google', 'Contacts / Google')}
+            onSelect={
+              canSend
+                ? (c) => {
+                    if (composeChannel === 'EMAIL') {
+                      if (c.email) {
+                        setComposeRecipient(c.email);
+                      } else if (c.phone) {
+                        setComposeChannel('WHATSAPP');
+                        setComposeRecipient(c.phone);
+                      }
+                    } else if (c.phone) {
+                      setComposeRecipient(c.phone);
+                    } else if (c.email) {
+                      setComposeChannel('EMAIL');
+                      setComposeRecipient(c.email);
+                    }
+                  }
+                : undefined
+            }
+            className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-royal-950 inline-flex items-center gap-1.5 cursor-pointer"
+          />
           <button
             type="button"
             disabled={isOffline || retryingAll}
@@ -410,11 +437,48 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                {composeChannel === 'EMAIL'
-                  ? t('Email ya Mpokeaji *', 'Recipient Email *')
-                  : t('Namba ya Simu ya Mpokeaji *', 'Recipient Phone Number *')}
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="block text-xs font-semibold text-slate-700">
+                  {composeChannel === 'EMAIL'
+                    ? t('Email ya Mpokeaji *', 'Recipient Email *')
+                    : t('Namba ya Simu ya Mpokeaji *', 'Recipient Phone Number *')}
+                </label>
+                <ContactPickerButton
+                  authFetch={authFetch}
+                  userRole={user.role}
+                  preferredChannel={composeChannel === 'EMAIL' ? 'EMAIL' : 'PHONE'}
+                  label={t('Chagua Contact', 'Pick Contact')}
+                  onSelect={(c) => {
+                    if (composeChannel === 'EMAIL') {
+                      if (c.email) {
+                        setComposeRecipient(c.email);
+                      } else if (c.phone) {
+                        setComposeChannel('WHATSAPP');
+                        setComposeRecipient(c.phone);
+                        setFeedback({
+                          type: 'ok',
+                          msg: t(
+                            `${c.name} hana email, imebadilishwa kwenda WhatsApp (${c.phone}).`,
+                            `${c.name} has no email; switched to WhatsApp (${c.phone}).`
+                          ),
+                        });
+                      }
+                    } else if (c.phone) {
+                      setComposeRecipient(c.phone);
+                    } else if (c.email) {
+                      setComposeChannel('EMAIL');
+                      setComposeRecipient(c.email);
+                      setFeedback({
+                        type: 'ok',
+                        msg: t(
+                          `${c.name} hana namba ya simu, imebadilishwa kwenda Email (${c.email}).`,
+                          `${c.name} has no phone number; switched to Email (${c.email}).`
+                        ),
+                      });
+                    }
+                  }}
+                />
+              </div>
               <input
                 type={composeChannel === 'EMAIL' ? 'email' : 'tel'}
                 required

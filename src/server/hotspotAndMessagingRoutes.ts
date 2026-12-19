@@ -24,7 +24,10 @@ import {
   upsertHotspotRouter,
   verifyDeviceBridgeToken,
   verifyHotspotRouterToken,
+  deleteSavedContact,
   enqueueOutboxMessage,
+  listUnifiedContacts,
+  upsertContactsBatch,
 } from '../db/sqliteStore.ts';
 import type {
   HotspotRouterType,
@@ -768,6 +771,69 @@ export function registerHotspotAndMessagingRoutes(
     });
     const counts = getOutboxCounts();
     res.json({ settings, messages, counts });
+  });
+
+  app.get('/api/messages/contacts', requireAuth, (req: AuthedRequest, res) => {
+    const q = asStr(req.query.q).trim().slice(0, 120);
+    const rawLimit = Number(req.query.limit);
+    const limit = Number.isFinite(rawLimit) ? Math.max(10, Math.min(300, Math.floor(rawLimit))) : 120;
+    const result = listUnifiedContacts(q, limit);
+    res.json(result);
+  });
+
+  app.post('/api/messages/contacts/import', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Wakaguzi (Auditor) hawaruhusiwi kuongeza contacts.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      contacts?: unknown;
+    };
+    if (!Array.isArray(body.contacts)) {
+      res.status(400).json({ error: 'Orodha ya contacts haiko sahihi.' });
+      return;
+    }
+    if (body.contacts.length === 0) {
+      res.status(400).json({ error: 'Hakuna contact iliyopatikana ya kuhifadhi.' });
+      return;
+    }
+    if (body.contacts.length > 500) {
+      res.status(400).json({ error: 'Tafadhali tuma contacts zisizozidi 500 kwa awamu moja.' });
+      return;
+    }
+
+    const sanitized = body.contacts
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item) => ({
+        name: asStr(item.name).trim().slice(0, 100),
+        phone: asStr(item.phone).trim().slice(0, 40) || null,
+        email: asStr(item.email).trim().slice(0, 120) || null,
+        source: asStr(item.source).trim().toUpperCase(),
+        notes: asStr(item.notes).trim().slice(0, 160) || null,
+      }));
+
+    const result = upsertContactsBatch(sanitized);
+    res.json({ ok: true, savedCount: result.savedCount, totalSaved: result.totalSaved });
+  });
+
+  app.delete('/api/messages/contacts/:id', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER' && user.role !== 'MANAGER') {
+      res.status(403).json({ error: 'Ni Owner au Manager pekee anayeweza kufuta contact.' });
+      return;
+    }
+    const id = asStr(req.params.id).trim();
+    if (!id || id.length > 100) {
+      res.status(400).json({ error: 'ID ya contact si sahihi.' });
+      return;
+    }
+    const deleted = deleteSavedContact(id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Contact haikupatikana.' });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   app.patch('/api/messages/settings', requireAuth, (req: AuthedRequest, res) => {

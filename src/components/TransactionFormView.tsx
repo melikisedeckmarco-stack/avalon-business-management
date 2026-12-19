@@ -18,6 +18,7 @@ import type {
   DirectMessageResult,
 } from '../utils/messagingClient';
 import { SuccessNoticeBanner } from './SuccessNoticeBanner';
+import { ContactPickerButton } from './ContactPickerButton';
 import type {
   Branch,
   BranchCalculatedBalances,
@@ -82,6 +83,7 @@ interface TransactionFormViewProps {
     text: string
   ) => Promise<{ ok: boolean; scan?: SmsImageScanResponse; error?: string }>;
   onSendDirectMessage?: (payload: DirectMessagePayload) => Promise<DirectMessageResult>;
+  authFetch?: (url: string, options?: RequestInit) => Promise<Response>;
   onDone: () => void;
 }
 
@@ -180,6 +182,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   onScanSmsImage,
   onParseSmsTextAI,
   onSendDirectMessage,
+  authFetch,
   onDone,
 }) => {
   const { lang, t } = useLanguage();
@@ -207,6 +210,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   const [successTx, setSuccessTx] = useState<Transaction | null>(null);
   const [receiptPhone, setReceiptPhone] = useState('');
   const [receiptEmail, setReceiptEmail] = useState('');
+  const [receiptContactName, setReceiptContactName] = useState('');
   const [receiptSendState, setReceiptSendState] = useState<{
     busy: string | null;
     notice: { type: 'ok' | 'err'; text: string } | null;
@@ -1156,10 +1160,30 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           }
         >
           <div className="pt-3 border-t border-emerald-200/70 space-y-2.5 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-semibold text-emerald-900">
-                Tuma Risiti &amp; Shukrani Moja kwa Moja:
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-emerald-900">
+                  {t('Tuma Risiti & Shukrani Moja kwa Moja:', 'Send Receipt & Thank-You Directly:')}
+                </span>
+                {receiptContactName && (
+                  <span className="text-[11px] font-medium text-emerald-800 bg-white/80 border border-emerald-200 px-2 py-0.5 rounded-md">
+                    {receiptContactName}
+                  </span>
+                )}
+              </div>
+              {authFetch && (
+                <ContactPickerButton
+                  authFetch={authFetch}
+                  userRole={user.role}
+                  label={t('Namba kwenye Contact', 'Pick from Contacts')}
+                  onSelect={(c) => {
+                    setReceiptContactName(c.name);
+                    if (c.phone) setReceiptPhone(c.phone);
+                    if (c.email) setReceiptEmail(c.email);
+                    setReceiptSendState({ busy: null, notice: null });
+                  }}
+                />
+              )}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <input

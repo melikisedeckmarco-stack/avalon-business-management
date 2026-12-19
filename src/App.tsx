@@ -2138,6 +2138,7 @@ export default function App() {
               onScanSmsImage={handleScanSmsImage}
               onParseSmsTextAI={handleParseSmsTextAI}
               onSendDirectMessage={handleSendDirectMessage}
+              authFetch={authFetch}
               onDone={() => setActiveRoute('DASHBOARD')}
             />
           )}
