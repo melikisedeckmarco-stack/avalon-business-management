@@ -7412,14 +7412,6 @@ function insertPlayerIntoOpenGroupTx(
     if (entries.length >= SPIN_GROUP_SIZE) {
       throw new Error(`${manualGroup.group_label} tayari limejaa (5/5). Chagua kundi lingine au Auto.`);
     }
-    const alreadyInGroup =
-      Boolean(phoneNorm) &&
-      entries.some((e) => normalizeTzPhoneTail(e.customer_phone) === phoneNorm);
-    if (alreadyInGroup) {
-      throw new Error(
-        `Mchezaji huyu tayari yupo kwenye ${manualGroup.group_label}. Chagua kundi lingine la bei hii.`
-      );
-    }
     targetGroup = manualGroup;
     currentEntriesCount = entries.length;
   } else if (params.createNewGroup) {
@@ -7446,36 +7438,43 @@ function insertPlayerIntoOpenGroupTx(
       )
       .all(params.tokenAmountTzs) as Array<Parameters<typeof mapSpinGroupRow>[0]>;
 
-    let skippedImmediateGroupForCooldown = false;
+    const openWithCounts: Array<{
+      group: Parameters<typeof mapSpinGroupRow>[0];
+      count: number;
+      hasSamePhone: boolean;
+    }> = [];
 
     for (const g of candidateGroups) {
       const entries = db
         .prepare(`SELECT customer_phone FROM spin_group_entries WHERE group_id = ?`)
         .all(g.id) as Array<{ customer_phone: string }>;
-      const cnt = entries.length;
-      if (cnt >= SPIN_GROUP_SIZE) continue;
-
-      // Anti-repeat #1: never allow the same phone twice in the exact same group
-      const alreadyInGroup =
-        Boolean(phoneNorm) &&
-        entries.some((e) => normalizeTzPhoneTail(e.customer_phone) === phoneNorm);
-      if (alreadyInGroup) {
-        continue;
-      }
-
-      // Anti-repeat #2: if player just won in the last cooldownRounds on this tier,
-      // skip the immediate front OPEN group so new/waiting players get a fair turn first
-      if (inCooldown && !skippedImmediateGroupForCooldown) {
-        skippedImmediateGroupForCooldown = true;
-        continue;
-      }
-
-      targetGroup = g;
-      currentEntriesCount = cnt;
-      break;
+      if (entries.length >= SPIN_GROUP_SIZE) continue;
+      openWithCounts.push({
+        group: g,
+        count: entries.length,
+        hasSamePhone:
+          Boolean(phoneNorm) &&
+          entries.some((e) => normalizeTzPhoneTail(e.customer_phone) === phoneNorm),
+      });
     }
 
-    if (!targetGroup) {
+    // Prefer an OPEN group without the same phone number (respecting cooldown when >1 open group exists),
+    // otherwise fill the earliest OPEN group instead of spawning orphaned 1/5 chambers!
+    const distinctCandidates = openWithCounts.filter((c) => !c.hasSamePhone);
+    let chosen: (typeof openWithCounts)[number] | undefined;
+    if (distinctCandidates.length > 0) {
+      chosen =
+        inCooldown && distinctCandidates.length > 1
+          ? distinctCandidates[1]
+          : distinctCandidates[0];
+    } else if (openWithCounts.length > 0) {
+      chosen = openWithCounts[0];
+    }
+
+    if (chosen) {
+      targetGroup = chosen.group;
+      currentEntriesCount = chosen.count;
+    } else {
       targetGroup = createSpinGroupRowTx(db, {
         tokenAmountTzs: params.tokenAmountTzs,
         actorUserId: params.actorUserId,
@@ -8281,38 +8280,26 @@ export function mergeOpenSpinGroupsByTier(
         continue;
       }
 
-      // Pack entries greedily into the earliest open group(s), max 5 per group,
-      // and never place the exact same phone number twice in one group.
+      // Pack ALL entries of this same tier together into the earliest open group(s), strictly max 5 per group.
+      // This guarantees players waiting in separate chambers (even if sharing a phone number) unite so the wheel can spin!
       const buckets: Array<{
         group: Parameters<typeof mapSpinGroupRow>[0];
         entries: typeof allEntries;
-        phones: Set<string>;
       }> = openGroups.map((g) => ({
         group: g,
         entries: [],
-        phones: new Set<string>(),
       }));
 
+      let bucketIdx = 0;
       for (const entry of allEntries) {
-        const phoneNorm = normalizeTzPhoneTail(entry.customer_phone);
-        let placed = false;
-        for (const bucket of buckets) {
-          if (bucket.entries.length >= SPIN_GROUP_SIZE) continue;
-          if (phoneNorm && bucket.phones.has(phoneNorm)) continue;
-          if (entry.group_id !== bucket.group.id) {
-            movedCount += 1;
-          }
-          bucket.entries.push(entry);
-          if (phoneNorm) bucket.phones.add(phoneNorm);
-          placed = true;
-          break;
+        while (bucketIdx < buckets.length && buckets[bucketIdx].entries.length >= SPIN_GROUP_SIZE) {
+          bucketIdx += 1;
         }
-        if (!placed) {
-          // Fallback: keep in its original bucket if duplicate phones prevented packing
-          const original = buckets.find((b) => b.group.id === entry.group_id) || buckets[buckets.length - 1];
-          original.entries.push(entry);
-          if (phoneNorm) original.phones.add(phoneNorm);
+        const targetBucket = buckets[Math.min(bucketIdx, buckets.length - 1)];
+        if (entry.group_id !== targetBucket.group.id) {
+          movedCount += 1;
         }
+        targetBucket.entries.push(entry);
       }
 
       // Clear and re-insert entries cleanly inside transaction to avoid UNIQUE(group_id, slot_index) collisions

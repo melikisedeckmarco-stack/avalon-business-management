@@ -286,6 +286,7 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
         deletedEmptyGroups?: number;
         readyGroupsCount?: number;
         mergedTiers?: string[];
+        updatedGroups?: SpinGroup[];
         message?: string;
         error?: string;
       };
@@ -304,6 +305,12 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
             ),
         });
       } else {
+        const nextFocus =
+          data.updatedGroups?.find((g) => g.status === 'READY') ||
+          data.updatedGroups?.[0];
+        if (nextFocus) {
+          setSelectedGroupId(nextFocus.id);
+        }
         setFeedback({
           kind: 'ok',
           text: t(
