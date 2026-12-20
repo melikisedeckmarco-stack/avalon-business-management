@@ -276,6 +276,12 @@ export function generateBusinessPromoText(themeChoice?: string): {
   const location =
     (settings.facebookBusinessPromoLocation || '').trim() ||
     'AVALON Business Center';
+  const email =
+    (settings.facebookBusinessPromoEmail || '').trim() ||
+    'avalonpossystem@gmail.com';
+  const publicUrl =
+    (settings.facebookBusinessPromoPublicUrl || '').trim() ||
+    'https://avalon-tz.duckdns.org/hub';
 
   const choiceUpper = (themeChoice || '').trim().toUpperCase();
   const theme: BusinessPromoTheme =
@@ -305,6 +311,9 @@ export function generateBusinessPromoText(themeChoice?: string): {
       `Tunakuletea bidhaa na vifaa bora vyenye ubora wa hali ya juu kwa mahitaji yako:\n\n` +
       `${productItemsText}\n\n` +
       `✨ Huduma ya haraka, risiti halali na ukarimu wa hali ya juu!\n\n` +
+      `🌐 Fungua Hub Yetu Kuona Huduma Zote (Spin, Wi-Fi, Pesa & Maoni):\n` +
+      `${publicUrl}\n\n` +
+      `📧 Email: ${email}\n` +
       `📞 Piga / WhatsApp: ${phone}\n` +
       `📍 Tufikie: ${location}\n` +
       `Karibu tukuhudumie leo!`;
@@ -325,6 +334,9 @@ export function generateBusinessPromoText(themeChoice?: string): {
       `✅ Malipo ya Bili: LUKU ya Umeme, Maji & GePG ya Serikali\n` +
       `✅ Vifurushi vya TV: DStv, Azam TV, Startimes\n\n` +
       `Float ipo ya kutosha muda wote! Karibu upate huduma ya kiwango.\n\n` +
+      `🌐 Kituo Kikuu cha Huduma Mtandaoni (Hub & Community):\n` +
+      `${publicUrl}\n\n` +
+      `📧 Email: ${email}\n` +
       `📞 Mawasiliano: ${phone}\n` +
       `📍 Mahali: ${location}`;
 
@@ -341,8 +353,10 @@ export function generateBusinessPromoText(themeChoice?: string): {
       `Kazi zako, masomo, video na mitandao ya kijamii sasa vinakwenda kwa kasi bila kukwama:\n` +
       `🚀 Kasi ya juu ya uhakika (High Speed Internet)\n` +
       `⚡ Vifurushi vya nafuu: Saa 1, Siku Nzima, Wiki au Mwezi\n` +
-      `📲 Vocha zinapatikana papo hapo kaunta au mtandaoni\n\n` +
-      `Njoo na simu yako, laptop au tablet ufurahie intaneti bora!\n\n` +
+      `📲 Omba Vocha na uunganishwe papo hapo kupitia Hub yetu!\n\n` +
+      `🌐 Ingia hapa kuona kifurushi chako na kuomba vocha:\n` +
+      `${publicUrl}\n\n` +
+      `📧 Email: ${email}\n` +
       `📞 Ulizia Vocha: ${phone}\n` +
       `📍 Eneo la Hotspot: ${location}`;
 
@@ -355,12 +369,14 @@ export function generateBusinessPromoText(themeChoice?: string): {
 
   // PROMO theme
   const message =
-    `🎁 NUNUA BIDHAA AU FANYA MUAMALA UJISHINDIE ZAWADI — AVALON!\n\n` +
+    `🎁 NUNUA BIDHAA AU FANYA MUAMALA UJISHINDIE ZAWADI — AVALON SPIN & COMMUNITY!\n\n` +
     `Wateja wote wanaofanya manunuzi au miamala katika kituo chetu wanapata fursa maalum:\n` +
-    `🪙 Token za BURE za mchezo wa AVALON SPIN\n` +
+    `🪙 Token za BURE za mchezo wa AVALON SPIN (Watu 5 & Wanyama 20)\n` +
     `🏆 Zawadi za papo hapo za fedha taslimu na bonasi\n` +
-    `👥 Mzunguko wa uwazi na washindi wanatangazwa hadharani\n\n` +
-    `Usiondoke mikono mitupu, kila ununuzi unakupa nafasi ya ushindi!\n\n` +
+    `💬 Ukumbi wa Wateja (Community Chat) kushiriki maoni na kuona washindi wetu live!\n\n` +
+    `🌐 Cheza na ujionee kila kitu moja kwa moja kwenye Hub yetu:\n` +
+    `${publicUrl}\n\n` +
+    `📧 Email: ${email}\n` +
     `📞 Mawasiliano: ${phone}\n` +
     `📍 Mahali: ${location}`;
 

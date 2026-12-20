@@ -135,6 +135,8 @@ export interface SpinSettings {
   facebookBusinessPromoIntervalDays: number;
   facebookBusinessPromoPhone: string;
   facebookBusinessPromoLocation: string;
+  facebookBusinessPromoEmail: string;
+  facebookBusinessPromoPublicUrl: string;
   lastBusinessPromoPostedAt: string | null;
   lastBusinessPromoTheme: string | null;
   updatedAt: string;

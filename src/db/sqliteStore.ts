@@ -1728,6 +1728,14 @@ function runMigrations(db: DatabaseSync): void {
           ALTER TABLE spin_settings ADD COLUMN fb_biz_promo_location TEXT NOT NULL DEFAULT 'AVALON Business Center';
           ALTER TABLE spin_settings ADD COLUMN fb_biz_last_promo_at TEXT;
           ALTER TABLE spin_settings ADD COLUMN fb_biz_promo_last_theme TEXT NOT NULL DEFAULT '';
+          ALTER TABLE spin_settings ADD COLUMN fb_biz_promo_email TEXT NOT NULL DEFAULT 'avalonpossystem@gmail.com';
+          ALTER TABLE spin_settings ADD COLUMN fb_biz_promo_public_url TEXT NOT NULL DEFAULT 'https://avalon-tz.duckdns.org/hub';
+        `);
+      }
+      if (!hasColumn(db, 'spin_settings', 'fb_biz_promo_email')) {
+        db.exec(`
+          ALTER TABLE spin_settings ADD COLUMN fb_biz_promo_email TEXT NOT NULL DEFAULT 'avalonpossystem@gmail.com';
+          ALTER TABLE spin_settings ADD COLUMN fb_biz_promo_public_url TEXT NOT NULL DEFAULT 'https://avalon-tz.duckdns.org/hub';
         `);
       }
       db.prepare(
@@ -6589,6 +6597,8 @@ export function getSpinSettings(): SpinSettings {
         fb_biz_promo_location?: string;
         fb_biz_last_promo_at?: string | null;
         fb_biz_promo_last_theme?: string | null;
+        fb_biz_promo_email?: string;
+        fb_biz_promo_public_url?: string;
         updated_at: string;
       }
     | undefined;
@@ -6622,6 +6632,8 @@ export function getSpinSettings(): SpinSettings {
       facebookBusinessPromoIntervalDays: 3,
       facebookBusinessPromoPhone: '0613601119',
       facebookBusinessPromoLocation: 'AVALON Business Center',
+      facebookBusinessPromoEmail: 'avalonpossystem@gmail.com',
+      facebookBusinessPromoPublicUrl: 'https://avalon-tz.duckdns.org/hub',
       lastBusinessPromoPostedAt: null,
       lastBusinessPromoTheme: null,
       updatedAt: new Date().toISOString(),
@@ -6666,6 +6678,11 @@ export function getSpinSettings(): SpinSettings {
       '0613601119',
     facebookBusinessPromoLocation:
       (row.fb_biz_promo_location || '').trim() || 'AVALON Business Center',
+    facebookBusinessPromoEmail:
+      (row.fb_biz_promo_email || '').trim() || 'avalonpossystem@gmail.com',
+    facebookBusinessPromoPublicUrl:
+      (row.fb_biz_promo_public_url || '').trim() ||
+      'https://avalon-tz.duckdns.org/hub',
     lastBusinessPromoPostedAt: row.fb_biz_last_promo_at || null,
     lastBusinessPromoTheme: row.fb_biz_promo_last_theme || null,
     updatedAt: row.updated_at,
@@ -6720,6 +6737,8 @@ export function updateSpinSettings(params: {
   facebookBusinessPromoIntervalDays?: number;
   facebookBusinessPromoPhone?: string;
   facebookBusinessPromoLocation?: string;
+  facebookBusinessPromoEmail?: string;
+  facebookBusinessPromoPublicUrl?: string;
   lastBusinessPromoPostedAt?: string;
   lastBusinessPromoTheme?: string;
 }): SpinSettings {
