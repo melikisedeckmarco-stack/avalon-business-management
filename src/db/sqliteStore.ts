@@ -62,6 +62,8 @@ import {
   SPIN_COMMISSION_RATE,
   SPIN_DURATION_MS,
   SPIN_GROUP_SIZE,
+  formatSpinGroupLabel,
+  getSpinGroupTierCode,
   type AdminSpinStatePayload,
   type AnimalBetStatus,
   type AnimalRoundStatus,
@@ -1638,6 +1640,72 @@ function runMigrations(db: DatabaseSync): void {
       db.prepare(
         `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
       ).run('015_promo_spin_tokens', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const hasSpinGroupCodes = db
+    .prepare(`SELECT version FROM schema_migrations WHERE version = ?`)
+    .get('016_spin_group_tier_codes') as { version?: string } | undefined;
+
+  if (!hasSpinGroupCodes) {
+    const nowIso = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const groupCols = db
+        .prepare(`PRAGMA table_info(spin_groups)`)
+        .all() as Array<{ name: string }>;
+      const colNames = new Set(groupCols.map((c) => c.name));
+      if (!colNames.has('group_code')) {
+        db.exec(`ALTER TABLE spin_groups ADD COLUMN group_code TEXT NOT NULL DEFAULT '';`);
+      }
+      if (!colNames.has('tier_sequence')) {
+        db.exec(`ALTER TABLE spin_groups ADD COLUMN tier_sequence INTEGER NOT NULL DEFAULT 1;`);
+      }
+
+      // Backfill existing spin_groups with canonical tier codes (1A, 1B, 2A, 2B, 3A, 3B)
+      const existingGroups = db
+        .prepare(
+          `SELECT id, group_number, group_label, token_amount_tzs
+           FROM spin_groups
+           ORDER BY token_amount_tzs ASC, group_number ASC`
+        )
+        .all() as Array<{
+          id: string;
+          group_number: number;
+          group_label: string;
+          token_amount_tzs: number;
+        }>;
+      const tierSeqCounter = new Map<number, number>();
+      const updGroup = db.prepare(
+        `UPDATE spin_groups SET group_code = ?, tier_sequence = ?, group_label = ? WHERE id = ?`
+      );
+      const updAppLabel = db.prepare(
+        `UPDATE spin_applications SET group_label = ? WHERE group_id = ?`
+      );
+      const updPromoLabel = db.prepare(
+        `UPDATE promo_spin_tokens SET redeemed_group_label = ? WHERE redeemed_group_label = ?`
+      );
+
+      for (const g of existingGroups) {
+        const tierAmt = Number(g.token_amount_tzs);
+        const nextSeq = (tierSeqCounter.get(tierAmt) || 0) + 1;
+        tierSeqCounter.set(tierAmt, nextSeq);
+        const code = getSpinGroupTierCode(tierAmt);
+        const newLabel = formatSpinGroupLabel(code, nextSeq);
+        updGroup.run(code, nextSeq, newLabel, g.id);
+        updAppLabel.run(newLabel, g.id);
+        if (g.group_label && g.group_label !== newLabel) {
+          updPromoLabel.run(newLabel, g.group_label);
+        }
+      }
+
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('016_spin_group_tier_codes', nowIso);
       db.exec('COMMIT;');
     } catch (err) {
       db.exec('ROLLBACK;');
@@ -6980,6 +7048,8 @@ function mapSpinGroupRow(
   r: {
     id: string;
     group_number: number;
+    group_code?: string | null;
+    tier_sequence?: number | null;
     group_label: string;
     token_amount_tzs: number;
     max_players: number;
@@ -7004,6 +7074,12 @@ function mapSpinGroupRow(
 ): SpinGroup {
   const totalPool = Number(r.total_pool_tzs);
   const commissionTzs = Number(r.commission_tzs);
+  const tokenAmountTzs = Number(r.token_amount_tzs) as SpinTokenAmountTzs;
+  const groupCode = (r.group_code || '').trim() || getSpinGroupTierCode(tokenAmountTzs);
+  const tierSequence =
+    typeof r.tier_sequence === 'number' && r.tier_sequence >= 1
+      ? Number(r.tier_sequence)
+      : 1;
   const commissionPercent =
     typeof r.commission_percent === 'number' && r.commission_percent > 0
       ? Number(r.commission_percent)
@@ -7014,8 +7090,10 @@ function mapSpinGroupRow(
   return {
     id: r.id,
     groupNumber: Number(r.group_number),
+    groupCode,
+    tierSequence,
     groupLabel: r.group_label,
-    tokenAmountTzs: Number(r.token_amount_tzs) as SpinTokenAmountTzs,
+    tokenAmountTzs,
     maxPlayers: Number(r.max_players || SPIN_GROUP_SIZE),
     status: r.status as SpinGroupStatus,
     totalPoolTzs: totalPool,
@@ -7122,7 +7200,9 @@ export function createSpinApplication(params: {
   usedFreeToken?: boolean;
 }): SpinApplication {
   if (!ALLOWED_SPIN_TOKENS.includes(params.tokenAmountTzs)) {
-    throw new Error('Kiasi cha token lazima kiwe TZS 500, 1,000 au 2,000.');
+    throw new Error(
+      'Kiasi cha token lazima kiwe TZS 500 (1A), 1,000 (1B), 2,000 (2A), 5,000 (2B), 10,000 (3A) au 20,000 (3B).'
+    );
   }
   return withDbTransaction(() => {
     const db = ensureDb();
@@ -7207,6 +7287,88 @@ function isPlayerInRecentWinnerCooldownTx(
   );
 }
 
+function createSpinGroupRowTx(
+  db: DatabaseSync,
+  params: {
+    tokenAmountTzs: SpinTokenAmountTzs;
+    actorUserId: string;
+    nowIso: string;
+  }
+): Parameters<typeof mapSpinGroupRow>[0] {
+  const settings = getSpinSettings();
+  const maxRow = db
+    .prepare(`SELECT COALESCE(MAX(group_number), 0) AS max_num FROM spin_groups`)
+    .get() as { max_num?: number } | undefined;
+  const nextGroupNumber = Number(maxRow?.max_num || 0) + 1;
+
+  const maxSeqRow = db
+    .prepare(
+      `SELECT COALESCE(MAX(tier_sequence), 0) AS max_seq
+       FROM spin_groups
+       WHERE token_amount_tzs = ?`
+    )
+    .get(params.tokenAmountTzs) as { max_seq?: number } | undefined;
+  const nextTierSeq = Number(maxSeqRow?.max_seq || 0) + 1;
+
+  const groupCode = getSpinGroupTierCode(params.tokenAmountTzs);
+  const groupLabel = formatSpinGroupLabel(groupCode, nextTierSeq);
+  const groupId = `spgrp-${crypto.randomUUID().slice(0, 12)}`;
+  const totalPoolTzs = params.tokenAmountTzs * SPIN_GROUP_SIZE;
+  const commissionPct = settings.commissionPercent;
+  const commissionTzs = Math.round(totalPoolTzs * (commissionPct / 100));
+  const payoutTzs = totalPoolTzs - commissionTzs;
+
+  db.prepare(
+    `INSERT INTO spin_groups (
+       id, group_number, group_code, tier_sequence, group_label, token_amount_tzs, max_players, status,
+       total_pool_tzs, commission_percent, commission_tzs, payout_tzs,
+       winner_slot_index, winner_entry_id, winner_name, winner_phone,
+       payout_paid, payout_paid_at, spin_duration_ms, spin_started_at, spin_ends_at,
+       created_by_user_id, created_at, completed_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, NULL, NULL, NULL, NULL, 0, NULL, ?, NULL, NULL, ?, ?, NULL)`
+  ).run(
+    groupId,
+    nextGroupNumber,
+    groupCode,
+    nextTierSeq,
+    groupLabel,
+    params.tokenAmountTzs,
+    SPIN_GROUP_SIZE,
+    totalPoolTzs,
+    commissionPct,
+    commissionTzs,
+    payoutTzs,
+    SPIN_DURATION_MS,
+    params.actorUserId,
+    params.nowIso
+  );
+
+  return db
+    .prepare(`SELECT * FROM spin_groups WHERE id = ?`)
+    .get(groupId) as Parameters<typeof mapSpinGroupRow>[0];
+}
+
+export function createEmptySpinGroup(params: {
+  tokenAmountTzs: SpinTokenAmountTzs;
+  actorUserId: string;
+}): SpinGroup {
+  if (!ALLOWED_SPIN_TOKENS.includes(params.tokenAmountTzs)) {
+    throw new Error(
+      'Chagua kundi sahihi: 1A (500), 1B (1,000), 2A (2,000), 2B (5,000), 3A (10,000) au 3B (20,000).'
+    );
+  }
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const created = createSpinGroupRowTx(db, {
+      tokenAmountTzs: params.tokenAmountTzs,
+      actorUserId: params.actorUserId,
+      nowIso: new Date().toISOString(),
+    });
+    const [hydrated] = hydrateSpinGroups(db, [created]);
+    return hydrated;
+  });
+}
+
 function insertPlayerIntoOpenGroupTx(
   db: DatabaseSync,
   params: {
@@ -7220,96 +7382,107 @@ function insertPlayerIntoOpenGroupTx(
     usedFreeToken?: boolean;
     paymentMethod?: SpinApplication['paymentMethod'];
     paymentRef?: string | null;
+    targetGroupId?: string | null;
+    createNewGroup?: boolean;
   }
 ): { group: SpinGroup; slotIndex: number } {
   const settings = getSpinSettings();
   const phoneNorm = normalizeTzPhoneTail(params.customerPhone);
-  const inCooldown = isPlayerInRecentWinnerCooldownTx(
-    db,
-    phoneNorm,
-    params.tokenAmountTzs,
-    settings.cooldownRounds
-  );
-
-  // Find OPEN groups for this exact token tier that still have < 5 entries
-  const candidateGroups = db
-    .prepare(
-      `SELECT * FROM spin_groups
-       WHERE status = 'OPEN' AND token_amount_tzs = ?
-       ORDER BY group_number ASC`
-    )
-    .all(params.tokenAmountTzs) as Array<Parameters<typeof mapSpinGroupRow>[0]>;
-
   let targetGroup: Parameters<typeof mapSpinGroupRow>[0] | null = null;
   let currentEntriesCount = 0;
-  let skippedImmediateGroupForCooldown = false;
 
-  for (const g of candidateGroups) {
+  if (params.targetGroupId) {
+    const manualGroup = db
+      .prepare(`SELECT * FROM spin_groups WHERE id = ?`)
+      .get(params.targetGroupId) as Parameters<typeof mapSpinGroupRow>[0] | undefined;
+    if (!manualGroup) {
+      throw new Error('Kundi ulilochagua halijapatikana.');
+    }
+    if (manualGroup.status !== 'OPEN') {
+      throw new Error(`${manualGroup.group_label} haliko wazi tena (limejaa au linaendelea).`);
+    }
+    if (Number(manualGroup.token_amount_tzs) !== params.tokenAmountTzs) {
+      throw new Error(
+        `${manualGroup.group_label} ni la token ya TZS ${Number(manualGroup.token_amount_tzs).toLocaleString()} na haiendani na TZS ${params.tokenAmountTzs.toLocaleString()}.`
+      );
+    }
     const entries = db
       .prepare(`SELECT customer_phone FROM spin_group_entries WHERE group_id = ?`)
-      .all(g.id) as Array<{ customer_phone: string }>;
-    const cnt = entries.length;
-    if (cnt >= SPIN_GROUP_SIZE) continue;
-
-    // Anti-repeat #1: never allow the same phone twice in the exact same group
+      .all(manualGroup.id) as Array<{ customer_phone: string }>;
+    if (entries.length >= SPIN_GROUP_SIZE) {
+      throw new Error(`${manualGroup.group_label} tayari limejaa (5/5). Chagua kundi lingine au Auto.`);
+    }
     const alreadyInGroup =
       Boolean(phoneNorm) &&
       entries.some((e) => normalizeTzPhoneTail(e.customer_phone) === phoneNorm);
     if (alreadyInGroup) {
-      continue;
+      throw new Error(
+        `Mchezaji huyu tayari yupo kwenye ${manualGroup.group_label}. Chagua kundi lingine la bei hii.`
+      );
     }
-
-    // Anti-repeat #2: if player just won in the last cooldownRounds on this tier,
-    // skip the immediate front OPEN group so new/waiting players get a fair turn first
-    if (inCooldown && !skippedImmediateGroupForCooldown) {
-      skippedImmediateGroupForCooldown = true;
-      continue;
-    }
-
-    targetGroup = g;
-    currentEntriesCount = cnt;
-    break;
-  }
-
-  if (!targetGroup) {
-    const maxRow = db
-      .prepare(`SELECT COALESCE(MAX(group_number), 0) AS max_num FROM spin_groups`)
-      .get() as { max_num?: number } | undefined;
-    const nextGroupNumber = Number(maxRow?.max_num || 0) + 1;
-    const groupId = `spgrp-${crypto.randomUUID().slice(0, 12)}`;
-    const groupLabel = `Kundi #${nextGroupNumber}`;
-    const totalPoolTzs = params.tokenAmountTzs * SPIN_GROUP_SIZE;
-    const commissionPct = settings.commissionPercent;
-    const commissionTzs = Math.round(totalPoolTzs * (commissionPct / 100));
-    const payoutTzs = totalPoolTzs - commissionTzs;
-
-    db.prepare(
-      `INSERT INTO spin_groups (
-         id, group_number, group_label, token_amount_tzs, max_players, status,
-         total_pool_tzs, commission_percent, commission_tzs, payout_tzs,
-         winner_slot_index, winner_entry_id, winner_name, winner_phone,
-         payout_paid, payout_paid_at, spin_duration_ms, spin_started_at, spin_ends_at,
-         created_by_user_id, created_at, completed_at
-       ) VALUES (?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, NULL, NULL, NULL, NULL, 0, NULL, ?, NULL, NULL, ?, ?, NULL)`
-    ).run(
-      groupId,
-      nextGroupNumber,
-      groupLabel,
+    targetGroup = manualGroup;
+    currentEntriesCount = entries.length;
+  } else if (params.createNewGroup) {
+    targetGroup = createSpinGroupRowTx(db, {
+      tokenAmountTzs: params.tokenAmountTzs,
+      actorUserId: params.actorUserId,
+      nowIso: params.nowIso,
+    });
+    currentEntriesCount = 0;
+  } else {
+    const inCooldown = isPlayerInRecentWinnerCooldownTx(
+      db,
+      phoneNorm,
       params.tokenAmountTzs,
-      SPIN_GROUP_SIZE,
-      totalPoolTzs,
-      commissionPct,
-      commissionTzs,
-      payoutTzs,
-      SPIN_DURATION_MS,
-      params.actorUserId,
-      params.nowIso
+      settings.cooldownRounds
     );
 
-    targetGroup = db
-      .prepare(`SELECT * FROM spin_groups WHERE id = ?`)
-      .get(groupId) as Parameters<typeof mapSpinGroupRow>[0];
-    currentEntriesCount = 0;
+    // Find OPEN groups for this exact token tier that still have < 5 entries
+    const candidateGroups = db
+      .prepare(
+        `SELECT * FROM spin_groups
+         WHERE status = 'OPEN' AND token_amount_tzs = ?
+         ORDER BY tier_sequence ASC, group_number ASC`
+      )
+      .all(params.tokenAmountTzs) as Array<Parameters<typeof mapSpinGroupRow>[0]>;
+
+    let skippedImmediateGroupForCooldown = false;
+
+    for (const g of candidateGroups) {
+      const entries = db
+        .prepare(`SELECT customer_phone FROM spin_group_entries WHERE group_id = ?`)
+        .all(g.id) as Array<{ customer_phone: string }>;
+      const cnt = entries.length;
+      if (cnt >= SPIN_GROUP_SIZE) continue;
+
+      // Anti-repeat #1: never allow the same phone twice in the exact same group
+      const alreadyInGroup =
+        Boolean(phoneNorm) &&
+        entries.some((e) => normalizeTzPhoneTail(e.customer_phone) === phoneNorm);
+      if (alreadyInGroup) {
+        continue;
+      }
+
+      // Anti-repeat #2: if player just won in the last cooldownRounds on this tier,
+      // skip the immediate front OPEN group so new/waiting players get a fair turn first
+      if (inCooldown && !skippedImmediateGroupForCooldown) {
+        skippedImmediateGroupForCooldown = true;
+        continue;
+      }
+
+      targetGroup = g;
+      currentEntriesCount = cnt;
+      break;
+    }
+
+    if (!targetGroup) {
+      targetGroup = createSpinGroupRowTx(db, {
+        tokenAmountTzs: params.tokenAmountTzs,
+        actorUserId: params.actorUserId,
+        nowIso: params.nowIso,
+      });
+      currentEntriesCount = 0;
+    }
   }
 
   const slotIndex = currentEntriesCount;
@@ -7746,6 +7919,9 @@ export function approveSpinApplicationToGroup(params: {
   actorName: string;
   paymentMethod?: SpinApplication['paymentMethod'];
   paymentRef?: string | null;
+  targetGroupId?: string | null;
+  createNewGroup?: boolean;
+  overrideTokenAmountTzs?: SpinTokenAmountTzs | null;
 }): { application: SpinApplication; group: SpinGroup } {
   return withDbTransaction(() => {
     const db = ensureDb();
@@ -7758,7 +7934,35 @@ export function approveSpinApplicationToGroup(params: {
     if (appRow.status !== 'PENDING') {
       throw new Error('Ombi hili tayari limeshashughulikiwa.');
     }
-    const tokenAmount = Number(appRow.token_amount_tzs) as SpinTokenAmountTzs;
+
+    let tokenAmount = Number(appRow.token_amount_tzs) as SpinTokenAmountTzs;
+    const isLockedPayment =
+      appRow.payment_method === 'PROMO_PURCHASE' ||
+      appRow.payment_method === 'LOYALTY_FREE' ||
+      appRow.payment_method === 'PAYMENT_WEBHOOK' ||
+      Boolean(appRow.payment_ref);
+
+    // Allow attendant to match counter cash payment to chosen group tier if payment is not locked
+    if (!isLockedPayment) {
+      if (params.overrideTokenAmountTzs && ALLOWED_SPIN_TOKENS.includes(params.overrideTokenAmountTzs)) {
+        tokenAmount = params.overrideTokenAmountTzs;
+      } else if (params.targetGroupId) {
+        const chosenGroup = db
+          .prepare(`SELECT token_amount_tzs FROM spin_groups WHERE id = ?`)
+          .get(params.targetGroupId) as { token_amount_tzs?: number } | undefined;
+        const chosenTier = Number(chosenGroup?.token_amount_tzs) as SpinTokenAmountTzs;
+        if (chosenGroup && ALLOWED_SPIN_TOKENS.includes(chosenTier) && chosenTier !== tokenAmount) {
+          tokenAmount = chosenTier;
+        }
+      }
+      if (tokenAmount !== Number(appRow.token_amount_tzs)) {
+        db.prepare(`UPDATE spin_applications SET token_amount_tzs = ? WHERE id = ?`).run(
+          tokenAmount,
+          appRow.id
+        );
+      }
+    }
+
     if (!ALLOWED_SPIN_TOKENS.includes(tokenAmount)) {
       throw new Error('Kiasi cha token si sahihi.');
     }
@@ -7774,6 +7978,8 @@ export function approveSpinApplicationToGroup(params: {
       usedFreeToken: Number(appRow.used_free_token || 0) === 1,
       paymentMethod: params.paymentMethod,
       paymentRef: params.paymentRef,
+      targetGroupId: params.targetGroupId || null,
+      createNewGroup: Boolean(params.createNewGroup),
     });
 
     const updatedAppRow = db
@@ -7792,9 +7998,13 @@ export function createAndAddDirectSpinPlayer(params: {
   tokenAmountTzs: SpinTokenAmountTzs;
   actorUserId: string;
   actorName: string;
+  targetGroupId?: string | null;
+  createNewGroup?: boolean;
 }): { application: SpinApplication; group: SpinGroup } {
   if (!ALLOWED_SPIN_TOKENS.includes(params.tokenAmountTzs)) {
-    throw new Error('Kiasi cha token lazima kiwe TZS 500, 1,000 au 2,000.');
+    throw new Error(
+      'Kiasi cha token lazima kiwe TZS 500 (1A), 1,000 (1B), 2,000 (2A), 5,000 (2B), 10,000 (3A) au 20,000 (3B).'
+    );
   }
   return withDbTransaction(() => {
     const db = ensureDb();
@@ -7842,6 +8052,8 @@ export function createAndAddDirectSpinPlayer(params: {
       nowIso,
       usedFreeToken: false,
       paymentMethod: 'COUNTER',
+      targetGroupId: params.targetGroupId || null,
+      createNewGroup: Boolean(params.createNewGroup),
     });
 
     const updatedAppRow = db
@@ -8240,7 +8452,9 @@ export function createAnimalSpinBet(params: {
   paymentMethod?: string;
 }): AnimalSpinBet {
   if (!ALLOWED_SPIN_TOKENS.includes(params.amountTzs)) {
-    throw new Error('Kiasi cha bashiri lazima kiwe TZS 500, 1,000 au 2,000.');
+    throw new Error(
+      'Kiasi cha bashiri lazima kiwe TZS 500, 1,000, 2,000, 5,000, 10,000 au 20,000.'
+    );
   }
   const animal = SAFARI_ANIMALS[params.animalIndex];
   if (!animal) {

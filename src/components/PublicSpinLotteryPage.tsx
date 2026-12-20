@@ -21,6 +21,7 @@ import {
   ALLOWED_SPIN_TOKENS,
   SAFARI_ANIMALS,
   SPIN_GROUP_SIZE,
+  getSpinGroupTierCode,
   type AnimalSpinBet,
   type AnimalSpinRound,
   type PlayerLoyaltyStatus,
@@ -534,8 +535,8 @@ export const PublicSpinLotteryPage: React.FC<PublicSpinLotteryPageProps> = ({
                   </h1>
                   <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
                     {t(
-                      `Omba token ya TZS 500, 1,000 au 2,000, lipa kaunta au kupitia Lipa Namba (${lipaNambaNumber}). Watu 5 wakikamilika, gurudumu linazunguka sekunde 40 na mshindi anapokea ${winnerPercent}% (baada ya makato ya ${commissionPercent}%).`,
-                      `Request a TZS 500, 1,000, or 2,000 token and pay via counter or Lipa Namba (${lipaNambaNumber}). At 5/5 players, the wheel spins for 40 seconds and the winner takes ${winnerPercent}% (after ${commissionPercent}% fee).`
+                      `Chagua token kuanzia 1A (500), 1B (1,000), 2A (2,000), 2B (5,000), 3A (10,000) hadi 3B (20,000). Mfumo unakuweka kiotomatiki kwenye kundi husika ambalo halijajaa (kiwango cha juu watu 5 kwa kundi), na mshindi anapokea ${winnerPercent}%.`,
+                      `Choose your tier from 1A (500) to 3B (20,000). The system places you automatically into the matching open group (max 5 players per group), and the winner takes ${winnerPercent}% after ${commissionPercent}% fee.`
                     )}
                   </p>
                 </div>
@@ -794,8 +795,8 @@ export const PublicSpinLotteryPage: React.FC<PublicSpinLotteryPageProps> = ({
                   </h1>
                   <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
                     {t(
-                      `Chagua mnyama unayemwamini (Simba, Tembo, Chui, Twiga...) na weka kiasi cha TZS 500, 1,000 au 2,000. Mshale ukisimama kwenye mnyama wako, mshindi/washindi wanagawana ${animalWinnerPercent}% ya dimbwi lote!`,
-                      `Pick your lucky animal and stake TZS 500, 1,000 or 2,000. If the wheel stops on your animal, winners share ${animalWinnerPercent}% of the total round pool!`
+                      `Chagua mnyama unayemwamini (Simba, Tembo, Chui, Twiga...) na weka kiasi cha TZS 500 hadi 20,000. Mshale ukisimama kwenye mnyama wako, mshindi/washindi wanagawana ${animalWinnerPercent}% ya dimbwi lote!`,
+                      `Pick your lucky animal and stake TZS 500 to 20,000. If the wheel stops on your animal, winners share ${animalWinnerPercent}% of the total round pool!`
                     )}
                   </p>
                 </div>
@@ -958,29 +959,58 @@ export const PublicSpinLotteryPage: React.FC<PublicSpinLotteryPageProps> = ({
                   </p>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                   {ALLOWED_SPIN_TOKENS.map((tier) => {
+                    const tierCode = getSpinGroupTierCode(tier);
                     const pool = tier * SPIN_GROUP_SIZE;
                     const prize = pool - Math.round(pool * (commissionPercent / 100));
                     const active = selectedToken === tier;
+                    const openForTier = (spinState?.activeGroups || []).find(
+                      (g) =>
+                        g.status === 'OPEN' &&
+                        g.tokenAmountTzs === tier &&
+                        g.entries.length < SPIN_GROUP_SIZE
+                    );
                     return (
                       <button
                         key={tier}
                         type="button"
-                        onClick={() => setSelectedToken(tier)}
+                        onClick={() => {
+                          setSelectedToken(tier);
+                          if (openForTier) {
+                            setSelectedGroupId(openForTier.id);
+                          }
+                        }}
                         className={`rounded-xl p-3 border text-left cursor-pointer transition-colors tabular-nums ${
                           active
                             ? 'bg-[#071942] border-[#071942] text-white'
                             : 'bg-slate-50 border-slate-200 text-slate-900 hover:bg-slate-100'
                         }`}
                       >
-                        <div className={`text-[11px] font-bold ${active ? 'text-amber-300' : 'text-slate-500'}`}>
-                          TOKEN
+                        <div className="flex items-center justify-between gap-1">
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-extrabold ${
+                              active ? 'bg-amber-400 text-[#071942]' : 'bg-[#071942] text-amber-400'
+                            }`}
+                          >
+                            {tierCode}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold ${
+                              active ? 'text-blue-200' : 'text-slate-500'
+                            }`}
+                          >
+                            {openForTier ? `${openForTier.entries.length}/5` : t('0/5', '0/5')}
+                          </span>
                         </div>
-                        <div className="font-mono text-base sm:text-lg font-extrabold mt-0.5">
+                        <div className="font-mono text-sm sm:text-base font-extrabold mt-1">
                           {formatTzs(tier)}
                         </div>
-                        <div className={`text-[11px] mt-1 ${active ? 'text-emerald-300' : 'text-emerald-700'} font-semibold`}>
+                        <div
+                          className={`text-[11px] mt-0.5 ${
+                            active ? 'text-emerald-300' : 'text-emerald-700'
+                          } font-semibold`}
+                        >
                           {t('Shinda', 'Win')} {formatTzs(prize)}
                         </div>
                       </button>
@@ -990,6 +1020,7 @@ export const PublicSpinLotteryPage: React.FC<PublicSpinLotteryPageProps> = ({
 
                 <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2 tabular-nums">
                   <span>
+                    <strong>{getSpinGroupTierCode(selectedToken)}</strong> &middot;{' '}
                     {t('Watu 5 ×', '5 Players ×')} <strong>{formatTzs(selectedToken)}</strong> ={' '}
                     <strong>{formatTzs(previewPool)}</strong>
                   </span>

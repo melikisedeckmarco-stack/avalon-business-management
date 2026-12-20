@@ -426,8 +426,8 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                 </div>
                 <h3 className="font-display text-xl sm:text-2xl font-extrabold">
                   {t(
-                    'Omba Token ya 500, 1,000 au 2,000 TZS — Zungusha Gurudumu Ushinde!',
-                    'Request a 500, 1,000, or 2,000 TZS Token — Spin the Wheel & Win!'
+                    'Chagua Kundi 1A–3B (TZS 500 hadi 20,000) — Zungusha Gurudumu Ushinde!',
+                    'Choose Group 1A–3B (TZS 500 to 20,000) — Spin the Wheel & Win!'
                   )}
                 </h3>
                 <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">

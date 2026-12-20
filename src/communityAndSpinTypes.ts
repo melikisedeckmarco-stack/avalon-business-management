@@ -23,9 +23,31 @@ export interface CommunityPost {
   createdAt: string;
 }
 
-export type SpinTokenAmountTzs = 500 | 1000 | 2000;
+export type SpinTokenAmountTzs = 500 | 1000 | 2000 | 5000 | 10000 | 20000;
 
-export const ALLOWED_SPIN_TOKENS: readonly SpinTokenAmountTzs[] = [500, 1000, 2000];
+export const ALLOWED_SPIN_TOKENS: readonly SpinTokenAmountTzs[] = [
+  500, 1000, 2000, 5000, 10000, 20000,
+];
+
+export const SPIN_GROUP_TIER_CODES: Record<SpinTokenAmountTzs, string> = {
+  500: '1A',
+  1000: '1B',
+  2000: '2A',
+  5000: '2B',
+  10000: '3A',
+  20000: '3B',
+};
+
+export function getSpinGroupTierCode(tokenAmountTzs: number): string {
+  return SPIN_GROUP_TIER_CODES[tokenAmountTzs as SpinTokenAmountTzs] || '1A';
+}
+
+export function formatSpinGroupLabel(tierCode: string, tierSequence: number): string {
+  const safeCode = tierCode || '1A';
+  const seq = Number.isFinite(tierSequence) && tierSequence >= 1 ? Math.floor(tierSequence) : 1;
+  return seq <= 1 ? `Kundi ${safeCode}` : `Kundi ${safeCode}-${seq}`;
+}
+
 export const SPIN_GROUP_SIZE = 5;
 export const SPIN_DURATION_MS = 40_000;
 export const SPIN_COMMISSION_RATE = 0.15;
@@ -69,7 +91,9 @@ export interface SpinGroupEntry {
 export interface SpinGroup {
   id: string;
   groupNumber: number;
-  groupLabel: string; // e.g. "Kundi #1"
+  groupCode: string; // e.g. "1A", "1B", "2A", "2B", "3A", "3B"
+  tierSequence: number; // 1 => "Kundi 1A", 2 => "Kundi 1A-2", ...
+  groupLabel: string; // e.g. "Kundi 1A"
   tokenAmountTzs: SpinTokenAmountTzs;
   maxPlayers: number; // always 5
   status: SpinGroupStatus;

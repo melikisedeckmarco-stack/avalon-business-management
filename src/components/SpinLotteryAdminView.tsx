@@ -23,6 +23,7 @@ import {
   ALLOWED_SPIN_TOKENS,
   SAFARI_ANIMALS,
   SPIN_GROUP_SIZE,
+  getSpinGroupTierCode,
   type AdminSpinStatePayload,
   type AnimalSpinRound,
   type SpinGroup,
@@ -72,6 +73,10 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
   const [walkInName, setWalkInName] = useState('');
   const [walkInPhone, setWalkInPhone] = useState('');
   const [walkInToken, setWalkInToken] = useState<SpinTokenAmountTzs>(1000);
+  const [walkInGroupChoice, setWalkInGroupChoice] = useState<string>('AUTO');
+  const [appGroupChoices, setAppGroupChoices] = useState<Record<string, string>>({});
+  const [groupFilterCode, setGroupFilterCode] = useState<string>('ALL');
+  const [newGroupTier, setNewGroupTier] = useState<SpinTokenAmountTzs>(500);
 
   // 20-animal Walk-in direct add
   const [walkInAnimalName, setWalkInAnimalName] = useState('');
@@ -235,19 +240,60 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
   // Handlers: 5-Player Spin
   // -------------------------------------------------------------------------
 
+  const handleCreateEmptyGroup = async (tierAmount: SpinTokenAmountTzs) => {
+    if (isReadOnly) return;
+    setBusyId('create-group');
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/spin/groups', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tokenAmountTzs: tierAmount }),
+      });
+      const data = (await res.json()) as { group?: SpinGroup; error?: string };
+      if (!res.ok || !data.group) {
+        setFeedback({ kind: 'err', text: data.error || 'Imeshindwa kufungua kundi jipya.' });
+        return;
+      }
+      setSelectedGroupId(data.group.id);
+      setGroupFilterCode('ALL');
+      setFeedback({
+        kind: 'ok',
+        text: `${data.group.groupLabel} (${formatTzs(data.group.tokenAmountTzs)}) limefunguliwa likiwa wazi (0/5).`,
+      });
+      await loadState();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleAddApplication = async (appId: string) => {
     if (isReadOnly) return;
     setBusyId(appId);
     setFeedback(null);
     try {
+      const choice = appGroupChoices[appId] || 'AUTO';
+      const payload: { targetGroupId?: string; createNewGroup?: boolean } =
+        choice === 'NEW'
+          ? { createNewGroup: true }
+          : choice !== 'AUTO'
+          ? { targetGroupId: choice }
+          : {};
       const res = await authFetch(`/api/spin/applications/${encodeURIComponent(appId)}/add`, {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
       });
       const data = (await res.json()) as { group?: SpinGroup; error?: string };
       if (!res.ok || !data.group) {
         setFeedback({ kind: 'err', text: data.error || 'Imeshindwa kumuongeza mchezaji.' });
         return;
       }
+      setAppGroupChoices((prev) => {
+        const next = { ...prev };
+        delete next[appId];
+        return next;
+      });
       setSelectedGroupId(data.group.id);
       setFeedback({
         kind: 'ok',
@@ -285,14 +331,26 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
     setBusyId('walk-in');
     setFeedback(null);
     try {
+      const payload: {
+        customerName: string;
+        customerPhone: string;
+        tokenAmountTzs: SpinTokenAmountTzs;
+        targetGroupId?: string;
+        createNewGroup?: boolean;
+      } = {
+        customerName: walkInName.trim(),
+        customerPhone: walkInPhone.trim(),
+        tokenAmountTzs: walkInToken,
+      };
+      if (walkInGroupChoice === 'NEW') {
+        payload.createNewGroup = true;
+      } else if (walkInGroupChoice !== 'AUTO') {
+        payload.targetGroupId = walkInGroupChoice;
+      }
       const res = await authFetch('/api/spin/applications/direct-add', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          customerName: walkInName.trim(),
-          customerPhone: walkInPhone.trim(),
-          tokenAmountTzs: walkInToken,
-        }),
+        body: JSON.stringify(payload),
       });
       const data = (await res.json()) as { group?: SpinGroup; error?: string };
       if (!res.ok || !data.group) {
@@ -301,6 +359,7 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
       }
       setWalkInName('');
       setWalkInPhone('');
+      setWalkInGroupChoice('AUTO');
       setSelectedGroupId(data.group.id);
       setFeedback({
         kind: 'ok',
@@ -792,31 +851,73 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                     className="h-10 px-3 rounded-xl border border-slate-300 font-mono text-sm"
                   />
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="inline-flex rounded-xl bg-slate-100 p-1 gap-1">
-                    {ALLOWED_SPIN_TOKENS.map((tier) => (
-                      <button
-                        key={tier}
-                        type="button"
-                        onClick={() => setWalkInToken(tier)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer tabular-nums ${
-                          walkInToken === tier
-                            ? 'bg-royal-950 text-amber-400'
-                            : 'text-slate-700 hover:bg-white'
-                        }`}
-                      >
-                        {tier}
-                      </button>
-                    ))}
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {ALLOWED_SPIN_TOKENS.map((tier) => {
+                      const tierCode = getSpinGroupTierCode(tier);
+                      return (
+                        <button
+                          key={tier}
+                          type="button"
+                          onClick={() => {
+                            setWalkInToken(tier);
+                            setWalkInGroupChoice('AUTO');
+                          }}
+                          className={`px-2 py-2 rounded-xl text-xs font-bold cursor-pointer tabular-nums border transition-colors ${
+                            walkInToken === tier
+                              ? 'bg-royal-950 text-amber-400 border-royal-950'
+                              : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          <span className="font-extrabold">{tierCode}</span>
+                          <span className="opacity-70"> · </span>
+                          <span className="font-mono">{tier.toLocaleString()}</span>
+                        </button>
+                      );
+                    })}
                   </div>
-                  <button
-                    type="submit"
-                    disabled={busyId === 'walk-in'}
-                    className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>{t('Add Kwenye Kundi', 'Add to Group')}</span>
-                  </button>
+
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                    <select
+                      aria-label={t('Chagua Kundi', 'Select Group')}
+                      value={walkInGroupChoice}
+                      onChange={(e) => setWalkInGroupChoice(e.target.value)}
+                      className="flex-1 h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-royal-950"
+                    >
+                      <option value="AUTO">
+                        {t(
+                          `Auto (${getSpinGroupTierCode(walkInToken)} · Kundi ambalo halijajaa)`,
+                          `Auto (${getSpinGroupTierCode(walkInToken)} · Next open group)`
+                        )}
+                      </option>
+                      {(adminState?.allGroups || [])
+                        .filter(
+                          (g) =>
+                            g.status === 'OPEN' &&
+                            g.tokenAmountTzs === walkInToken &&
+                            g.entries.length < SPIN_GROUP_SIZE
+                        )
+                        .map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.groupLabel} · {formatTzs(g.tokenAmountTzs)} ({g.entries.length}/5)
+                          </option>
+                        ))}
+                      <option value="NEW">
+                        {t(
+                          `+ Fungua Kundi Jipya la ${getSpinGroupTierCode(walkInToken)}`,
+                          `+ Open New ${getSpinGroupTierCode(walkInToken)} Group`
+                        )}
+                      </option>
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={busyId === 'walk-in'}
+                      className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>{t('Add Kwenye Kundi', 'Add to Group')}</span>
+                    </button>
+                  </div>
                 </div>
               </form>
             )}
@@ -834,63 +935,176 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                   {t('Hakuna maombi mapya yaliyosubiri.', 'No pending token requests.')}
                 </div>
               ) : (
-                <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
-                  {pendingApps.map((app) => (
-                    <div
-                      key={app.id}
-                      className="rounded-xl border border-slate-200 p-3 space-y-2 bg-slate-50/70"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="font-bold text-sm text-royal-950">{app.customerName}</div>
-                          <div className="font-mono text-xs text-slate-600">
-                            {app.customerPhone} &middot; {app.requestCode}
+                <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+                  {pendingApps.map((app) => {
+                    const appTierCode = getSpinGroupTierCode(app.tokenAmountTzs);
+                    const matchingOpenGroups = (adminState?.allGroups || []).filter(
+                      (g) =>
+                        g.status === 'OPEN' &&
+                        g.tokenAmountTzs === app.tokenAmountTzs &&
+                        g.entries.length < SPIN_GROUP_SIZE
+                    );
+                    const otherOpenGroups =
+                      app.paymentMethod === 'COUNTER' && !app.paymentRef
+                        ? (adminState?.allGroups || []).filter(
+                            (g) =>
+                              g.status === 'OPEN' &&
+                              g.tokenAmountTzs !== app.tokenAmountTzs &&
+                              g.entries.length < SPIN_GROUP_SIZE
+                          )
+                        : [];
+                    const selectedChoice = appGroupChoices[app.id] || 'AUTO';
+                    return (
+                      <div
+                        key={app.id}
+                        className="rounded-xl border border-slate-200 p-3 space-y-2 bg-slate-50/70"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-bold text-sm text-royal-950">
+                                {app.customerName}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-royal-950 text-amber-400 font-mono text-[10px] font-extrabold">
+                                {appTierCode}
+                              </span>
+                            </div>
+                            <div className="font-mono text-xs text-slate-600">
+                              {app.customerPhone} &middot; {app.requestCode}
+                            </div>
+                            <div className="text-[11px] font-semibold text-blue-800 mt-0.5">
+                              {app.paymentMethod === 'LIPA_NAMBA_SMS'
+                                ? t('Njia: Lipa Namba (Inasubiri SMS)', 'Method: Lipa Namba Auto')
+                                : t('Njia: Pesa ya Kaunta', 'Method: Counter Cash')}
+                            </div>
                           </div>
-                          <div className="text-[11px] font-semibold text-blue-800 mt-0.5">
-                            {app.paymentMethod === 'LIPA_NAMBA_SMS'
-                              ? t('Njia: Lipa Namba (Inasubiri SMS)', 'Method: Lipa Namba Auto')
-                              : t('Njia: Pesa ya Kaunta', 'Method: Counter Cash')}
+                          <div className="font-mono text-sm font-extrabold text-amber-700 tabular-nums">
+                            {formatTzs(app.tokenAmountTzs)}
                           </div>
                         </div>
-                        <div className="font-mono text-sm font-extrabold text-amber-700 tabular-nums">
-                          {formatTzs(app.tokenAmountTzs)}
-                        </div>
-                      </div>
 
-                      {!isReadOnly && (
-                        <div className="flex items-center gap-2 pt-1">
-                          <button
-                            type="button"
-                            disabled={busyId === app.id}
-                            onClick={() => void handleAddApplication(app.id)}
-                            className="flex-1 h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>{t('Add (Thibitisha)', 'Add to Group')}</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyId === app.id}
-                            onClick={() => void handleRejectApplication(app.id)}
-                            className="h-9 px-3 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <XCircle className="w-3.5 h-3.5" />
-                            <span>{t('Kataa', 'Reject')}</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ))}
+                        {!isReadOnly && (
+                          <div className="space-y-2 pt-1">
+                            <select
+                              aria-label={t('Chagua Kundi la Kumweka', 'Choose Target Group')}
+                              value={selectedChoice}
+                              onChange={(e) =>
+                                setAppGroupChoices((prev) => ({
+                                  ...prev,
+                                  [app.id]: e.target.value,
+                                }))
+                              }
+                              className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-royal-950"
+                            >
+                              <option value="AUTO">
+                                {t(
+                                  `Auto (${appTierCode} · ${formatTzs(app.tokenAmountTzs)})`,
+                                  `Auto (${appTierCode} · ${formatTzs(app.tokenAmountTzs)})`
+                                )}
+                              </option>
+                              {matchingOpenGroups.map((g) => (
+                                <option key={g.id} value={g.id}>
+                                  {g.groupLabel} · {formatTzs(g.tokenAmountTzs)} ({g.entries.length}/5)
+                                </option>
+                              ))}
+                              <option value="NEW">
+                                {t(
+                                  `+ Fungua Kundi Jipya la ${appTierCode}`,
+                                  `+ Open New ${appTierCode} Group`
+                                )}
+                              </option>
+                              {otherOpenGroups.length > 0 && (
+                                <optgroup label={t('Badili Kundi/Bei (Kaunta)', 'Switch Group/Tier (Cash)')}>
+                                  {otherOpenGroups.map((g) => (
+                                    <option key={g.id} value={g.id}>
+                                      {g.groupLabel} · {formatTzs(g.tokenAmountTzs)} ({g.entries.length}/5)
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                            </select>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={busyId === app.id}
+                                onClick={() => void handleAddApplication(app.id)}
+                                className="flex-1 h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>{t('Add (Thibitisha)', 'Add to Group')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyId === app.id}
+                                onClick={() => void handleRejectApplication(app.id)}
+                                className="h-9 px-3 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                <span>{t('Kataa', 'Reject')}</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
 
             <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3">
-              <div className="flex items-center gap-2">
-                <Users className="w-4 h-4 text-royal-950" />
-                <h2 className="font-display text-base font-extrabold text-royal-950">
-                  {t('Makundi Yote', 'All Groups')}
-                </h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Users className="w-4 h-4 text-royal-950" />
+                  <h2 className="font-display text-base font-extrabold text-royal-950">
+                    {t('Makundi Yote', 'All Groups')}
+                  </h2>
+                </div>
+                {!isReadOnly && (
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label={t('Chagua Aina ya Kundi Jipya', 'New Group Tier')}
+                      value={newGroupTier}
+                      onChange={(e) => setNewGroupTier(Number(e.target.value) as SpinTokenAmountTzs)}
+                      className="h-8 px-2 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-royal-950"
+                    >
+                      {ALLOWED_SPIN_TOKENS.map((tier) => (
+                        <option key={tier} value={tier}>
+                          {getSpinGroupTierCode(tier)} · {tier.toLocaleString()}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={busyId === 'create-group'}
+                      onClick={() => void handleCreateEmptyGroup(newGroupTier)}
+                      className="h-8 px-2.5 rounded-lg bg-royal-950 hover:bg-royal-800 disabled:opacity-50 text-amber-400 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>{t('Fungua', 'Open')}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Tier Code Filter */}
+              <div className="flex flex-wrap gap-1">
+                {(['ALL', ...ALLOWED_SPIN_TOKENS.map((tAmt) => getSpinGroupTierCode(tAmt))] as const).map(
+                  (code) => (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() => setGroupFilterCode(code)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                        groupFilterCode === code
+                          ? 'bg-royal-950 text-amber-400'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      {code === 'ALL' ? t('Yote', 'All') : code}
+                    </button>
+                  )
+                )}
               </div>
 
               {!adminState || adminState.allGroups.length === 0 ? (
@@ -899,58 +1113,69 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                 </p>
               ) : (
                 <div className="space-y-2 max-h-[360px] overflow-y-auto pr-1">
-                  {adminState.allGroups.map((g) => {
-                    const isSelected = stageGroup?.id === g.id;
-                    return (
-                      <div
-                        key={g.id}
-                        onClick={() => setSelectedGroupId(g.id)}
-                        className={`rounded-xl border p-3 cursor-pointer transition-colors space-y-2 ${
-                          isSelected
-                            ? 'bg-blue-50 border-royal-900'
-                            : 'bg-white border-slate-200 hover:bg-slate-50'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <div className="font-extrabold text-royal-950">
-                            {g.groupLabel} &middot;{' '}
-                            <span className="font-mono">{formatTzs(g.tokenAmountTzs)}</span>
+                  {adminState.allGroups
+                    .filter((g) => {
+                      if (groupFilterCode === 'ALL') return true;
+                      const gCode = g.groupCode || getSpinGroupTierCode(g.tokenAmountTzs);
+                      return gCode === groupFilterCode;
+                    })
+                    .map((g) => {
+                      const isSelected = stageGroup?.id === g.id;
+                      const gCode = g.groupCode || getSpinGroupTierCode(g.tokenAmountTzs);
+                      return (
+                        <div
+                          key={g.id}
+                          onClick={() => setSelectedGroupId(g.id)}
+                          className={`rounded-xl border p-3 cursor-pointer transition-colors space-y-2 ${
+                            isSelected
+                              ? 'bg-blue-50 border-royal-900'
+                              : 'bg-white border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-1.5 font-extrabold text-royal-950">
+                              <span className="px-1.5 py-0.5 rounded bg-royal-950 text-amber-400 font-mono text-[10px]">
+                                {gCode}
+                              </span>
+                              <span>{g.groupLabel}</span>
+                              <span>&middot;</span>
+                              <span className="font-mono">{formatTzs(g.tokenAmountTzs)}</span>
+                            </div>
+                            <span className="font-bold tabular-nums text-royal-800">
+                              {g.status === 'READY'
+                                ? t('TAYARI 5/5', 'READY 5/5')
+                                : g.status === 'SPINNING'
+                                ? t('INAZUNGUKA', 'SPINNING')
+                                : g.status === 'COMPLETED'
+                                ? t('IMEKAMILIKA', 'DONE')
+                                : `${g.entries.length}/5`}
+                            </span>
                           </div>
-                          <span className="font-bold tabular-nums text-royal-800">
-                            {g.status === 'READY'
-                              ? t('TAYARI 5/5', 'READY 5/5')
-                              : g.status === 'SPINNING'
-                              ? t('INAZUNGUKA', 'SPINNING')
-                              : g.status === 'COMPLETED'
-                              ? t('IMEKAMILIKA', 'DONE')
-                              : `${g.entries.length}/5`}
-                          </span>
+
+                          {g.status === 'READY' && !isReadOnly && (
+                            <button
+                              type="button"
+                              disabled={busyId === `play-${g.id}`}
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                void handlePlaySpin(g.id);
+                              }}
+                              className="w-full h-9 rounded-lg bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <Play className="w-3.5 h-3.5 fill-current" />
+                              <span>{t('Play Spin (Sekunde 40)', 'Play Spin (40s)')}</span>
+                            </button>
+                          )}
+
+                          {g.status === 'COMPLETED' && g.winnerName && (
+                            <div className="text-[11px] text-slate-700 tabular-nums">
+                              {t('Mshindi:', 'Winner:')} <strong>{g.winnerName}</strong> ({g.winnerPhone}) &middot;{' '}
+                              {formatTzs(g.payoutTzs)} {g.payoutPaid ? '· Amelipwa' : '· Hajalipwa'}
+                            </div>
+                          )}
                         </div>
-
-                        {g.status === 'READY' && !isReadOnly && (
-                          <button
-                            type="button"
-                            disabled={busyId === `play-${g.id}`}
-                            onClick={(ev) => {
-                              ev.stopPropagation();
-                              void handlePlaySpin(g.id);
-                            }}
-                            className="w-full h-9 rounded-lg bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                          >
-                            <Play className="w-3.5 h-3.5 fill-current" />
-                            <span>{t('Play Spin (Sekunde 40)', 'Play Spin (40s)')}</span>
-                          </button>
-                        )}
-
-                        {g.status === 'COMPLETED' && g.winnerName && (
-                          <div className="text-[11px] text-slate-700 tabular-nums">
-                            {t('Mshindi:', 'Winner:')} <strong>{g.winnerName}</strong> ({g.winnerPhone}) &middot;{' '}
-                            {formatTzs(g.payoutTzs)} {g.payoutPaid ? '· Amelipwa' : '· Hajalipwa'}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
                 </div>
               )}
             </div>
@@ -1708,20 +1933,20 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     {t('Thamani ya Promo Token (Chaguo-Msingi)', 'Default Promo Token Tier')}
                   </label>
-                  <div className="flex gap-1">
+                  <div className="grid grid-cols-3 gap-1">
                     {ALLOWED_SPIN_TOKENS.map((tier) => (
                       <button
                         key={tier}
                         type="button"
                         disabled={!canEditSettings}
                         onClick={() => setCfgPromoDefaultTier(tier)}
-                        className={`flex-1 h-10 rounded-xl text-xs font-bold cursor-pointer tabular-nums ${
+                        className={`h-9 rounded-lg text-[11px] font-bold cursor-pointer tabular-nums ${
                           cfgPromoDefaultTier === tier
                             ? 'bg-royal-950 text-amber-400'
                             : 'bg-slate-100 text-slate-700'
                         }`}
                       >
-                        {tier}
+                        {tier.toLocaleString()}
                       </button>
                     ))}
                   </div>
@@ -1833,19 +2058,19 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                     />
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="inline-flex rounded-lg bg-white border border-slate-200 p-0.5 gap-0.5">
+                    <div className="flex flex-wrap rounded-lg bg-white border border-slate-200 p-0.5 gap-0.5">
                       {ALLOWED_SPIN_TOKENS.map((tier) => (
                         <button
                           key={tier}
                           type="button"
                           onClick={() => setManualPromoTier(tier)}
-                          className={`px-2.5 py-1 rounded-md text-xs font-bold cursor-pointer ${
+                          className={`px-2 py-1 rounded-md text-[11px] font-bold cursor-pointer tabular-nums ${
                             manualPromoTier === tier
                               ? 'bg-royal-950 text-amber-400'
                               : 'text-slate-700'
                           }`}
                         >
-                          {tier}
+                          {tier.toLocaleString()}
                         </button>
                       ))}
                     </div>

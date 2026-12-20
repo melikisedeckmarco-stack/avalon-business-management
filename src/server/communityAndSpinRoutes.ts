@@ -19,6 +19,7 @@ import {
   createAnimalSpinBet,
   createCommunityComment,
   createCommunityPost,
+  createEmptySpinGroup,
   createSpinApplication,
   deleteCommunityComment,
   deleteCommunityPost,
@@ -558,7 +559,8 @@ export function registerCommunityAndSpinRoutes(
     }
     if (!ALLOWED_SPIN_TOKENS.includes(rawAmount as SpinTokenAmountTzs)) {
       res.status(400).json({
-        error: 'Chagua kiasi sahihi cha Spin Token: TZS 500, TZS 1,000, au TZS 2,000.',
+        error:
+          'Chagua kiasi sahihi cha Spin Token: TZS 500 (1A), 1,000 (1B), 2,000 (2A), 5,000 (2B), 10,000 (3A), au 20,000 (3B).',
       });
       return;
     }
@@ -728,7 +730,8 @@ export function registerCommunityAndSpinRoutes(
     }
     if (!ALLOWED_SPIN_TOKENS.includes(rawAmount as SpinTokenAmountTzs)) {
       res.status(400).json({
-        error: 'Chagua kiasi sahihi cha bashiri: TZS 500, TZS 1,000, au TZS 2,000.',
+        error:
+          'Chagua kiasi sahihi cha bashiri: TZS 500, 1,000, 2,000, 5,000, 10,000 au 20,000.',
       });
       return;
     }
@@ -1236,6 +1239,53 @@ export function registerCommunityAndSpinRoutes(
     }
   );
 
+  app.post('/api/spin/groups', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Auditor accounts are strictly read-only.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const rawAmount = Number(body.tokenAmountTzs);
+    if (!ALLOWED_SPIN_TOKENS.includes(rawAmount as SpinTokenAmountTzs)) {
+      res.status(400).json({
+        error:
+          'Chagua kundi sahihi: 1A (500), 1B (1,000), 2A (2,000), 2B (5,000), 3A (10,000) au 3B (20,000).',
+      });
+      return;
+    }
+    try {
+      const group = createEmptySpinGroup({
+        tokenAmountTzs: rawAmount as SpinTokenAmountTzs,
+        actorUserId: actor.id,
+      });
+      appendMoneyAuditDirect({
+        userId: actor.id,
+        userName: actor.name,
+        userRole: actor.role,
+        branchId: actor.branchId || 'ALL',
+        deviceId: req.authDeviceId || actor.deviceId,
+        action: 'SPIN_ADD_TO_GROUP',
+        summary: `Opened new empty spin group ${group.groupLabel} (${formatTzs(group.tokenAmountTzs)})`,
+        severity: 'INFO',
+      });
+      broadcastLiveEvent({
+        type: 'spin:updated',
+        groupId: group.id,
+        groupLabel: group.groupLabel,
+        serverTime: new Date().toISOString(),
+      });
+      res.status(201).json({ group });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Imeshindwa kufungua kundi jipya.',
+      });
+    }
+  });
+
   app.post('/api/spin/applications/:id/add', requireAuth, (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     if (actor.role === 'AUDITOR') {
@@ -1247,12 +1297,27 @@ export function registerCommunityAndSpinRoutes(
       res.status(400).json({ error: 'Application ID inahitajika.' });
       return;
     }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const targetGroupId = asStr(body.targetGroupId).trim() || null;
+    const createNewGroup = Boolean(body.createNewGroup);
+    const rawOverrideAmt = Number(body.overrideTokenAmountTzs);
+    const overrideTokenAmountTzs = ALLOWED_SPIN_TOKENS.includes(
+      rawOverrideAmt as SpinTokenAmountTzs
+    )
+      ? (rawOverrideAmt as SpinTokenAmountTzs)
+      : null;
 
     try {
       const result = approveSpinApplicationToGroup({
         applicationId,
         actorUserId: actor.id,
         actorName: actor.name,
+        targetGroupId,
+        createNewGroup,
+        overrideTokenAmountTzs,
       });
 
       appendMoneyAuditDirect({
@@ -1294,6 +1359,8 @@ export function registerCommunityAndSpinRoutes(
     const customerName = asStr(body.customerName).trim();
     const customerPhone = normalizePhone(body.customerPhone);
     const rawAmount = Number(body.tokenAmountTzs);
+    const targetGroupId = asStr(body.targetGroupId).trim() || null;
+    const createNewGroup = Boolean(body.createNewGroup);
 
     if (customerName.length < 2 || customerName.length > 50) {
       res.status(400).json({ error: 'Weka jina la mteja (herufi 2 hadi 50).' });
@@ -1305,7 +1372,8 @@ export function registerCommunityAndSpinRoutes(
     }
     if (!ALLOWED_SPIN_TOKENS.includes(rawAmount as SpinTokenAmountTzs)) {
       res.status(400).json({
-        error: 'Chagua token sahihi: TZS 500, TZS 1,000, au TZS 2,000.',
+        error:
+          'Chagua token sahihi: TZS 500 (1A), 1,000 (1B), 2,000 (2A), 5,000 (2B), 10,000 (3A), au 20,000 (3B).',
       });
       return;
     }
@@ -1317,6 +1385,8 @@ export function registerCommunityAndSpinRoutes(
         tokenAmountTzs: rawAmount as SpinTokenAmountTzs,
         actorUserId: actor.id,
         actorName: actor.name,
+        targetGroupId,
+        createNewGroup,
       });
 
       appendMoneyAuditDirect({
@@ -1532,7 +1602,9 @@ export function registerCommunityAndSpinRoutes(
       return;
     }
     if (!ALLOWED_SPIN_TOKENS.includes(rawAmount as SpinTokenAmountTzs)) {
-      res.status(400).json({ error: 'Chagua kiasi: TZS 500, 1,000 au 2,000.' });
+      res.status(400).json({
+        error: 'Chagua kiasi: TZS 500, 1,000, 2,000, 5,000, 10,000 au 20,000.',
+      });
       return;
     }
 
