@@ -179,6 +179,13 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                 </button>
               )}
               <a
+                href="#community-chat"
+                className="min-h-[46px] px-5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-white text-sm font-bold inline-flex items-center gap-2 transition-colors"
+              >
+                <MessageCircle className="w-4 h-4 text-amber-300" />
+                <span>{t('Ukumbi wa Wateja', 'Customer Chat')}</span>
+              </a>
+              <a
                 href="https://wa.me/255613601119"
                 target="_blank"
                 rel="noopener noreferrer"
@@ -267,8 +274,13 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
       </section>
 
       {/* Sectors & Install Guide */}
-      <main id="install" className="flex-1 px-4 sm:px-[5%] py-14">
-        <div className="max-w-6xl mx-auto space-y-8">
+      <main id="install" className="flex-1 px-4 sm:px-[5%] py-10 sm:py-12">
+        <div className="max-w-6xl mx-auto space-y-10">
+          {/* Public Customer Community Chatting (Prominent Above Sectors) */}
+          <div id="community-chat" className="scroll-mt-20">
+            <PublicCommunityFeed />
+          </div>
+
           <div>
             <h2 className="font-display text-2xl font-extrabold text-[#071942]">
               {t('Sekta & Jinsi ya Kuweka App', 'Sectors & How to Install')}
@@ -448,9 +460,6 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
               </button>
             </div>
           )}
-
-          {/* Public Customer Community Chatting (Before Login) */}
-          <PublicCommunityFeed />
 
           <div className="rounded-2xl bg-[#071942] text-white p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>

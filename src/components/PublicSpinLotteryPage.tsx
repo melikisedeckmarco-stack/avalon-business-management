@@ -35,6 +35,7 @@ import { usePublicLiveSocket } from '../hooks/usePublicLiveSocket';
 import { LanguageToggle, useLanguage } from '../i18n';
 import { formatTzs } from '../utils/formatters';
 import { AnimalSpinWheelCanvas } from './AnimalSpinWheelCanvas';
+import { PublicCommunityFeed } from './PublicCommunityFeed';
 import { SpinWheelCanvas } from './SpinWheelCanvas';
 
 interface PublicSpinLotteryPageProps {
@@ -1722,6 +1723,11 @@ export const PublicSpinLotteryPage: React.FC<PublicSpinLotteryPageProps> = ({
                 </div>
               )}
             </div>
+          </div>
+
+          {/* Public Customer Community Chatting */}
+          <div id="community-chat" className="scroll-mt-20 pt-2">
+            <PublicCommunityFeed />
           </div>
         </div>
       </main>

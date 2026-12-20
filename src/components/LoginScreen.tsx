@@ -30,6 +30,7 @@ import {
   type PublicCompanyProfile,
   PublicCompanyShowcase,
 } from './PublicCompanyShowcase';
+import { PublicCommunityFeed } from './PublicCommunityFeed';
 import { PWAInstallButton } from './PWAControls';
 import {
   type CompanyRecoveryPack,
@@ -1262,6 +1263,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           )}
         </div>
       </main>
+
+      {/* Public Customer Community Chatting (Visible on /login before sign-in) */}
+      <section
+        id="community-chat"
+        className="lg:col-span-12 bg-slate-100 border-t border-slate-200 px-4 sm:px-8 lg:px-14 py-10 scroll-mt-12"
+      >
+        <div className="max-w-5xl mx-auto">
+          <PublicCommunityFeed />
+        </div>
+      </section>
     </div>
   );
 };
