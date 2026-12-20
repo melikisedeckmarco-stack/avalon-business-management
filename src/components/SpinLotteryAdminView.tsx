@@ -3,11 +3,15 @@ import {
   CheckCircle2,
   Coins,
   ExternalLink,
+  Gift,
   MessageSquare,
   Play,
   Plus,
   RefreshCw,
   Send,
+  Settings,
+  Share2,
+  Smartphone,
   Sparkles,
   Trophy,
   UserPlus,
@@ -16,8 +20,10 @@ import {
 } from 'lucide-react';
 import {
   ALLOWED_SPIN_TOKENS,
+  SAFARI_ANIMALS,
   SPIN_GROUP_SIZE,
   type AdminSpinStatePayload,
+  type AnimalSpinRound,
   type SpinGroup,
   type SpinTokenAmountTzs,
 } from '../communityAndSpinTypes';
@@ -25,6 +31,7 @@ import { usePublicLiveSocket } from '../hooks/usePublicLiveSocket';
 import { useLanguage } from '../i18n';
 import type { UserAccount } from '../types';
 import { formatTzs } from '../utils/formatters';
+import { AnimalSpinWheelCanvas } from './AnimalSpinWheelCanvas';
 import { PublicCommunityFeed } from './PublicCommunityFeed';
 import { SpinWheelCanvas } from './SpinWheelCanvas';
 
@@ -35,6 +42,8 @@ interface SpinLotteryAdminViewProps {
   onOutboxUpdated?: () => void;
 }
 
+type AdminTab = 'SPIN' | 'ANIMALS' | 'PAYMENTS' | 'SETTINGS' | 'COMMUNITY';
+
 export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
   user,
   authFetch,
@@ -43,20 +52,47 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
 }) => {
   const { t } = useLanguage();
   const isReadOnly = user.role === 'AUDITOR';
+  const canEditSettings =
+    user.role === 'OWNER' ||
+    user.role === 'MANAGER' ||
+    user.role === 'BUSINESS_MANAGER';
 
-  const [tab, setTab] = useState<'SPIN' | 'COMMUNITY'>('SPIN');
+  const [tab, setTab] = useState<AdminTab>('SPIN');
   const [adminState, setAdminState] = useState<AdminSpinStatePayload | null>(null);
   const [serverOffsetMs, setServerOffsetMs] = useState(0);
   const [selectedGroupId, setSelectedGroupId] = useState<string>('');
+  const [selectedAnimalRoundId, setSelectedAnimalRoundId] = useState<string>('');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [sendWinnerSms, setSendWinnerSms] = useState(true);
 
-  // Walk-in direct add form
+  // 5-player Walk-in direct add
   const [walkInName, setWalkInName] = useState('');
   const [walkInPhone, setWalkInPhone] = useState('');
   const [walkInToken, setWalkInToken] = useState<SpinTokenAmountTzs>(1000);
+
+  // 20-animal Walk-in direct add
+  const [walkInAnimalName, setWalkInAnimalName] = useState('');
+  const [walkInAnimalPhone, setWalkInAnimalPhone] = useState('');
+  const [walkInAnimalIdx, setWalkInAnimalIdx] = useState<number>(0);
+  const [walkInAnimalAmt, setWalkInAnimalAmt] = useState<SpinTokenAmountTzs>(1000);
+
+  // Settings form
+  const [cfgCommission, setCfgCommission] = useState(15);
+  const [cfgAnimalCommission, setCfgAnimalCommission] = useState(20);
+  const [cfgCooldown, setCfgCooldown] = useState(1);
+  const [cfgLoyaltyThreshold, setCfgLoyaltyThreshold] = useState(5);
+  const [cfgLipaNamba, setCfgLipaNamba] = useState('0613601119');
+  const [cfgLipaName, setCfgLipaName] = useState('AVALON TECH TANZANIA');
+  const [cfgAutoApproveSms, setCfgAutoApproveSms] = useState(true);
+  const [cfgFbAutoPost, setCfgFbAutoPost] = useState(false);
+  const [cfgFbPageId, setCfgFbPageId] = useState('');
+  const [cfgFbPageToken, setCfgFbPageToken] = useState('');
+  const [fbPromoMessage, setFbPromoMessage] = useState('');
+  const [simSmsText, setSimSmsText] = useState(
+    'Confirmed. You have received Tsh 1,000.00 from 255712345678 on 19/12/26. Transaction ID: MPESA998877.'
+  );
 
   const loadState = useCallback(async () => {
     try {
@@ -79,26 +115,45 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
     void loadState();
   }, [loadState]);
 
-  const hasSpinning = useMemo(
-    () => Boolean(adminState?.allGroups.some((g) => g.status === 'SPINNING')),
+  // Sync settings form once settings load
+  useEffect(() => {
+    if (!adminState?.settings) return;
+    const s = adminState.settings;
+    setCfgCommission(s.commissionPercent);
+    setCfgAnimalCommission(s.animalCommissionPercent);
+    setCfgCooldown(s.cooldownRounds);
+    setCfgLoyaltyThreshold(s.loyaltyThresholdPlays);
+    setCfgLipaNamba(s.lipaNambaNumber);
+    setCfgLipaName(s.lipaNambaName);
+    setCfgAutoApproveSms(s.autoApproveSmsPayments);
+    setCfgFbAutoPost(s.facebookAutoPostEnabled);
+    setCfgFbPageId(s.facebookPageId);
+  }, [adminState?.settings]);
+
+  const hasSpinningAny = useMemo(
+    () =>
+      Boolean(
+        adminState?.allGroups.some((g) => g.status === 'SPINNING') ||
+          adminState?.recentAnimalRoundsAdmin.some((r) => r.status === 'SPINNING')
+      ),
     [adminState]
   );
 
   useEffect(() => {
     const timer = window.setInterval(() => {
       void loadState();
-    }, hasSpinning ? 3000 : 12000);
+    }, hasSpinningAny ? 3000 : 12000);
     return () => window.clearInterval(timer);
-  }, [hasSpinning, loadState]);
+  }, [hasSpinningAny, loadState]);
 
   useEffect(() => {
-    if (!hasSpinning) return;
+    if (!hasSpinningAny) return;
     const tmr = window.setInterval(() => setNowMs(Date.now()), 400);
     return () => window.clearInterval(tmr);
-  }, [hasSpinning]);
+  }, [hasSpinningAny]);
 
   usePublicLiveSocket((ev) => {
-    if (ev.type.startsWith('spin:')) {
+    if (ev.type.startsWith('spin:') || ev.type.startsWith('animal:')) {
       void loadState();
     }
   });
@@ -118,6 +173,20 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
     );
   }, [adminState, selectedGroupId]);
 
+  const stageAnimalRound: AnimalSpinRound | null = useMemo(() => {
+    const rounds = adminState?.recentAnimalRoundsAdmin || [];
+    if (rounds.length === 0) return adminState?.activeAnimalRound || null;
+    if (selectedAnimalRoundId) {
+      const found = rounds.find((r) => r.id === selectedAnimalRoundId);
+      if (found) return found;
+    }
+    return (
+      rounds.find((r) => r.status === 'SPINNING') ||
+      rounds.find((r) => r.status === 'OPEN') ||
+      rounds[0]
+    );
+  }, [adminState, selectedAnimalRoundId]);
+
   const isStageSpinRunning = useMemo(() => {
     if (!stageGroup || stageGroup.status !== 'SPINNING' || !stageGroup.spinEndsAt) return false;
     return nowMs + serverOffsetMs < Date.parse(stageGroup.spinEndsAt);
@@ -125,13 +194,35 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
 
   const canRevealWinner = useMemo(() => {
     if (!stageGroup || !stageGroup.winnerName) return false;
-    return stageGroup.status === 'COMPLETED' || (stageGroup.status === 'SPINNING' && !isStageSpinRunning);
+    return (
+      stageGroup.status === 'COMPLETED' ||
+      (stageGroup.status === 'SPINNING' && !isStageSpinRunning)
+    );
   }, [stageGroup, isStageSpinRunning]);
+
+  const isAnimalSpinRunning = useMemo(() => {
+    if (!stageAnimalRound || stageAnimalRound.status !== 'SPINNING' || !stageAnimalRound.spinEndsAt) {
+      return false;
+    }
+    return nowMs + serverOffsetMs < Date.parse(stageAnimalRound.spinEndsAt);
+  }, [stageAnimalRound, nowMs, serverOffsetMs]);
+
+  const canRevealAnimalWinner = useMemo(() => {
+    if (!stageAnimalRound || stageAnimalRound.winningAnimalIndex === null) return false;
+    return (
+      stageAnimalRound.status === 'COMPLETED' ||
+      (stageAnimalRound.status === 'SPINNING' && !isAnimalSpinRunning)
+    );
+  }, [stageAnimalRound, isAnimalSpinRunning]);
 
   const pendingApps = useMemo(
     () => (adminState?.applications || []).filter((a) => a.status === 'PENDING'),
     [adminState]
   );
+
+  // -------------------------------------------------------------------------
+  // Handlers: 5-Player Spin
+  // -------------------------------------------------------------------------
 
   const handleAddApplication = async (appId: string) => {
     if (isReadOnly) return;
@@ -263,18 +354,251 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
     }
   };
 
+  // -------------------------------------------------------------------------
+  // Handlers: 20-Animal Spin
+  // -------------------------------------------------------------------------
+
+  const handleConfirmAnimalBet = async (betId: string) => {
+    if (isReadOnly) return;
+    setBusyId(`anbet-${betId}`);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/animal-spin/bets/${encodeURIComponent(betId)}/confirm`, {
+        method: 'POST',
+      });
+      const data = (await res.json()) as { round?: AnimalSpinRound; error?: string };
+      if (!res.ok || !data.round) {
+        setFeedback({ kind: 'err', text: data.error || 'Imeshindwa kuthibitisha tiketi ya mnyama.' });
+        return;
+      }
+      setSelectedAnimalRoundId(data.round.id);
+      setFeedback({ kind: 'ok', text: `Bashiri imethibitishwa kwenye ${data.round.roundLabel}.` });
+      await loadState();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRejectAnimalBet = async (betId: string) => {
+    if (isReadOnly) return;
+    setBusyId(`anbet-${betId}`);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/animal-spin/bets/${encodeURIComponent(betId)}/reject`, {
+        method: 'POST',
+      });
+      if (res.ok) {
+        setFeedback({ kind: 'ok', text: 'Bashiri imekataliwa.' });
+        await loadState();
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDirectAnimalWalkIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isReadOnly) return;
+    setBusyId('walk-in-animal');
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/animal-spin/bets/direct-add', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: walkInAnimalName.trim(),
+          customerPhone: walkInAnimalPhone.trim(),
+          animalIndex: walkInAnimalIdx,
+          amountTzs: walkInAnimalAmt,
+        }),
+      });
+      const data = (await res.json()) as { round?: AnimalSpinRound; error?: string };
+      if (!res.ok || !data.round) {
+        setFeedback({ kind: 'err', text: data.error || 'Imeshindwa kuongeza bashiri ya mnyama.' });
+        return;
+      }
+      setWalkInAnimalName('');
+      setWalkInAnimalPhone('');
+      setSelectedAnimalRoundId(data.round.id);
+      setFeedback({ kind: 'ok', text: `Bashiri imethibitishwa kwenye ${data.round.roundLabel}.` });
+      await loadState();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handlePlayAnimalRound = async (roundId: string) => {
+    if (isReadOnly) return;
+    setBusyId(`anplay-${roundId}`);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/animal-spin/rounds/${encodeURIComponent(roundId)}/play`, {
+        method: 'POST',
+      });
+      const data = (await res.json()) as { round?: AnimalSpinRound; error?: string };
+      if (!res.ok || !data.round) {
+        setFeedback({ kind: 'err', text: data.error || 'Imeshindwa kuanza Spin ya Wanyama.' });
+        return;
+      }
+      setSelectedAnimalRoundId(data.round.id);
+      setFeedback({ kind: 'ok', text: `${data.round.roundLabel} imeanza kuzunguka kwa sekunde 40!` });
+      await loadState();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleMarkAnimalRoundPaid = async (roundId: string) => {
+    if (isReadOnly) return;
+    setBusyId(`anpay-${roundId}`);
+    setFeedback(null);
+    try {
+      const res = await authFetch(
+        `/api/animal-spin/rounds/${encodeURIComponent(roundId)}/mark-paid`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sendSms: sendWinnerSms }),
+        }
+      );
+      const data = (await res.json()) as { round?: AnimalSpinRound; error?: string };
+      if (!res.ok || !data.round) {
+        setFeedback({ kind: 'err', text: data.error || 'Imeshindwa kuthibitisha malipo.' });
+        return;
+      }
+      setFeedback({
+        kind: 'ok',
+        text: `Malipo ya washindi wa ${data.round.roundLabel} yamekamilishwa.`,
+      });
+      if (sendWinnerSms) onOutboxUpdated?.();
+      await loadState();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // Handlers: Settings, Facebook, SMS Simulator
+  // -------------------------------------------------------------------------
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEditSettings) return;
+    setBusyId('save-settings');
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/spin/admin/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          commissionPercent: cfgCommission,
+          animalCommissionPercent: cfgAnimalCommission,
+          cooldownRounds: cfgCooldown,
+          loyaltyThresholdPlays: cfgLoyaltyThreshold,
+          lipaNambaNumber: cfgLipaNamba,
+          lipaNambaName: cfgLipaName,
+          autoApproveSmsPayments: cfgAutoApproveSms,
+          facebookAutoPostEnabled: cfgFbAutoPost,
+          facebookPageId: cfgFbPageId,
+          ...(cfgFbPageToken.trim() ? { facebookPageToken: cfgFbPageToken.trim() } : {}),
+        }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setFeedback({ kind: 'err', text: data.error || 'Imeshindwa kuhifadhi mipangilio.' });
+        return;
+      }
+      setCfgFbPageToken('');
+      setFeedback({ kind: 'ok', text: 'Mipangilio imehifadhiwa kikamilifu.' });
+      await loadState();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleFacebookTestPost = async () => {
+    if (!canEditSettings) return;
+    setBusyId('fb-post');
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/spin/admin/facebook/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: fbPromoMessage.trim() }),
+      });
+      const data = (await res.json()) as {
+        log?: { status: string; errorMessage?: string | null };
+        error?: string;
+      };
+      if (!res.ok || !data.log) {
+        setFeedback({ kind: 'err', text: data.error || 'Imeshindwa kutuma tangazo la Facebook.' });
+        return;
+      }
+      setFeedback({
+        kind: data.log.status === 'POSTED' ? 'ok' : 'err',
+        text:
+          data.log.status === 'POSTED'
+            ? 'Tangazo limetumwa kwenye Facebook Page!'
+            : data.log.errorMessage || `Hali: ${data.log.status}`,
+      });
+      if (data.log.status === 'POSTED') setFbPromoMessage('');
+      await loadState();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSimulateSms = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEditSettings) return;
+    setBusyId('sim-sms');
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/spin/admin/payments/simulate-sms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rawText: simSmsText }),
+      });
+      const data = (await res.json()) as {
+        event?: { status: string; txRef: string };
+        matchedSpinGroup?: SpinGroup;
+        matchedAnimalRound?: AnimalSpinRound;
+        error?: string;
+      };
+      if (!res.ok || !data.event) {
+        setFeedback({ kind: 'err', text: data.error || 'Imeshindwa kuchakata SMS.' });
+        return;
+      }
+      setFeedback({
+        kind: data.event.status === 'MATCHED' ? 'ok' : 'err',
+        text:
+          data.event.status === 'MATCHED'
+            ? data.matchedSpinGroup
+              ? `SMS imeoanishwa! Mteja ameingia ${data.matchedSpinGroup.groupLabel}.`
+              : `SMS imeoanishwa! Tiketi imethibitishwa kwenye ${data.matchedAnimalRound?.roundLabel}.`
+            : `SMS imenakiliwa kama ${data.event.status} (hakukuwa na ombi linalolingana kwa namba na kiasi hicho).`,
+      });
+      await loadState();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const activeCommissionPct = adminState?.commissionPercent ?? 15;
+  const activeWinnerPct = 100 - activeCommissionPct;
+
   return (
     <div className="space-y-6">
       {/* Header Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl font-extrabold text-royal-950">
-            {t('Bahati Nasibu (Spin) & Ukumbi wa Wateja', 'Spin Lottery & Customer Community')}
+            {t('Bahati Nasibu (Spin), Wanyama 20 & Lipa Namba', 'Spin Lottery, Animals & Auto-Pay')}
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
             {t(
-              'Thibitisha token za TZS 500 / 1,000 / 2,000, ingiza wachezaji 5 kwenye kundi, zungusha sekunde 40, kisha kata 10% na umkabidhi mshindi 90%.',
-              'Verify TZS 500 / 1,000 / 2,000 tokens, add 5 players per group, spin for 40 seconds, deduct 10% commission and pay 90%.'
+              `Makato ya sasa: ${activeCommissionPct}% (Watu 5) · ${adminState?.animalCommissionPercent ?? 20}% (Wanyama 20) · Lipa Namba: ${adminState?.lipaNambaNumber ?? '0613601119'}.`,
+              `Current fees: ${activeCommissionPct}% (5-Player) · ${adminState?.animalCommissionPercent ?? 20}% (Animals) · Lipa Namba: ${adminState?.lipaNambaNumber ?? '0613601119'}.`
             )}
           </p>
         </div>
@@ -287,7 +611,7 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
               className="h-10 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-royal-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              <span>{t('Mwonekano wa Wateja (/spin)', 'Public Spin Page')}</span>
+              <span>{t('Ukurasa wa Wateja (/spin)', 'Public Spin Page')}</span>
             </button>
           )}
           <button
@@ -304,25 +628,36 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="bg-white rounded-2xl border border-slate-200 p-4">
-          <div className="text-xs font-semibold text-slate-500">{t('Maombi Yanasubiri', 'Pending Requests')}</div>
+          <div className="text-xs font-semibold text-slate-500">
+            {t('Maombi Yanasubiri', 'Pending Requests')}
+          </div>
           <div className="font-mono text-2xl font-extrabold text-amber-700 mt-1 tabular-nums">
-            {adminState?.stats.pendingRequests ?? 0}
+            {(adminState?.stats.pendingRequests ?? 0) + (adminState?.stats.pendingAnimalBetsCount ?? 0)}
           </div>
         </div>
         <div className="bg-white rounded-2xl border border-slate-200 p-4">
-          <div className="text-xs font-semibold text-slate-500">{t('Makundi Tayari (5/5)', 'Ready Groups (5/5)')}</div>
+          <div className="text-xs font-semibold text-slate-500">
+            {t('Makundi Tayari (5/5)', 'Ready Groups (5/5)')}
+          </div>
           <div className="font-mono text-2xl font-extrabold text-royal-950 mt-1 tabular-nums">
             {adminState?.stats.readyToSpinGroups ?? 0}
           </div>
         </div>
         <div className="bg-white rounded-2xl border border-slate-200 p-4">
-          <div className="text-xs font-semibold text-slate-500">{t('Kamisheni Yetu (10%)', 'Our Commission (10%)')}</div>
+          <div className="text-xs font-semibold text-slate-500">
+            {t('Kamisheni Yote (5-Spin + Wanyama)', 'Total Commission')}
+          </div>
           <div className="font-mono text-xl sm:text-2xl font-extrabold text-emerald-700 mt-1 tabular-nums">
-            {formatTzs(adminState?.stats.totalCommissionTzs ?? 0)}
+            {formatTzs(
+              (adminState?.stats.totalCommissionTzs ?? 0) +
+                (adminState?.stats.animalCommissionTzs ?? 0)
+            )}
           </div>
         </div>
         <div className="bg-white rounded-2xl border border-slate-200 p-4">
-          <div className="text-xs font-semibold text-slate-500">{t('Malipo ya Washindi (90%)', 'Winner Payouts (90%)')}</div>
+          <div className="text-xs font-semibold text-slate-500">
+            {t(`Malipo ya Washindi (${activeWinnerPct}%)`, 'Winner Payouts')}
+          </div>
           <div className="font-mono text-xl sm:text-2xl font-extrabold text-royal-950 mt-1 tabular-nums">
             {formatTzs(adminState?.stats.totalPayoutTzs ?? 0)}
           </div>
@@ -330,31 +665,34 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
       </div>
 
       {/* Sub-navigation Tabs */}
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
-        <button
-          type="button"
-          onClick={() => setTab('SPIN')}
-          className={`min-h-[40px] px-4 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-            tab === 'SPIN'
-              ? 'bg-royal-950 text-amber-400'
-              : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-          }`}
-        >
-          <Sparkles className="w-4 h-4" />
-          <span>{t('Bahati Nasibu (Spin)', 'Spin Lottery Control')}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('COMMUNITY')}
-          className={`min-h-[40px] px-4 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-            tab === 'COMMUNITY'
-              ? 'bg-royal-950 text-amber-400'
-              : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-          }`}
-        >
-          <MessageSquare className="w-4 h-4" />
-          <span>{t('Ukumbi wa Wateja (Moderation)', 'Customer Chat Moderation')}</span>
-        </button>
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
+        {(
+          [
+            { id: 'SPIN', label: t('Spin Watu 5', '5-Player Spin'), icon: Sparkles },
+            { id: 'ANIMALS', label: t('Spin Wanyama 20', '20-Animal Spin'), icon: Trophy },
+            { id: 'PAYMENTS', label: t('Lipa Namba & SMS Auto', 'Lipa Namba Auto'), icon: Smartphone },
+            { id: 'SETTINGS', label: t('Mipangilio & Facebook', 'Settings & Facebook'), icon: Settings },
+            { id: 'COMMUNITY', label: t('Ukumbi wa Wateja', 'Customer Chat'), icon: MessageSquare },
+          ] as const
+        ).map((item) => {
+          const Icon = item.icon;
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`min-h-[40px] px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                active
+                  ? 'bg-royal-950 text-amber-400'
+                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
       </div>
 
       {feedback && (
@@ -370,17 +708,10 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
         </div>
       )}
 
-      {tab === 'COMMUNITY' ? (
-        <PublicCommunityFeed
-          staffAuthFetch={authFetch}
-          canModerate={!isReadOnly}
-          defaultAuthorName={user.name}
-        />
-      ) : (
+      {/* TAB 1: 5-PLAYER SPIN */}
+      {tab === 'SPIN' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-          {/* Left Column: Pending Token Requests & Walk-in Add */}
           <div className="xl:col-span-5 space-y-5">
-            {/* Walk-in Direct Add */}
             {!isReadOnly && (
               <form
                 onSubmit={handleDirectWalkInAdd}
@@ -439,26 +770,20 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
               </form>
             )}
 
-            {/* Pending Token Requests */}
             <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Coins className="w-4 h-4 text-amber-600" />
-                  <h2 className="font-display text-base font-extrabold text-royal-950">
-                    {t('Maombi ya Spin Token', 'Pending Spin Requests')} ({pendingApps.length})
-                  </h2>
-                </div>
+              <div className="flex items-center gap-2">
+                <Coins className="w-4 h-4 text-amber-600" />
+                <h2 className="font-display text-base font-extrabold text-royal-950">
+                  {t('Maombi ya Spin Token', 'Pending Spin Requests')} ({pendingApps.length})
+                </h2>
               </div>
 
               {pendingApps.length === 0 ? (
                 <div className="text-xs text-slate-500 py-4 text-center">
-                  {t(
-                    'Hakuna maombi mapya yaliyosubiri malipo.',
-                    'No pending token requests right now.'
-                  )}
+                  {t('Hakuna maombi mapya yaliyosubiri.', 'No pending token requests.')}
                 </div>
               ) : (
-                <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+                <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
                   {pendingApps.map((app) => (
                     <div
                       key={app.id}
@@ -466,11 +791,14 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <div className="font-bold text-sm text-royal-950">
-                            {app.customerName}
-                          </div>
+                          <div className="font-bold text-sm text-royal-950">{app.customerName}</div>
                           <div className="font-mono text-xs text-slate-600">
                             {app.customerPhone} &middot; {app.requestCode}
+                          </div>
+                          <div className="text-[11px] font-semibold text-blue-800 mt-0.5">
+                            {app.paymentMethod === 'LIPA_NAMBA_SMS'
+                              ? t('Njia: Lipa Namba (Inasubiri SMS)', 'Method: Lipa Namba Auto')
+                              : t('Njia: Pesa ya Kaunta', 'Method: Counter Cash')}
                           </div>
                         </div>
                         <div className="font-mono text-sm font-extrabold text-amber-700 tabular-nums">
@@ -487,7 +815,7 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                             className="flex-1 h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5" />
-                            <span>{t('Add (Thibitisha Malipo)', 'Add to Group')}</span>
+                            <span>{t('Add (Thibitisha)', 'Add to Group')}</span>
                           </button>
                           <button
                             type="button"
@@ -506,12 +834,11 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
               )}
             </div>
 
-            {/* Groups List */}
             <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3">
               <div className="flex items-center gap-2">
                 <Users className="w-4 h-4 text-royal-950" />
                 <h2 className="font-display text-base font-extrabold text-royal-950">
-                  {t('Makundi Yote (Kundi #1, #2, #3...)', 'All Groups')}
+                  {t('Makundi Yote', 'All Groups')}
                 </h2>
               </div>
 
@@ -520,7 +847,7 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                   {t('Bado hakuna kundi lililofunguliwa.', 'No groups created yet.')}
                 </p>
               ) : (
-                <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-[360px] overflow-y-auto pr-1">
                   {adminState.allGroups.map((g) => {
                     const isSelected = stageGroup?.id === g.id;
                     return (
@@ -538,17 +865,7 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                             {g.groupLabel} &middot;{' '}
                             <span className="font-mono">{formatTzs(g.tokenAmountTzs)}</span>
                           </div>
-                          <span
-                            className={`font-bold tabular-nums ${
-                              g.status === 'READY'
-                                ? 'text-emerald-700'
-                                : g.status === 'SPINNING'
-                                ? 'text-amber-700'
-                                : g.status === 'COMPLETED'
-                                ? 'text-slate-600'
-                                : 'text-royal-800'
-                            }`}
-                          >
+                          <span className="font-bold tabular-nums text-royal-800">
                             {g.status === 'READY'
                               ? t('TAYARI 5/5', 'READY 5/5')
                               : g.status === 'SPINNING'
@@ -588,7 +905,6 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
             </div>
           </div>
 
-          {/* Right Column: Live Wheel Arena + Play Spin + 10%/90% Payout Control */}
           <div className="xl:col-span-7 bg-[#071942] text-white rounded-2xl p-5 sm:p-6 space-y-5 self-start">
             {stageGroup ? (
               <>
@@ -616,7 +932,7 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                       type="button"
                       disabled={busyId === `play-${stageGroup.id}`}
                       onClick={() => void handlePlaySpin(stageGroup.id)}
-                      className="min-h-[46px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-[#071942] text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer shadow-lg shadow-amber-500/25"
+                      className="min-h-[46px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-[#071942] text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer"
                     >
                       <Play className="w-4 h-4 fill-current" />
                       <span>{t('PLAY SPIN (SEKUNDE 40)', 'PLAY SPIN (40s)')}</span>
@@ -669,18 +985,22 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                         <span className="font-mono font-bold">{formatTzs(stageGroup.totalPoolTzs)}</span>
                       </div>
                       <div className="flex justify-between text-amber-300">
-                        <span>{t('Makato 10%:', '10% Commission:')}</span>
+                        <span>{t(`Makato ${stageGroup.commissionPercent}%:`, `${stageGroup.commissionPercent}% Fee:`)}</span>
                         <span className="font-mono font-bold">-{formatTzs(stageGroup.commissionTzs)}</span>
                       </div>
                       <div className="flex justify-between text-emerald-300 font-extrabold pt-1 border-t border-white/15">
-                        <span>{t('Mshindi Anapokea (90%):', 'Winner Payout (90%):')}</span>
+                        <span>
+                          {t(
+                            `Mshindi (${100 - stageGroup.commissionPercent}%):`,
+                            `Winner (${100 - stageGroup.commissionPercent}%):`
+                          )}
+                        </span>
                         <span className="font-mono">{formatTzs(stageGroup.payoutTzs)}</span>
                       </div>
                     </div>
                   </div>
                 </div>
 
-                {/* Winner Payout Control Box */}
                 {canRevealWinner && (
                   <div className="rounded-xl bg-emerald-500/20 border-2 border-amber-400 p-4 space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -694,8 +1014,8 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                         </div>
                         <div className="text-xs text-slate-200 mt-1 tabular-nums">
                           {t(
-                            `Kata ${formatTzs(stageGroup.commissionTzs)} (10%) na umkabidhi ${formatTzs(stageGroup.payoutTzs)} taslimu.`,
-                            `Deduct ${formatTzs(stageGroup.commissionTzs)} (10%) and hand over ${formatTzs(stageGroup.payoutTzs)}.`
+                            `Kata ${formatTzs(stageGroup.commissionTzs)} (${stageGroup.commissionPercent}%) na umkabidhi ${formatTzs(stageGroup.payoutTzs)}.`,
+                            `Deduct ${formatTzs(stageGroup.commissionTzs)} (${stageGroup.commissionPercent}%) and pay ${formatTzs(stageGroup.payoutTzs)}.`
                           )}
                         </div>
                       </div>
@@ -712,10 +1032,9 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                               type="checkbox"
                               checked={sendWinnerSms}
                               onChange={(e) => setSendWinnerSms(e.target.checked)}
-                              className="rounded border-white/30"
                             />
                             <Send className="w-3.5 h-3.5 text-amber-300" />
-                            <span>{t('Tuma SMS ya pongezi kwa mshindi', 'Queue winner SMS')}</span>
+                            <span>{t('Tuma SMS ya pongezi', 'Queue winner SMS')}</span>
                           </label>
                           <button
                             type="button"
@@ -738,16 +1057,676 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                 <div className="font-display text-lg font-bold">
                   {t('Anza Kwa Kuongeza Wachezaji 5', 'Add 5 Players to Open a Group')}
                 </div>
-                <p className="text-xs text-slate-300 max-w-md mx-auto">
-                  {t(
-                    'Wateja wakituma maombi au wakilipa kaunta, bonyeza "Add" kuwaingiza kwenye Kundi #1. Wakifika 5/5 kitufe cha Play Spin kitajitokeza.',
-                    'As customers request tokens or pay at the counter, click Add to place them in Group #1. At 5/5, Play Spin activates.'
-                  )}
-                </p>
               </div>
             )}
           </div>
         </div>
+      )}
+
+      {/* TAB 2: 20-ANIMAL PREDICTION WHEEL */}
+      {tab === 'ANIMALS' && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+          <div className="xl:col-span-5 space-y-5">
+            {!isReadOnly && (
+              <form
+                onSubmit={handleDirectAnimalWalkIn}
+                className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3"
+              >
+                <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-royal-950">
+                  <UserPlus className="w-4 h-4 text-amber-600" />
+                  <span>{t('Ongeza Bashiri ya Mnyama (Kaunta)', 'Counter Animal Bet')}</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    type="text"
+                    required
+                    value={walkInAnimalName}
+                    onChange={(e) => setWalkInAnimalName(e.target.value)}
+                    placeholder={t('Jina la mteja', 'Customer name')}
+                    className="h-10 px-3 rounded-xl border border-slate-300 text-sm"
+                  />
+                  <input
+                    type="tel"
+                    required
+                    value={walkInAnimalPhone}
+                    onChange={(e) => setWalkInAnimalPhone(e.target.value)}
+                    placeholder="0712 345 678"
+                    className="h-10 px-3 rounded-xl border border-slate-300 font-mono text-sm"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <select
+                    value={walkInAnimalIdx}
+                    onChange={(e) => setWalkInAnimalIdx(Number(e.target.value))}
+                    className="h-10 px-3 rounded-xl border border-slate-300 text-sm bg-white"
+                  >
+                    {SAFARI_ANIMALS.map((a) => (
+                      <option key={a.code} value={a.index}>
+                        {a.emoji} {a.swName} (#{a.index + 1})
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={walkInAnimalAmt}
+                    onChange={(e) => setWalkInAnimalAmt(Number(e.target.value) as SpinTokenAmountTzs)}
+                    className="h-10 px-3 rounded-xl border border-slate-300 font-mono text-sm bg-white"
+                  >
+                    {ALLOWED_SPIN_TOKENS.map((tAmt) => (
+                      <option key={tAmt} value={tAmt}>
+                        {formatTzs(tAmt)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="submit"
+                  disabled={busyId === 'walk-in-animal'}
+                  className="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{t('Ingiza Kwenye Awamu ya Wanyama', 'Add Confirmed Animal Bet')}</span>
+                </button>
+              </form>
+            )}
+
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3">
+              <h2 className="font-display text-base font-extrabold text-royal-950">
+                {t('Bashiri Zinasubiri Malipo', 'Pending Animal Bets')} (
+                {adminState?.pendingAnimalBets.length ?? 0})
+              </h2>
+              {!adminState || adminState.pendingAnimalBets.length === 0 ? (
+                <p className="text-xs text-slate-500 py-3 text-center">
+                  {t('Hakuna tiketi ya mnyama inayosubiri.', 'No pending animal bets.')}
+                </p>
+              ) : (
+                <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
+                  {adminState.pendingAnimalBets.map((b) => {
+                    const anim = SAFARI_ANIMALS[b.animalIndex];
+                    return (
+                      <div key={b.id} className="rounded-xl border border-slate-200 p-3 space-y-2 bg-slate-50">
+                        <div className="flex items-start justify-between gap-2 text-xs">
+                          <div>
+                            <div className="font-bold text-sm text-royal-950">
+                              {anim?.emoji} {b.animalName} &middot; {b.customerName}
+                            </div>
+                            <div className="font-mono text-slate-600">
+                              {b.betCode} &middot; {b.customerPhone}
+                            </div>
+                          </div>
+                          <div className="font-mono text-sm font-extrabold text-amber-700">
+                            {formatTzs(b.amountTzs)}
+                          </div>
+                        </div>
+                        {!isReadOnly && (
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              disabled={busyId === `anbet-${b.id}`}
+                              onClick={() => void handleConfirmAnimalBet(b.id)}
+                              className="flex-1 h-9 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer"
+                            >
+                              {t('Thibitisha', 'Confirm Bet')}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyId === `anbet-${b.id}`}
+                              onClick={() => void handleRejectAnimalBet(b.id)}
+                              className="h-9 px-3 rounded-lg border border-red-200 text-red-600 text-xs font-bold cursor-pointer"
+                            >
+                              {t('Kataa', 'Reject')}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-2.5">
+              <h2 className="font-display text-base font-extrabold text-royal-950">
+                {t('Awamu za Wanyama', 'Animal Rounds')}
+              </h2>
+              <div className="space-y-2 max-h-[260px] overflow-y-auto pr-1">
+                {(adminState?.recentAnimalRoundsAdmin || []).map((r) => (
+                  <div
+                    key={r.id}
+                    onClick={() => setSelectedAnimalRoundId(r.id)}
+                    className={`rounded-xl border p-3 text-xs cursor-pointer flex items-center justify-between gap-2 ${
+                      stageAnimalRound?.id === r.id
+                        ? 'bg-blue-50 border-royal-900'
+                        : 'bg-white border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div>
+                      <div className="font-extrabold text-royal-950">{r.roundLabel}</div>
+                      <div className="text-slate-500 tabular-nums">
+                        {r.bets.length} bets &middot; Pool {formatTzs(r.totalPoolTzs)}
+                      </div>
+                    </div>
+                    <span className="font-bold text-amber-700">{r.status}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="xl:col-span-7 bg-[#071942] text-white rounded-2xl p-5 sm:p-6 space-y-5 self-start">
+            {stageAnimalRound && (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/15 pb-4">
+                  <div>
+                    <div className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                      {stageAnimalRound.roundLabel} &middot; {stageAnimalRound.bets.length} Bets &middot; Pool{' '}
+                      {formatTzs(stageAnimalRound.totalPoolTzs)}
+                    </div>
+                    <h2 className="font-display text-xl font-extrabold text-white mt-0.5">
+                      {stageAnimalRound.status === 'OPEN'
+                        ? t('Awamu Iko Wazi (Tayari Kuanza)', 'Round Open — Ready to Spin')
+                        : isAnimalSpinRunning
+                        ? t('Inazunguka (Sekunde 40)...', 'Spinning (40s)...')
+                        : t('Matokeo ya Wanyama 20', 'Round Complete')}
+                    </h2>
+                  </div>
+
+                  {stageAnimalRound.status === 'OPEN' && !isReadOnly && (
+                    <button
+                      type="button"
+                      disabled={
+                        stageAnimalRound.bets.length === 0 ||
+                        busyId === `anplay-${stageAnimalRound.id}`
+                      }
+                      onClick={() => void handlePlayAnimalRound(stageAnimalRound.id)}
+                      className="min-h-[46px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-[#071942] text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <Play className="w-4 h-4 fill-current" />
+                      <span>{t('ZUNGUSHA WANYAMA 20 (40s)', 'PLAY ANIMAL SPIN (40s)')}</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
+                  <div className="md:col-span-7 flex justify-center">
+                    <AnimalSpinWheelCanvas
+                      round={stageAnimalRound}
+                      serverOffsetMs={serverOffsetMs}
+                      onSpinVisualComplete={() => void loadState()}
+                    />
+                  </div>
+                  <div className="md:col-span-5 space-y-2.5 text-xs">
+                    <div className="rounded-xl bg-white/10 border border-white/15 p-3 space-y-1 tabular-nums">
+                      <div className="flex justify-between">
+                        <span className="text-blue-200">{t('Dimbwi:', 'Total Pool:')}</span>
+                        <span className="font-mono font-bold">{formatTzs(stageAnimalRound.totalPoolTzs)}</span>
+                      </div>
+                      <div className="flex justify-between text-amber-300">
+                        <span>{t(`Makato ${stageAnimalRound.commissionPercent}%:`, 'Fee:')}:</span>
+                        <span className="font-mono font-bold">-{formatTzs(stageAnimalRound.commissionTzs)}</span>
+                      </div>
+                      <div className="flex justify-between text-emerald-300 font-extrabold border-t border-white/15 pt-1">
+                        <span>{t('Mgawo wa Washindi:', 'Winner Pool:')}</span>
+                        <span className="font-mono">{formatTzs(stageAnimalRound.distributablePoolTzs)}</span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 max-h-[240px] overflow-y-auto pr-1">
+                      {stageAnimalRound.bets.map((b) => (
+                        <div
+                          key={b.id}
+                          className={`rounded-lg px-3 py-2 border flex justify-between items-center ${
+                            b.isWinner && canRevealAnimalWinner
+                              ? 'bg-amber-400/20 border-amber-400'
+                              : 'bg-white/10 border-white/15'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold truncate">
+                              {SAFARI_ANIMALS[b.animalIndex]?.emoji} {b.animalName} &middot; {b.customerName}
+                            </div>
+                            <div className="font-mono text-[11px] text-blue-200">{b.customerPhone}</div>
+                          </div>
+                          <div className="text-right font-mono font-bold shrink-0 tabular-nums">
+                            {b.isWinner && canRevealAnimalWinner
+                              ? `+${formatTzs(b.payoutTzs)}`
+                              : formatTzs(b.amountTzs)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {canRevealAnimalWinner &&
+                      stageAnimalRound.bets.some((b) => b.isWinner && !b.payoutPaid) &&
+                      !isReadOnly && (
+                        <button
+                          type="button"
+                          disabled={
+                            busyId === `anpay-${stageAnimalRound.id}` ||
+                            stageAnimalRound.status !== 'COMPLETED'
+                          }
+                          onClick={() => void handleMarkAnimalRoundPaid(stageAnimalRound.id)}
+                          className="w-full min-h-[42px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#071942] text-xs font-extrabold cursor-pointer"
+                        >
+                          {t('Thibitisha Washindi Wamelipwa', 'Confirm Animal Winners Paid')}
+                        </button>
+                      )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: LIPA NAMBA AUTO-PAY & SMS CAPTURE */}
+      {tab === 'PAYMENTS' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-5 space-y-4">
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-royal-950">
+                <Smartphone className="w-4 h-4 text-emerald-600" />
+                <span>{t('Jinsi Lipa Namba Auto Inavyofanya Kazi', 'Automatic Lipa Namba Bridge')}</span>
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {t(
+                  'Wateja wakituma pesa kwenda Lipa Namba yako ya biashara, Android SMS Bridge inapeleka SMS moja kwa moja kwenye endpoint:',
+                  'Forward incoming M-Pesa / Mixx / Airtel Lipa Namba receipt SMS from Android SIM Bridge to:'
+                )}
+              </p>
+              <div className="rounded-xl bg-slate-900 text-amber-300 font-mono text-xs p-3 break-all">
+                POST /api/public/payments/sms-bridge
+                <br />
+                POST /api/public/payments/webhook/clickpesa
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5">
+                  <div className="text-slate-500">SMS Auto-Match</div>
+                  <div className="font-bold text-emerald-700">
+                    {adminState?.settings.autoApproveSmsPayments ? 'IMEWASHWA' : 'IMEZIMWA'}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5">
+                  <div className="text-slate-500">Webhook Secret</div>
+                  <div className="font-bold text-royal-950">
+                    {adminState?.settings.hasPaymentWebhookSecret ? 'TAYARI (.env)' : 'Bado kuwekwa'}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {canEditSettings && (
+              <form
+                onSubmit={handleSimulateSms}
+                className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3"
+              >
+                <div className="font-display text-sm font-extrabold text-royal-950">
+                  {t('Jaribu Uoanishaji wa SMS ya Lipa Namba', 'Test SMS Parser & Auto-Match')}
+                </div>
+                <p className="text-xs text-slate-500">
+                  {t(
+                    'Weka ujumbe wa M-Pesa/Mixx wenye namba na kiasi kinacholingana na ombi lililopo PENDING ili kuhakiki kujiunga kiotomatiki.',
+                    'Paste an M-Pesa/Mixx confirmation SMS matching a pending request to verify auto-entry.'
+                  )}
+                </p>
+                <textarea
+                  rows={3}
+                  value={simSmsText}
+                  onChange={(e) => setSimSmsText(e.target.value)}
+                  className="w-full p-3 rounded-xl border border-slate-300 font-mono text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={busyId === 'sim-sms'}
+                  className="w-full h-10 rounded-xl bg-royal-950 hover:bg-royal-900 text-amber-400 text-xs font-extrabold cursor-pointer"
+                >
+                  {t('Chakata SMS ya Jaribio', 'Simulate Incoming Lipa Namba SMS')}
+                </button>
+              </form>
+            )}
+          </div>
+
+          <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+            <h2 className="font-display text-base font-extrabold text-royal-950">
+              {t('Kumbukumbu za Malipo Yaliyonaswa', 'Captured Payment Events')}
+            </h2>
+            {!adminState || adminState.paymentEvents.length === 0 ? (
+              <p className="text-xs text-slate-500 py-6 text-center">
+                {t('Bado hakuna ujumbe wa Lipa Namba ulioingia.', 'No payment SMS or webhook events logged yet.')}
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-[500px] overflow-y-auto pr-1">
+                {adminState.paymentEvents.map((ev) => (
+                  <div key={ev.id} className="rounded-xl border border-slate-200 p-3 text-xs space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-bold text-royal-950">
+                        {ev.provider} &middot; <span className="font-mono">{ev.txRef}</span>
+                      </div>
+                      <span
+                        className={`font-extrabold ${
+                          ev.status === 'MATCHED'
+                            ? 'text-emerald-700'
+                            : ev.status === 'DUPLICATE'
+                            ? 'text-slate-500'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        {ev.status}
+                      </span>
+                    </div>
+                    <div className="font-mono text-slate-600 tabular-nums">
+                      {ev.senderPhone} &middot; {formatTzs(ev.amountTzs)} &middot; {ev.source}
+                    </div>
+                    <div className="text-slate-500 truncate">{ev.rawText}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: SETTINGS, LOYALTY & FACEBOOK */}
+      {tab === 'SETTINGS' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <form
+            onSubmit={handleSaveSettings}
+            className="lg:col-span-6 bg-white rounded-2xl border border-slate-200 p-5 space-y-4"
+          >
+            <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-royal-950">
+              <Settings className="w-4 h-4 text-amber-600" />
+              <span>{t('Mipangilio ya Kamisheni, Uaminifu & Lipa Namba', 'Commission, Anti-Repeat & Lipa Namba')}</span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {t('Kamisheni Watu 5 (%)', '5-Player Fee (%)')}
+                </label>
+                <div className="flex gap-1 mb-1.5">
+                  {[10, 15, 20, 25].map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      disabled={!canEditSettings}
+                      onClick={() => setCfgCommission(pct)}
+                      className={`flex-1 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                        cfgCommission === pct
+                          ? 'bg-royal-950 text-amber-400'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      {pct}%
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="number"
+                  min={5}
+                  max={35}
+                  disabled={!canEditSettings}
+                  value={cfgCommission}
+                  onChange={(e) => setCfgCommission(Number(e.target.value))}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {t('Kamisheni Wanyama 20 (%)', 'Animal Spin Fee (%)')}
+                </label>
+                <div className="flex gap-1 mb-1.5">
+                  {[15, 20, 25, 30].map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      disabled={!canEditSettings}
+                      onClick={() => setCfgAnimalCommission(pct)}
+                      className={`flex-1 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                        cfgAnimalCommission === pct
+                          ? 'bg-royal-950 text-amber-400'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      {pct}%
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="number"
+                  min={5}
+                  max={40}
+                  disabled={!canEditSettings}
+                  value={cfgAnimalCommission}
+                  onChange={(e) => setCfgAnimalCommission(Number(e.target.value))}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {t('Cooldown ya Mshindi (Mizunguko)', 'Winner Cooldown Rounds')}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={5}
+                  disabled={!canEditSettings}
+                  value={cfgCooldown}
+                  onChange={(e) => setCfgCooldown(Number(e.target.value))}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {t('Michezo ya Kupata Tiketi Bure', 'Plays for Free Loyalty Token')}
+                </label>
+                <input
+                  type="number"
+                  min={2}
+                  max={20}
+                  disabled={!canEditSettings}
+                  value={cfgLoyaltyThreshold}
+                  onChange={(e) => setCfgLoyaltyThreshold(Number(e.target.value))}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {t('Lipa Namba / Namba ya Kupokea', 'Lipa Namba')}
+                </label>
+                <input
+                  type="text"
+                  disabled={!canEditSettings}
+                  value={cfgLipaNamba}
+                  onChange={(e) => setCfgLipaNamba(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {t('Jina la Lipa Namba', 'Lipa Namba Name')}
+                </label>
+                <input
+                  type="text"
+                  disabled={!canEditSettings}
+                  value={cfgLipaName}
+                  onChange={(e) => setCfgLipaName(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={!canEditSettings}
+                checked={cfgAutoApproveSms}
+                onChange={(e) => setCfgAutoApproveSms(e.target.checked)}
+              />
+              <span>{t('Oanisha SMS za Lipa Namba kiotomatiki na kuwaingiza kundini', 'Auto-approve Lipa Namba SMS payments')}</span>
+            </label>
+
+            <div className="border-t border-slate-200 pt-3 space-y-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-extrabold text-royal-950 inline-flex items-center gap-1.5">
+                  <Share2 className="w-4 h-4 text-blue-600" />
+                  <span>Facebook Page Auto-Post</span>
+                </span>
+                <span className="font-semibold text-slate-500">
+                  {adminState?.settings.hasFacebookToken ? 'Token Ipo (Server)' : 'Token Bado Kuwekwa'}
+                </span>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!canEditSettings}
+                  checked={cfgFbAutoPost}
+                  onChange={(e) => setCfgFbAutoPost(e.target.checked)}
+                />
+                <span>{t('Post matokeo ya washindi kwenye Facebook Page kiotomatiki', 'Auto-post spin winners to Facebook Page')}</span>
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  disabled={!canEditSettings}
+                  value={cfgFbPageId}
+                  onChange={(e) => setCfgFbPageId(e.target.value)}
+                  placeholder="Facebook Page ID"
+                  className="h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
+                />
+                <input
+                  type="password"
+                  disabled={!canEditSettings}
+                  value={cfgFbPageToken}
+                  onChange={(e) => setCfgFbPageToken(e.target.value)}
+                  placeholder={
+                    adminState?.settings.hasFacebookToken
+                      ? 'Weka mpya tu kama unabadilisha token'
+                      : 'Meta Page Access Token'
+                  }
+                  className="h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
+                />
+              </div>
+            </div>
+
+            {canEditSettings && (
+              <button
+                type="submit"
+                disabled={busyId === 'save-settings'}
+                className="w-full h-11 rounded-xl bg-royal-950 hover:bg-royal-900 text-amber-400 text-xs sm:text-sm font-extrabold cursor-pointer"
+              >
+                {t('Hifadhi Mipangilio Yote', 'Save All Spin & Integration Settings')}
+              </button>
+            )}
+          </form>
+
+          {/* Right: Facebook Manual Test Post + Logs + Loyalty Leaderboard */}
+          <div className="lg:col-span-6 space-y-5">
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-base font-extrabold text-royal-950">
+                  {t('Tangaza Kwenye Facebook Page Sasa', 'Facebook Page Promo & Logs')}
+                </h2>
+              </div>
+              {canEditSettings && (
+                <div className="space-y-2">
+                  <textarea
+                    rows={2}
+                    value={fbPromoMessage}
+                    onChange={(e) => setFbPromoMessage(e.target.value)}
+                    placeholder={t(
+                      'Andika tangazo fupi la AVALON au acha wazi kutuma tangazo la jaribio...',
+                      'Write promo text or leave blank to send a test post...'
+                    )}
+                    className="w-full p-3 rounded-xl border border-slate-300 text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={busyId === 'fb-post'}
+                    onClick={() => void handleFacebookTestPost()}
+                    className="h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>{t('Tuma Kwenye Facebook Page', 'Post to Facebook Page')}</span>
+                  </button>
+                </div>
+              )}
+
+              <div className="space-y-2 max-h-[200px] overflow-y-auto pr-1 pt-2 border-t border-slate-100">
+                {!adminState || adminState.facebookLogs.length === 0 ? (
+                  <p className="text-xs text-slate-500">{t('Hakuna historia ya Facebook bado.', 'No Facebook post logs yet.')}</p>
+                ) : (
+                  adminState.facebookLogs.map((log) => (
+                    <div key={log.id} className="rounded-lg border border-slate-200 p-2.5 text-xs space-y-1">
+                      <div className="flex justify-between font-bold">
+                        <span>{log.triggerType}</span>
+                        <span
+                          className={
+                            log.status === 'POSTED'
+                              ? 'text-emerald-700'
+                              : log.status === 'FAILED'
+                              ? 'text-red-600'
+                              : 'text-amber-700'
+                          }
+                        >
+                          {log.status}
+                        </span>
+                      </div>
+                      {log.errorMessage && <div className="text-red-600">{log.errorMessage}</div>}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+              <div className="flex items-center gap-2">
+                <Gift className="w-4 h-4 text-amber-600" />
+                <h2 className="font-display text-base font-extrabold text-royal-950">
+                  {t('Wateja Wachezaji Sana (Pointi za Uaminifu)', 'Player Loyalty Leaderboard')}
+                </h2>
+              </div>
+              {!adminState || adminState.loyaltyLeaderboard.length === 0 ? (
+                <p className="text-xs text-slate-500">{t('Bado hakuna takwimu za uaminifu.', 'No loyalty stats yet.')}</p>
+              ) : (
+                <div className="divide-y divide-slate-100 max-h-[240px] overflow-y-auto">
+                  {adminState.loyaltyLeaderboard.map((p) => (
+                    <div key={p.customerPhoneNorm} className="py-2 flex items-center justify-between text-xs tabular-nums">
+                      <div>
+                        <div className="font-bold text-royal-950">{p.customerName}</div>
+                        <div className="font-mono text-slate-500">{p.customerPhone}</div>
+                      </div>
+                      <div className="text-right">
+                        <div className="font-bold text-royal-950">
+                          {p.totalPlays} plays &middot; {p.totalWins} wins
+                        </div>
+                        <div className="text-emerald-700 font-semibold">
+                          Pts {p.loyaltyPoints}/{p.threshold} &middot; Free: {p.freeTokensAvailable}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: CUSTOMER CHAT MODERATION */}
+      {tab === 'COMMUNITY' && (
+        <PublicCommunityFeed
+          staffAuthFetch={authFetch}
+          canModerate={!isReadOnly}
+          defaultAuthorName={user.name}
+        />
       )}
     </div>
   );

@@ -1,16 +1,22 @@
+import crypto from 'node:crypto';
 import type http from 'node:http';
 import type express from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   ALLOWED_SPIN_TOKENS,
+  SAFARI_ANIMALS,
   type CommunityReactionType,
   type SpinTokenAmountTzs,
 } from '../communityAndSpinTypes.ts';
 import {
   appendMoneyAuditDirect,
   approveSpinApplicationToGroup,
+  completeDueAnimalRounds,
   completeDueSpinGroups,
+  confirmAnimalSpinBet,
+  createAndAddDirectAnimalBet,
   createAndAddDirectSpinPlayer,
+  createAnimalSpinBet,
   createCommunityComment,
   createCommunityPost,
   createSpinApplication,
@@ -18,18 +24,34 @@ import {
   deleteCommunityPost,
   enqueueOutboxMessage,
   getAdminSpinState,
+  getPlayerLoyaltyByPhone,
   getPublicSpinState,
+  getSpinSettings,
+  listAnimalBetsByPhone,
   listCommunityPosts,
   listSpinApplicationsByPhone,
+  markAnimalRoundPayoutsPaid,
   markSpinGroupPayoutPaid,
+  parseMobileMoneySms,
+  processIncomingSpinPayment,
+  redeemFreeSpinTokenApplication,
+  rejectAnimalSpinBet,
   rejectSpinApplication,
+  startAnimalRoundSpin,
   startGroupSpin,
   toggleCommunityReaction,
   togglePinCommunityPost,
+  updateSpinSettings,
+  verifyDeviceBridgeToken,
 } from '../db/sqliteStore.ts';
 import type { UserAccount } from '../types.ts';
 import { formatTzs } from '../utils/formatters.ts';
 import { resolveClientIp } from './authSecurity.ts';
+import {
+  announceAnimalWinnerToFacebook,
+  announceSpinWinnerToFacebook,
+  publishFacebookPagePost,
+} from './facebookAutoPoster.ts';
 
 interface AuthedRequest extends express.Request {
   authUser?: UserAccount;
@@ -63,6 +85,21 @@ function normalizePhone(raw: unknown): string {
 function hasValidPhoneDigits(phone: string): boolean {
   const digits = phone.replace(/\D+/g, '');
   return digits.length >= 9 && digits.length <= 15;
+}
+
+function timingSafeStrEquals(a: string, b: string): boolean {
+  const ba = Buffer.from(a);
+  const bb = Buffer.from(b);
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+function isManagerOrOwner(actor: UserAccount): boolean {
+  return (
+    actor.role === 'OWNER' ||
+    actor.role === 'MANAGER' ||
+    actor.role === 'BUSINESS_MANAGER'
+  );
 }
 
 // Simple sliding-window rate limiter per IP + bucket
@@ -122,9 +159,50 @@ export function registerCommunityAndSpinRoutes(
           groups: completed,
           serverTime: new Date().toISOString(),
         });
+        for (const grp of completed) {
+          void announceSpinWinnerToFacebook(grp).then((fbLog) => {
+            if (fbLog) {
+              broadcastLiveEvent({
+                type: 'spin:updated',
+                serverTime: new Date().toISOString(),
+              });
+            }
+          });
+        }
       } else {
         broadcastLiveEvent({
           type: 'spin:updated',
+          serverTime: new Date().toISOString(),
+        });
+      }
+    }, Math.max(500, delayMs + 250));
+    if (typeof timer.unref === 'function') timer.unref();
+    spinCompletionTimers.add(timer);
+  };
+
+  const scheduleAnimalCompletionBroadcast = (delayMs: number) => {
+    const timer = setTimeout(() => {
+      spinCompletionTimers.delete(timer);
+      const completed = completeDueAnimalRounds();
+      if (completed.length > 0) {
+        broadcastLiveEvent({
+          type: 'animal:completed',
+          rounds: completed,
+          serverTime: new Date().toISOString(),
+        });
+        for (const rnd of completed) {
+          void announceAnimalWinnerToFacebook(rnd).then((fbLog) => {
+            if (fbLog) {
+              broadcastLiveEvent({
+                type: 'animal:updated',
+                serverTime: new Date().toISOString(),
+              });
+            }
+          });
+        }
+      } else {
+        broadcastLiveEvent({
+          type: 'animal:updated',
           serverTime: new Date().toISOString(),
         });
       }
@@ -319,7 +397,12 @@ export function registerCommunityAndSpinRoutes(
       string,
       unknown
     >;
-    const targetType = body.targetType === 'COMMENT' ? 'COMMENT' : body.targetType === 'POST' ? 'POST' : null;
+    const targetType =
+      body.targetType === 'COMMENT'
+        ? 'COMMENT'
+        : body.targetType === 'POST'
+        ? 'POST'
+        : null;
     const targetId = asStr(body.targetId).trim();
     const reaction: CommunityReactionType | null =
       body.reaction === 'LIKE' ? 'LIKE' : body.reaction === 'DISLIKE' ? 'DISLIKE' : null;
@@ -424,16 +507,26 @@ export function registerCommunityAndSpinRoutes(
   });
 
   // -------------------------------------------------------------------------
-  // PUBLIC SPINNING WHEEL LOTTERY (Bahati Nasibu)
+  // PUBLIC SPINNING WHEEL LOTTERY (5-Player & 20-Animal) + LOYALTY + LIPA NAMBA
   // -------------------------------------------------------------------------
 
   app.get('/api/public/spin/state', (_req, res) => {
     res.json(getPublicSpinState());
   });
 
+  app.get('/api/public/spin/loyalty', (req, res) => {
+    const phone = normalizePhone(req.query.phone);
+    if (!hasValidPhoneDigits(phone)) {
+      res.status(400).json({ error: 'Weka namba sahihi ya simu kukagua pointi za uaminifu.' });
+      return;
+    }
+    const loyalty = getPlayerLoyaltyByPhone(phone);
+    res.json({ loyalty });
+  });
+
   app.post('/api/public/spin/apply', (req, res) => {
     const ip = resolveClientIp(req);
-    if (!checkRateLimit(`spin-apply:${ip}`, 15, 10 * 60_000)) {
+    if (!checkRateLimit(`spin-apply:${ip}`, 20, 10 * 60_000)) {
       res.status(429).json({
         error: 'Maombi mengi sana kwa muda mfupi. Tafadhali subiri kidogo.',
       });
@@ -447,6 +540,9 @@ export function registerCommunityAndSpinRoutes(
     const customerName = asStr(body.customerName).trim();
     const customerPhone = normalizePhone(body.customerPhone);
     const rawAmount = Number(body.tokenAmountTzs);
+    const useFreeToken = Boolean(body.useFreeToken);
+    const paymentMethod =
+      body.paymentMethod === 'LIPA_NAMBA_SMS' ? 'LIPA_NAMBA_SMS' : 'COUNTER';
 
     if (customerName.length < 2 || customerName.length > 50) {
       res.status(400).json({ error: 'Weka jina lako kamili (herufi 2 hadi 50).' });
@@ -463,10 +559,39 @@ export function registerCommunityAndSpinRoutes(
       return;
     }
 
+    if (useFreeToken) {
+      try {
+        const redeemed = redeemFreeSpinTokenApplication({
+          customerName,
+          customerPhone,
+          tokenAmountTzs: rawAmount as SpinTokenAmountTzs,
+        });
+        broadcastLiveEvent({
+          type: 'spin:updated',
+          groupId: redeemed.group.id,
+          groupLabel: redeemed.group.groupLabel,
+          serverTime: new Date().toISOString(),
+        });
+        res.status(201).json({
+          application: redeemed.application,
+          group: redeemed.group,
+          loyalty: redeemed.loyalty,
+          redeemedFreeToken: true,
+        });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Imeshindwa kutumia tiketi ya bure.',
+        });
+      }
+      return;
+    }
+
     const application = createSpinApplication({
       customerName,
       customerPhone,
       tokenAmountTzs: rawAmount as SpinTokenAmountTzs,
+      paymentMethod,
+      usedFreeToken: false,
     });
 
     broadcastLiveEvent({
@@ -486,16 +611,463 @@ export function registerCommunityAndSpinRoutes(
       return;
     }
     const applications = listSpinApplicationsByPhone(phone);
-    res.json({ applications });
+    const animalBets = listAnimalBetsByPhone(phone);
+    const loyalty = getPlayerLoyaltyByPhone(phone);
+    res.json({ applications, animalBets, loyalty });
+  });
+
+  app.post('/api/public/animal-spin/bet', (req, res) => {
+    const ip = resolveClientIp(req);
+    if (!checkRateLimit(`animal-bet:${ip}`, 30, 10 * 60_000)) {
+      res.status(429).json({
+        error: 'Maombi mengi sana kwa muda mfupi. Tafadhali subiri kidogo.',
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const customerName = asStr(body.customerName).trim();
+    const customerPhone = normalizePhone(body.customerPhone);
+    const animalIndex = Number(body.animalIndex);
+    const rawAmount = Number(body.amountTzs);
+    const paymentMethod =
+      body.paymentMethod === 'LIPA_NAMBA_SMS' ? 'LIPA_NAMBA_SMS' : 'COUNTER';
+
+    if (customerName.length < 2 || customerName.length > 50) {
+      res.status(400).json({ error: 'Weka jina lako kamili (herufi 2 hadi 50).' });
+      return;
+    }
+    if (!hasValidPhoneDigits(customerPhone)) {
+      res.status(400).json({ error: 'Weka namba sahihi ya simu.' });
+      return;
+    }
+    if (!Number.isInteger(animalIndex) || animalIndex < 0 || animalIndex >= SAFARI_ANIMALS.length) {
+      res.status(400).json({ error: 'Chagua mnyama kati ya wanyama 20 waliopo kwenye gurudumu.' });
+      return;
+    }
+    if (!ALLOWED_SPIN_TOKENS.includes(rawAmount as SpinTokenAmountTzs)) {
+      res.status(400).json({
+        error: 'Chagua kiasi sahihi cha bashiri: TZS 500, TZS 1,000, au TZS 2,000.',
+      });
+      return;
+    }
+
+    try {
+      const bet = createAnimalSpinBet({
+        customerName,
+        customerPhone,
+        animalIndex,
+        amountTzs: rawAmount as SpinTokenAmountTzs,
+        paymentMethod,
+      });
+
+      broadcastLiveEvent({
+        type: 'animal:bet_created',
+        betId: bet.id,
+        roundId: bet.roundId,
+        serverTime: new Date().toISOString(),
+      });
+
+      res.status(201).json({ bet });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Imeshindwa kutuma bashiri yako.',
+      });
+    }
+  });
+
+  app.post('/api/public/spin/initiate-mobile-pay', (req, res) => {
+    const ip = resolveClientIp(req);
+    if (!checkRateLimit(`mobile-pay:${ip}`, 25, 10 * 60_000)) {
+      res.status(429).json({ error: 'Maombi mengi ya malipo kwa muda mfupi.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const amountTzs = Math.round(Number(body.amountTzs || 0));
+    const requestCode = asStr(body.requestCode).trim().slice(0, 32);
+    const settings = getSpinSettings();
+
+    if (!ALLOWED_SPIN_TOKENS.includes(amountTzs as SpinTokenAmountTzs)) {
+      res.status(400).json({ error: 'Kiasi cha malipo si sahihi.' });
+      return;
+    }
+
+    res.json({
+      mode: settings.hasClickPesaKeys ? 'CLICKPESA_READY' : 'LIPA_NAMBA_DIRECT',
+      lipaNambaNumber: settings.lipaNambaNumber,
+      lipaNambaName: settings.lipaNambaName,
+      amountTzs,
+      requestCode,
+      autoApproveEnabled: settings.autoApproveSmsPayments,
+      instructions: `Tuma ${formatTzs(amountTzs)} kwenda Lipa Namba ${settings.lipaNambaNumber} (${settings.lipaNambaName}). Tumia namba ile ile uliyoandika kwenye fomu — mfumo utanasa SMS ya malipo na kukuingiza kwenye kundi kiotomatiki!`,
+    });
   });
 
   // -------------------------------------------------------------------------
-  // STAFF SPINNING LOTTERY MANAGEMENT
+  // AUTOMATIC LIPA NAMBA PAYMENT CAPTURE (SMS Bridge + Aggregator Webhook)
+  // -------------------------------------------------------------------------
+
+  app.post('/api/public/payments/sms-bridge', (req, res) => {
+    const authHeader = asStr(req.header('authorization'));
+    const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    const headerToken = asStr(req.header('x-avalon-bridge-token')).trim();
+    const token = bearerToken || headerToken;
+
+    if (!token || !verifyDeviceBridgeToken(token)) {
+      res.status(401).json({ error: 'Invalid or missing Avalon SMS Bridge token.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const rawText = asStr(body.rawText || body.message || body.smsBody).trim();
+    const hintProvider = asStr(body.provider).trim();
+
+    if (!rawText && !body.amountTzs) {
+      res.status(400).json({ error: 'SMS text (rawText) or structured amountTzs is required.' });
+      return;
+    }
+
+    const parsed = parseMobileMoneySms(rawText, hintProvider);
+    const provider = (hintProvider || parsed.provider).toUpperCase();
+    const txRef = asStr(body.txRef).trim().toUpperCase() || parsed.txRef;
+    const senderPhone = normalizePhone(body.senderPhone || parsed.senderPhone);
+    const amountTzs = Math.round(Number(body.amountTzs || parsed.amountTzs || 0));
+
+    try {
+      const result = processIncomingSpinPayment({
+        source: 'SMS_BRIDGE',
+        provider,
+        txRef,
+        senderPhone,
+        amountTzs,
+        rawText: rawText || `${provider} ${txRef} ${senderPhone} TZS ${amountTzs}`,
+      });
+
+      if (result.matchedSpinGroup) {
+        appendMoneyAuditDirect({
+          userId: 'system-lipa-namba',
+          userName: 'Lipa Namba SMS Auto',
+          userRole: 'MANAGER',
+          branchId: 'ALL',
+          deviceId: 'sms-bridge',
+          action: 'LIPA_NAMBA_AUTO_MATCHED',
+          summary: `Auto-matched ${provider} ${txRef} (${formatTzs(amountTzs)}) -> ${result.matchedSpinApplication?.customerName} added to ${result.matchedSpinGroup.groupLabel}`,
+          severity: 'INFO',
+        });
+        broadcastLiveEvent({
+          type: 'spin:updated',
+          groupId: result.matchedSpinGroup.id,
+          serverTime: new Date().toISOString(),
+        });
+      } else if (result.matchedAnimalRound) {
+        appendMoneyAuditDirect({
+          userId: 'system-lipa-namba',
+          userName: 'Lipa Namba SMS Auto',
+          userRole: 'MANAGER',
+          branchId: 'ALL',
+          deviceId: 'sms-bridge',
+          action: 'LIPA_NAMBA_AUTO_MATCHED',
+          summary: `Auto-matched ${provider} ${txRef} (${formatTzs(amountTzs)}) -> Animal bet ${result.matchedAnimalBet?.betCode} confirmed in ${result.matchedAnimalRound.roundLabel}`,
+          severity: 'INFO',
+        });
+        broadcastLiveEvent({
+          type: 'animal:updated',
+          roundId: result.matchedAnimalRound.id,
+          serverTime: new Date().toISOString(),
+        });
+      }
+
+      broadcastLiveEvent({
+        type: 'spin:payment_event',
+        event: result.event,
+        serverTime: new Date().toISOString(),
+      });
+
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to process payment SMS.',
+      });
+    }
+  });
+
+  app.post('/api/public/payments/webhook/:provider', (req, res) => {
+    const secret = (process.env.AVALON_PAYMENT_WEBHOOK_SECRET || '').trim();
+    if (!secret) {
+      res.status(503).json({
+        error: 'Payment webhook secret is not configured on this server (AVALON_PAYMENT_WEBHOOK_SECRET).',
+      });
+      return;
+    }
+
+    const bodyObj = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const rawHeaderSecret = asStr(req.header('x-webhook-secret')).trim();
+    const rawSig = asStr(
+      req.header('x-webhook-signature') || req.header('x-clickpesa-signature')
+    ).trim();
+
+    let authorized = false;
+    if (rawHeaderSecret && timingSafeStrEquals(rawHeaderSecret, secret)) {
+      authorized = true;
+    } else if (rawSig) {
+      const expectedHex = crypto
+        .createHmac('sha256', secret)
+        .update(JSON.stringify(bodyObj))
+        .digest('hex');
+      const cleanedSig = rawSig.replace(/^sha256=/i, '').toLowerCase();
+      authorized = timingSafeStrEquals(cleanedSig, expectedHex);
+    }
+
+    if (!authorized) {
+      res.status(401).json({ error: 'Invalid payment webhook signature or secret.' });
+      return;
+    }
+
+    const provider = asStr(req.params.provider || 'WEBHOOK')
+      .trim()
+      .toUpperCase()
+      .slice(0, 32);
+    const txRef = asStr(
+      bodyObj.txRef || bodyObj.transactionId || bodyObj.orderReference || bodyObj.reference
+    ).trim();
+    const senderPhone = normalizePhone(
+      bodyObj.senderPhone || bodyObj.customerPhone || bodyObj.msisdn || bodyObj.phone
+    );
+    const amountTzs = Math.round(Number(bodyObj.amountTzs || bodyObj.amount || 0));
+    const rawText =
+      asStr(bodyObj.rawText || bodyObj.message) ||
+      `${provider} ${txRef} ${senderPhone} TZS ${amountTzs}`;
+
+    try {
+      const result = processIncomingSpinPayment({
+        source: 'WEBHOOK',
+        provider,
+        txRef,
+        senderPhone,
+        amountTzs,
+        rawText,
+      });
+
+      if (result.matchedSpinGroup) {
+        broadcastLiveEvent({
+          type: 'spin:updated',
+          groupId: result.matchedSpinGroup.id,
+          serverTime: new Date().toISOString(),
+        });
+      } else if (result.matchedAnimalRound) {
+        broadcastLiveEvent({
+          type: 'animal:updated',
+          roundId: result.matchedAnimalRound.id,
+          serverTime: new Date().toISOString(),
+        });
+      }
+
+      broadcastLiveEvent({
+        type: 'spin:payment_event',
+        event: result.event,
+        serverTime: new Date().toISOString(),
+      });
+
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to process payment webhook.',
+      });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // STAFF SPINNING LOTTERY MANAGEMENT + SETTINGS + FACEBOOK + ANIMAL SPIN
   // -------------------------------------------------------------------------
 
   app.get('/api/spin/admin/state', requireAuth, (_req, res) => {
     res.json(getAdminSpinState());
   });
+
+  app.patch('/api/spin/admin/settings', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!isManagerOrOwner(actor)) {
+      res.status(403).json({ error: 'Mmiliki au Meneja pekee anaweza kubadili mipangilio.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+
+    const settings = updateSpinSettings({
+      commissionPercent:
+        typeof body.commissionPercent === 'number' ? body.commissionPercent : undefined,
+      animalCommissionPercent:
+        typeof body.animalCommissionPercent === 'number'
+          ? body.animalCommissionPercent
+          : undefined,
+      cooldownRounds:
+        typeof body.cooldownRounds === 'number' ? body.cooldownRounds : undefined,
+      loyaltyThresholdPlays:
+        typeof body.loyaltyThresholdPlays === 'number'
+          ? body.loyaltyThresholdPlays
+          : undefined,
+      lipaNambaNumber:
+        typeof body.lipaNambaNumber === 'string' ? body.lipaNambaNumber : undefined,
+      lipaNambaName:
+        typeof body.lipaNambaName === 'string' ? body.lipaNambaName : undefined,
+      autoApproveSmsPayments:
+        typeof body.autoApproveSmsPayments === 'boolean'
+          ? body.autoApproveSmsPayments
+          : undefined,
+      facebookAutoPostEnabled:
+        typeof body.facebookAutoPostEnabled === 'boolean'
+          ? body.facebookAutoPostEnabled
+          : undefined,
+      facebookPageId:
+        typeof body.facebookPageId === 'string' ? body.facebookPageId : undefined,
+      facebookPageToken:
+        typeof body.facebookPageToken === 'string' ? body.facebookPageToken : undefined,
+      clearFacebookToken: Boolean(body.clearFacebookToken),
+    });
+
+    appendMoneyAuditDirect({
+      userId: actor.id,
+      userName: actor.name,
+      userRole: actor.role,
+      branchId: actor.branchId || 'ALL',
+      deviceId: req.authDeviceId || actor.deviceId,
+      action: 'SPIN_SETTINGS_UPDATED',
+      summary: `Updated Spin settings: fee=${settings.commissionPercent}%, animalFee=${settings.animalCommissionPercent}%, cooldown=${settings.cooldownRounds}, loyalty=${settings.loyaltyThresholdPlays}, lipaNamba=${settings.lipaNambaNumber}, fbAuto=${settings.facebookAutoPostEnabled}`,
+      severity: 'INFO',
+    });
+
+    broadcastLiveEvent({
+      type: 'spin:settings_updated',
+      settings,
+      serverTime: new Date().toISOString(),
+    });
+
+    res.json({ settings });
+  });
+
+  app.post(
+    '/api/spin/admin/facebook/test',
+    requireAuth,
+    async (req: AuthedRequest, res) => {
+      const actor = req.authUser!;
+      if (!isManagerOrOwner(actor)) {
+        res.status(403).json({ error: 'Mmiliki au Meneja pekee anaweza kutuma tangazo la Facebook.' });
+        return;
+      }
+
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+        string,
+        unknown
+      >;
+      const customMessage = asStr(body.message).trim();
+      const message =
+        customMessage ||
+        '🎯 Karibu AVALON Tech Tanzania! Cheza Spin ya Watu 5 na Spin ya Wanyama 20 ujishindie pesa taslimu papo hapo!';
+
+      const log = await publishFacebookPagePost({
+        triggerType: customMessage ? 'MANUAL_PROMO' : 'TEST',
+        message,
+        forceEvenIfAutoDisabled: true,
+      });
+
+      appendMoneyAuditDirect({
+        userId: actor.id,
+        userName: actor.name,
+        userRole: actor.role,
+        branchId: actor.branchId || 'ALL',
+        deviceId: req.authDeviceId || actor.deviceId,
+        action: 'FACEBOOK_POST_TRIGGERED',
+        summary: `Triggered manual Facebook Page post (${log.status})`,
+        severity: 'INFO',
+      });
+
+      broadcastLiveEvent({
+        type: 'spin:updated',
+        serverTime: new Date().toISOString(),
+      });
+
+      res.json({ log });
+    }
+  );
+
+  app.post(
+    '/api/spin/admin/payments/simulate-sms',
+    requireAuth,
+    (req: AuthedRequest, res) => {
+      const actor = req.authUser!;
+      if (!isManagerOrOwner(actor)) {
+        res.status(403).json({ error: 'Mmiliki au Meneja pekee anaweza kufanya jaribio la SMS.' });
+        return;
+      }
+
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+        string,
+        unknown
+      >;
+      const rawText = asStr(body.rawText).trim();
+      if (rawText.length < 10) {
+        res.status(400).json({ error: 'Weka ujumbe kamili wa SMS ya muamala (mfano M-Pesa / Mixx).' });
+        return;
+      }
+
+      const parsed = parseMobileMoneySms(rawText, asStr(body.provider).trim());
+      if (!parsed.amountTzs || !parsed.senderPhone) {
+        res.status(400).json({
+          error:
+            'Imeshindwa kusoma kiasi (TZS/Tsh) au namba ya simu (07xx/2557xx) ndani ya SMS hiyo.',
+        });
+        return;
+      }
+
+      const result = processIncomingSpinPayment({
+        source: 'MANUAL',
+        provider: parsed.provider,
+        txRef: parsed.txRef,
+        senderPhone: parsed.senderPhone,
+        amountTzs: parsed.amountTzs,
+        rawText,
+      });
+
+      if (result.matchedSpinGroup) {
+        broadcastLiveEvent({
+          type: 'spin:updated',
+          groupId: result.matchedSpinGroup.id,
+          serverTime: new Date().toISOString(),
+        });
+      } else if (result.matchedAnimalRound) {
+        broadcastLiveEvent({
+          type: 'animal:updated',
+          roundId: result.matchedAnimalRound.id,
+          serverTime: new Date().toISOString(),
+        });
+      }
+      broadcastLiveEvent({
+        type: 'spin:payment_event',
+        event: result.event,
+        serverTime: new Date().toISOString(),
+      });
+
+      res.json(result);
+    }
+  );
 
   app.post('/api/spin/applications/:id/add', requireAuth, (req: AuthedRequest, res) => {
     const actor = req.authUser!;
@@ -652,7 +1224,7 @@ export function registerCommunityAndSpinRoutes(
         branchId: actor.branchId || 'ALL',
         deviceId: req.authDeviceId || actor.deviceId,
         action: 'SPIN_PLAY_STARTED',
-        summary: `Started 40s Spin for ${group.groupLabel} (${formatTzs(group.tokenAmountTzs)} x 5 = ${formatTzs(group.totalPoolTzs)}; 10% fee ${formatTzs(group.commissionTzs)}; Winner ${group.winnerName} ${group.winnerPhone} wins ${formatTzs(group.payoutTzs)})`,
+        summary: `Started 40s Spin for ${group.groupLabel} (${formatTzs(group.tokenAmountTzs)} x 5 = ${formatTzs(group.totalPoolTzs)}; ${group.commissionPercent}% fee ${formatTzs(group.commissionTzs)}; Winner ${group.winnerName} ${group.winnerPhone} wins ${formatTzs(group.payoutTzs)})`,
         severity: 'INFO',
       });
 
@@ -687,7 +1259,7 @@ export function registerCommunityAndSpinRoutes(
           channel: 'SMS',
           recipient: group.winnerPhone,
           subject: `Hongera Mshindi - ${group.groupLabel}`,
-          body: `Hongera ${group.winnerName}! Umeshinda Bahati Nasibu ya AVALON (${group.groupLabel}). Jumla: ${formatTzs(group.totalPoolTzs)}, Makato 10%: ${formatTzs(group.commissionTzs)}, Umepokea: ${formatTzs(group.payoutTzs)}.`,
+          body: `Hongera ${group.winnerName}! Umeshinda Bahati Nasibu ya AVALON (${group.groupLabel}). Jumla: ${formatTzs(group.totalPoolTzs)}, Makato (${group.commissionPercent}%): ${formatTzs(group.commissionTzs)}, Umepokea: ${formatTzs(group.payoutTzs)}.`,
           relatedEntityType: 'SPIN_GROUP',
           relatedEntityId: group.id,
           messageKind: 'GENERAL',
@@ -704,7 +1276,7 @@ export function registerCommunityAndSpinRoutes(
         branchId: actor.branchId || 'ALL',
         deviceId: req.authDeviceId || actor.deviceId,
         action: 'SPIN_PAYOUT_COMPLETED',
-        summary: `Paid ${formatTzs(group.payoutTzs)} (after 10% commission ${formatTzs(group.commissionTzs)}) to ${group.winnerName} (${group.winnerPhone}) for ${group.groupLabel}`,
+        summary: `Paid ${formatTzs(group.payoutTzs)} (after ${group.commissionPercent}% commission ${formatTzs(group.commissionTzs)}) to ${group.winnerName} (${group.winnerPhone}) for ${group.groupLabel}`,
         severity: 'INFO',
       });
 
@@ -718,6 +1290,235 @@ export function registerCommunityAndSpinRoutes(
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Imeshindwa kuthibitisha malipo ya mshindi.',
+      });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // STAFF 20-ANIMAL SPIN MANAGEMENT
+  // -------------------------------------------------------------------------
+
+  app.post('/api/animal-spin/bets/:id/confirm', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Auditor accounts are strictly read-only.' });
+      return;
+    }
+    const betId = asStr(req.params.id).trim();
+    try {
+      const result = confirmAnimalSpinBet({
+        betId,
+        actorUserId: actor.id,
+        actorName: actor.name,
+      });
+
+      appendMoneyAuditDirect({
+        userId: actor.id,
+        userName: actor.name,
+        userRole: actor.role,
+        branchId: actor.branchId || 'ALL',
+        deviceId: req.authDeviceId || actor.deviceId,
+        action: 'ANIMAL_BET_CONFIRMED',
+        summary: `Confirmed Animal bet ${result.bet.betCode} (${result.bet.customerName}, ${result.bet.animalName}, ${formatTzs(result.bet.amountTzs)}) in ${result.round.roundLabel}`,
+        severity: 'INFO',
+      });
+
+      broadcastLiveEvent({
+        type: 'animal:updated',
+        roundId: result.round.id,
+        serverTime: new Date().toISOString(),
+      });
+
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Imeshindwa kuthibitisha bashiri ya mnyama.',
+      });
+    }
+  });
+
+  app.post('/api/animal-spin/bets/direct-add', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Auditor accounts are strictly read-only.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const customerName = asStr(body.customerName).trim();
+    const customerPhone = normalizePhone(body.customerPhone);
+    const animalIndex = Number(body.animalIndex);
+    const rawAmount = Number(body.amountTzs);
+
+    if (customerName.length < 2 || customerName.length > 50) {
+      res.status(400).json({ error: 'Weka jina la mteja (herufi 2 hadi 50).' });
+      return;
+    }
+    if (!hasValidPhoneDigits(customerPhone)) {
+      res.status(400).json({ error: 'Weka namba sahihi ya simu ya mteja.' });
+      return;
+    }
+    if (!Number.isInteger(animalIndex) || animalIndex < 0 || animalIndex >= SAFARI_ANIMALS.length) {
+      res.status(400).json({ error: 'Chagua mnyama kati ya 0..19.' });
+      return;
+    }
+    if (!ALLOWED_SPIN_TOKENS.includes(rawAmount as SpinTokenAmountTzs)) {
+      res.status(400).json({ error: 'Chagua kiasi: TZS 500, 1,000 au 2,000.' });
+      return;
+    }
+
+    try {
+      const result = createAndAddDirectAnimalBet({
+        customerName,
+        customerPhone,
+        animalIndex,
+        amountTzs: rawAmount as SpinTokenAmountTzs,
+        actorUserId: actor.id,
+        actorName: actor.name,
+      });
+
+      appendMoneyAuditDirect({
+        userId: actor.id,
+        userName: actor.name,
+        userRole: actor.role,
+        branchId: actor.branchId || 'ALL',
+        deviceId: req.authDeviceId || actor.deviceId,
+        action: 'ANIMAL_BET_CONFIRMED',
+        summary: `Walk-in Animal bet ${result.bet.betCode} (${customerName}, ${result.bet.animalName}, ${formatTzs(rawAmount)}) in ${result.round.roundLabel}`,
+        severity: 'INFO',
+      });
+
+      broadcastLiveEvent({
+        type: 'animal:updated',
+        roundId: result.round.id,
+        serverTime: new Date().toISOString(),
+      });
+
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Imeshindwa kuongeza bashiri ya mnyama.',
+      });
+    }
+  });
+
+  app.post('/api/animal-spin/bets/:id/reject', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Auditor accounts are strictly read-only.' });
+      return;
+    }
+    const betId = asStr(req.params.id).trim();
+    try {
+      const bet = rejectAnimalSpinBet({
+        betId,
+        actorUserId: actor.id,
+        actorName: actor.name,
+      });
+      broadcastLiveEvent({
+        type: 'animal:updated',
+        serverTime: new Date().toISOString(),
+      });
+      res.json({ bet });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Imeshindwa kukataa bashiri.',
+      });
+    }
+  });
+
+  app.post('/api/animal-spin/rounds/:id/play', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Auditor accounts are strictly read-only.' });
+      return;
+    }
+    const roundId = asStr(req.params.id).trim();
+    if (!roundId) {
+      res.status(400).json({ error: 'Round ID inahitajika.' });
+      return;
+    }
+
+    try {
+      const round = startAnimalRoundSpin({ roundId });
+      appendMoneyAuditDirect({
+        userId: actor.id,
+        userName: actor.name,
+        userRole: actor.role,
+        branchId: actor.branchId || 'ALL',
+        deviceId: req.authDeviceId || actor.deviceId,
+        action: 'ANIMAL_SPIN_STARTED',
+        summary: `Started 40s Animal Spin ${round.roundLabel} (pool ${formatTzs(round.totalPoolTzs)}, ${round.commissionPercent}% fee ${formatTzs(round.commissionTzs)}, winning animal: ${round.winningAnimalName})`,
+        severity: 'INFO',
+      });
+
+      broadcastLiveEvent({
+        type: 'animal:started',
+        round,
+        serverTime: new Date().toISOString(),
+      });
+
+      scheduleAnimalCompletionBroadcast(round.spinDurationMs);
+      res.json({ round });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Imeshindwa kuanza Spin ya Wanyama.',
+      });
+    }
+  });
+
+  app.post('/api/animal-spin/rounds/:id/mark-paid', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Auditor accounts are strictly read-only.' });
+      return;
+    }
+    const roundId = asStr(req.params.id).trim();
+    const sendSms = Boolean((req.body as { sendSms?: unknown } | undefined)?.sendSms);
+
+    try {
+      const round = markAnimalRoundPayoutsPaid(roundId);
+      const winners = round.bets.filter((b) => b.isWinner);
+      if (sendSms) {
+        for (const w of winners) {
+          enqueueOutboxMessage({
+            channel: 'SMS',
+            recipient: w.customerPhone,
+            subject: `Hongera Mshindi - ${round.roundLabel}`,
+            body: `Hongera ${w.customerName}! Utabiri wako wa ${w.animalName} umeshinda kwenye ${round.roundLabel}. Zawadi yako: ${formatTzs(w.payoutTzs)}.`,
+            relatedEntityType: 'ANIMAL_SPIN_ROUND',
+            relatedEntityId: round.id,
+            messageKind: 'GENERAL',
+            branchId: actor.branchId ?? null,
+            createdByUserId: actor.id,
+            createdByName: actor.name,
+          });
+        }
+      }
+
+      appendMoneyAuditDirect({
+        userId: actor.id,
+        userName: actor.name,
+        userRole: actor.role,
+        branchId: actor.branchId || 'ALL',
+        deviceId: req.authDeviceId || actor.deviceId,
+        action: 'ANIMAL_PAYOUT_COMPLETED',
+        summary: `Paid ${winners.length} winner(s) for ${round.roundLabel} (${round.winningAnimalName})`,
+        severity: 'INFO',
+      });
+
+      broadcastLiveEvent({
+        type: 'animal:updated',
+        roundId: round.id,
+        serverTime: new Date().toISOString(),
+      });
+
+      res.json({ round });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Imeshindwa kuthibitisha malipo ya wanyama.',
       });
     }
   });

@@ -58,19 +58,28 @@ import type {
 } from '../types.ts';
 import {
   ALLOWED_SPIN_TOKENS,
+  SAFARI_ANIMALS,
   SPIN_COMMISSION_RATE,
   SPIN_DURATION_MS,
   SPIN_GROUP_SIZE,
   type AdminSpinStatePayload,
+  type AnimalBetStatus,
+  type AnimalRoundStatus,
+  type AnimalSpinBet,
+  type AnimalSpinRound,
   type CommunityComment,
   type CommunityPost,
   type CommunityReactionType,
+  type FacebookPostLog,
+  type PlayerLoyaltyStatus,
   type PublicSpinStatePayload,
   type SpinApplication,
   type SpinApplicationStatus,
   type SpinGroup,
   type SpinGroupEntry,
   type SpinGroupStatus,
+  type SpinPaymentEvent,
+  type SpinSettings,
   type SpinTokenAmountTzs,
 } from '../communityAndSpinTypes.ts';
 
@@ -1416,6 +1425,165 @@ function runMigrations(db: DatabaseSync): void {
       db.prepare(
         `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
       ).run('013_community_chat_and_spin_lottery', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied014 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('014_spin_settings_loyalty_animals_autopay_fb');
+  if (!applied014) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      if (!hasColumn(db, 'spin_groups', 'commission_percent')) {
+        db.exec(`
+          ALTER TABLE spin_groups ADD COLUMN commission_percent INTEGER NOT NULL DEFAULT 15;
+          UPDATE spin_groups
+          SET commission_percent = ROUND(commission_tzs * 100.0 / total_pool_tzs)
+          WHERE total_pool_tzs > 0;
+        `);
+      }
+      if (!hasColumn(db, 'spin_applications', 'payment_method')) {
+        db.exec(`ALTER TABLE spin_applications ADD COLUMN payment_method TEXT NOT NULL DEFAULT 'COUNTER';`);
+      }
+      if (!hasColumn(db, 'spin_applications', 'payment_ref')) {
+        db.exec(`ALTER TABLE spin_applications ADD COLUMN payment_ref TEXT;`);
+      }
+      if (!hasColumn(db, 'spin_applications', 'used_free_token')) {
+        db.exec(`ALTER TABLE spin_applications ADD COLUMN used_free_token INTEGER NOT NULL DEFAULT 0;`);
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS spin_settings (
+          id TEXT PRIMARY KEY,
+          commission_percent INTEGER NOT NULL DEFAULT 15,
+          animal_commission_percent INTEGER NOT NULL DEFAULT 20,
+          cooldown_rounds INTEGER NOT NULL DEFAULT 1,
+          loyalty_threshold_plays INTEGER NOT NULL DEFAULT 5,
+          lipa_namba_number TEXT NOT NULL DEFAULT '0613601119',
+          lipa_namba_name TEXT NOT NULL DEFAULT 'AVALON TECH TANZANIA',
+          auto_approve_sms INTEGER NOT NULL DEFAULT 1,
+          fb_auto_post_enabled INTEGER NOT NULL DEFAULT 0,
+          fb_page_id TEXT NOT NULL DEFAULT '',
+          fb_page_token TEXT,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS spin_player_loyalty (
+          customer_phone_norm TEXT PRIMARY KEY,
+          customer_name TEXT NOT NULL,
+          customer_phone TEXT NOT NULL,
+          total_plays INTEGER NOT NULL DEFAULT 0,
+          total_wins INTEGER NOT NULL DEFAULT 0,
+          loyalty_points INTEGER NOT NULL DEFAULT 0,
+          free_tokens_available INTEGER NOT NULL DEFAULT 0,
+          last_won_group_number INTEGER,
+          last_won_tier_tzs INTEGER,
+          last_played_at TEXT,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS animal_spin_rounds (
+          id TEXT PRIMARY KEY,
+          round_number INTEGER UNIQUE NOT NULL,
+          round_label TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'OPEN',
+          total_pool_tzs INTEGER NOT NULL DEFAULT 0,
+          commission_percent INTEGER NOT NULL DEFAULT 20,
+          commission_tzs INTEGER NOT NULL DEFAULT 0,
+          distributable_pool_tzs INTEGER NOT NULL DEFAULT 0,
+          winning_animal_index INTEGER,
+          winning_animal_code TEXT,
+          winning_animal_name TEXT,
+          spin_duration_ms INTEGER NOT NULL DEFAULT 40000,
+          spin_started_at TEXT,
+          spin_ends_at TEXT,
+          created_by_user_id TEXT,
+          created_at TEXT NOT NULL,
+          completed_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_animal_rounds_status
+          ON animal_spin_rounds(status, round_number DESC);
+
+        CREATE TABLE IF NOT EXISTS animal_spin_bets (
+          id TEXT PRIMARY KEY,
+          round_id TEXT NOT NULL REFERENCES animal_spin_rounds(id) ON DELETE CASCADE,
+          bet_code TEXT UNIQUE NOT NULL,
+          customer_name TEXT NOT NULL,
+          customer_phone TEXT NOT NULL,
+          customer_phone_norm TEXT NOT NULL,
+          animal_index INTEGER NOT NULL,
+          animal_code TEXT NOT NULL,
+          animal_name TEXT NOT NULL,
+          amount_tzs INTEGER NOT NULL,
+          status TEXT NOT NULL DEFAULT 'PENDING_PAYMENT',
+          payout_tzs INTEGER NOT NULL DEFAULT 0,
+          is_winner INTEGER NOT NULL DEFAULT 0,
+          payout_paid INTEGER NOT NULL DEFAULT 0,
+          payout_paid_at TEXT,
+          payment_method TEXT NOT NULL DEFAULT 'COUNTER',
+          payment_ref TEXT,
+          processed_by_user_id TEXT,
+          processed_by_name TEXT,
+          created_at TEXT NOT NULL,
+          confirmed_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_animal_bets_round_status
+          ON animal_spin_bets(round_id, status, created_at ASC);
+        CREATE INDEX IF NOT EXISTS idx_animal_bets_phone
+          ON animal_spin_bets(customer_phone_norm, status);
+
+        CREATE TABLE IF NOT EXISTS spin_payment_events (
+          id TEXT PRIMARY KEY,
+          source TEXT NOT NULL,
+          provider TEXT NOT NULL,
+          tx_ref TEXT NOT NULL,
+          sender_phone TEXT NOT NULL,
+          sender_phone_norm TEXT NOT NULL,
+          amount_tzs INTEGER NOT NULL,
+          raw_text TEXT NOT NULL,
+          matched_entity_type TEXT,
+          matched_entity_id TEXT,
+          status TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          UNIQUE (provider, tx_ref)
+        );
+        CREATE INDEX IF NOT EXISTS idx_spin_payment_events_created
+          ON spin_payment_events(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS facebook_post_logs (
+          id TEXT PRIMARY KEY,
+          trigger_type TEXT NOT NULL,
+          message TEXT NOT NULL,
+          external_post_id TEXT,
+          status TEXT NOT NULL,
+          error_message TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_facebook_post_logs_created
+          ON facebook_post_logs(created_at DESC);
+      `);
+
+      const existingSettingsCount = db
+        .prepare(`SELECT COUNT(*) AS cnt FROM spin_settings`)
+        .get() as { cnt?: number } | undefined;
+      if (Number(existingSettingsCount?.cnt || 0) === 0) {
+        db.prepare(
+          `INSERT INTO spin_settings (
+             id, commission_percent, animal_commission_percent, cooldown_rounds,
+             loyalty_threshold_plays, lipa_namba_number, lipa_namba_name,
+             auto_approve_sms, fb_auto_post_enabled, fb_page_id, fb_page_token, updated_at
+           ) VALUES ('default', 15, 20, 1, 5, '0613601119', 'AVALON TECH TANZANIA', 1, 0, '', NULL, ?)`
+        ).run(nowIso);
+      }
+
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('014_spin_settings_loyalty_animals_autopay_fb', nowIso);
       db.exec('COMMIT;');
     } catch (err) {
       db.exec('ROLLBACK;');
@@ -6236,6 +6404,415 @@ export function togglePinCommunityPost(postId: string, pinned: boolean): boolean
 // 5-Player Spinning Wheel Lottery (Bahati Nasibu)
 // ---------------------------------------------------------------------------
 
+export function normalizeTzPhoneTail(rawPhone: string): string {
+  const digits = String(rawPhone || '').replace(/\D+/g, '');
+  if (!digits) return '';
+  return digits.length >= 9 ? digits.slice(-9) : digits;
+}
+
+function clampInt(val: number, min: number, max: number): number {
+  if (!Number.isFinite(val)) return min;
+  return Math.max(min, Math.min(max, Math.round(val)));
+}
+
+export function getSpinSettings(): SpinSettings {
+  const db = ensureDb();
+  const row = db
+    .prepare(`SELECT * FROM spin_settings WHERE id = 'default'`)
+    .get() as
+    | {
+        commission_percent: number;
+        animal_commission_percent: number;
+        cooldown_rounds: number;
+        loyalty_threshold_plays: number;
+        lipa_namba_number: string;
+        lipa_namba_name: string;
+        auto_approve_sms: number;
+        fb_auto_post_enabled: number;
+        fb_page_id: string;
+        fb_page_token: string | null;
+        updated_at: string;
+      }
+    | undefined;
+
+  const envPageId = (process.env.AVALON_FB_PAGE_ID || '').trim();
+  const envFbToken = (process.env.AVALON_FB_PAGE_ACCESS_TOKEN || '').trim();
+  const hasPaymentWebhookSecret = Boolean((process.env.AVALON_PAYMENT_WEBHOOK_SECRET || '').trim());
+  const hasClickPesaKeys = Boolean(
+    (process.env.AVALON_CLICKPESA_CLIENT_ID || '').trim() &&
+      (process.env.AVALON_CLICKPESA_API_KEY || '').trim()
+  );
+
+  if (!row) {
+    return {
+      commissionPercent: 15,
+      animalCommissionPercent: 20,
+      cooldownRounds: 1,
+      loyaltyThresholdPlays: 5,
+      lipaNambaNumber: '0613601119',
+      lipaNambaName: 'AVALON TECH TANZANIA',
+      autoApproveSmsPayments: true,
+      facebookAutoPostEnabled: false,
+      facebookPageId: envPageId,
+      hasFacebookToken: Boolean(envFbToken),
+      hasPaymentWebhookSecret,
+      hasClickPesaKeys,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  return {
+    commissionPercent: clampInt(Number(row.commission_percent), 5, 35),
+    animalCommissionPercent: clampInt(Number(row.animal_commission_percent), 5, 40),
+    cooldownRounds: clampInt(Number(row.cooldown_rounds), 0, 5),
+    loyaltyThresholdPlays: clampInt(Number(row.loyalty_threshold_plays), 2, 20),
+    lipaNambaNumber: row.lipa_namba_number || '0613601119',
+    lipaNambaName: row.lipa_namba_name || 'AVALON TECH TANZANIA',
+    autoApproveSmsPayments: row.auto_approve_sms === 1,
+    facebookAutoPostEnabled: row.fb_auto_post_enabled === 1,
+    facebookPageId: (row.fb_page_id || '').trim() || envPageId,
+    hasFacebookToken: Boolean((row.fb_page_token || '').trim() || envFbToken),
+    hasPaymentWebhookSecret,
+    hasClickPesaKeys,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function getSpinFacebookSecretCredentials(): {
+  autoPostEnabled: boolean;
+  pageId: string;
+  pageToken: string;
+} {
+  const db = ensureDb();
+  const row = db
+    .prepare(
+      `SELECT fb_auto_post_enabled, fb_page_id, fb_page_token FROM spin_settings WHERE id = 'default'`
+    )
+    .get() as
+    | {
+        fb_auto_post_enabled: number;
+        fb_page_id: string;
+        fb_page_token: string | null;
+      }
+    | undefined;
+  const pageId =
+    (row?.fb_page_id || '').trim() || (process.env.AVALON_FB_PAGE_ID || '').trim();
+  const pageToken =
+    (row?.fb_page_token || '').trim() ||
+    (process.env.AVALON_FB_PAGE_ACCESS_TOKEN || '').trim();
+  return {
+    autoPostEnabled: row?.fb_auto_post_enabled === 1,
+    pageId,
+    pageToken,
+  };
+}
+
+export function updateSpinSettings(params: {
+  commissionPercent?: number;
+  animalCommissionPercent?: number;
+  cooldownRounds?: number;
+  loyaltyThresholdPlays?: number;
+  lipaNambaNumber?: string;
+  lipaNambaName?: string;
+  autoApproveSmsPayments?: boolean;
+  facebookAutoPostEnabled?: boolean;
+  facebookPageId?: string;
+  facebookPageToken?: string; // write-only secret; pass '' only when explicitly clearing
+  clearFacebookToken?: boolean;
+}): SpinSettings {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const cur = getSpinSettings();
+    const existingRow = db
+      .prepare(`SELECT fb_page_token FROM spin_settings WHERE id = 'default'`)
+      .get() as { fb_page_token?: string | null } | undefined;
+
+    const commissionPercent =
+      typeof params.commissionPercent === 'number'
+        ? clampInt(params.commissionPercent, 5, 35)
+        : cur.commissionPercent;
+    const animalCommissionPercent =
+      typeof params.animalCommissionPercent === 'number'
+        ? clampInt(params.animalCommissionPercent, 5, 40)
+        : cur.animalCommissionPercent;
+    const cooldownRounds =
+      typeof params.cooldownRounds === 'number'
+        ? clampInt(params.cooldownRounds, 0, 5)
+        : cur.cooldownRounds;
+    const loyaltyThresholdPlays =
+      typeof params.loyaltyThresholdPlays === 'number'
+        ? clampInt(params.loyaltyThresholdPlays, 2, 20)
+        : cur.loyaltyThresholdPlays;
+    const lipaNambaNumber =
+      typeof params.lipaNambaNumber === 'string' && params.lipaNambaNumber.trim()
+        ? params.lipaNambaNumber.trim().slice(0, 32)
+        : cur.lipaNambaNumber;
+    const lipaNambaName =
+      typeof params.lipaNambaName === 'string' && params.lipaNambaName.trim()
+        ? params.lipaNambaName.trim().slice(0, 60)
+        : cur.lipaNambaName;
+    const autoApproveSms =
+      typeof params.autoApproveSmsPayments === 'boolean'
+        ? params.autoApproveSmsPayments
+          ? 1
+          : 0
+        : cur.autoApproveSmsPayments
+        ? 1
+        : 0;
+    const fbAutoPostEnabled =
+      typeof params.facebookAutoPostEnabled === 'boolean'
+        ? params.facebookAutoPostEnabled
+          ? 1
+          : 0
+        : cur.facebookAutoPostEnabled
+        ? 1
+        : 0;
+    const fbPageId =
+      typeof params.facebookPageId === 'string'
+        ? params.facebookPageId.trim().slice(0, 64)
+        : cur.facebookPageId;
+
+    let fbPageToken = existingRow?.fb_page_token ?? null;
+    if (params.clearFacebookToken) {
+      fbPageToken = null;
+    } else if (
+      typeof params.facebookPageToken === 'string' &&
+      params.facebookPageToken.trim().length > 0
+    ) {
+      fbPageToken = params.facebookPageToken.trim();
+    }
+
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO spin_settings (
+         id, commission_percent, animal_commission_percent, cooldown_rounds,
+         loyalty_threshold_plays, lipa_namba_number, lipa_namba_name,
+         auto_approve_sms, fb_auto_post_enabled, fb_page_id, fb_page_token, updated_at
+       ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         commission_percent = excluded.commission_percent,
+         animal_commission_percent = excluded.animal_commission_percent,
+         cooldown_rounds = excluded.cooldown_rounds,
+         loyalty_threshold_plays = excluded.loyalty_threshold_plays,
+         lipa_namba_number = excluded.lipa_namba_number,
+         lipa_namba_name = excluded.lipa_namba_name,
+         auto_approve_sms = excluded.auto_approve_sms,
+         fb_auto_post_enabled = excluded.fb_auto_post_enabled,
+         fb_page_id = excluded.fb_page_id,
+         fb_page_token = excluded.fb_page_token,
+         updated_at = excluded.updated_at`
+    ).run(
+      commissionPercent,
+      animalCommissionPercent,
+      cooldownRounds,
+      loyaltyThresholdPlays,
+      lipaNambaNumber,
+      lipaNambaName,
+      autoApproveSms,
+      fbAutoPostEnabled,
+      fbPageId,
+      fbPageToken,
+      nowIso
+    );
+
+    // Sync open (unstarted) spin groups to new commission rate so future rounds reflect choice
+    db.prepare(
+      `UPDATE spin_groups
+       SET commission_percent = ?,
+           commission_tzs = ROUND(total_pool_tzs * (? / 100.0)),
+           payout_tzs = total_pool_tzs - ROUND(total_pool_tzs * (? / 100.0))
+       WHERE status IN ('OPEN', 'READY')`
+    ).run(commissionPercent, commissionPercent, commissionPercent);
+
+    // Sync open animal round commission rate
+    db.prepare(
+      `UPDATE animal_spin_rounds
+       SET commission_percent = ?,
+           commission_tzs = ROUND(total_pool_tzs * (? / 100.0)),
+           distributable_pool_tzs = total_pool_tzs - ROUND(total_pool_tzs * (? / 100.0))
+       WHERE status = 'OPEN'`
+    ).run(animalCommissionPercent, animalCommissionPercent, animalCommissionPercent);
+
+    return getSpinSettings();
+  });
+}
+
+function recordPlayerPlayLoyaltyTx(
+  db: DatabaseSync,
+  params: {
+    customerName: string;
+    customerPhone: string;
+    usedFreeToken?: boolean;
+    nowIso: string;
+  }
+) {
+  const phoneNorm = normalizeTzPhoneTail(params.customerPhone);
+  if (!phoneNorm) return;
+  const settings = getSpinSettings();
+  const threshold = settings.loyaltyThresholdPlays;
+
+  const existing = db
+    .prepare(`SELECT * FROM spin_player_loyalty WHERE customer_phone_norm = ?`)
+    .get(phoneNorm) as
+    | {
+        total_plays: number;
+        total_wins: number;
+        loyalty_points: number;
+        free_tokens_available: number;
+      }
+    | undefined;
+
+  const prevPlays = Number(existing?.total_plays || 0);
+  const prevWins = Number(existing?.total_wins || 0);
+  let points = Number(existing?.loyalty_points || 0) + (params.usedFreeToken ? 0 : 1);
+  let freeTokens = Number(existing?.free_tokens_available || 0);
+
+  while (points >= threshold) {
+    points -= threshold;
+    freeTokens += 1;
+  }
+
+  db.prepare(
+    `INSERT INTO spin_player_loyalty (
+       customer_phone_norm, customer_name, customer_phone,
+       total_plays, total_wins, loyalty_points, free_tokens_available,
+       last_played_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(customer_phone_norm) DO UPDATE SET
+       customer_name = excluded.customer_name,
+       customer_phone = excluded.customer_phone,
+       total_plays = excluded.total_plays,
+       loyalty_points = excluded.loyalty_points,
+       free_tokens_available = excluded.free_tokens_available,
+       last_played_at = excluded.last_played_at,
+       updated_at = excluded.updated_at`
+  ).run(
+    phoneNorm,
+    params.customerName.trim(),
+    params.customerPhone.trim(),
+    prevPlays + 1,
+    prevWins,
+    points,
+    freeTokens,
+    params.nowIso,
+    params.nowIso
+  );
+}
+
+function recordPlayerWinLoyaltyTx(
+  db: DatabaseSync,
+  params: {
+    customerName: string;
+    customerPhone: string;
+    groupNumber?: number | null;
+    tierTzs?: number | null;
+    nowIso: string;
+  }
+) {
+  const phoneNorm = normalizeTzPhoneTail(params.customerPhone);
+  if (!phoneNorm) return;
+  const existing = db
+    .prepare(`SELECT * FROM spin_player_loyalty WHERE customer_phone_norm = ?`)
+    .get(phoneNorm) as
+    | {
+        total_plays: number;
+        total_wins: number;
+        loyalty_points: number;
+        free_tokens_available: number;
+      }
+    | undefined;
+
+  db.prepare(
+    `INSERT INTO spin_player_loyalty (
+       customer_phone_norm, customer_name, customer_phone,
+       total_plays, total_wins, loyalty_points, free_tokens_available,
+       last_won_group_number, last_won_tier_tzs, last_played_at, updated_at
+     ) VALUES (?, ?, ?, ?, 1, 0, 0, ?, ?, ?, ?)
+     ON CONFLICT(customer_phone_norm) DO UPDATE SET
+       total_wins = spin_player_loyalty.total_wins + 1,
+       last_won_group_number = COALESCE(excluded.last_won_group_number, spin_player_loyalty.last_won_group_number),
+       last_won_tier_tzs = COALESCE(excluded.last_won_tier_tzs, spin_player_loyalty.last_won_tier_tzs),
+       updated_at = excluded.updated_at`
+  ).run(
+    phoneNorm,
+    params.customerName.trim(),
+    params.customerPhone.trim(),
+    Number(existing?.total_plays || 1),
+    params.groupNumber ?? null,
+    params.tierTzs ?? null,
+    params.nowIso,
+    params.nowIso
+  );
+}
+
+export function getPlayerLoyaltyByPhone(rawPhone: string): PlayerLoyaltyStatus {
+  const db = ensureDb();
+  const phoneNorm = normalizeTzPhoneTail(rawPhone);
+  const settings = getSpinSettings();
+  if (!phoneNorm) {
+    return {
+      customerPhoneNorm: '',
+      customerName: '',
+      customerPhone: rawPhone.trim(),
+      totalPlays: 0,
+      totalWins: 0,
+      loyaltyPoints: 0,
+      freeTokensAvailable: 0,
+      threshold: settings.loyaltyThresholdPlays,
+      lastWonGroupNumber: null,
+      lastWonTierTzs: null,
+      lastPlayedAt: null,
+    };
+  }
+  const row = db
+    .prepare(`SELECT * FROM spin_player_loyalty WHERE customer_phone_norm = ?`)
+    .get(phoneNorm) as
+    | {
+        customer_phone_norm: string;
+        customer_name: string;
+        customer_phone: string;
+        total_plays: number;
+        total_wins: number;
+        loyalty_points: number;
+        free_tokens_available: number;
+        last_won_group_number: number | null;
+        last_won_tier_tzs: number | null;
+        last_played_at: string | null;
+      }
+    | undefined;
+
+  if (!row) {
+    return {
+      customerPhoneNorm: phoneNorm,
+      customerName: '',
+      customerPhone: rawPhone.trim(),
+      totalPlays: 0,
+      totalWins: 0,
+      loyaltyPoints: 0,
+      freeTokensAvailable: 0,
+      threshold: settings.loyaltyThresholdPlays,
+      lastWonGroupNumber: null,
+      lastWonTierTzs: null,
+      lastPlayedAt: null,
+    };
+  }
+
+  return {
+    customerPhoneNorm: row.customer_phone_norm,
+    customerName: row.customer_name,
+    customerPhone: row.customer_phone,
+    totalPlays: Number(row.total_plays || 0),
+    totalWins: Number(row.total_wins || 0),
+    loyaltyPoints: Number(row.loyalty_points || 0),
+    freeTokensAvailable: Number(row.free_tokens_available || 0),
+    threshold: settings.loyaltyThresholdPlays,
+    lastWonGroupNumber:
+      row.last_won_group_number === null ? null : Number(row.last_won_group_number),
+    lastWonTierTzs: row.last_won_tier_tzs === null ? null : Number(row.last_won_tier_tzs),
+    lastPlayedAt: row.last_played_at,
+  };
+}
+
 function mapSpinApplicationRow(r: {
   id: string;
   request_code: string;
@@ -6243,6 +6820,9 @@ function mapSpinApplicationRow(r: {
   customer_phone: string;
   token_amount_tzs: number;
   status: string;
+  payment_method?: string | null;
+  payment_ref?: string | null;
+  used_free_token?: number | null;
   group_id: string | null;
   group_number: number | null;
   group_label: string | null;
@@ -6258,6 +6838,9 @@ function mapSpinApplicationRow(r: {
     customerPhone: r.customer_phone,
     tokenAmountTzs: Number(r.token_amount_tzs) as SpinTokenAmountTzs,
     status: r.status as SpinApplicationStatus,
+    paymentMethod: (r.payment_method || 'COUNTER') as SpinApplication['paymentMethod'],
+    paymentRef: r.payment_ref ?? null,
+    usedFreeToken: Number(r.used_free_token || 0) === 1,
     groupId: r.group_id,
     groupNumber: r.group_number === null ? null : Number(r.group_number),
     groupLabel: r.group_label,
@@ -6303,6 +6886,7 @@ function mapSpinGroupRow(
     max_players: number;
     status: string;
     total_pool_tzs: number;
+    commission_percent?: number | null;
     commission_tzs: number;
     payout_tzs: number;
     winner_slot_index: number | null;
@@ -6319,6 +6903,15 @@ function mapSpinGroupRow(
   },
   entries: SpinGroupEntry[]
 ): SpinGroup {
+  const totalPool = Number(r.total_pool_tzs);
+  const commissionTzs = Number(r.commission_tzs);
+  const commissionPercent =
+    typeof r.commission_percent === 'number' && r.commission_percent > 0
+      ? Number(r.commission_percent)
+      : totalPool > 0
+      ? Math.round((commissionTzs * 100) / totalPool)
+      : Math.round(SPIN_COMMISSION_RATE * 100);
+
   return {
     id: r.id,
     groupNumber: Number(r.group_number),
@@ -6326,8 +6919,9 @@ function mapSpinGroupRow(
     tokenAmountTzs: Number(r.token_amount_tzs) as SpinTokenAmountTzs,
     maxPlayers: Number(r.max_players || SPIN_GROUP_SIZE),
     status: r.status as SpinGroupStatus,
-    totalPoolTzs: Number(r.total_pool_tzs),
-    commissionTzs: Number(r.commission_tzs),
+    totalPoolTzs: totalPool,
+    commissionPercent,
+    commissionTzs,
     payoutTzs: Number(r.payout_tzs),
     winnerSlotIndex: r.winner_slot_index === null ? null : Number(r.winner_slot_index),
     winnerEntryId: r.winner_entry_id,
@@ -6403,7 +6997,21 @@ export function completeDueSpinGroups(): SpinGroup[] {
     const rows = db
       .prepare(`SELECT * FROM spin_groups WHERE id IN (${ph}) ORDER BY group_number DESC`)
       .all(...updatedIds) as Array<Parameters<typeof mapSpinGroupRow>[0]>;
-    return hydrateSpinGroups(db, rows);
+    const hydrated = hydrateSpinGroups(db, rows);
+
+    for (const grp of hydrated) {
+      if (grp.winnerName && grp.winnerPhone) {
+        recordPlayerWinLoyaltyTx(db, {
+          customerName: grp.winnerName,
+          customerPhone: grp.winnerPhone,
+          groupNumber: grp.groupNumber,
+          tierTzs: grp.tokenAmountTzs,
+          nowIso,
+        });
+      }
+    }
+
+    return hydrated;
   });
 }
 
@@ -6411,6 +7019,8 @@ export function createSpinApplication(params: {
   customerName: string;
   customerPhone: string;
   tokenAmountTzs: SpinTokenAmountTzs;
+  paymentMethod?: SpinApplication['paymentMethod'];
+  usedFreeToken?: boolean;
 }): SpinApplication {
   if (!ALLOWED_SPIN_TOKENS.includes(params.tokenAmountTzs)) {
     throw new Error('Kiasi cha token lazima kiwe TZS 500, 1,000 au 2,000.');
@@ -6438,15 +7048,18 @@ export function createSpinApplication(params: {
     db.prepare(
       `INSERT INTO spin_applications (
          id, request_code, customer_name, customer_phone, token_amount_tzs,
-         status, group_id, group_number, group_label, processed_by_user_id,
+         status, payment_method, payment_ref, used_free_token,
+         group_id, group_number, group_label, processed_by_user_id,
          processed_by_name, created_at, processed_at
-       ) VALUES (?, ?, ?, ?, ?, 'PENDING', NULL, NULL, NULL, NULL, NULL, ?, NULL)`
+       ) VALUES (?, ?, ?, ?, ?, 'PENDING', ?, NULL, ?, NULL, NULL, NULL, NULL, NULL, ?, NULL)`
     ).run(
       id,
       requestCode,
       params.customerName.trim(),
       params.customerPhone.trim(),
       params.tokenAmountTzs,
+      params.paymentMethod || 'COUNTER',
+      params.usedFreeToken ? 1 : 0,
       nowIso
     );
 
@@ -6460,8 +7073,7 @@ export function createSpinApplication(params: {
 export function listSpinApplicationsByPhone(customerPhone: string): SpinApplication[] {
   completeDueSpinGroups();
   const db = ensureDb();
-  const digits = customerPhone.replace(/\D+/g, '');
-  const tail = digits.length >= 9 ? digits.slice(-9) : digits;
+  const tail = normalizeTzPhoneTail(customerPhone);
   if (!tail) return [];
   const rows = db
     .prepare(
@@ -6474,6 +7086,28 @@ export function listSpinApplicationsByPhone(customerPhone: string): SpinApplicat
   return rows.map(mapSpinApplicationRow);
 }
 
+function isPlayerInRecentWinnerCooldownTx(
+  db: DatabaseSync,
+  phoneNorm: string,
+  tokenAmountTzs: SpinTokenAmountTzs,
+  cooldownRounds: number
+): boolean {
+  if (!phoneNorm || cooldownRounds <= 0) return false;
+  const recentGroups = db
+    .prepare(
+      `SELECT winner_phone
+       FROM spin_groups
+       WHERE token_amount_tzs = ? AND status IN ('SPINNING', 'COMPLETED')
+       ORDER BY group_number DESC
+       LIMIT ?`
+    )
+    .all(tokenAmountTzs, cooldownRounds) as Array<{ winner_phone: string | null }>;
+
+  return recentGroups.some(
+    (g) => g.winner_phone && normalizeTzPhoneTail(g.winner_phone) === phoneNorm
+  );
+}
+
 function insertPlayerIntoOpenGroupTx(
   db: DatabaseSync,
   params: {
@@ -6484,9 +7118,21 @@ function insertPlayerIntoOpenGroupTx(
     actorUserId: string;
     actorName: string;
     nowIso: string;
+    usedFreeToken?: boolean;
+    paymentMethod?: SpinApplication['paymentMethod'];
+    paymentRef?: string | null;
   }
 ): { group: SpinGroup; slotIndex: number } {
-  // Find oldest OPEN group for this exact token tier that still has < 5 entries
+  const settings = getSpinSettings();
+  const phoneNorm = normalizeTzPhoneTail(params.customerPhone);
+  const inCooldown = isPlayerInRecentWinnerCooldownTx(
+    db,
+    phoneNorm,
+    params.tokenAmountTzs,
+    settings.cooldownRounds
+  );
+
+  // Find OPEN groups for this exact token tier that still have < 5 entries
   const candidateGroups = db
     .prepare(
       `SELECT * FROM spin_groups
@@ -6497,17 +7143,33 @@ function insertPlayerIntoOpenGroupTx(
 
   let targetGroup: Parameters<typeof mapSpinGroupRow>[0] | null = null;
   let currentEntriesCount = 0;
+  let skippedImmediateGroupForCooldown = false;
 
   for (const g of candidateGroups) {
-    const cntRow = db
-      .prepare(`SELECT COUNT(*) AS cnt FROM spin_group_entries WHERE group_id = ?`)
-      .get(g.id) as { cnt?: number } | undefined;
-    const cnt = Number(cntRow?.cnt || 0);
-    if (cnt < SPIN_GROUP_SIZE) {
-      targetGroup = g;
-      currentEntriesCount = cnt;
-      break;
+    const entries = db
+      .prepare(`SELECT customer_phone FROM spin_group_entries WHERE group_id = ?`)
+      .all(g.id) as Array<{ customer_phone: string }>;
+    const cnt = entries.length;
+    if (cnt >= SPIN_GROUP_SIZE) continue;
+
+    // Anti-repeat #1: never allow the same phone twice in the exact same group
+    const alreadyInGroup =
+      Boolean(phoneNorm) &&
+      entries.some((e) => normalizeTzPhoneTail(e.customer_phone) === phoneNorm);
+    if (alreadyInGroup) {
+      continue;
     }
+
+    // Anti-repeat #2: if player just won in the last cooldownRounds on this tier,
+    // skip the immediate front OPEN group so new/waiting players get a fair turn first
+    if (inCooldown && !skippedImmediateGroupForCooldown) {
+      skippedImmediateGroupForCooldown = true;
+      continue;
+    }
+
+    targetGroup = g;
+    currentEntriesCount = cnt;
+    break;
   }
 
   if (!targetGroup) {
@@ -6518,17 +7180,18 @@ function insertPlayerIntoOpenGroupTx(
     const groupId = `spgrp-${crypto.randomUUID().slice(0, 12)}`;
     const groupLabel = `Kundi #${nextGroupNumber}`;
     const totalPoolTzs = params.tokenAmountTzs * SPIN_GROUP_SIZE;
-    const commissionTzs = Math.round(totalPoolTzs * SPIN_COMMISSION_RATE);
+    const commissionPct = settings.commissionPercent;
+    const commissionTzs = Math.round(totalPoolTzs * (commissionPct / 100));
     const payoutTzs = totalPoolTzs - commissionTzs;
 
     db.prepare(
       `INSERT INTO spin_groups (
          id, group_number, group_label, token_amount_tzs, max_players, status,
-         total_pool_tzs, commission_tzs, payout_tzs,
+         total_pool_tzs, commission_percent, commission_tzs, payout_tzs,
          winner_slot_index, winner_entry_id, winner_name, winner_phone,
          payout_paid, payout_paid_at, spin_duration_ms, spin_started_at, spin_ends_at,
          created_by_user_id, created_at, completed_at
-       ) VALUES (?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, NULL, NULL, NULL, NULL, 0, NULL, ?, NULL, NULL, ?, ?, NULL)`
+       ) VALUES (?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, NULL, NULL, NULL, NULL, 0, NULL, ?, NULL, NULL, ?, ?, NULL)`
     ).run(
       groupId,
       nextGroupNumber,
@@ -6536,6 +7199,7 @@ function insertPlayerIntoOpenGroupTx(
       params.tokenAmountTzs,
       SPIN_GROUP_SIZE,
       totalPoolTzs,
+      commissionPct,
       commissionTzs,
       payoutTzs,
       SPIN_DURATION_MS,
@@ -6573,6 +7237,8 @@ function insertPlayerIntoOpenGroupTx(
   db.prepare(
     `UPDATE spin_applications
      SET status = 'ADDED_TO_GROUP',
+         payment_method = COALESCE(?, payment_method),
+         payment_ref = COALESCE(?, payment_ref),
          group_id = ?,
          group_number = ?,
          group_label = ?,
@@ -6581,6 +7247,8 @@ function insertPlayerIntoOpenGroupTx(
          processed_at = ?
      WHERE id = ?`
   ).run(
+    params.paymentMethod ?? null,
+    params.paymentRef ?? null,
     targetGroup.id,
     targetGroup.group_number,
     targetGroup.group_label,
@@ -6594,6 +7262,13 @@ function insertPlayerIntoOpenGroupTx(
     db.prepare(`UPDATE spin_groups SET status = 'READY' WHERE id = ?`).run(targetGroup.id);
   }
 
+  recordPlayerPlayLoyaltyTx(db, {
+    customerName: params.customerName,
+    customerPhone: params.customerPhone,
+    usedFreeToken: params.usedFreeToken,
+    nowIso: params.nowIso,
+  });
+
   const updatedRow = db
     .prepare(`SELECT * FROM spin_groups WHERE id = ?`)
     .get(targetGroup.id) as Parameters<typeof mapSpinGroupRow>[0];
@@ -6601,10 +7276,101 @@ function insertPlayerIntoOpenGroupTx(
   return { group: hydrated, slotIndex };
 }
 
+export function redeemFreeSpinTokenApplication(params: {
+  customerName: string;
+  customerPhone: string;
+  tokenAmountTzs: SpinTokenAmountTzs;
+}): { application: SpinApplication; group: SpinGroup; loyalty: PlayerLoyaltyStatus } {
+  if (params.tokenAmountTzs !== 500 && params.tokenAmountTzs !== 1000) {
+    throw new Error('Tiketi ya bure ya uaminifu inatumika kwa token ya TZS 500 au TZS 1,000.');
+  }
+  const phoneNorm = normalizeTzPhoneTail(params.customerPhone);
+  if (!phoneNorm) {
+    throw new Error('Namba ya simu si sahihi.');
+  }
+
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const loyaltyRow = db
+      .prepare(`SELECT * FROM spin_player_loyalty WHERE customer_phone_norm = ?`)
+      .get(phoneNorm) as { free_tokens_available?: number } | undefined;
+    const avail = Number(loyaltyRow?.free_tokens_available || 0);
+    if (avail < 1) {
+      throw new Error('Bado huna Tiketi ya Bure ya Uaminifu kwa namba hii.');
+    }
+
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `UPDATE spin_player_loyalty
+       SET free_tokens_available = free_tokens_available - 1,
+           updated_at = ?
+       WHERE customer_phone_norm = ? AND free_tokens_available >= 1`
+    ).run(nowIso, phoneNorm);
+
+    const appId = `spapp-${crypto.randomUUID().slice(0, 12)}`;
+    let requestCode = '';
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const randNum = crypto.randomInt(1000, 9999);
+      const candidate = `FRE-${randNum}`;
+      const exists = db
+        .prepare(`SELECT id FROM spin_applications WHERE request_code = ?`)
+        .get(candidate) as { id?: string } | undefined;
+      if (!exists?.id) {
+        requestCode = candidate;
+        break;
+      }
+    }
+    if (!requestCode) {
+      requestCode = `FRE-${Date.now().toString().slice(-6)}`;
+    }
+
+    db.prepare(
+      `INSERT INTO spin_applications (
+         id, request_code, customer_name, customer_phone, token_amount_tzs,
+         status, payment_method, payment_ref, used_free_token,
+         group_id, group_number, group_label, processed_by_user_id,
+         processed_by_name, created_at, processed_at
+       ) VALUES (?, ?, ?, ?, ?, 'PENDING', 'LOYALTY_FREE', 'LOYALTY-REWARD', 1, NULL, NULL, NULL, NULL, NULL, ?, NULL)`
+    ).run(
+      appId,
+      requestCode,
+      params.customerName.trim(),
+      params.customerPhone.trim(),
+      params.tokenAmountTzs,
+      nowIso
+    );
+
+    const { group } = insertPlayerIntoOpenGroupTx(db, {
+      applicationId: appId,
+      customerName: params.customerName.trim(),
+      customerPhone: params.customerPhone.trim(),
+      tokenAmountTzs: params.tokenAmountTzs,
+      actorUserId: 'system-loyalty',
+      actorName: 'Zawadi ya Uaminifu',
+      nowIso,
+      usedFreeToken: true,
+      paymentMethod: 'LOYALTY_FREE',
+      paymentRef: 'LOYALTY-REWARD',
+    });
+
+    const updatedAppRow = db
+      .prepare(`SELECT * FROM spin_applications WHERE id = ?`)
+      .get(appId) as Parameters<typeof mapSpinApplicationRow>[0];
+
+    return {
+      application: mapSpinApplicationRow(updatedAppRow),
+      group,
+      loyalty: getPlayerLoyaltyByPhone(params.customerPhone),
+    };
+  });
+}
+
 export function approveSpinApplicationToGroup(params: {
   applicationId: string;
   actorUserId: string;
   actorName: string;
+  paymentMethod?: SpinApplication['paymentMethod'];
+  paymentRef?: string | null;
 }): { application: SpinApplication; group: SpinGroup } {
   return withDbTransaction(() => {
     const db = ensureDb();
@@ -6630,6 +7396,9 @@ export function approveSpinApplicationToGroup(params: {
       actorUserId: params.actorUserId,
       actorName: params.actorName,
       nowIso,
+      usedFreeToken: Number(appRow.used_free_token || 0) === 1,
+      paymentMethod: params.paymentMethod,
+      paymentRef: params.paymentRef,
     });
 
     const updatedAppRow = db
@@ -6675,9 +7444,10 @@ export function createAndAddDirectSpinPlayer(params: {
     db.prepare(
       `INSERT INTO spin_applications (
          id, request_code, customer_name, customer_phone, token_amount_tzs,
-         status, group_id, group_number, group_label, processed_by_user_id,
+         status, payment_method, payment_ref, used_free_token,
+         group_id, group_number, group_label, processed_by_user_id,
          processed_by_name, created_at, processed_at
-       ) VALUES (?, ?, ?, ?, ?, 'PENDING', NULL, NULL, NULL, NULL, NULL, ?, NULL)`
+       ) VALUES (?, ?, ?, ?, ?, 'PENDING', 'COUNTER', NULL, 0, NULL, NULL, NULL, NULL, NULL, ?, NULL)`
     ).run(
       appId,
       requestCode,
@@ -6695,6 +7465,8 @@ export function createAndAddDirectSpinPlayer(params: {
       actorUserId: params.actorUserId,
       actorName: params.actorName,
       nowIso,
+      usedFreeToken: false,
+      paymentMethod: 'COUNTER',
     });
 
     const updatedAppRow = db
@@ -6739,12 +7511,11 @@ export function rejectSpinApplication(params: {
   });
 }
 
-export function startGroupSpin(params: {
-  groupId: string;
-}): SpinGroup {
+export function startGroupSpin(params: { groupId: string }): SpinGroup {
   completeDueSpinGroups();
   return withDbTransaction(() => {
     const db = ensureDb();
+    const settings = getSpinSettings();
     const groupRow = db
       .prepare(`SELECT * FROM spin_groups WHERE id = ?`)
       .get(params.groupId) as Parameters<typeof mapSpinGroupRow>[0] | undefined;
@@ -6762,14 +7533,19 @@ export function startGroupSpin(params: {
       .all(params.groupId) as Array<Parameters<typeof mapSpinGroupEntryRow>[0]>;
 
     if (entries.length !== SPIN_GROUP_SIZE) {
-      throw new Error(`Kundi lina wachezaji ${entries.length}/${SPIN_GROUP_SIZE} badala ya ${SPIN_GROUP_SIZE}.`);
+      throw new Error(
+        `Kundi lina wachezaji ${entries.length}/${SPIN_GROUP_SIZE} badala ya ${SPIN_GROUP_SIZE}.`
+      );
     }
 
     const winnerSlotIndex = crypto.randomInt(0, SPIN_GROUP_SIZE);
-    const winnerEntry = entries.find((e) => Number(e.slot_index) === winnerSlotIndex) || entries[winnerSlotIndex];
+    const winnerEntry =
+      entries.find((e) => Number(e.slot_index) === winnerSlotIndex) ||
+      entries[winnerSlotIndex];
     const tokenTzs = Number(groupRow.token_amount_tzs);
     const totalPoolTzs = tokenTzs * SPIN_GROUP_SIZE;
-    const commissionTzs = Math.round(totalPoolTzs * SPIN_COMMISSION_RATE);
+    const commissionPct = settings.commissionPercent;
+    const commissionTzs = Math.round(totalPoolTzs * (commissionPct / 100));
     const payoutTzs = totalPoolTzs - commissionTzs;
 
     const startedMs = Date.now();
@@ -6780,6 +7556,7 @@ export function startGroupSpin(params: {
       `UPDATE spin_groups
        SET status = 'SPINNING',
            total_pool_tzs = ?,
+           commission_percent = ?,
            commission_tzs = ?,
            payout_tzs = ?,
            winner_slot_index = ?,
@@ -6793,6 +7570,7 @@ export function startGroupSpin(params: {
        WHERE id = ? AND status = 'READY'`
     ).run(
       totalPoolTzs,
+      commissionPct,
       commissionTzs,
       payoutTzs,
       winnerSlotIndex,
@@ -6824,7 +7602,9 @@ export function markSpinGroupPayoutPaid(groupId: string): SpinGroup {
       throw new Error('Kundi halijapatikana.');
     }
     if (row.status !== 'COMPLETED') {
-      throw new Error('Subiri mzunguko wa sekunde 40 umalizike kabla ya kukamilisha malipo.');
+      throw new Error(
+        'Subiri mzunguko wa sekunde 40 umalizike kabla ya kukamilisha malipo.'
+      );
     }
     const nowIso = new Date().toISOString();
     db.prepare(
@@ -6838,9 +7618,917 @@ export function markSpinGroupPayoutPaid(groupId: string): SpinGroup {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Game #2: 20-Animal Prediction Wheel ("Spin ya Wanyama 20")
+// ---------------------------------------------------------------------------
+
+function mapAnimalBetRow(r: {
+  id: string;
+  round_id: string;
+  bet_code: string;
+  customer_name: string;
+  customer_phone: string;
+  animal_index: number;
+  animal_code: string;
+  animal_name: string;
+  amount_tzs: number;
+  status: string;
+  payout_tzs: number;
+  is_winner: number;
+  payout_paid: number;
+  payout_paid_at: string | null;
+  payment_method: string | null;
+  payment_ref: string | null;
+  created_at: string;
+  confirmed_at: string | null;
+}): AnimalSpinBet {
+  return {
+    id: r.id,
+    roundId: r.round_id,
+    betCode: r.bet_code,
+    customerName: r.customer_name,
+    customerPhone: r.customer_phone,
+    animalIndex: Number(r.animal_index),
+    animalCode: r.animal_code,
+    animalName: r.animal_name,
+    amountTzs: Number(r.amount_tzs) as SpinTokenAmountTzs,
+    status: r.status as AnimalBetStatus,
+    payoutTzs: Number(r.payout_tzs || 0),
+    isWinner: Number(r.is_winner || 0) === 1,
+    payoutPaid: Number(r.payout_paid || 0) === 1,
+    payoutPaidAt: r.payout_paid_at,
+    paymentMethod: r.payment_method,
+    paymentRef: r.payment_ref,
+    createdAt: r.created_at,
+    confirmedAt: r.confirmed_at,
+  };
+}
+
+function mapAnimalRoundRow(
+  r: {
+    id: string;
+    round_number: number;
+    round_label: string;
+    status: string;
+    total_pool_tzs: number;
+    commission_percent: number;
+    commission_tzs: number;
+    distributable_pool_tzs: number;
+    winning_animal_index: number | null;
+    winning_animal_code: string | null;
+    winning_animal_name: string | null;
+    spin_duration_ms: number;
+    spin_started_at: string | null;
+    spin_ends_at: string | null;
+    created_at: string;
+    completed_at: string | null;
+  },
+  bets: AnimalSpinBet[]
+): AnimalSpinRound {
+  return {
+    id: r.id,
+    roundNumber: Number(r.round_number),
+    roundLabel: r.round_label,
+    status: r.status as AnimalRoundStatus,
+    totalPoolTzs: Number(r.total_pool_tzs || 0),
+    commissionPercent: Number(r.commission_percent || 20),
+    commissionTzs: Number(r.commission_tzs || 0),
+    distributablePoolTzs: Number(r.distributable_pool_tzs || 0),
+    winningAnimalIndex:
+      r.winning_animal_index === null ? null : Number(r.winning_animal_index),
+    winningAnimalCode: r.winning_animal_code,
+    winningAnimalName: r.winning_animal_name,
+    spinDurationMs: Number(r.spin_duration_ms || SPIN_DURATION_MS),
+    spinStartedAt: r.spin_started_at,
+    spinEndsAt: r.spin_ends_at,
+    createdAt: r.created_at,
+    completedAt: r.completed_at,
+    bets,
+  };
+}
+
+function hydrateAnimalRounds(
+  db: DatabaseSync,
+  roundRows: Array<Parameters<typeof mapAnimalRoundRow>[0]>,
+  includePending = false
+): AnimalSpinRound[] {
+  if (roundRows.length === 0) return [];
+  const ids = roundRows.map((r) => r.id);
+  const ph = ids.map(() => '?').join(', ');
+  const betRows = db
+    .prepare(
+      `SELECT * FROM animal_spin_bets
+       WHERE round_id IN (${ph})
+         ${includePending ? "AND status IN ('CONFIRMED', 'PENDING_PAYMENT')" : "AND status = 'CONFIRMED'"}
+       ORDER BY created_at ASC`
+    )
+    .all(...ids) as Array<Parameters<typeof mapAnimalBetRow>[0]>;
+
+  const betsByRound = new Map<string, AnimalSpinBet[]>();
+  for (const br of betRows) {
+    const list = betsByRound.get(br.round_id) || [];
+    list.push(mapAnimalBetRow(br));
+    betsByRound.set(br.round_id, list);
+  }
+  return roundRows.map((rr) => mapAnimalRoundRow(rr, betsByRound.get(rr.id) || []));
+}
+
+function getOrCreateOpenAnimalRoundTx(
+  db: DatabaseSync,
+  nowIso: string,
+  createdByUserId: string | null = null
+): Parameters<typeof mapAnimalRoundRow>[0] {
+  const existing = db
+    .prepare(
+      `SELECT * FROM animal_spin_rounds WHERE status = 'OPEN' ORDER BY round_number ASC LIMIT 1`
+    )
+    .get() as Parameters<typeof mapAnimalRoundRow>[0] | undefined;
+  if (existing) return existing;
+
+  const settings = getSpinSettings();
+  const maxRow = db
+    .prepare(`SELECT COALESCE(MAX(round_number), 0) AS max_num FROM animal_spin_rounds`)
+    .get() as { max_num?: number } | undefined;
+  const nextNumber = Number(maxRow?.max_num || 0) + 1;
+  const id = `anrnd-${crypto.randomUUID().slice(0, 12)}`;
+  const roundLabel = `Wanyama #${nextNumber}`;
+
+  db.prepare(
+    `INSERT INTO animal_spin_rounds (
+       id, round_number, round_label, status, total_pool_tzs,
+       commission_percent, commission_tzs, distributable_pool_tzs,
+       winning_animal_index, winning_animal_code, winning_animal_name,
+       spin_duration_ms, spin_started_at, spin_ends_at,
+       created_by_user_id, created_at, completed_at
+     ) VALUES (?, ?, ?, 'OPEN', 0, ?, 0, 0, NULL, NULL, NULL, ?, NULL, NULL, ?, ?, NULL)`
+  ).run(
+    id,
+    nextNumber,
+    roundLabel,
+    settings.animalCommissionPercent,
+    SPIN_DURATION_MS,
+    createdByUserId,
+    nowIso
+  );
+
+  return db
+    .prepare(`SELECT * FROM animal_spin_rounds WHERE id = ?`)
+    .get(id) as Parameters<typeof mapAnimalRoundRow>[0];
+}
+
+function recomputeAnimalRoundTotalsTx(db: DatabaseSync, roundId: string) {
+  const settings = getSpinSettings();
+  const sumRow = db
+    .prepare(
+      `SELECT COALESCE(SUM(amount_tzs), 0) AS total_pool
+       FROM animal_spin_bets
+       WHERE round_id = ? AND status = 'CONFIRMED'`
+    )
+    .get(roundId) as { total_pool?: number } | undefined;
+  const totalPool = Number(sumRow?.total_pool || 0);
+  const commissionPct = settings.animalCommissionPercent;
+  const commissionTzs = Math.round(totalPool * (commissionPct / 100));
+  const distributableTzs = totalPool - commissionTzs;
+
+  db.prepare(
+    `UPDATE animal_spin_rounds
+     SET total_pool_tzs = ?,
+         commission_percent = ?,
+         commission_tzs = ?,
+         distributable_pool_tzs = ?
+     WHERE id = ?`
+  ).run(totalPool, commissionPct, commissionTzs, distributableTzs, roundId);
+}
+
+export function completeDueAnimalRounds(): AnimalSpinRound[] {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  const dueRows = db
+    .prepare(
+      `SELECT id FROM animal_spin_rounds
+       WHERE status = 'SPINNING' AND spin_ends_at IS NOT NULL AND spin_ends_at <= ?`
+    )
+    .all(nowIso) as Array<{ id: string }>;
+
+  if (dueRows.length === 0) return [];
+
+  return withDbTransaction(() => {
+    const updatedIds: string[] = [];
+    for (const row of dueRows) {
+      const res = db
+        .prepare(
+          `UPDATE animal_spin_rounds
+           SET status = 'COMPLETED',
+               completed_at = COALESCE(spin_ends_at, ?)
+           WHERE id = ? AND status = 'SPINNING' AND spin_ends_at <= ?`
+        )
+        .run(nowIso, row.id, nowIso);
+      if (Number(res.changes || 0) > 0) {
+        updatedIds.push(row.id);
+      }
+    }
+    if (updatedIds.length === 0) return [];
+
+    // Ensure next OPEN round exists cleanly so players can keep placing bets
+    getOrCreateOpenAnimalRoundTx(db, nowIso, null);
+
+    const ph = updatedIds.map(() => '?').join(', ');
+    const rows = db
+      .prepare(
+        `SELECT * FROM animal_spin_rounds WHERE id IN (${ph}) ORDER BY round_number DESC`
+      )
+      .all(...updatedIds) as Array<Parameters<typeof mapAnimalRoundRow>[0]>;
+    const hydrated = hydrateAnimalRounds(db, rows, false);
+
+    for (const round of hydrated) {
+      for (const bet of round.bets) {
+        if (bet.isWinner) {
+          recordPlayerWinLoyaltyTx(db, {
+            customerName: bet.customerName,
+            customerPhone: bet.customerPhone,
+            groupNumber: null,
+            tierTzs: bet.amountTzs,
+            nowIso,
+          });
+        }
+      }
+    }
+    return hydrated;
+  });
+}
+
+export function createAnimalSpinBet(params: {
+  customerName: string;
+  customerPhone: string;
+  animalIndex: number;
+  amountTzs: SpinTokenAmountTzs;
+  paymentMethod?: string;
+}): AnimalSpinBet {
+  if (!ALLOWED_SPIN_TOKENS.includes(params.amountTzs)) {
+    throw new Error('Kiasi cha bashiri lazima kiwe TZS 500, 1,000 au 2,000.');
+  }
+  const animal = SAFARI_ANIMALS[params.animalIndex];
+  if (!animal) {
+    throw new Error('Mnyama uliyemchagua hayupo kwenye orodha ya wanyama 20.');
+  }
+  const phoneNorm = normalizeTzPhoneTail(params.customerPhone);
+  if (!phoneNorm) {
+    throw new Error('Weka namba sahihi ya simu.');
+  }
+
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const nowIso = new Date().toISOString();
+    const openRound = getOrCreateOpenAnimalRoundTx(db, nowIso, null);
+    const id = `anbet-${crypto.randomUUID().slice(0, 12)}`;
+
+    let betCode = '';
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const candidate = `WNY-${crypto.randomInt(1000, 9999)}`;
+      const exists = db
+        .prepare(`SELECT id FROM animal_spin_bets WHERE bet_code = ?`)
+        .get(candidate) as { id?: string } | undefined;
+      if (!exists?.id) {
+        betCode = candidate;
+        break;
+      }
+    }
+    if (!betCode) {
+      betCode = `WNY-${Date.now().toString().slice(-6)}`;
+    }
+
+    db.prepare(
+      `INSERT INTO animal_spin_bets (
+         id, round_id, bet_code, customer_name, customer_phone, customer_phone_norm,
+         animal_index, animal_code, animal_name, amount_tzs, status,
+         payout_tzs, is_winner, payout_paid, payout_paid_at,
+         payment_method, payment_ref, processed_by_user_id, processed_by_name,
+         created_at, confirmed_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_PAYMENT', 0, 0, 0, NULL, ?, NULL, NULL, NULL, ?, NULL)`
+    ).run(
+      id,
+      openRound.id,
+      betCode,
+      params.customerName.trim(),
+      params.customerPhone.trim(),
+      phoneNorm,
+      animal.index,
+      animal.code,
+      animal.swName,
+      params.amountTzs,
+      params.paymentMethod || 'COUNTER',
+      nowIso
+    );
+
+    const row = db
+      .prepare(`SELECT * FROM animal_spin_bets WHERE id = ?`)
+      .get(id) as Parameters<typeof mapAnimalBetRow>[0];
+    return mapAnimalBetRow(row);
+  });
+}
+
+function confirmAnimalBetToRoundTx(
+  db: DatabaseSync,
+  params: {
+    betId: string;
+    actorUserId: string;
+    actorName: string;
+    paymentMethod?: string;
+    paymentRef?: string | null;
+    nowIso: string;
+  }
+): { bet: AnimalSpinBet; round: AnimalSpinRound } {
+  const betRow = db
+    .prepare(`SELECT * FROM animal_spin_bets WHERE id = ?`)
+    .get(params.betId) as Parameters<typeof mapAnimalBetRow>[0] | undefined;
+  if (!betRow) {
+    throw new Error('Tiketi ya mnyama haijapatikana.');
+  }
+  if (betRow.status !== 'PENDING_PAYMENT') {
+    throw new Error('Tiketi hii tayari imeshathibitishwa au kukataliwa.');
+  }
+
+  let targetRound = db
+    .prepare(`SELECT * FROM animal_spin_rounds WHERE id = ?`)
+    .get(betRow.round_id) as Parameters<typeof mapAnimalRoundRow>[0] | undefined;
+
+  if (!targetRound || targetRound.status !== 'OPEN') {
+    targetRound = getOrCreateOpenAnimalRoundTx(db, params.nowIso, params.actorUserId);
+  }
+
+  db.prepare(
+    `UPDATE animal_spin_bets
+     SET round_id = ?,
+         status = 'CONFIRMED',
+         payment_method = COALESCE(?, payment_method),
+         payment_ref = COALESCE(?, payment_ref),
+         processed_by_user_id = ?,
+         processed_by_name = ?,
+         confirmed_at = ?
+     WHERE id = ?`
+  ).run(
+    targetRound.id,
+    params.paymentMethod ?? null,
+    params.paymentRef ?? null,
+    params.actorUserId,
+    params.actorName,
+    params.nowIso,
+    betRow.id
+  );
+
+  recomputeAnimalRoundTotalsTx(db, targetRound.id);
+  recordPlayerPlayLoyaltyTx(db, {
+    customerName: betRow.customer_name,
+    customerPhone: betRow.customer_phone,
+    usedFreeToken: false,
+    nowIso: params.nowIso,
+  });
+
+  const updatedBet = db
+    .prepare(`SELECT * FROM animal_spin_bets WHERE id = ?`)
+    .get(betRow.id) as Parameters<typeof mapAnimalBetRow>[0];
+  const updatedRound = db
+    .prepare(`SELECT * FROM animal_spin_rounds WHERE id = ?`)
+    .get(targetRound.id) as Parameters<typeof mapAnimalRoundRow>[0];
+  const [hydratedRound] = hydrateAnimalRounds(db, [updatedRound], false);
+
+  return {
+    bet: mapAnimalBetRow(updatedBet),
+    round: hydratedRound,
+  };
+}
+
+export function confirmAnimalSpinBet(params: {
+  betId: string;
+  actorUserId: string;
+  actorName: string;
+  paymentMethod?: string;
+  paymentRef?: string | null;
+}): { bet: AnimalSpinBet; round: AnimalSpinRound } {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    return confirmAnimalBetToRoundTx(db, {
+      ...params,
+      nowIso: new Date().toISOString(),
+    });
+  });
+}
+
+export function createAndAddDirectAnimalBet(params: {
+  customerName: string;
+  customerPhone: string;
+  animalIndex: number;
+  amountTzs: SpinTokenAmountTzs;
+  actorUserId: string;
+  actorName: string;
+}): { bet: AnimalSpinBet; round: AnimalSpinRound } {
+  const created = createAnimalSpinBet({
+    customerName: params.customerName,
+    customerPhone: params.customerPhone,
+    animalIndex: params.animalIndex,
+    amountTzs: params.amountTzs,
+    paymentMethod: 'COUNTER',
+  });
+  return confirmAnimalSpinBet({
+    betId: created.id,
+    actorUserId: params.actorUserId,
+    actorName: params.actorName,
+    paymentMethod: 'COUNTER',
+  });
+}
+
+export function rejectAnimalSpinBet(params: {
+  betId: string;
+  actorUserId: string;
+  actorName: string;
+}): AnimalSpinBet {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const row = db
+      .prepare(`SELECT * FROM animal_spin_bets WHERE id = ?`)
+      .get(params.betId) as Parameters<typeof mapAnimalBetRow>[0] | undefined;
+    if (!row) throw new Error('Tiketi ya mnyama haijapatikana.');
+    if (row.status !== 'PENDING_PAYMENT') {
+      throw new Error('Tiketi hii tayari imeshashughulikiwa.');
+    }
+    db.prepare(
+      `UPDATE animal_spin_bets
+       SET status = 'REJECTED',
+           processed_by_user_id = ?,
+           processed_by_name = ?,
+           confirmed_at = ?
+       WHERE id = ?`
+    ).run(params.actorUserId, params.actorName, new Date().toISOString(), params.betId);
+
+    const updated = db
+      .prepare(`SELECT * FROM animal_spin_bets WHERE id = ?`)
+      .get(params.betId) as Parameters<typeof mapAnimalBetRow>[0];
+    return mapAnimalBetRow(updated);
+  });
+}
+
+export function listAnimalBetsByPhone(customerPhone: string): AnimalSpinBet[] {
+  completeDueAnimalRounds();
+  const db = ensureDb();
+  const tail = normalizeTzPhoneTail(customerPhone);
+  if (!tail) return [];
+  const rows = db
+    .prepare(
+      `SELECT * FROM animal_spin_bets
+       WHERE customer_phone_norm = ?
+       ORDER BY created_at DESC
+       LIMIT 20`
+    )
+    .all(tail) as Array<Parameters<typeof mapAnimalBetRow>[0]>;
+  return rows.map(mapAnimalBetRow);
+}
+
+export function startAnimalRoundSpin(params: { roundId: string }): AnimalSpinRound {
+  completeDueAnimalRounds();
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const settings = getSpinSettings();
+    const roundRow = db
+      .prepare(`SELECT * FROM animal_spin_rounds WHERE id = ?`)
+      .get(params.roundId) as Parameters<typeof mapAnimalRoundRow>[0] | undefined;
+    if (!roundRow) {
+      throw new Error('Awamu ya Spin ya Wanyama haijapatikana.');
+    }
+    if (roundRow.status !== 'OPEN') {
+      throw new Error('Awamu hii ya Wanyama tayari imeanza au imekamilika.');
+    }
+
+    const bets = db
+      .prepare(
+        `SELECT * FROM animal_spin_bets WHERE round_id = ? AND status = 'CONFIRMED' ORDER BY created_at ASC`
+      )
+      .all(params.roundId) as Array<Parameters<typeof mapAnimalBetRow>[0]>;
+
+    if (bets.length === 0) {
+      throw new Error('Lazima kuwepo walau mchezaji 1 aliyethibitishwa kabla ya kuanza Spin.');
+    }
+
+    const totalPoolTzs = bets.reduce((acc, b) => acc + Number(b.amount_tzs), 0);
+    const commissionPct = settings.animalCommissionPercent;
+    const commissionTzs = Math.round(totalPoolTzs * (commissionPct / 100));
+    const distributablePoolTzs = totalPoolTzs - commissionTzs;
+
+    const winningIndex = crypto.randomInt(0, SAFARI_ANIMALS.length);
+    const winningAnimal = SAFARI_ANIMALS[winningIndex];
+
+    const winningBets = bets.filter((b) => Number(b.animal_index) === winningIndex);
+    const winningStakeTotal = winningBets.reduce((acc, b) => acc + Number(b.amount_tzs), 0);
+
+    for (const b of bets) {
+      if (Number(b.animal_index) === winningIndex && winningStakeTotal > 0) {
+        const share = Math.floor(
+          (Number(b.amount_tzs) / winningStakeTotal) * distributablePoolTzs
+        );
+        db.prepare(
+          `UPDATE animal_spin_bets SET payout_tzs = ?, is_winner = 1 WHERE id = ?`
+        ).run(share, b.id);
+      } else {
+        db.prepare(
+          `UPDATE animal_spin_bets SET payout_tzs = 0, is_winner = 0 WHERE id = ?`
+        ).run(b.id);
+      }
+    }
+
+    const startedMs = Date.now();
+    const spinStartedAt = new Date(startedMs).toISOString();
+    const spinEndsAt = new Date(startedMs + SPIN_DURATION_MS).toISOString();
+
+    db.prepare(
+      `UPDATE animal_spin_rounds
+       SET status = 'SPINNING',
+           total_pool_tzs = ?,
+           commission_percent = ?,
+           commission_tzs = ?,
+           distributable_pool_tzs = ?,
+           winning_animal_index = ?,
+           winning_animal_code = ?,
+           winning_animal_name = ?,
+           spin_duration_ms = ?,
+           spin_started_at = ?,
+           spin_ends_at = ?,
+           completed_at = NULL
+       WHERE id = ? AND status = 'OPEN'`
+    ).run(
+      totalPoolTzs,
+      commissionPct,
+      commissionTzs,
+      distributablePoolTzs,
+      winningAnimal.index,
+      winningAnimal.code,
+      winningAnimal.swName,
+      SPIN_DURATION_MS,
+      spinStartedAt,
+      spinEndsAt,
+      params.roundId
+    );
+
+    const updated = db
+      .prepare(`SELECT * FROM animal_spin_rounds WHERE id = ?`)
+      .get(params.roundId) as Parameters<typeof mapAnimalRoundRow>[0];
+    const [hydrated] = hydrateAnimalRounds(db, [updated], false);
+    return hydrated;
+  });
+}
+
+export function markAnimalRoundPayoutsPaid(roundId: string): AnimalSpinRound {
+  completeDueAnimalRounds();
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const row = db
+      .prepare(`SELECT * FROM animal_spin_rounds WHERE id = ?`)
+      .get(roundId) as Parameters<typeof mapAnimalRoundRow>[0] | undefined;
+    if (!row) throw new Error('Awamu ya Wanyama haijapatikana.');
+    if (row.status !== 'COMPLETED') {
+      throw new Error('Subiri mzunguko wa sekunde 40 ukamilike kwanza.');
+    }
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `UPDATE animal_spin_bets
+       SET payout_paid = 1, payout_paid_at = COALESCE(payout_paid_at, ?)
+       WHERE round_id = ? AND status = 'CONFIRMED' AND is_winner = 1`
+    ).run(nowIso, roundId);
+
+    const updated = db
+      .prepare(`SELECT * FROM animal_spin_rounds WHERE id = ?`)
+      .get(roundId) as Parameters<typeof mapAnimalRoundRow>[0];
+    const [hydrated] = hydrateAnimalRounds(db, [updated], false);
+    return hydrated;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Automatic Lipa Namba SMS / Webhook Payment Capture
+// ---------------------------------------------------------------------------
+
+export function parseMobileMoneySms(rawText: string, hintProvider?: string): {
+  provider: string;
+  txRef: string;
+  senderPhone: string;
+  amountTzs: number;
+} {
+  const text = String(rawText || '').trim();
+  const upper = text.toUpperCase();
+
+  let provider = (hintProvider || '').trim().toUpperCase();
+  if (!provider) {
+    if (upper.includes('M-PESA') || upper.includes('MPESA') || upper.includes('VODACOM')) {
+      provider = 'M-PESA';
+    } else if (
+      upper.includes('MIXX') ||
+      upper.includes('TIGO') ||
+      upper.includes('YAS')
+    ) {
+      provider = 'MIXX-YAS';
+    } else if (upper.includes('AIRTEL')) {
+      provider = 'AIRTEL-MONEY';
+    } else if (upper.includes('HALOPESA') || upper.includes('HALOTEL')) {
+      provider = 'HALOPESA';
+    } else {
+      provider = 'LIPA-NAMBA';
+    }
+  }
+
+  // Extract amount after currency prefix (Tsh 1,000.00 / TZS 500)
+  let amountTzs = 0;
+  const amountRegex =
+    /(?:TSH|TZS|SHS?)\.?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i;
+  const amountMatch = text.match(amountRegex);
+  if (amountMatch && amountMatch[1]) {
+    amountTzs = Math.round(Number(amountMatch[1].replace(/,/g, '')));
+  }
+
+  // Extract TZ sender mobile number
+  let senderPhone = '';
+  const phoneRegex = /(?:\+?255|0)[\s-]?([67]\d{2})[\s-]?(\d{3})[\s-]?(\d{3})/;
+  const phoneMatch = text.match(phoneRegex);
+  if (phoneMatch) {
+    senderPhone = `0${phoneMatch[1]}${phoneMatch[2]}${phoneMatch[3]}`;
+  }
+
+  // Extract transaction ID / reference
+  let txRef = '';
+  const refRegex =
+    /(?:TRANSACTION\s*ID|KUMBUKUMBU|MUAMALA|REF(?:ERENCE)?|TID)\s*[:#-]?\s*([A-Z0-9._-]{5,24})/i;
+  const refMatch = text.match(refRegex);
+  if (refMatch && refMatch[1]) {
+    txRef = refMatch[1].replace(/[.,]+$/, '').toUpperCase();
+  } else {
+    const codeMatch = upper.match(/\b([A-Z]{2,4}[0-9]{5,12}[A-Z0-9]*)\b/);
+    if (codeMatch && codeMatch[1]) {
+      txRef = codeMatch[1];
+    } else {
+      txRef = `SMS-${crypto
+        .createHash('sha256')
+        .update(text)
+        .digest('hex')
+        .slice(0, 12)
+        .toUpperCase()}`;
+    }
+  }
+
+  return { provider, txRef, senderPhone, amountTzs };
+}
+
+function mapSpinPaymentEventRow(r: {
+  id: string;
+  source: string;
+  provider: string;
+  tx_ref: string;
+  sender_phone: string;
+  amount_tzs: number;
+  raw_text: string;
+  matched_entity_type: string | null;
+  matched_entity_id: string | null;
+  status: string;
+  created_at: string;
+}): SpinPaymentEvent {
+  return {
+    id: r.id,
+    source: r.source as SpinPaymentEvent['source'],
+    provider: r.provider,
+    txRef: r.tx_ref,
+    senderPhone: r.sender_phone,
+    amountTzs: Number(r.amount_tzs),
+    rawText: r.raw_text,
+    matchedEntityType: r.matched_entity_type as SpinPaymentEvent['matchedEntityType'],
+    matchedEntityId: r.matched_entity_id,
+    status: r.status as SpinPaymentEvent['status'],
+    createdAt: r.created_at,
+  };
+}
+
+export function processIncomingSpinPayment(params: {
+  source: 'SMS_BRIDGE' | 'WEBHOOK' | 'MANUAL';
+  provider: string;
+  txRef: string;
+  senderPhone: string;
+  amountTzs: number;
+  rawText: string;
+}): {
+  event: SpinPaymentEvent;
+  duplicate: boolean;
+  matchedSpinGroup?: SpinGroup;
+  matchedSpinApplication?: SpinApplication;
+  matchedAnimalRound?: AnimalSpinRound;
+  matchedAnimalBet?: AnimalSpinBet;
+} {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const providerClean = (params.provider || 'LIPA-NAMBA').trim().toUpperCase().slice(0, 32);
+    const txRefClean = (params.txRef || '').trim().toUpperCase().slice(0, 64);
+    const senderNorm = normalizeTzPhoneTail(params.senderPhone);
+    const amount = Math.round(Number(params.amountTzs || 0));
+    const nowIso = new Date().toISOString();
+
+    if (!txRefClean) {
+      throw new Error('Kumbukumbu ya malipo (txRef) haipo.');
+    }
+
+    const existing = db
+      .prepare(`SELECT * FROM spin_payment_events WHERE provider = ? AND tx_ref = ?`)
+      .get(providerClean, txRefClean) as Parameters<typeof mapSpinPaymentEventRow>[0] | undefined;
+
+    if (existing) {
+      return {
+        event: mapSpinPaymentEventRow(existing),
+        duplicate: true,
+      };
+    }
+
+    const settings = getSpinSettings();
+    let matchedType: SpinPaymentEvent['matchedEntityType'] = null;
+    let matchedId: string | null = null;
+    let status: SpinPaymentEvent['status'] = 'UNMATCHED';
+    let matchedSpinGroup: SpinGroup | undefined;
+    let matchedSpinApplication: SpinApplication | undefined;
+    let matchedAnimalRound: AnimalSpinRound | undefined;
+    let matchedAnimalBet: AnimalSpinBet | undefined;
+
+    if (settings.autoApproveSmsPayments && senderNorm && amount > 0) {
+      // 1. Check optional explicit request code in raw text first (SPN-1234 or WNY-1234)
+      const explicitSpinCode = params.rawText.toUpperCase().match(/\bSPN-\d{4,6}\b/)?.[0];
+      const explicitAnimalCode = params.rawText.toUpperCase().match(/\bWNY-\d{4,6}\b/)?.[0];
+
+      let pendingSpinApp: Parameters<typeof mapSpinApplicationRow>[0] | undefined;
+      if (explicitSpinCode) {
+        pendingSpinApp = db
+          .prepare(
+            `SELECT * FROM spin_applications
+             WHERE request_code = ? AND status = 'PENDING' AND token_amount_tzs = ?`
+          )
+          .get(explicitSpinCode, amount) as
+          | Parameters<typeof mapSpinApplicationRow>[0]
+          | undefined;
+      }
+      if (!pendingSpinApp) {
+        const pendingApps = db
+          .prepare(
+            `SELECT * FROM spin_applications
+             WHERE status = 'PENDING' AND token_amount_tzs = ?
+             ORDER BY created_at ASC`
+          )
+          .all(amount) as Array<Parameters<typeof mapSpinApplicationRow>[0]>;
+        pendingSpinApp = pendingApps.find(
+          (a) => normalizeTzPhoneTail(a.customer_phone) === senderNorm
+        );
+      }
+
+      if (pendingSpinApp) {
+        const paymentMethod =
+          params.source === 'WEBHOOK' ? 'PAYMENT_WEBHOOK' : 'LIPA_NAMBA_SMS';
+        const res = insertPlayerIntoOpenGroupTx(db, {
+          applicationId: pendingSpinApp.id,
+          customerName: pendingSpinApp.customer_name,
+          customerPhone: pendingSpinApp.customer_phone,
+          tokenAmountTzs: Number(pendingSpinApp.token_amount_tzs) as SpinTokenAmountTzs,
+          actorUserId: 'system-lipa-namba',
+          actorName: `Auto Lipa Namba (${providerClean})`,
+          nowIso,
+          usedFreeToken: Number(pendingSpinApp.used_free_token || 0) === 1,
+          paymentMethod,
+          paymentRef: txRefClean,
+        });
+        const updatedApp = db
+          .prepare(`SELECT * FROM spin_applications WHERE id = ?`)
+          .get(pendingSpinApp.id) as Parameters<typeof mapSpinApplicationRow>[0];
+        matchedSpinGroup = res.group;
+        matchedSpinApplication = mapSpinApplicationRow(updatedApp);
+        matchedType = 'SPIN_APPLICATION';
+        matchedId = pendingSpinApp.id;
+        status = 'MATCHED';
+      } else {
+        // 2. Try matching pending 20-Animal Spin bet
+        let pendingBet: Parameters<typeof mapAnimalBetRow>[0] | undefined;
+        if (explicitAnimalCode) {
+          pendingBet = db
+            .prepare(
+              `SELECT * FROM animal_spin_bets
+               WHERE bet_code = ? AND status = 'PENDING_PAYMENT' AND amount_tzs = ?`
+            )
+            .get(explicitAnimalCode, amount) as
+            | Parameters<typeof mapAnimalBetRow>[0]
+            | undefined;
+        }
+        if (!pendingBet) {
+          pendingBet = db
+            .prepare(
+              `SELECT * FROM animal_spin_bets
+               WHERE status = 'PENDING_PAYMENT' AND amount_tzs = ? AND customer_phone_norm = ?
+               ORDER BY created_at ASC LIMIT 1`
+            )
+            .get(amount, senderNorm) as
+            | Parameters<typeof mapAnimalBetRow>[0]
+            | undefined;
+        }
+
+        if (pendingBet) {
+          const paymentMethod =
+            params.source === 'WEBHOOK' ? 'PAYMENT_WEBHOOK' : 'LIPA_NAMBA_SMS';
+          const res = confirmAnimalBetToRoundTx(db, {
+            betId: pendingBet.id,
+            actorUserId: 'system-lipa-namba',
+            actorName: `Auto Lipa Namba (${providerClean})`,
+            paymentMethod,
+            paymentRef: txRefClean,
+            nowIso,
+          });
+          matchedAnimalBet = res.bet;
+          matchedAnimalRound = res.round;
+          matchedType = 'ANIMAL_BET';
+          matchedId = pendingBet.id;
+          status = 'MATCHED';
+        }
+      }
+    }
+
+    const eventId = `payevt-${crypto.randomUUID().slice(0, 12)}`;
+    db.prepare(
+      `INSERT INTO spin_payment_events (
+         id, source, provider, tx_ref, sender_phone, sender_phone_norm,
+         amount_tzs, raw_text, matched_entity_type, matched_entity_id, status, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      eventId,
+      params.source,
+      providerClean,
+      txRefClean,
+      params.senderPhone || senderNorm,
+      senderNorm,
+      amount,
+      params.rawText.slice(0, 600),
+      matchedType,
+      matchedId,
+      status,
+      nowIso
+    );
+
+    const saved = db
+      .prepare(`SELECT * FROM spin_payment_events WHERE id = ?`)
+      .get(eventId) as Parameters<typeof mapSpinPaymentEventRow>[0];
+
+    return {
+      event: mapSpinPaymentEventRow(saved),
+      duplicate: false,
+      matchedSpinGroup,
+      matchedSpinApplication,
+      matchedAnimalRound,
+      matchedAnimalBet,
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Facebook Page Post Logging
+// ---------------------------------------------------------------------------
+
+export function recordFacebookPostLog(params: {
+  triggerType: FacebookPostLog['triggerType'];
+  message: string;
+  externalPostId?: string | null;
+  status: FacebookPostLog['status'];
+  errorMessage?: string | null;
+}): FacebookPostLog {
+  const db = ensureDb();
+  const id = `fblog-${crypto.randomUUID().slice(0, 12)}`;
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO facebook_post_logs (
+       id, trigger_type, message, external_post_id, status, error_message, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    params.triggerType,
+    params.message.slice(0, 1200),
+    params.externalPostId ?? null,
+    params.status,
+    params.errorMessage ? params.errorMessage.slice(0, 400) : null,
+    nowIso
+  );
+  return {
+    id,
+    triggerType: params.triggerType,
+    message: params.message,
+    externalPostId: params.externalPostId ?? null,
+    status: params.status,
+    errorMessage: params.errorMessage ?? null,
+    createdAt: nowIso,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Public & Admin Combined Spin Payloads
+// ---------------------------------------------------------------------------
+
 export function getPublicSpinState(): PublicSpinStatePayload {
   completeDueSpinGroups();
+  completeDueAnimalRounds();
   const db = ensureDb();
+  const settings = getSpinSettings();
 
   const activeRows = db
     .prepare(
@@ -6861,20 +8549,61 @@ export function getPublicSpinState(): PublicSpinStatePayload {
     )
     .all() as Array<Parameters<typeof mapSpinGroupRow>[0]>;
 
+  // Animal spin: show SPINNING round if active, otherwise OPEN round (ensure OPEN exists)
+  const spinningAnimalRow = db
+    .prepare(
+      `SELECT * FROM animal_spin_rounds WHERE status = 'SPINNING' ORDER BY round_number DESC LIMIT 1`
+    )
+    .get() as Parameters<typeof mapAnimalRoundRow>[0] | undefined;
+
+  let activeAnimalRow = spinningAnimalRow;
+  if (!activeAnimalRow) {
+    const openRow = db
+      .prepare(
+        `SELECT * FROM animal_spin_rounds WHERE status = 'OPEN' ORDER BY round_number ASC LIMIT 1`
+      )
+      .get() as Parameters<typeof mapAnimalRoundRow>[0] | undefined;
+    if (openRow) {
+      activeAnimalRow = openRow;
+    } else {
+      activeAnimalRow = withDbTransaction(() =>
+        getOrCreateOpenAnimalRoundTx(db, new Date().toISOString(), null)
+      );
+    }
+  }
+
+  const recentAnimalRows = db
+    .prepare(
+      `SELECT * FROM animal_spin_rounds
+       WHERE status = 'COMPLETED'
+       ORDER BY completed_at DESC, round_number DESC
+       LIMIT 12`
+    )
+    .all() as Array<Parameters<typeof mapAnimalRoundRow>[0]>;
+
   return {
     serverTime: new Date().toISOString(),
     activeGroups: hydrateSpinGroups(db, activeRows),
     recentWinners: hydrateSpinGroups(db, recentRows),
     tokenTiers: [...ALLOWED_SPIN_TOKENS],
     groupSize: SPIN_GROUP_SIZE,
-    commissionRate: SPIN_COMMISSION_RATE,
+    commissionPercent: settings.commissionPercent,
+    animalCommissionPercent: settings.animalCommissionPercent,
+    loyaltyThresholdPlays: settings.loyaltyThresholdPlays,
+    lipaNambaNumber: settings.lipaNambaNumber,
+    lipaNambaName: settings.lipaNambaName,
     spinDurationMs: SPIN_DURATION_MS,
+    activeAnimalRound: activeAnimalRow
+      ? hydrateAnimalRounds(db, [activeAnimalRow], false)[0]
+      : null,
+    recentAnimalRounds: hydrateAnimalRounds(db, recentAnimalRows, false),
   };
 }
 
 export function getAdminSpinState(): AdminSpinStatePayload {
   const pub = getPublicSpinState();
   const db = ensureDb();
+  const settings = getSpinSettings();
 
   const appRows = db
     .prepare(
@@ -6895,6 +8624,60 @@ export function getAdminSpinState(): AdminSpinStatePayload {
        LIMIT 60`
     )
     .all() as Array<Parameters<typeof mapSpinGroupRow>[0]>;
+
+  const pendingAnimalBetRows = db
+    .prepare(
+      `SELECT * FROM animal_spin_bets
+       WHERE status = 'PENDING_PAYMENT'
+       ORDER BY created_at ASC
+       LIMIT 100`
+    )
+    .all() as Array<Parameters<typeof mapAnimalBetRow>[0]>;
+
+  const recentAnimalAdminRows = db
+    .prepare(
+      `SELECT * FROM animal_spin_rounds
+       ORDER BY
+         CASE status WHEN 'SPINNING' THEN 0 WHEN 'OPEN' THEN 1 ELSE 2 END,
+         round_number DESC
+       LIMIT 25`
+    )
+    .all() as Array<Parameters<typeof mapAnimalRoundRow>[0]>;
+
+  const paymentEventRows = db
+    .prepare(`SELECT * FROM spin_payment_events ORDER BY created_at DESC LIMIT 60`)
+    .all() as Array<Parameters<typeof mapSpinPaymentEventRow>[0]>;
+
+  const fbLogRows = db
+    .prepare(`SELECT * FROM facebook_post_logs ORDER BY created_at DESC LIMIT 30`)
+    .all() as Array<{
+    id: string;
+    trigger_type: string;
+    message: string;
+    external_post_id: string | null;
+    status: string;
+    error_message: string | null;
+    created_at: string;
+  }>;
+
+  const loyaltyRows = db
+    .prepare(
+      `SELECT * FROM spin_player_loyalty
+       ORDER BY total_plays DESC, total_wins DESC
+       LIMIT 40`
+    )
+    .all() as Array<{
+    customer_phone_norm: string;
+    customer_name: string;
+    customer_phone: string;
+    total_plays: number;
+    total_wins: number;
+    loyalty_points: number;
+    free_tokens_available: number;
+    last_won_group_number: number | null;
+    last_won_tier_tzs: number | null;
+    last_played_at: string | null;
+  }>;
 
   const statsRow = db
     .prepare(
@@ -6920,6 +8703,15 @@ export function getAdminSpinState(): AdminSpinStatePayload {
     unpaid_payouts?: number;
   };
 
+  const animalStatsRow = db
+    .prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN 1 ELSE 0 END), 0) AS completed_rounds,
+         COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN commission_tzs ELSE 0 END), 0) AS total_commission_tzs
+       FROM animal_spin_rounds`
+    )
+    .get() as { completed_rounds?: number; total_commission_tzs?: number } | undefined;
+
   const pendingRow = db
     .prepare(`SELECT COUNT(*) AS cnt FROM spin_applications WHERE status = 'PENDING'`)
     .get() as { cnt?: number } | undefined;
@@ -6928,6 +8720,33 @@ export function getAdminSpinState(): AdminSpinStatePayload {
     ...pub,
     applications: appRows.map(mapSpinApplicationRow),
     allGroups: hydrateSpinGroups(db, allGroupRows),
+    pendingAnimalBets: pendingAnimalBetRows.map(mapAnimalBetRow),
+    recentAnimalRoundsAdmin: hydrateAnimalRounds(db, recentAnimalAdminRows, false),
+    settings,
+    paymentEvents: paymentEventRows.map(mapSpinPaymentEventRow),
+    facebookLogs: fbLogRows.map((r) => ({
+      id: r.id,
+      triggerType: r.trigger_type as FacebookPostLog['triggerType'],
+      message: r.message,
+      externalPostId: r.external_post_id,
+      status: r.status as FacebookPostLog['status'],
+      errorMessage: r.error_message,
+      createdAt: r.created_at,
+    })),
+    loyaltyLeaderboard: loyaltyRows.map((r) => ({
+      customerPhoneNorm: r.customer_phone_norm,
+      customerName: r.customer_name,
+      customerPhone: r.customer_phone,
+      totalPlays: Number(r.total_plays || 0),
+      totalWins: Number(r.total_wins || 0),
+      loyaltyPoints: Number(r.loyalty_points || 0),
+      freeTokensAvailable: Number(r.free_tokens_available || 0),
+      threshold: settings.loyaltyThresholdPlays,
+      lastWonGroupNumber:
+        r.last_won_group_number === null ? null : Number(r.last_won_group_number),
+      lastWonTierTzs: r.last_won_tier_tzs === null ? null : Number(r.last_won_tier_tzs),
+      lastPlayedAt: r.last_played_at,
+    })),
     stats: {
       pendingRequests: Number(pendingRow?.cnt || 0),
       openGroups: Number(statsRow?.open_groups || 0),
@@ -6938,7 +8757,11 @@ export function getAdminSpinState(): AdminSpinStatePayload {
       totalCommissionTzs: Number(statsRow?.total_commission_tzs || 0),
       totalPayoutTzs: Number(statsRow?.total_payout_tzs || 0),
       unpaidPayoutCount: Number(statsRow?.unpaid_payouts || 0),
+      animalCompletedRounds: Number(animalStatsRow?.completed_rounds || 0),
+      animalCommissionTzs: Number(animalStatsRow?.total_commission_tzs || 0),
+      pendingAnimalBetsCount: pendingAnimalBetRows.length,
     },
   };
 }
+
 
