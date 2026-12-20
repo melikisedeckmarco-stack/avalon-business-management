@@ -4,6 +4,7 @@ import {
   Coins,
   ExternalLink,
   Gift,
+  Merge,
   MessageSquare,
   Play,
   Plus,
@@ -14,6 +15,7 @@ import {
   Smartphone,
   Sparkles,
   Ticket,
+  Trash2,
   Trophy,
   UserPlus,
   Users,
@@ -77,6 +79,8 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
   const [appGroupChoices, setAppGroupChoices] = useState<Record<string, string>>({});
   const [groupFilterCode, setGroupFilterCode] = useState<string>('ALL');
   const [newGroupTier, setNewGroupTier] = useState<SpinTokenAmountTzs>(500);
+  const [confirmDeleteGroupId, setConfirmDeleteGroupId] = useState<string | null>(null);
+  const [confirmClearCompleted, setConfirmClearCompleted] = useState(false);
 
   // 20-animal Walk-in direct add
   const [walkInAnimalName, setWalkInAnimalName] = useState('');
@@ -260,6 +264,115 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
       setFeedback({
         kind: 'ok',
         text: `${data.group.groupLabel} (${formatTzs(data.group.tokenAmountTzs)}) limefunguliwa likiwa wazi (0/5).`,
+      });
+      await loadState();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleMergeOpenGroups = async (tokenAmountTzs?: SpinTokenAmountTzs | null) => {
+    if (isReadOnly) return;
+    setBusyId('merge-groups');
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/spin/groups/merge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(tokenAmountTzs ? { tokenAmountTzs } : {}),
+      });
+      const data = (await res.json()) as {
+        movedCount?: number;
+        deletedEmptyGroups?: number;
+        readyGroupsCount?: number;
+        mergedTiers?: string[];
+        message?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        setFeedback({ kind: 'err', text: data.error || 'Imeshindwa kuunganisha makundi.' });
+        return;
+      }
+      if (!data.mergedTiers || data.mergedTiers.length === 0) {
+        setFeedback({
+          kind: 'ok',
+          text:
+            data.message ||
+            t(
+              'Hakuna makundi mawili au zaidi yaliyo wazi yanayofanana.',
+              'No duplicate open groups of the same tier to merge.'
+            ),
+        });
+      } else {
+        setFeedback({
+          kind: 'ok',
+          text: t(
+            `Makundi (${data.mergedTiers.join(', ')}) yameunganishwa! Wachezaji ${data.movedCount ?? 0} wamesogezwa, makundi ${data.deletedEmptyGroups ?? 0} tupu yameondolewa${(data.readyGroupsCount ?? 0) > 0 ? `, na ${data.readyGroupsCount} limejaa 5/5 TAYARI!` : '.'}`,
+            `Merged (${data.mergedTiers.join(', ')}): moved ${data.movedCount ?? 0} player(s), removed ${data.deletedEmptyGroups ?? 0} empty group(s).`
+          ),
+        });
+      }
+      await loadState();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteGroup = async (groupId: string) => {
+    if (isReadOnly) return;
+    setBusyId(`del-${groupId}`);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/spin/groups/${encodeURIComponent(groupId)}`, {
+        method: 'DELETE',
+      });
+      const data = (await res.json()) as { deletedGroupLabel?: string; error?: string };
+      if (!res.ok) {
+        setFeedback({ kind: 'err', text: data.error || 'Imeshindwa kufuta kundi.' });
+        return;
+      }
+      setConfirmDeleteGroupId(null);
+      if (selectedGroupId === groupId) {
+        setSelectedGroupId('');
+      }
+      setFeedback({
+        kind: 'ok',
+        text: `${data.deletedGroupLabel || 'Kundi'} limefutwa.`,
+      });
+      await loadState();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleClearCompletedGroups = async () => {
+    if (!canEditSettings) return;
+    setBusyId('clear-completed');
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/spin/groups/clear-completed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ onlyPaid: true }),
+      });
+      const data = (await res.json()) as { deletedGroups?: number; error?: string };
+      if (!res.ok) {
+        setFeedback({ kind: 'err', text: data.error || 'Imeshindwa kufuta makundi yaliyomaliza.' });
+        return;
+      }
+      setConfirmClearCompleted(false);
+      setFeedback({
+        kind: 'ok',
+        text:
+          (data.deletedGroups ?? 0) > 0
+            ? t(
+                `Makundi ${data.deletedGroups} yaliyokamilika na kulipwa yamefutwa.`,
+                `Cleared ${data.deletedGroups} paid completed group(s).`
+              )
+            : t(
+                'Hakuna kundi lililokamilika na kulipwa la kufuta.',
+                'No paid completed groups to clear.'
+              ),
       });
       await loadState();
     } finally {
@@ -1107,12 +1220,106 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                 )}
               </div>
 
+              {/* Merge Same-Tier Open Groups & Clear Paid Completed Actions */}
+              {!isReadOnly && adminState && adminState.allGroups.length > 0 && (() => {
+                const openCountsByTier = new Map<SpinTokenAmountTzs, number>();
+                let paidCompletedCount = 0;
+                for (const g of adminState.allGroups) {
+                  if (g.status === 'OPEN') {
+                    openCountsByTier.set(
+                      g.tokenAmountTzs,
+                      (openCountsByTier.get(g.tokenAmountTzs) || 0) + 1
+                    );
+                  } else if (g.status === 'COMPLETED' && g.payoutPaid) {
+                    paidCompletedCount += 1;
+                  }
+                }
+                const mergeableTiers = ALLOWED_SPIN_TOKENS.filter(
+                  (tier) => (openCountsByTier.get(tier) || 0) >= 2
+                );
+                const activeFilterTier =
+                  groupFilterCode === 'ALL'
+                    ? null
+                    : ALLOWED_SPIN_TOKENS.find(
+                        (tier) => getSpinGroupTierCode(tier) === groupFilterCode
+                      ) || null;
+                const canMergeCurrent = activeFilterTier
+                  ? (openCountsByTier.get(activeFilterTier) || 0) >= 2
+                  : mergeableTiers.length > 0;
+
+                if (!canMergeCurrent && (!canEditSettings || paidCompletedCount === 0)) {
+                  return null;
+                }
+
+                return (
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    {canMergeCurrent && (
+                      <button
+                        type="button"
+                        disabled={busyId === 'merge-groups'}
+                        onClick={() => void handleMergeOpenGroups(activeFilterTier)}
+                        className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Merge className="w-3.5 h-3.5" />
+                        <span>
+                          {activeFilterTier
+                            ? t(
+                                `Unganisha ${getSpinGroupTierCode(activeFilterTier)} (${openCountsByTier.get(activeFilterTier)} wazi)`,
+                                `Merge ${getSpinGroupTierCode(activeFilterTier)} (${openCountsByTier.get(activeFilterTier)} open)`
+                              )
+                            : t(
+                                `Unganisha Makundi (${mergeableTiers.map((m) => getSpinGroupTierCode(m)).join(', ')})`,
+                                `Merge Open (${mergeableTiers.map((m) => getSpinGroupTierCode(m)).join(', ')})`
+                              )}
+                        </span>
+                      </button>
+                    )}
+
+                    {canEditSettings && paidCompletedCount > 0 && (
+                      confirmClearCompleted ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busyId === 'clear-completed'}
+                            onClick={() => void handleClearCompletedGroups()}
+                            className="h-8 px-2.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-[11px] font-extrabold cursor-pointer"
+                          >
+                            {t(`Thibitisha Futa (${paidCompletedCount})`, `Confirm Delete (${paidCompletedCount})`)}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmClearCompleted(false)}
+                            className="h-8 px-2 rounded-lg border border-slate-300 text-slate-700 text-[11px] font-bold cursor-pointer"
+                          >
+                            {t('Ghairi', 'Cancel')}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClearCompleted(true)}
+                          className="h-8 px-3 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>
+                            {t(
+                              `Futa Yaliyomaliza (${paidCompletedCount})`,
+                              `Clear Done (${paidCompletedCount})`
+                            )}
+                          </span>
+                        </button>
+                      )
+                    )}
+                  </div>
+                );
+              })()}
+
               {!adminState || adminState.allGroups.length === 0 ? (
                 <p className="text-xs text-slate-500 py-3">
                   {t('Bado hakuna kundi lililofunguliwa.', 'No groups created yet.')}
                 </p>
               ) : (
-                <div className="space-y-2 max-h-[360px] overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
                   {adminState.allGroups
                     .filter((g) => {
                       if (groupFilterCode === 'ALL') return true;
@@ -1122,6 +1329,11 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                     .map((g) => {
                       const isSelected = stageGroup?.id === g.id;
                       const gCode = g.groupCode || getSpinGroupTierCode(g.tokenAmountTzs);
+                      const canDeleteThis =
+                        !isReadOnly &&
+                        ((g.status === 'OPEN' && g.entries.length === 0) ||
+                          (g.status === 'COMPLETED' && (g.payoutPaid || canEditSettings)));
+                      const confirmingDel = confirmDeleteGroupId === g.id;
                       return (
                         <div
                           key={g.id}
@@ -1141,16 +1353,59 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                               <span>&middot;</span>
                               <span className="font-mono">{formatTzs(g.tokenAmountTzs)}</span>
                             </div>
-                            <span className="font-bold tabular-nums text-royal-800">
-                              {g.status === 'READY'
-                                ? t('TAYARI 5/5', 'READY 5/5')
-                                : g.status === 'SPINNING'
-                                ? t('INAZUNGUKA', 'SPINNING')
-                                : g.status === 'COMPLETED'
-                                ? t('IMEKAMILIKA', 'DONE')
-                                : `${g.entries.length}/5`}
-                            </span>
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold tabular-nums text-royal-800">
+                                {g.status === 'READY'
+                                  ? t('TAYARI 5/5', 'READY 5/5')
+                                  : g.status === 'SPINNING'
+                                  ? t('INAZUNGUKA', 'SPINNING')
+                                  : g.status === 'COMPLETED'
+                                  ? t('IMEKAMILIKA', 'DONE')
+                                  : `${g.entries.length}/5`}
+                              </span>
+                              {canDeleteThis && !confirmingDel && (
+                                <button
+                                  type="button"
+                                  title={t('Futa Kundi', 'Delete Group')}
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    setConfirmDeleteGroupId(g.id);
+                                  }}
+                                  className="p-1 rounded text-red-500 hover:bg-red-50 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
                           </div>
+
+                          {confirmingDel && (
+                            <div
+                              onClick={(ev) => ev.stopPropagation()}
+                              className="flex items-center justify-between gap-2 rounded-lg bg-red-50 border border-red-200 px-2.5 py-1.5 text-[11px]"
+                            >
+                              <span className="font-semibold text-red-800">
+                                {t(`Futa ${g.groupLabel}?`, `Delete ${g.groupLabel}?`)}
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={busyId === `del-${g.id}`}
+                                  onClick={() => void handleDeleteGroup(g.id)}
+                                  className="px-2 py-1 rounded bg-red-600 hover:bg-red-500 text-white font-bold cursor-pointer"
+                                >
+                                  {t('Futa', 'Delete')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteGroupId(null)}
+                                  className="px-2 py-1 rounded border border-slate-300 bg-white text-slate-700 font-bold cursor-pointer"
+                                >
+                                  {t('Hapana', 'No')}
+                                </button>
+                              </div>
+                            </div>
+                          )}
 
                           {g.status === 'READY' && !isReadOnly && (
                             <button

@@ -23,6 +23,8 @@ import {
   createSpinApplication,
   deleteCommunityComment,
   deleteCommunityPost,
+  deleteCompletedSpinGroups,
+  deleteSpinGroup,
   enqueueOutboxMessage,
   findPromoSpinTokenByCode,
   getAdminSpinState,
@@ -36,6 +38,7 @@ import {
   listSpinApplicationsByPhone,
   markAnimalRoundPayoutsPaid,
   markSpinGroupPayoutPaid,
+  mergeOpenSpinGroupsByTier,
   parseMobileMoneySms,
   processIncomingSpinPayment,
   redeemFreeSpinTokenApplication,
@@ -1527,6 +1530,154 @@ export function registerCommunityAndSpinRoutes(
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Imeshindwa kuthibitisha malipo ya mshindi.',
+      });
+    }
+  });
+
+  app.post('/api/spin/groups/merge', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Auditor accounts are strictly read-only.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const rawTier = body.tokenAmountTzs !== undefined ? Number(body.tokenAmountTzs) : null;
+    const tokenAmountTzs =
+      rawTier && ALLOWED_SPIN_TOKENS.includes(rawTier as SpinTokenAmountTzs)
+        ? (rawTier as SpinTokenAmountTzs)
+        : null;
+
+    try {
+      const result = mergeOpenSpinGroupsByTier(tokenAmountTzs);
+      if (result.mergedTiers.length === 0) {
+        res.json({
+          ...result,
+          message: 'Hakuna makundi mawili au zaidi yaliyo wazi yanayofanana kwa sasa.',
+        });
+        return;
+      }
+
+      appendMoneyAuditDirect({
+        userId: actor.id,
+        userName: actor.name,
+        userRole: actor.role,
+        branchId: actor.branchId || 'ALL',
+        deviceId: req.authDeviceId || actor.deviceId,
+        action: 'SPIN_ADD_TO_GROUP',
+        summary: `Merged open spin groups (${result.mergedTiers.join(', ')}): moved ${result.movedCount} player(s), deleted ${result.deletedEmptyGroups} empty group(s), ready=${result.readyGroupsCount}`,
+        severity: 'INFO',
+      });
+
+      broadcastLiveEvent({
+        type: 'spin:updated',
+        serverTime: new Date().toISOString(),
+      });
+
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Imeshindwa kuunganisha makundi.',
+      });
+    }
+  });
+
+  app.post('/api/spin/groups/clear-completed', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (
+      actor.role !== 'OWNER' &&
+      actor.role !== 'MANAGER' &&
+      actor.role !== 'BUSINESS_MANAGER'
+    ) {
+      res.status(403).json({
+        error: 'Mmiliki au Meneja pekee anaweza kufuta makundi yote yaliyomaliza.',
+      });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const onlyPaid = body.onlyPaid !== false;
+
+    try {
+      const result = deleteCompletedSpinGroups({ onlyPaid });
+      if (result.deletedGroups > 0) {
+        appendMoneyAuditDirect({
+          userId: actor.id,
+          userName: actor.name,
+          userRole: actor.role,
+          branchId: actor.branchId || 'ALL',
+          deviceId: req.authDeviceId || actor.deviceId,
+          action: 'SPIN_PAYOUT_COMPLETED',
+          summary: `Cleared ${result.deletedGroups} completed spin group(s) (${result.deletedEntries} player entries, onlyPaid=${onlyPaid})`,
+          severity: 'WARNING',
+        });
+        broadcastLiveEvent({
+          type: 'spin:updated',
+          serverTime: new Date().toISOString(),
+        });
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Imeshindwa kufuta makundi yaliyomaliza.',
+      });
+    }
+  });
+
+  app.delete('/api/spin/groups/:id', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Auditor accounts are strictly read-only.' });
+      return;
+    }
+    const groupId = asStr(req.params.id).trim();
+    if (!groupId) {
+      res.status(400).json({ error: 'Group ID inahitajika.' });
+      return;
+    }
+
+    // Check unpaid completed protection: only Owner/Manager/Business Manager can delete unpaid completed groups
+    const adminSnapshot = getAdminSpinState();
+    const target = adminSnapshot.allGroups.find((g) => g.id === groupId);
+    if (
+      target &&
+      target.status === 'COMPLETED' &&
+      !target.payoutPaid &&
+      actor.role !== 'OWNER' &&
+      actor.role !== 'MANAGER' &&
+      actor.role !== 'BUSINESS_MANAGER'
+    ) {
+      res.status(403).json({
+        error:
+          'Mshindi wa kundi hili bado hajawekwa alama ya kulipwa. Mlipie kwanza au mwambie Meneja/Mmiliki afute.',
+      });
+      return;
+    }
+
+    try {
+      const result = deleteSpinGroup(groupId);
+      appendMoneyAuditDirect({
+        userId: actor.id,
+        userName: actor.name,
+        userRole: actor.role,
+        branchId: actor.branchId || 'ALL',
+        deviceId: req.authDeviceId || actor.deviceId,
+        action: 'SPIN_PAYOUT_COMPLETED',
+        summary: `Deleted spin group ${result.deletedGroupLabel} (status=${result.deletedStatus}, entries=${result.removedEntries})`,
+        severity: 'WARNING',
+      });
+      broadcastLiveEvent({
+        type: 'spin:updated',
+        serverTime: new Date().toISOString(),
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Imeshindwa kufuta kundi.',
       });
     }
   });

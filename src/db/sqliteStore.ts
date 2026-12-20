@@ -8205,6 +8205,276 @@ export function markSpinGroupPayoutPaid(groupId: string): SpinGroup {
   });
 }
 
+export function mergeOpenSpinGroupsByTier(
+  tokenAmountTzs?: SpinTokenAmountTzs | null
+): {
+  movedCount: number;
+  deletedEmptyGroups: number;
+  readyGroupsCount: number;
+  mergedTiers: string[];
+  updatedGroups: SpinGroup[];
+} {
+  completeDueSpinGroups();
+  if (tokenAmountTzs !== undefined && tokenAmountTzs !== null) {
+    if (!ALLOWED_SPIN_TOKENS.includes(tokenAmountTzs)) {
+      throw new Error(
+        'Chagua kundi sahihi: 1A (500), 1B (1,000), 2A (2,000), 2B (5,000), 3A (10,000) au 3B (20,000).'
+      );
+    }
+  }
+
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const tiersToMerge: SpinTokenAmountTzs[] =
+      tokenAmountTzs && ALLOWED_SPIN_TOKENS.includes(tokenAmountTzs)
+        ? [tokenAmountTzs]
+        : [...ALLOWED_SPIN_TOKENS];
+
+    let movedCount = 0;
+    let deletedEmptyGroups = 0;
+    let readyGroupsCount = 0;
+    const mergedTiers: string[] = [];
+    const touchedGroupIds: string[] = [];
+
+    for (const tier of tiersToMerge) {
+      const openGroups = db
+        .prepare(
+          `SELECT * FROM spin_groups
+           WHERE status = 'OPEN' AND token_amount_tzs = ?
+           ORDER BY tier_sequence ASC, group_number ASC`
+        )
+        .all(tier) as Array<Parameters<typeof mapSpinGroupRow>[0]>;
+
+      if (openGroups.length < 2) continue;
+
+      const groupIds = openGroups.map((g) => g.id);
+      const placeholders = groupIds.map(() => '?').join(',');
+      const allEntries = db
+        .prepare(
+          `SELECT id, group_id, slot_index, application_id, customer_name, customer_phone,
+                  token_amount_tzs, added_by_user_id, added_by_name, added_at
+           FROM spin_group_entries
+           WHERE group_id IN (${placeholders})
+           ORDER BY added_at ASC, slot_index ASC`
+        )
+        .all(...groupIds) as Array<{
+        id: string;
+        group_id: string;
+        slot_index: number;
+        application_id: string;
+        customer_name: string;
+        customer_phone: string;
+        token_amount_tzs: number;
+        added_by_user_id: string | null;
+        added_by_name: string | null;
+        added_at: string;
+      }>;
+
+      if (allEntries.length === 0) {
+        // Keep the first open group, delete redundant empty ones
+        for (let i = 1; i < openGroups.length; i += 1) {
+          db.prepare(`DELETE FROM spin_groups WHERE id = ?`).run(openGroups[i].id);
+          deletedEmptyGroups += 1;
+        }
+        mergedTiers.push(getSpinGroupTierCode(tier));
+        touchedGroupIds.push(openGroups[0].id);
+        continue;
+      }
+
+      // Pack entries greedily into the earliest open group(s), max 5 per group,
+      // and never place the exact same phone number twice in one group.
+      const buckets: Array<{
+        group: Parameters<typeof mapSpinGroupRow>[0];
+        entries: typeof allEntries;
+        phones: Set<string>;
+      }> = openGroups.map((g) => ({
+        group: g,
+        entries: [],
+        phones: new Set<string>(),
+      }));
+
+      for (const entry of allEntries) {
+        const phoneNorm = normalizeTzPhoneTail(entry.customer_phone);
+        let placed = false;
+        for (const bucket of buckets) {
+          if (bucket.entries.length >= SPIN_GROUP_SIZE) continue;
+          if (phoneNorm && bucket.phones.has(phoneNorm)) continue;
+          if (entry.group_id !== bucket.group.id) {
+            movedCount += 1;
+          }
+          bucket.entries.push(entry);
+          if (phoneNorm) bucket.phones.add(phoneNorm);
+          placed = true;
+          break;
+        }
+        if (!placed) {
+          // Fallback: keep in its original bucket if duplicate phones prevented packing
+          const original = buckets.find((b) => b.group.id === entry.group_id) || buckets[buckets.length - 1];
+          original.entries.push(entry);
+          if (phoneNorm) original.phones.add(phoneNorm);
+        }
+      }
+
+      // Clear and re-insert entries cleanly inside transaction to avoid UNIQUE(group_id, slot_index) collisions
+      db.prepare(`DELETE FROM spin_group_entries WHERE group_id IN (${placeholders})`).run(
+        ...groupIds
+      );
+
+      const insEntry = db.prepare(
+        `INSERT INTO spin_group_entries (
+           id, group_id, slot_index, application_id, customer_name, customer_phone,
+           token_amount_tzs, added_by_user_id, added_by_name, added_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      const updApp = db.prepare(
+        `UPDATE spin_applications
+         SET group_id = ?, group_number = ?, group_label = ?
+         WHERE id = ?`
+      );
+      const updPromo = db.prepare(
+        `UPDATE promo_spin_tokens
+         SET redeemed_group_label = ?
+         WHERE redeemed_application_id = ?`
+      );
+
+      for (const bucket of buckets) {
+        if (bucket.entries.length === 0) {
+          db.prepare(`DELETE FROM spin_groups WHERE id = ?`).run(bucket.group.id);
+          deletedEmptyGroups += 1;
+          continue;
+        }
+        bucket.entries.forEach((entry, slotIndex) => {
+          insEntry.run(
+            entry.id,
+            bucket.group.id,
+            slotIndex,
+            entry.application_id,
+            entry.customer_name,
+            entry.customer_phone,
+            entry.token_amount_tzs,
+            entry.added_by_user_id,
+            entry.added_by_name,
+            entry.added_at
+          );
+          updApp.run(
+            bucket.group.id,
+            bucket.group.group_number,
+            bucket.group.group_label,
+            entry.application_id
+          );
+          updPromo.run(bucket.group.group_label, entry.application_id);
+        });
+        if (bucket.entries.length >= SPIN_GROUP_SIZE) {
+          db.prepare(`UPDATE spin_groups SET status = 'READY' WHERE id = ?`).run(
+            bucket.group.id
+          );
+          readyGroupsCount += 1;
+        }
+        touchedGroupIds.push(bucket.group.id);
+      }
+
+      mergedTiers.push(getSpinGroupTierCode(tier));
+    }
+
+    const updatedGroups: SpinGroup[] = [];
+    if (touchedGroupIds.length > 0) {
+      const ph = touchedGroupIds.map(() => '?').join(',');
+      const rows = db
+        .prepare(`SELECT * FROM spin_groups WHERE id IN (${ph}) ORDER BY tier_sequence ASC, group_number ASC`)
+        .all(...touchedGroupIds) as Array<Parameters<typeof mapSpinGroupRow>[0]>;
+      updatedGroups.push(...hydrateSpinGroups(db, rows));
+    }
+
+    return {
+      movedCount,
+      deletedEmptyGroups,
+      readyGroupsCount,
+      mergedTiers,
+      updatedGroups,
+    };
+  });
+}
+
+export function deleteSpinGroup(groupId: string): {
+  deletedGroupLabel: string;
+  deletedStatus: string;
+  removedEntries: number;
+} {
+  completeDueSpinGroups();
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const row = db
+      .prepare(`SELECT * FROM spin_groups WHERE id = ?`)
+      .get(groupId) as Parameters<typeof mapSpinGroupRow>[0] | undefined;
+    if (!row) {
+      throw new Error('Kundi halijapatikana.');
+    }
+    if (row.status === 'SPINNING') {
+      throw new Error('Huwezi kufuta kundi linalozunguka. Subiri sekunde 40 zimalizike.');
+    }
+    const entriesRow = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM spin_group_entries WHERE group_id = ?`)
+      .get(groupId) as { cnt?: number } | undefined;
+    const entryCount = Number(entriesRow?.cnt || 0);
+
+    if (row.status === 'READY' || (row.status === 'OPEN' && entryCount > 0)) {
+      throw new Error(
+        `Huwezi kufuta ${row.group_label} lenye wachezaji ${entryCount}/5 wanaosubiri. Chezesha au tumia kitufe cha Unganisha.`
+      );
+    }
+
+    // Remove finished applications belonging strictly to this completed group
+    if (row.status === 'COMPLETED') {
+      db.prepare(`DELETE FROM spin_applications WHERE group_id = ?`).run(groupId);
+    }
+    db.prepare(`DELETE FROM spin_group_entries WHERE group_id = ?`).run(groupId);
+    db.prepare(`DELETE FROM spin_groups WHERE id = ?`).run(groupId);
+
+    return {
+      deletedGroupLabel: row.group_label,
+      deletedStatus: row.status,
+      removedEntries: entryCount,
+    };
+  });
+}
+
+export function deleteCompletedSpinGroups(options?: { onlyPaid?: boolean }): {
+  deletedGroups: number;
+  deletedEntries: number;
+} {
+  completeDueSpinGroups();
+  const onlyPaid = options?.onlyPaid !== false;
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const rows = (
+      onlyPaid
+        ? db
+            .prepare(`SELECT id FROM spin_groups WHERE status = 'COMPLETED' AND payout_paid = 1`)
+            .all()
+        : db.prepare(`SELECT id FROM spin_groups WHERE status = 'COMPLETED'`).all()
+    ) as Array<{ id: string }>;
+
+    if (rows.length === 0) {
+      return { deletedGroups: 0, deletedEntries: 0 };
+    }
+    const ids = rows.map((r) => r.id);
+    const ph = ids.map(() => '?').join(',');
+    const countRow = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM spin_group_entries WHERE group_id IN (${ph})`)
+      .get(...ids) as { cnt?: number } | undefined;
+    const deletedEntries = Number(countRow?.cnt || 0);
+
+    db.prepare(`DELETE FROM spin_applications WHERE group_id IN (${ph})`).run(...ids);
+    db.prepare(`DELETE FROM spin_group_entries WHERE group_id IN (${ph})`).run(...ids);
+    db.prepare(`DELETE FROM spin_groups WHERE id IN (${ph})`).run(...ids);
+
+    return {
+      deletedGroups: rows.length,
+      deletedEntries,
+    };
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Game #2: 20-Animal Prediction Wheel ("Spin ya Wanyama 20")
 // ---------------------------------------------------------------------------
