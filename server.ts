@@ -95,6 +95,7 @@ import {
   disconnectUserSockets,
   registerPresenceAndAlarmRoutes,
 } from './src/server/presenceAndAlarms.ts';
+import { registerCommunityAndSpinRoutes } from './src/server/communityAndSpinRoutes.ts';
 import {
   startServerSelfHealer,
   stopServerSelfHealer,
@@ -4320,6 +4321,13 @@ async function startServer() {
     trustProxy
   );
 
+  // Mount PUBLIC COMMUNITY CHATTING & 5-PLAYER 40s SPINNING WHEEL LOTTERY routes + Live WebSocket
+  const communitySpinHub = registerCommunityAndSpinRoutes(
+    app,
+    httpServer,
+    requireAuth
+  );
+
   // Explicit API 404 handler before SPA fallback
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
@@ -4547,6 +4555,7 @@ async function startServer() {
     stopScheduledBackupRunner();
     stopHotspotAndMessagingWorkers();
     stopServerSelfHealer();
+    communitySpinHub.stop();
     presenceHub.stop();
     const forceTimer = setTimeout(() => {
       try {

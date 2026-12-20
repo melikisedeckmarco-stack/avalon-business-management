@@ -22,6 +22,7 @@ import {
   ShoppingBag,
   ShoppingCart,
   Store,
+  Trophy,
   Users,
   Wallet,
   Wifi,
@@ -300,16 +301,20 @@ export const AppShell: React.FC<AppShellProps> = ({
       ? 'AVALON UJUMBE'
       : activeModule === 'GPS_CENTER'
       ? 'AVALON GPS & GIS'
+      : activeModule === 'SPIN_COMMUNITY'
+      ? 'AVALON SPIN & JAMII'
       : 'AVALON SYSTEM';
   const brandSubtitle =
     activeModule === 'MONEY_SERVICES'
       ? 'Subsidiary of AVALON INVESTMENT'
       : activeModule === 'HOTSPOT_WIFI'
-      ? 'Halotel Router Wi-Fi Billing'
+      ? 'Multi-Router Wi-Fi Billing'
       : activeModule === 'MESSAGING_CENTER'
       ? 'Email, SMS (0613601119) & Outbox'
       : activeModule === 'GPS_CENTER'
       ? t('Ramani, Routers & Geofencing', 'Live Map, Routers & Geofencing')
+      : activeModule === 'SPIN_COMMUNITY'
+      ? t('Bahati Nasibu (5x40s) & Ukumbi', 'Spin Lottery (5x40s) & Chat')
       : activeBusiness && activeModule === 'BUSINESS_MANAGEMENT'
       ? activeBusiness.name
       : 'Money Services & Multi-Business';
@@ -318,11 +323,13 @@ export const AppShell: React.FC<AppShellProps> = ({
     activeModule === 'OWNER_CONSOLIDATED'
       ? 'Group Executive Overview'
       : activeModule === 'HOTSPOT_WIFI'
-      ? 'Wi-Fi Hotspot (Halotel)'
+      ? 'Wi-Fi & Hotspot Billing'
       : activeModule === 'MESSAGING_CENTER'
       ? 'Kituo cha Ujumbe & Risiti'
       : activeModule === 'GPS_CENTER'
       ? t('Kituo cha GPS & Ramani (GIS)', 'Live GPS & GIS Center')
+      : activeModule === 'SPIN_COMMUNITY'
+      ? t('Bahati Nasibu (Spin) & Ukumbi wa Wateja', 'Spin Lottery & Customer Community')
       : activeModule === 'MONEY_SERVICES'
       ? allowedMoneyNav.find((n) => n.id === activeRoute)?.label || 'Money Services'
       : allowedBizNav.find((n) => n.id === activeBizRoute)?.label ||
@@ -397,7 +404,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             }`}
           >
             <Wifi className="w-4 h-4 shrink-0" />
-            <span>{t('Wi-Fi Hotspot (Halotel)', 'Wi-Fi Hotspot')}</span>
+            <span>{t('Wi-Fi & Hotspot', 'Wi-Fi Hotspot')}</span>
           </button>
           <button
             type="button"
@@ -435,6 +442,18 @@ export const AppShell: React.FC<AppShellProps> = ({
                 {outboxPendingCount}
               </span>
             )}
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectModule('SPIN_COMMUNITY')}
+            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+              activeModule === 'SPIN_COMMUNITY'
+                ? 'bg-amber-400 text-royal-950'
+                : 'text-blue-100 hover:bg-white/10'
+            }`}
+          >
+            <Trophy className="w-4 h-4 shrink-0" />
+            <span>{t('Bahati Nasibu (Spin)', 'Spin Lottery & Chat')}</span>
           </button>
         </div>
 
@@ -546,7 +565,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           {activeModule === 'HOTSPOT_WIFI' && (
             <div className="px-2 space-y-2 text-[11px] text-blue-200/85 leading-relaxed">
               <p>
-                Dhibiti wateja wa Wi-Fi Hotspot (Halotel Router), vifurushi vya muda (Masaa 2 @ 500 TZS), na auto-disconnect timer.
+                Dhibiti wateja wa Wi-Fi Hotspot, router zako zote (MikroTik, OpenWrt, CPE), vifurushi vya muda, na auto-disconnect timer.
               </p>
             </div>
           )}
@@ -567,6 +586,17 @@ export const AppShell: React.FC<AppShellProps> = ({
                 {t(
                   'Fuatilia wafanyakazi live, pima geofence za matawi, na weka pin sahihi za Wi-Fi routers kupitia Setilaiti.',
                   'Track live staff locations, branch geofences, and pin Wi-Fi routers with satellite precision.'
+                )}
+              </p>
+            </div>
+          )}
+
+          {activeModule === 'SPIN_COMMUNITY' && (
+            <div className="px-2 space-y-2 text-[11px] text-blue-200/85 leading-relaxed">
+              <p>
+                {t(
+                  'Pokea malipo ya token (500 / 1,000 / 2,000 TZS), unganisha wachezaji 5, zungusha sekunde 40, kata 10% na dhibiti ukumbi wa wateja.',
+                  'Verify token payments (500 / 1,000 / 2,000 TZS), fill 5-player groups, run 40s spins, deduct 10% commission, and moderate public chat.'
                 )}
               </p>
             </div>
@@ -975,6 +1005,17 @@ export const AppShell: React.FC<AppShellProps> = ({
                 }`}
               >
                 Ujumbe{outboxPendingCount > 0 ? ` (${outboxPendingCount})` : ''}
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectModule('SPIN_COMMUNITY')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap ${
+                  activeModule === 'SPIN_COMMUNITY'
+                    ? 'bg-amber-400 text-royal-950'
+                    : 'bg-white/10 text-white'
+                }`}
+              >
+                Spin
               </button>
               {activeModule === 'MONEY_SERVICES' &&
                 overflowMoneyNav.map((item) => (

@@ -9,11 +9,14 @@ import {
   Smartphone,
   Sparkles,
   Store,
+  Trophy,
+  Users,
   Wifi,
 } from 'lucide-react';
 import avalonEagleLogo from '../assets/avalon-eagle.png';
 import { useLanguage } from '../i18n';
 import { formatTzs } from '../utils/formatters';
+import { PublicCommunityFeed } from './PublicCommunityFeed';
 
 interface PublicProfileData {
   agencyBranches: Array<{ name: string; region: string; address: string }>;
@@ -34,11 +37,13 @@ interface PublicProfileData {
 interface PublicWebsiteLandingProps {
   onOpenLogin: () => void;
   onOpenWifiPortal?: () => void;
+  onOpenSpinLottery?: () => void;
 }
 
 export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
   onOpenLogin,
   onOpenWifiPortal,
+  onOpenSpinLottery,
 }) => {
   const { lang, setLang, t } = useLanguage();
   const [liveProfile, setLiveProfile] = useState<PublicProfileData | null>(null);
@@ -75,6 +80,25 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <a
+              href="#jamii"
+              className="hidden md:inline-flex min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Users className="w-3.5 h-3.5 text-amber-300" />
+              <span>{t('Maoni ya Wateja', 'Community Chat')}</span>
+            </a>
+
+            {onOpenSpinLottery && (
+              <button
+                type="button"
+                onClick={onOpenSpinLottery}
+                className="min-h-[38px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+              >
+                <Trophy className="w-3.5 h-3.5 text-amber-300" />
+                <span>{t('Cheza Spin', 'Play Spin')}</span>
+              </button>
+            )}
+
             <div className="inline-flex rounded-lg bg-white/10 border border-white/15 p-0.5 text-[11px] font-bold">
               <button
                 type="button"
@@ -103,7 +127,7 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
             <button
               type="button"
               onClick={onOpenLogin}
-              className="min-h-[38px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="min-h-[38px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
             >
               <span>{t('Ingia App', 'Open App')}</span>
               <ArrowRight className="w-4 h-4" />
@@ -144,6 +168,16 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                 <span>{t('Fungua App (Chrome / App)', 'Open App (Chrome / App)')}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
+              {onOpenSpinLottery && (
+                <button
+                  type="button"
+                  onClick={onOpenSpinLottery}
+                  className="min-h-[46px] px-5 rounded-xl bg-white/15 hover:bg-white/25 border border-amber-300/60 text-amber-300 text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                >
+                  <Trophy className="w-4 h-4" />
+                  <span>{t('Bahati Nasibu (Spin)', 'Spin Lottery')}</span>
+                </button>
+              )}
               <a
                 href="https://wa.me/255613601119"
                 target="_blank"
@@ -381,6 +415,42 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                 )}
               </div>
             )}
+
+          {/* Bahati Nasibu (Spinning Wheel Lottery) Promo Card */}
+          {onOpenSpinLottery && (
+            <div className="rounded-2xl bg-gradient-to-r from-[#071942] via-[#0d2763] to-[#071942] text-white p-6 sm:p-8 border border-amber-400/30 flex flex-col md:flex-row md:items-center justify-between gap-6">
+              <div className="space-y-2 max-w-2xl">
+                <div className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-amber-300">
+                  <Trophy className="w-4 h-4" />
+                  <span>{t('BAHATI NASIBU YA SPIN · WATU 5 · SEKUNDE 40', 'AVALON SPIN LOTTERY · 5 PLAYERS · 40 SECONDS')}</span>
+                </div>
+                <h3 className="font-display text-xl sm:text-2xl font-extrabold">
+                  {t(
+                    'Omba Token ya 500, 1,000 au 2,000 TZS — Zungusha Gurudumu Ushinde!',
+                    'Request a 500, 1,000, or 2,000 TZS Token — Spin the Wheel & Win!'
+                  )}
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                  {t(
+                    'Watu 5 wenye token zinazolingana wakikamilika kwa muhudumu, gurudumu linazunguka kwa sekunde 40 kwenye jina na namba za wachezaji. Mshindi anapokea 90% ya jumla yote (baada ya makato ya 10%).',
+                    'Once 5 players with the same token stake are added by the attendant, the wheel spins for 40 seconds across their names and phone numbers. The winner receives 90% (after 10% service fee).'
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenSpinLottery}
+                className="min-h-[48px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0 transition-colors shadow-lg shadow-amber-500/20"
+              >
+                <Trophy className="w-4 h-4" />
+                <span>{t('Fungua Mchezo wa Spin', 'Open Spin Game')}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Public Customer Community Chatting (Before Login) */}
+          <PublicCommunityFeed />
 
           <div className="rounded-2xl bg-[#071942] text-white p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>

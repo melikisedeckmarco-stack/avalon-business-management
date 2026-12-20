@@ -42,12 +42,14 @@ import {
 interface LoginScreenProps {
   onLoginSuccess: (payload: { token: string | null; user: UserAccount }) => void;
   onBackToWebsite?: () => void;
+  onOpenSpinLottery?: () => void;
   isOffline?: boolean;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   onLoginSuccess,
   onBackToWebsite,
+  onOpenSpinLottery,
   isOffline = false,
 }) => {
   const { t } = useLanguage();
@@ -669,30 +671,42 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               agency floats alongside independent retail, pharmacy (DLDM),
               stationery, hardware, and salon POS operations.
             </p>
-            <div className="mt-5">
+            <div className="mt-5 flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setViewMode('COMPANY')}
                 className="min-h-[42px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
               >
                 <Globe className="w-4 h-4" />
-                <span>Kuhusu AVALON, Biashara Zetu &amp; Mawasiliano ya Owner</span>
+                <span>Kuhusu AVALON &amp; Mawasiliano</span>
               </button>
+              {onOpenSpinLottery && (
+                <button
+                  type="button"
+                  onClick={onOpenSpinLottery}
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                >
+                  <Sparkles className="w-4 h-4 text-amber-300" />
+                  <span>Cheza Spin (Bahati Nasibu)</span>
+                </button>
+              )}
             </div>
 
-            {/* Pre-Login Halotel Wi-Fi Hotspot Service Advertisement */}
+            {/* Pre-Login Wi-Fi Hotspot Service Advertisement */}
             <div className="mt-5 rounded-xl bg-white/8 border border-amber-400/35 p-4 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="inline-flex items-center gap-2 text-amber-300 text-xs font-bold uppercase tracking-wide">
                   <Wifi className="w-4 h-4" />
-                  <span>AVALON WI-FI HOTSPOT · HALOTEL 4G</span>
+                  <span>AVALON WI-FI HOTSPOT · HIGH-SPEED INTERNET</span>
                 </div>
                 <span className="font-mono text-xs font-bold text-emerald-300 tabular-nums">
-                  Kuanzia TZS 500
+                  {publicProfile.hotspotPlans && publicProfile.hotspotPlans.length > 0
+                    ? `Kuanzia TZS ${Math.min(...publicProfile.hotspotPlans.map((p) => p.priceTzs)).toLocaleString()}`
+                    : 'Kuanzia TZS 500'}
                 </span>
               </div>
               <p className="text-xs text-blue-100/90 leading-relaxed">
-                Pata intaneti ya kasi papo hapo kupitia Router za Halotel: Masaa 2 kwa <strong>TZS 500</strong>, Masaa 6 <strong>TZS 1,000</strong>, Masaa 24 <strong>TZS 2,000</strong>.
+                Pata intaneti ya kasi ya AVALON Wi-Fi Hotspot papo hapo kwa vifurushi nafuu vya muda na voucher za moja kwa moja.
               </p>
               <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
                 <span className="text-blue-200">

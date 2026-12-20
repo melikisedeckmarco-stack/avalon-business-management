@@ -329,17 +329,17 @@ export const PublicCompanyShowcase: React.FC<PublicCompanyShowcaseProps> = ({
           </div>
         </section>
 
-        {/* Section 02B: Tangazo la Huduma ya Halotel Wi-Fi Hotspot */}
+        {/* Section 02B: Tangazo la Huduma ya Wi-Fi Hotspot */}
         <section id="hotspot" className="max-w-6xl mx-auto px-4 sm:px-6 py-14 space-y-6">
           <div className="rounded-2xl bg-slate-900 text-white p-6 sm:p-8 border border-slate-800 space-y-6">
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
               <div className="space-y-2 max-w-2xl">
                 <p className="text-xs font-semibold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
                   <Wifi className="w-4 h-4" />
-                  <span>AVALON HIGH-SPEED WI-FI HOTSPOT · HALOTEL 4G</span>
+                  <span>AVALON HIGH-SPEED WI-FI HOTSPOT</span>
                 </p>
                 <h2 className="font-display text-2xl sm:text-3xl font-bold text-white">
-                  Pata Intaneti ya Kasi ya Halotel Hotspot Kuanzia TZS 500 Tu!
+                  Pata Intaneti ya Kasi ya AVALON Wi-Fi Hotspot!
                 </h2>
                 <p className="text-sm text-slate-300 leading-relaxed">
                   Furahia Wi-Fi ya kasi na uhakika ukiwa dukani au karibu na matawi ya AVALON. Unganisha simu au laptop yako muda wowote kwa vifurushi nafuu vyenye muda maalum — ukilipa unapokea Voucher yako papo hapo.

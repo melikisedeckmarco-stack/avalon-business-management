@@ -11,7 +11,8 @@ export type AppModule =
   | 'OWNER_CONSOLIDATED'
   | 'HOTSPOT_WIFI'
   | 'MESSAGING_CENTER'
-  | 'GPS_CENTER';
+  | 'GPS_CENTER'
+  | 'SPIN_COMMUNITY';
 
 export type ProviderId =
   | 'M_PESA'
@@ -203,7 +204,12 @@ export type AuditAction =
   | 'STAFF_UPDATED'
   | 'SETTINGS_UPDATED'
   | 'HOTSPOT_VOUCHER_ISSUED'
-  | 'HOTSPOT_VOUCHER_REVOKED';
+  | 'HOTSPOT_VOUCHER_REVOKED'
+  | 'DELETE_COMMUNITY_POST'
+  | 'SPIN_ADD_TO_GROUP'
+  | 'SPIN_DIRECT_ADD'
+  | 'SPIN_PLAY_STARTED'
+  | 'SPIN_PAYOUT_COMPLETED';
 
 export interface AuditLogEntry {
   id: string;

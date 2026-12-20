@@ -5,6 +5,7 @@ import {
   Clock,
   Copy,
   KeyRound,
+  Pencil,
   Plus,
   PowerOff,
   Printer,
@@ -154,6 +155,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
   >('ALL');
 
   // Plan editor
+  const [editingPlanId, setEditingPlanId] = useState<string | null>(null);
   const [planName, setPlanName] = useState('');
   const [planMinutes, setPlanMinutes] = useState('120');
   const [planPrice, setPlanPrice] = useState('500');
@@ -161,6 +163,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
   const [savingPlan, setSavingPlan] = useState(false);
 
   // Router editor
+  const [editingRouterId, setEditingRouterId] = useState<string | null>(null);
   const [routerName, setRouterName] = useState('');
   const [routerType, setRouterType] = useState<HotspotRouterType>('MIKROTIK');
   const [routerSsid, setRouterSsid] = useState('');
@@ -212,8 +215,16 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
         setPlans(pList);
         setSessions(data.sessions || []);
         setApplications(data.applications || []);
-        setSelectedPlanId((prev) => prev || pList.find((p) => p.active)?.id || '');
-        setSelectedRouterId((prev) => prev || rList.find((r) => r.active)?.id || '');
+        setSelectedPlanId((prev) =>
+          prev && pList.some((p) => p.id === prev)
+            ? prev
+            : pList.find((p) => p.active)?.id || ''
+        );
+        setSelectedRouterId((prev) =>
+          prev && rList.some((r) => r.id === prev)
+            ? prev
+            : rList.find((r) => r.active)?.id || ''
+        );
       }
     } catch {
       // Keep last known state
@@ -565,6 +576,23 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
     onOutboxUpdated?.();
   };
 
+  const handleStartEditPlan = (p: HotspotPlan) => {
+    setEditingPlanId(p.id);
+    setPlanName(p.name);
+    setPlanMinutes(String(p.durationMinutes));
+    setPlanPrice(String(p.priceTzs));
+    setPlanSpeedMbps(String(p.speedLimitMbps));
+    setFeedback(null);
+  };
+
+  const handleCancelEditPlan = () => {
+    setEditingPlanId(null);
+    setPlanName('');
+    setPlanMinutes('120');
+    setPlanPrice('500');
+    setPlanSpeedMbps('3');
+  };
+
   const handleSavePlan = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canConfigure || isOffline) return;
@@ -574,6 +602,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       const res = await authFetch('/api/hotspot/plans', {
         method: 'POST',
         body: JSON.stringify({
+          ...(editingPlanId ? { id: editingPlanId } : {}),
           name: planName.trim(),
           durationMinutes: Number(planMinutes),
           priceTzs: Number(planPrice),
@@ -590,11 +619,32 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
         return;
       }
       setPlans((prev) => [...prev.filter((p) => p.id !== data.plan!.id), data.plan!]);
-      setPlanName('');
+      handleCancelEditPlan();
       setFeedback({ type: 'ok', msg: t(`Kifurushi "${data.plan.name}" kimehifadhiwa.`, `Plan "${data.plan.name}" saved.`) });
     } finally {
       setSavingPlan(false);
     }
+  };
+
+  const handleStartEditRouter = (r: HotspotRouter) => {
+    setEditingRouterId(r.id);
+    setRouterName(r.name);
+    setRouterType(r.routerType);
+    setRouterSsid(r.ssid);
+    setRouterIp(r.ipOrHost || '192.168.1.1');
+    setRouterBranchId(r.branchId || '');
+    setRouterNotes(r.notes || '');
+    setFeedback(null);
+  };
+
+  const handleCancelEditRouter = () => {
+    setEditingRouterId(null);
+    setRouterName('');
+    setRouterType('MIKROTIK');
+    setRouterSsid('');
+    setRouterIp('192.168.1.1');
+    setRouterBranchId(user.branchId || '');
+    setRouterNotes('');
   };
 
   const handleSaveRouter = async (e: React.FormEvent) => {
@@ -603,16 +653,18 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
     setSavingRouter(true);
     setFeedback(null);
     try {
+      const isEditing = Boolean(editingRouterId);
       const res = await authFetch('/api/hotspot/routers', {
         method: 'POST',
         body: JSON.stringify({
+          ...(editingRouterId ? { id: editingRouterId } : {}),
           name: routerName.trim(),
           routerType,
           ssid: routerSsid.trim(),
           branchId: routerBranchId || null,
           ipOrHost: routerIp.trim(),
           notes: routerNotes.trim(),
-          rotateToken: true,
+          rotateToken: !isEditing,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -621,13 +673,12 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
         error?: string;
       };
       if (!res.ok || !data.router) {
-        setFeedback({ type: 'err', msg: data.error || t('Imeshindwa kuongeza router.', 'Could not add router.') });
+        setFeedback({ type: 'err', msg: data.error || t('Imeshindwa kuongeza router.', 'Could not save router.') });
         return;
       }
       setRouters((prev) => [data.router!, ...prev.filter((r) => r.id !== data.router!.id)]);
-      setRouterName('');
-      setRouterSsid('');
-      setRouterNotes('');
+      setSelectedRouterId(data.router.id);
+      handleCancelEditRouter();
       if (data.plainBridgeToken) {
         setRouterPlainTokens((prev) => ({ ...prev, [data.router!.id]: data.plainBridgeToken! }));
         setRevealedRouterToken({
@@ -637,7 +688,12 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
           token: data.plainBridgeToken,
         });
       }
-      setFeedback({ type: 'ok', msg: t(`Router "${data.router.name}" imesajiliwa.`, `Router "${data.router.name}" registered.`) });
+      setFeedback({
+        type: 'ok',
+        msg: isEditing
+          ? t(`Router "${data.router.name}" imesasishwa.`, `Router "${data.router.name}" updated.`)
+          : t(`Router "${data.router.name}" imesajiliwa.`, `Router "${data.router.name}" registered.`),
+      });
     } finally {
       setSavingRouter(false);
     }
@@ -680,7 +736,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-amber-700">
-            {t('AVALON WI-FI HOTSPOT · UTOZAJI WA ROUTER', 'AVALON WI-FI HOTSPOT · HALOTEL ROUTER BILLING')}
+            {t('AVALON WI-FI HOTSPOT · UTOZAJI WA ROUTER', 'AVALON WI-FI HOTSPOT · MULTI-ROUTER BILLING')}
           </p>
           <h1 className="font-display text-2xl font-bold text-royal-950 mt-0.5">
             {t('Usimamizi wa Internet Hotspot & Vifurushi', 'Internet Hotspot & Voucher Billing')}
@@ -816,7 +872,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
           <div className="mt-1.5 font-display text-2xl font-bold text-royal-950 tabular-nums">
             {routers.length}
           </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">{t('Halotel / Nodi za lango', 'Halotel / Gateway nodes')}</div>
+          <div className="text-[11px] text-slate-500 mt-0.5">{t('Router / Nodi zote za Wi-Fi', 'All Wi-Fi routers / nodes')}</div>
         </div>
       </div>
 
@@ -827,8 +883,8 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
             <div>
               <strong>{t('Tahadhari ya Kukata Internet:', 'Disconnect Alert:')}</strong>{' '}
               {t(
-                `Wateja ${dueToDisconnect.length} muda wao umekwisha! Kama unatumia Halotel SIM Router bila OpenWrt/MikroTik bridge, kata MAC/Device yao kwenye admin page ya Halotel Router (192.168.1.1) au tumia Auto-Sync script kwenye Router.`,
-                `${dueToDisconnect.length} device(s) have expired! If using a standalone Halotel SIM Router without an OpenWrt/MikroTik bridge, block their MAC on the router admin page (192.168.1.1) or use the Auto-Sync script.`
+                `Wateja ${dueToDisconnect.length} muda wao umekwisha! Kama unatumia Router ya kawaida bila MikroTik/OpenWrt Auto-Sync, kata MAC/Device yao kwenye admin page ya Router yako au tumia Auto-Sync script.`,
+                `${dueToDisconnect.length} device(s) have expired! If using a standalone router without MikroTik/OpenWrt Auto-Sync, block their MAC on your router admin page or enable the Auto-Sync script.`
               )}
             </div>
           </div>
@@ -1126,11 +1182,22 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                 </div>
               </div>
 
-              {routers.length > 0 && (
+              {routers.length > 0 ? (
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {t('Router ya Wi-Fi', 'Wi-Fi Router')}
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      {t('Router ya Wi-Fi', 'Wi-Fi Router')}
+                    </label>
+                    {canConfigure && (
+                      <button
+                        type="button"
+                        onClick={() => setSubTab('SETUP')}
+                        className="text-[11px] font-semibold text-royal-800 hover:underline cursor-pointer"
+                      >
+                        {t('Hariri / Ongeza Router →', 'Edit / Add Router →')}
+                      </button>
+                    )}
+                  </div>
                   <select
                     value={selectedRouterId}
                     onChange={(e) => setSelectedRouterId(e.target.value)}
@@ -1143,6 +1210,21 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                     ))}
                   </select>
                 </div>
+              ) : (
+                canConfigure && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 flex items-center justify-between gap-2 text-xs">
+                    <span className="text-amber-950 font-medium">
+                      {t('Bado hujasajili Router yako ya Wi-Fi.', 'No Wi-Fi Router registered yet.')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSubTab('SETUP')}
+                      className="px-2.5 py-1.5 rounded-lg bg-royal-900 text-amber-300 font-bold text-[11px] shrink-0 cursor-pointer"
+                    >
+                      {t('+ Sajili Router', '+ Add Router')}
+                    </button>
+                  </div>
+                )
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
@@ -1434,6 +1516,14 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                     <div className="font-mono font-bold text-royal-950 tabular-nums">
                       {formatTzs(p.priceTzs)}
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => handleStartEditPlan(p)}
+                      title={t('Hariri kifurushi hiki', 'Edit this plan')}
+                      className="w-8 h-8 rounded-lg border border-slate-200 hover:bg-blue-50 hover:border-royal-300 text-slate-500 hover:text-royal-900 inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
                     {canDelete && (
                       <button
                         type="button"
@@ -1456,7 +1546,22 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
             </div>
 
             <form onSubmit={handleSavePlan} className="pt-3 border-t border-slate-100 space-y-3">
-              <div className="text-xs font-bold text-royal-950">{t('Ongeza Kifurushi Kipya', 'Add New Plan')}</div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold text-royal-950">
+                  {editingPlanId
+                    ? t('Hariri Kifurushi Kilichopo', 'Edit Existing Plan')
+                    : t('Ongeza Kifurushi Kipya', 'Add New Plan')}
+                </div>
+                {editingPlanId && (
+                  <button
+                    type="button"
+                    onClick={handleCancelEditPlan}
+                    className="text-[11px] font-semibold text-slate-600 hover:text-red-700 cursor-pointer"
+                  >
+                    {t('Ghairi Kuhariri', 'Cancel Edit')}
+                  </button>
+                )}
+              </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <input
                   type="text"
@@ -1510,7 +1615,11 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                     disabled={savingPlan}
                     className="w-full h-10 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-bold cursor-pointer"
                   >
-                    {savingPlan ? t('Inahifadhi...', 'Saving...') : t('+ Hifadhi Kifurushi', '+ Save Plan')}
+                    {savingPlan
+                      ? t('Inahifadhi...', 'Saving...')
+                      : editingPlanId
+                      ? t('Sasisha Kifurushi', 'Update Plan')
+                      : t('+ Hifadhi Kifurushi', '+ Save Plan')}
                   </button>
                 </div>
               </div>
@@ -1522,22 +1631,22 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
             <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
               <Settings2 className="w-4 h-4 text-royal-900" />
               <h2 className="font-display text-base font-bold text-royal-950">
-                {t('Usajili wa Halotel Router & Auto-Disconnect Bridge', 'Halotel Router Registration & Auto-Disconnect Bridge')}
+                {t('Usajili wa Router & Auto-Disconnect Bridge', 'Wi-Fi Router Registration & Auto-Disconnect Bridge')}
               </h2>
             </div>
 
             <div className="rounded-xl bg-blue-50 border border-blue-200 p-3.5 text-xs text-royal-950 space-y-1.5 leading-relaxed">
-              <div className="font-bold">{t('Jinsi ya Kukata Internet Kiotomatiki Masaa 2 Yakiisha:', 'How to Disconnect Expired Devices Automatically:')}</div>
+              <div className="font-bold">{t('Jinsi ya Kukata Internet Kiotomatiki Muda Ukiisha:', 'How to Disconnect Expired Devices Automatically:')}</div>
               <p>
                 {t(
-                  '1. Halotel SIM Router pekee: AVALON inahesabu muda na kutoa onyo hapa mara moja sekunde zinapoisha ili mhudumu akate MAC kwenye 192.168.1.1.',
-                  '1. Standalone Halotel SIM Router: AVALON tracks live time and alerts operators immediately upon expiry to disconnect the MAC at 192.168.1.1.'
+                  '1. Router ya kawaida (SIM / CPE): AVALON inahesabu muda na kutoa onyo hapa mara moja sekunde zinapoisha ili mhudumu akate kifaa husika kwenye Router admin.',
+                  '1. Standalone SIM / CPE Router: AVALON tracks live time and alerts operators immediately upon expiry to disconnect the device in the router admin.'
                 )}
               </p>
               <p>
                 {t(
-                  '2. Kukata Kiotomatiki (Zero-Touch): Unganisha Halotel SIM Router kwenye MikroTik / OpenWrt Router inayovuta POST /api/hotspot/router-sync kila sekunde 15 — muda ukiisha inamkata mteja kiotomatiki.',
-                  '2. Zero-Touch Auto-Cut: Connect the Halotel SIM Router through a MikroTik / OpenWrt router polling POST /api/hotspot/router-sync every 15 seconds to drop expired clients automatically.'
+                  '2. Kukata Kiotomatiki (Zero-Touch): Unganisha intaneti yako kupitia MikroTik / OpenWrt Router inayovuta AVALON Auto-Sync kila sekunde 15 — muda ukiisha inamkata mteja kiotomatiki.',
+                  '2. Zero-Touch Auto-Cut: Route your Wi-Fi through a MikroTik / OpenWrt router running AVALON Auto-Sync every 15 seconds to drop expired clients automatically.'
                 )}
               </p>
             </div>
@@ -1583,70 +1692,102 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
               </div>
             )}
 
-            <div className="divide-y divide-slate-100">
-              {routers.map((r) => (
-                <div key={r.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div>
-                    <div className="font-bold text-royal-950">
-                      {r.name} · <span className="font-mono">{r.ssid}</span>
+            {routers.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-center text-xs text-slate-600">
+                {t(
+                  'Bado hujasajili router yako yoyote. Jaza fomu hapa chini kusajili router yako ya kwanza.',
+                  'No routers registered yet. Use the form below to register your first router.'
+                )}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {routers.map((r) => (
+                  <div key={r.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-bold text-royal-950">
+                        {r.name} · <span className="font-mono">{r.ssid}</span>
+                      </div>
+                      <div className="text-slate-500">
+                        {r.routerType.replace(/_/g, ' ')} · {r.ipOrHost || '192.168.1.1'}
+                      </div>
                     </div>
-                    <div className="text-slate-500">
-                      {r.routerType.replace(/_/g, ' ')} · {r.ipOrHost || '192.168.1.1'}
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setScriptModalRouter(r)}
-                      className="min-h-[34px] px-2.5 rounded-lg bg-royal-900 hover:bg-royal-800 text-amber-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Terminal className="w-3.5 h-3.5" />
-                      <span>{t('MikroTik Script', 'MikroTik Script')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void copyText(
-                          `rlink-${r.id}`,
-                          `${typeof window !== 'undefined' ? window.location.origin : ''}/wifi?router=${r.id}&ssid=${encodeURIComponent(r.ssid)}`
-                        )
-                      }
-                      className="min-h-[34px] px-2.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-royal-950 inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      {copiedKey === `rlink-${r.id}` ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5 text-amber-700" />}
-                      <span>{copiedKey === `rlink-${r.id}` ? t('Imenakiliwa', 'Copied') : t('Link ya Wi-Fi', 'Portal Link')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleRotateRouterToken(r)}
-                      className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-royal-900 inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <KeyRound className="w-3.5 h-3.5" />
-                      <span>{t('Token ya Sync', 'Sync Token')}</span>
-                    </button>
-                    {canDelete && (
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleStartEditRouter(r)}
+                        title={t('Hariri router hii', 'Edit this router')}
+                        className="w-[34px] h-[34px] rounded-lg border border-slate-200 hover:bg-blue-50 hover:border-royal-300 text-slate-500 hover:text-royal-900 inline-flex items-center justify-center cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setScriptModalRouter(r)}
+                        className="min-h-[34px] px-2.5 rounded-lg bg-royal-900 hover:bg-royal-800 text-amber-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Terminal className="w-3.5 h-3.5" />
+                        <span>{t('MikroTik Script', 'MikroTik Script')}</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() =>
-                          setPendingDelete({
-                            kind: 'ROUTER',
-                            id: r.id,
-                            label: `${r.name} (${r.ssid})`,
-                          })
+                          void copyText(
+                            `rlink-${r.id}`,
+                            `${typeof window !== 'undefined' ? window.location.origin : ''}/wifi?router=${r.id}&ssid=${encodeURIComponent(r.ssid)}`
+                          )
                         }
-                        title={t('Futa router (Owner pekee)', 'Delete router (Owner only)')}
-                        className="w-[34px] h-[34px] rounded-lg border border-slate-200 hover:bg-red-50 hover:border-red-200 text-slate-400 hover:text-red-700 inline-flex items-center justify-center cursor-pointer"
+                        className="min-h-[34px] px-2.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-royal-950 inline-flex items-center gap-1 cursor-pointer"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        {copiedKey === `rlink-${r.id}` ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5 text-amber-700" />}
+                        <span>{copiedKey === `rlink-${r.id}` ? t('Imenakiliwa', 'Copied') : t('Link ya Wi-Fi', 'Portal Link')}</span>
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() => void handleRotateRouterToken(r)}
+                        className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-royal-900 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>{t('Token ya Sync', 'Sync Token')}</span>
+                      </button>
+                      {canDelete && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPendingDelete({
+                              kind: 'ROUTER',
+                              id: r.id,
+                              label: `${r.name} (${r.ssid})`,
+                            })
+                          }
+                          title={t('Futa router (Owner pekee)', 'Delete router (Owner only)')}
+                          className="w-[34px] h-[34px] rounded-lg border border-slate-200 hover:bg-red-50 hover:border-red-200 text-slate-400 hover:text-red-700 inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
 
             <form onSubmit={handleSaveRouter} className="pt-3 border-t border-slate-100 space-y-3">
-              <div className="text-xs font-bold text-royal-950">{t('Sajili Router ya Aina Yoyote (Multi-Router Support)', 'Register Any Wi-Fi Router (Multi-Router)')}</div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold text-royal-950">
+                  {editingRouterId
+                    ? t('Hariri Router Iliyopo', 'Edit Existing Router')
+                    : t('Sajili Router ya Aina Yoyote (Multi-Router Support)', 'Register Any Wi-Fi Router (Multi-Router)')}
+                </div>
+                {editingRouterId && (
+                  <button
+                    type="button"
+                    onClick={handleCancelEditRouter}
+                    className="text-[11px] font-semibold text-slate-600 hover:text-red-700 cursor-pointer"
+                  >
+                    {t('Ghairi Kuhariri', 'Cancel Edit')}
+                  </button>
+                )}
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <input
                   type="text"
@@ -1663,7 +1804,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                 >
                   <option value="MIKROTIK">MikroTik RouterOS (Captive + API)</option>
                   <option value="HUAWEI_CPE">Huawei 4G/5G CPE Router</option>
-                  <option value="ZTE_CPE">ZTE / Halotel 4G CPE Router</option>
+                  <option value="ZTE_CPE">ZTE 4G/5G CPE Router</option>
                   <option value="TPLINK_OMADA">TP-Link Omada / EAP Hotspot</option>
                   <option value="HALOTEL_ROUTER">Halotel SIM Router</option>
                   <option value="OPENWRT">OpenWrt / NoDogSplash / CoovaChilli</option>
@@ -1703,7 +1844,11 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                 disabled={savingRouter}
                 className="w-full h-10 rounded-xl bg-royal-900 hover:bg-royal-800 text-white text-xs font-bold cursor-pointer"
               >
-                {savingRouter ? t('Inasajili...', 'Registering...') : t('+ Sajili Router', '+ Register Router')}
+                {savingRouter
+                  ? t('Inahifadhi...', 'Saving...')
+                  : editingRouterId
+                  ? t('Sasisha Router', 'Update Router')
+                  : t('+ Sajili Router', '+ Register Router')}
               </button>
             </form>
           </section>

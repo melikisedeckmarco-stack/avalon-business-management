@@ -13,8 +13,10 @@ import { HotspotView } from './components/HotspotView';
 import { LedgerView } from './components/LedgerView';
 import { LoginScreen } from './components/LoginScreen';
 import { PublicWebsiteLanding } from './components/PublicWebsiteLanding';
+import { PublicSpinLotteryPage } from './components/PublicSpinLotteryPage';
 import { PublicWifiPortal } from './components/PublicWifiPortal';
 import { MessagingCenterView } from './components/MessagingCenterView';
+import { SpinLotteryAdminView } from './components/SpinLotteryAdminView';
 import { auth, signInWithGoogle, signOutFirebase } from './firebase';
 import {
   loadCloudVaultFromFirestore,
@@ -203,6 +205,17 @@ export default function App() {
       s.includes('portal=1')
     );
   });
+  const [isSpinLotteryRoute, setIsSpinLotteryRoute] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const p = window.location.pathname.toLowerCase();
+    const s = window.location.search.toLowerCase();
+    return (
+      p === '/spin' ||
+      p === '/bahati-nasibu' ||
+      p === '/lottery' ||
+      s.includes('spin=1')
+    );
+  });
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -219,6 +232,12 @@ export default function App() {
           p === '/wifi-portal' ||
           s.includes('wifi=1') ||
           s.includes('portal=1')
+      );
+      setIsSpinLotteryRoute(
+        p === '/spin' ||
+          p === '/bahati-nasibu' ||
+          p === '/lottery' ||
+          s.includes('spin=1')
       );
     };
     window.addEventListener('popstate', onPopState);
@@ -1983,6 +2002,29 @@ export default function App() {
     );
   }
 
+  if (isSpinLotteryRoute) {
+    return (
+      <>
+        <PublicSpinLotteryPage
+          onBackHome={() => {
+            setIsSpinLotteryRoute(false);
+            if (typeof window !== 'undefined') {
+              window.history.pushState({}, '', '/');
+            }
+          }}
+          onOpenLogin={() => {
+            setIsSpinLotteryRoute(false);
+            setShowLoginView(true);
+            if (typeof window !== 'undefined') {
+              window.history.pushState({}, '', '/login');
+            }
+          }}
+        />
+        <PWAOfflineBanner isOffline={isOffline} />
+      </>
+    );
+  }
+
   if (isHydratingAuth && !user) {
     return (
       <div className="min-h-screen bg-royal-950 text-white flex flex-col items-center justify-center p-6 text-center space-y-4">
@@ -2019,6 +2061,12 @@ export default function App() {
                 window.history.pushState({}, '', '/wifi');
               }
             }}
+            onOpenSpinLottery={() => {
+              setIsSpinLotteryRoute(true);
+              if (typeof window !== 'undefined' && window.location.pathname !== '/spin') {
+                window.history.pushState({}, '', '/spin');
+              }
+            }}
           />
           <PWAOfflineBanner isOffline={isOffline} />
         </>
@@ -2039,6 +2087,13 @@ export default function App() {
               window.history.pushState({}, '', '/');
             }
           }}
+          onOpenSpinLottery={() => {
+            setIsSpinLotteryRoute(true);
+            setShowLoginView(false);
+            if (typeof window !== 'undefined' && window.location.pathname !== '/spin') {
+              window.history.pushState({}, '', '/spin');
+            }
+          }}
           isOffline={isOffline}
         />
         <PWAOfflineBanner isOffline={isOffline} />
@@ -2050,7 +2105,8 @@ export default function App() {
   const safeModule: AppModule =
     activeModule === 'HOTSPOT_WIFI' ||
     activeModule === 'MESSAGING_CENTER' ||
-    activeModule === 'GPS_CENTER'
+    activeModule === 'GPS_CENTER' ||
+    activeModule === 'SPIN_COMMUNITY'
       ? activeModule
       : activeModule === 'OWNER_CONSOLIDATED' &&
         user.role !== 'OWNER' &&
@@ -2209,6 +2265,21 @@ export default function App() {
           lastPresenceEventAt={devicePresence.lastPresenceEventAt}
           onRequestGps={devicePresence.requestLocationShare}
           onCaptureHighPrecision={devicePresence.captureHighPrecisionSample}
+        />
+      )}
+
+      {/* MODULE 6: 5-PLAYER SPINNING WHEEL LOTTERY & PUBLIC COMMUNITY */}
+      {safeModule === 'SPIN_COMMUNITY' && (
+        <SpinLotteryAdminView
+          user={user}
+          authFetch={authFetch}
+          onOpenPublicSpinPage={() => {
+            setIsSpinLotteryRoute(true);
+            if (typeof window !== 'undefined' && window.location.pathname !== '/spin') {
+              window.history.pushState({}, '', '/spin');
+            }
+          }}
+          onOutboxUpdated={() => void refreshOutboxCount()}
         />
       )}
 

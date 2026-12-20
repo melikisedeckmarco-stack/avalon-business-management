@@ -56,6 +56,23 @@ import type {
   Transaction,
   UserAccount,
 } from '../types.ts';
+import {
+  ALLOWED_SPIN_TOKENS,
+  SPIN_COMMISSION_RATE,
+  SPIN_DURATION_MS,
+  SPIN_GROUP_SIZE,
+  type AdminSpinStatePayload,
+  type CommunityComment,
+  type CommunityPost,
+  type CommunityReactionType,
+  type PublicSpinStatePayload,
+  type SpinApplication,
+  type SpinApplicationStatus,
+  type SpinGroup,
+  type SpinGroupEntry,
+  type SpinGroupStatus,
+  type SpinTokenAmountTzs,
+} from '../communityAndSpinTypes.ts';
 
 export interface StoredUserAuthRecord {
   profile: UserAccount;
@@ -1058,25 +1075,6 @@ function runMigrations(db: DatabaseSync): void {
         insertPlan.run('hplan-7d-10000', 'Wiki 1 (Unlimited)', 10080, 10000, 6, 0, nowIso);
       }
 
-      const routerCount = (
-        db.prepare(`SELECT COUNT(*) AS cnt FROM hotspot_routers`).get() as { cnt?: number } | undefined
-      )?.cnt || 0;
-      if (routerCount === 0) {
-        db.prepare(`
-          INSERT INTO hotspot_routers (id, name, router_type, ssid, branch_id, ip_or_host, control_url, token_hash, active, notes, created_at, updated_at)
-          VALUES (?, ?, ?, ?, NULL, ?, '', NULL, 1, ?, ?, ?)
-        `).run(
-          'rtr-halotel-01',
-          'Halotel 4G Wi-Fi Router 01',
-          'HALOTEL_ROUTER',
-          'AVALON-WIFI-HOTSPOT',
-          '192.168.1.1',
-          'Router kuu ya Halotel kwa wateja wa Hotspot (TZS 500 / Masaa 2)',
-          nowIso,
-          nowIso
-        );
-      }
-
       const msgSettingsCount = (
         db.prepare(`SELECT COUNT(*) AS cnt FROM messaging_settings`).get() as { cnt?: number } | undefined
       )?.cnt || 0;
@@ -1281,6 +1279,143 @@ function runMigrations(db: DatabaseSync): void {
       db.prepare(
         `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
       ).run('011_hotspot_voucher_applications', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied012 = db
+    .prepare(`SELECT version FROM schema_migrations WHERE version = ?`)
+    .get('012_clean_halotel_demo_router');
+  if (!applied012) {
+    const nowIso = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.prepare(
+        `DELETE FROM hotspot_routers WHERE id = 'rtr-halotel-01' AND name = 'Halotel 4G Wi-Fi Router 01'`
+      ).run();
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('012_clean_halotel_demo_router', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied013 = db
+    .prepare(`SELECT version FROM schema_migrations WHERE version = ?`)
+    .get('013_community_chat_and_spin_lottery');
+  if (!applied013) {
+    const nowIso = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS community_posts (
+          id TEXT PRIMARY KEY,
+          author_name TEXT NOT NULL,
+          visitor_id TEXT NOT NULL,
+          message TEXT NOT NULL,
+          likes_count INTEGER NOT NULL DEFAULT 0,
+          dislikes_count INTEGER NOT NULL DEFAULT 0,
+          pinned INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_community_posts_created
+          ON community_posts(pinned DESC, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS community_comments (
+          id TEXT PRIMARY KEY,
+          post_id TEXT NOT NULL REFERENCES community_posts(id) ON DELETE CASCADE,
+          author_name TEXT NOT NULL,
+          visitor_id TEXT NOT NULL,
+          message TEXT NOT NULL,
+          likes_count INTEGER NOT NULL DEFAULT 0,
+          dislikes_count INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_community_comments_post_created
+          ON community_comments(post_id, created_at ASC);
+
+        CREATE TABLE IF NOT EXISTS community_reactions (
+          target_type TEXT NOT NULL,
+          target_id TEXT NOT NULL,
+          visitor_id TEXT NOT NULL,
+          reaction TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (target_type, target_id, visitor_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_community_reactions_target
+          ON community_reactions(target_type, target_id);
+
+        CREATE TABLE IF NOT EXISTS spin_applications (
+          id TEXT PRIMARY KEY,
+          request_code TEXT UNIQUE NOT NULL,
+          customer_name TEXT NOT NULL,
+          customer_phone TEXT NOT NULL,
+          token_amount_tzs INTEGER NOT NULL,
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          group_id TEXT,
+          group_number INTEGER,
+          group_label TEXT,
+          processed_by_user_id TEXT,
+          processed_by_name TEXT,
+          created_at TEXT NOT NULL,
+          processed_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_spin_apps_status_created
+          ON spin_applications(status, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_spin_apps_phone
+          ON spin_applications(customer_phone);
+
+        CREATE TABLE IF NOT EXISTS spin_groups (
+          id TEXT PRIMARY KEY,
+          group_number INTEGER UNIQUE NOT NULL,
+          group_label TEXT NOT NULL,
+          token_amount_tzs INTEGER NOT NULL,
+          max_players INTEGER NOT NULL DEFAULT 5,
+          status TEXT NOT NULL DEFAULT 'OPEN',
+          total_pool_tzs INTEGER NOT NULL,
+          commission_tzs INTEGER NOT NULL,
+          payout_tzs INTEGER NOT NULL,
+          winner_slot_index INTEGER,
+          winner_entry_id TEXT,
+          winner_name TEXT,
+          winner_phone TEXT,
+          payout_paid INTEGER NOT NULL DEFAULT 0,
+          payout_paid_at TEXT,
+          spin_duration_ms INTEGER NOT NULL DEFAULT 40000,
+          spin_started_at TEXT,
+          spin_ends_at TEXT,
+          created_by_user_id TEXT,
+          created_at TEXT NOT NULL,
+          completed_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_spin_groups_status_num
+          ON spin_groups(status, token_amount_tzs, group_number ASC);
+
+        CREATE TABLE IF NOT EXISTS spin_group_entries (
+          id TEXT PRIMARY KEY,
+          group_id TEXT NOT NULL REFERENCES spin_groups(id) ON DELETE CASCADE,
+          slot_index INTEGER NOT NULL,
+          application_id TEXT UNIQUE NOT NULL,
+          customer_name TEXT NOT NULL,
+          customer_phone TEXT NOT NULL,
+          token_amount_tzs INTEGER NOT NULL,
+          added_by_user_id TEXT,
+          added_by_name TEXT,
+          added_at TEXT NOT NULL,
+          UNIQUE (group_id, slot_index)
+        );
+        CREATE INDEX IF NOT EXISTS idx_spin_entries_group_slot
+          ON spin_group_entries(group_id, slot_index ASC);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('013_community_chat_and_spin_lottery', nowIso);
       db.exec('COMMIT;');
     } catch (err) {
       db.exec('ROLLBACK;');
@@ -3181,6 +3316,11 @@ export function purgeDemoSeedData(actorUserId: string): {
         );
       }
     }
+
+    // 4. Remove legacy seeded Halotel demo router if untouched
+    db.prepare(
+      `DELETE FROM hotspot_routers WHERE id = 'rtr-halotel-01' AND name = 'Halotel 4G Wi-Fi Router 01'`
+    ).run();
 
     const mRow = db
       .prepare(`SELECT value FROM app_meta WHERE key = 'moneyVersion'`)
@@ -5803,3 +5943,1002 @@ export function runSafeDbMaintenance(): {
     outboxRequeued,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Public Community Chatting (Posts, Comments, Like / Dislike)
+// ---------------------------------------------------------------------------
+
+export function listCommunityPosts(options?: {
+  viewerVisitorId?: string;
+  limit?: number;
+}): CommunityPost[] {
+  const db = ensureDb();
+  const limit = Math.max(1, Math.min(options?.limit ?? 40, 100));
+  const viewerId = (options?.viewerVisitorId || '').trim();
+
+  const postRows = db
+    .prepare(
+      `SELECT id, author_name, message, likes_count, dislikes_count, pinned, created_at
+       FROM community_posts
+       ORDER BY pinned DESC, created_at DESC
+       LIMIT ?`
+    )
+    .all(limit) as Array<{
+    id: string;
+    author_name: string;
+    message: string;
+    likes_count: number;
+    dislikes_count: number;
+    pinned: number;
+    created_at: string;
+  }>;
+
+  if (postRows.length === 0) return [];
+
+  const postIds = postRows.map((p) => p.id);
+  const placeholders = postIds.map(() => '?').join(', ');
+
+  const commentRows = db
+    .prepare(
+      `SELECT id, post_id, author_name, message, likes_count, dislikes_count, created_at
+       FROM community_comments
+       WHERE post_id IN (${placeholders})
+       ORDER BY created_at ASC`
+    )
+    .all(...postIds) as Array<{
+    id: string;
+    post_id: string;
+    author_name: string;
+    message: string;
+    likes_count: number;
+    dislikes_count: number;
+    created_at: string;
+  }>;
+
+  const reactionMap = new Map<string, CommunityReactionType>();
+  if (viewerId) {
+    const reactRows = db
+      .prepare(
+        `SELECT target_type, target_id, reaction
+         FROM community_reactions
+         WHERE visitor_id = ?`
+      )
+      .all(viewerId) as Array<{
+      target_type: string;
+      target_id: string;
+      reaction: string;
+    }>;
+    for (const r of reactRows) {
+      if (r.reaction === 'LIKE' || r.reaction === 'DISLIKE') {
+        reactionMap.set(`${r.target_type}:${r.target_id}`, r.reaction);
+      }
+    }
+  }
+
+  const commentsByPost = new Map<string, CommunityComment[]>();
+  for (const c of commentRows) {
+    const list = commentsByPost.get(c.post_id) || [];
+    list.push({
+      id: c.id,
+      postId: c.post_id,
+      authorName: c.author_name,
+      message: c.message,
+      likesCount: Number(c.likes_count || 0),
+      dislikesCount: Number(c.dislikes_count || 0),
+      viewerReaction: reactionMap.get(`COMMENT:${c.id}`) || null,
+      createdAt: c.created_at,
+    });
+    commentsByPost.set(c.post_id, list);
+  }
+
+  return postRows.map((p) => ({
+    id: p.id,
+    authorName: p.author_name,
+    message: p.message,
+    likesCount: Number(p.likes_count || 0),
+    dislikesCount: Number(p.dislikes_count || 0),
+    pinned: p.pinned === 1,
+    viewerReaction: reactionMap.get(`POST:${p.id}`) || null,
+    comments: commentsByPost.get(p.id) || [],
+    createdAt: p.created_at,
+  }));
+}
+
+export function createCommunityPost(params: {
+  authorName: string;
+  message: string;
+  visitorId: string;
+}): CommunityPost {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const id = `post-${crypto.randomUUID().slice(0, 12)}`;
+    const nowIso = new Date().toISOString();
+    const authorName = params.authorName.trim();
+    const message = params.message.trim();
+    const visitorId = params.visitorId.trim();
+
+    db.prepare(
+      `INSERT INTO community_posts (id, author_name, visitor_id, message, likes_count, dislikes_count, pinned, created_at)
+       VALUES (?, ?, ?, ?, 0, 0, 0, ?)`
+    ).run(id, authorName, visitorId, message, nowIso);
+
+    return {
+      id,
+      authorName,
+      message,
+      likesCount: 0,
+      dislikesCount: 0,
+      pinned: false,
+      viewerReaction: null,
+      comments: [],
+      createdAt: nowIso,
+    };
+  });
+}
+
+export function createCommunityComment(params: {
+  postId: string;
+  authorName: string;
+  message: string;
+  visitorId: string;
+}): CommunityComment {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const postExists = db
+      .prepare(`SELECT id FROM community_posts WHERE id = ?`)
+      .get(params.postId) as { id?: string } | undefined;
+    if (!postExists?.id) {
+      throw new Error('Post not found.');
+    }
+    const id = `cmt-${crypto.randomUUID().slice(0, 12)}`;
+    const nowIso = new Date().toISOString();
+    const authorName = params.authorName.trim();
+    const message = params.message.trim();
+    const visitorId = params.visitorId.trim();
+
+    db.prepare(
+      `INSERT INTO community_comments (id, post_id, author_name, visitor_id, message, likes_count, dislikes_count, created_at)
+       VALUES (?, ?, ?, ?, ?, 0, 0, ?)`
+    ).run(id, params.postId, authorName, visitorId, message, nowIso);
+
+    return {
+      id,
+      postId: params.postId,
+      authorName,
+      message,
+      likesCount: 0,
+      dislikesCount: 0,
+      viewerReaction: null,
+      createdAt: nowIso,
+    };
+  });
+}
+
+export function toggleCommunityReaction(params: {
+  targetType: 'POST' | 'COMMENT';
+  targetId: string;
+  visitorId: string;
+  reaction: CommunityReactionType;
+}): {
+  targetType: 'POST' | 'COMMENT';
+  targetId: string;
+  likesCount: number;
+  dislikesCount: number;
+  viewerReaction: CommunityReactionType | null;
+} {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const tableName = params.targetType === 'POST' ? 'community_posts' : 'community_comments';
+    const targetRow = db
+      .prepare(`SELECT id FROM ${tableName} WHERE id = ?`)
+      .get(params.targetId) as { id?: string } | undefined;
+    if (!targetRow?.id) {
+      throw new Error(params.targetType === 'POST' ? 'Post not found.' : 'Comment not found.');
+    }
+
+    const existing = db
+      .prepare(
+        `SELECT reaction FROM community_reactions
+         WHERE target_type = ? AND target_id = ? AND visitor_id = ?`
+      )
+      .get(params.targetType, params.targetId, params.visitorId) as
+      | { reaction?: string }
+      | undefined;
+
+    let nextReaction: CommunityReactionType | null = params.reaction;
+    const nowIso = new Date().toISOString();
+
+    if (existing?.reaction === params.reaction) {
+      db.prepare(
+        `DELETE FROM community_reactions
+         WHERE target_type = ? AND target_id = ? AND visitor_id = ?`
+      ).run(params.targetType, params.targetId, params.visitorId);
+      nextReaction = null;
+    } else {
+      db.prepare(
+        `INSERT INTO community_reactions (target_type, target_id, visitor_id, reaction, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(target_type, target_id, visitor_id) DO UPDATE SET
+           reaction = excluded.reaction,
+           updated_at = excluded.updated_at`
+      ).run(params.targetType, params.targetId, params.visitorId, params.reaction, nowIso);
+    }
+
+    const counts = db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(CASE WHEN reaction = 'LIKE' THEN 1 ELSE 0 END), 0) AS likes_count,
+           COALESCE(SUM(CASE WHEN reaction = 'DISLIKE' THEN 1 ELSE 0 END), 0) AS dislikes_count
+         FROM community_reactions
+         WHERE target_type = ? AND target_id = ?`
+      )
+      .get(params.targetType, params.targetId) as {
+      likes_count?: number;
+      dislikes_count?: number;
+    };
+
+    const likesCount = Number(counts?.likes_count || 0);
+    const dislikesCount = Number(counts?.dislikes_count || 0);
+
+    db.prepare(
+      `UPDATE ${tableName} SET likes_count = ?, dislikes_count = ? WHERE id = ?`
+    ).run(likesCount, dislikesCount, params.targetId);
+
+    return {
+      targetType: params.targetType,
+      targetId: params.targetId,
+      likesCount,
+      dislikesCount,
+      viewerReaction: nextReaction,
+    };
+  });
+}
+
+export function deleteCommunityPost(postId: string): boolean {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const commentIds = db
+      .prepare(`SELECT id FROM community_comments WHERE post_id = ?`)
+      .all(postId) as Array<{ id: string }>;
+    for (const c of commentIds) {
+      db.prepare(
+        `DELETE FROM community_reactions WHERE target_type = 'COMMENT' AND target_id = ?`
+      ).run(c.id);
+    }
+    db.prepare(
+      `DELETE FROM community_reactions WHERE target_type = 'POST' AND target_id = ?`
+    ).run(postId);
+    const res = db.prepare(`DELETE FROM community_posts WHERE id = ?`).run(postId);
+    return Number(res.changes || 0) > 0;
+  });
+}
+
+export function deleteCommunityComment(commentId: string): boolean {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    db.prepare(
+      `DELETE FROM community_reactions WHERE target_type = 'COMMENT' AND target_id = ?`
+    ).run(commentId);
+    const res = db.prepare(`DELETE FROM community_comments WHERE id = ?`).run(commentId);
+    return Number(res.changes || 0) > 0;
+  });
+}
+
+export function togglePinCommunityPost(postId: string, pinned: boolean): boolean {
+  const db = ensureDb();
+  const res = db
+    .prepare(`UPDATE community_posts SET pinned = ? WHERE id = ?`)
+    .run(pinned ? 1 : 0, postId);
+  return Number(res.changes || 0) > 0;
+}
+
+// ---------------------------------------------------------------------------
+// 5-Player Spinning Wheel Lottery (Bahati Nasibu)
+// ---------------------------------------------------------------------------
+
+function mapSpinApplicationRow(r: {
+  id: string;
+  request_code: string;
+  customer_name: string;
+  customer_phone: string;
+  token_amount_tzs: number;
+  status: string;
+  group_id: string | null;
+  group_number: number | null;
+  group_label: string | null;
+  processed_by_user_id: string | null;
+  processed_by_name: string | null;
+  created_at: string;
+  processed_at: string | null;
+}): SpinApplication {
+  return {
+    id: r.id,
+    requestCode: r.request_code,
+    customerName: r.customer_name,
+    customerPhone: r.customer_phone,
+    tokenAmountTzs: Number(r.token_amount_tzs) as SpinTokenAmountTzs,
+    status: r.status as SpinApplicationStatus,
+    groupId: r.group_id,
+    groupNumber: r.group_number === null ? null : Number(r.group_number),
+    groupLabel: r.group_label,
+    processedByUserId: r.processed_by_user_id,
+    processedByName: r.processed_by_name,
+    createdAt: r.created_at,
+    processedAt: r.processed_at,
+  };
+}
+
+function mapSpinGroupEntryRow(r: {
+  id: string;
+  group_id: string;
+  slot_index: number;
+  application_id: string;
+  customer_name: string;
+  customer_phone: string;
+  token_amount_tzs: number;
+  added_by_user_id: string | null;
+  added_by_name: string | null;
+  added_at: string;
+}): SpinGroupEntry {
+  return {
+    id: r.id,
+    groupId: r.group_id,
+    slotIndex: Number(r.slot_index),
+    applicationId: r.application_id,
+    customerName: r.customer_name,
+    customerPhone: r.customer_phone,
+    tokenAmountTzs: Number(r.token_amount_tzs) as SpinTokenAmountTzs,
+    addedByUserId: r.added_by_user_id,
+    addedByName: r.added_by_name,
+    addedAt: r.added_at,
+  };
+}
+
+function mapSpinGroupRow(
+  r: {
+    id: string;
+    group_number: number;
+    group_label: string;
+    token_amount_tzs: number;
+    max_players: number;
+    status: string;
+    total_pool_tzs: number;
+    commission_tzs: number;
+    payout_tzs: number;
+    winner_slot_index: number | null;
+    winner_entry_id: string | null;
+    winner_name: string | null;
+    winner_phone: string | null;
+    payout_paid: number;
+    payout_paid_at: string | null;
+    spin_duration_ms: number;
+    spin_started_at: string | null;
+    spin_ends_at: string | null;
+    created_at: string;
+    completed_at: string | null;
+  },
+  entries: SpinGroupEntry[]
+): SpinGroup {
+  return {
+    id: r.id,
+    groupNumber: Number(r.group_number),
+    groupLabel: r.group_label,
+    tokenAmountTzs: Number(r.token_amount_tzs) as SpinTokenAmountTzs,
+    maxPlayers: Number(r.max_players || SPIN_GROUP_SIZE),
+    status: r.status as SpinGroupStatus,
+    totalPoolTzs: Number(r.total_pool_tzs),
+    commissionTzs: Number(r.commission_tzs),
+    payoutTzs: Number(r.payout_tzs),
+    winnerSlotIndex: r.winner_slot_index === null ? null : Number(r.winner_slot_index),
+    winnerEntryId: r.winner_entry_id,
+    winnerName: r.winner_name,
+    winnerPhone: r.winner_phone,
+    payoutPaid: r.payout_paid === 1,
+    payoutPaidAt: r.payout_paid_at,
+    spinDurationMs: Number(r.spin_duration_ms || SPIN_DURATION_MS),
+    spinStartedAt: r.spin_started_at,
+    spinEndsAt: r.spin_ends_at,
+    createdAt: r.created_at,
+    completedAt: r.completed_at,
+    entries,
+  };
+}
+
+function hydrateSpinGroups(
+  db: DatabaseSync,
+  groupRows: Array<Parameters<typeof mapSpinGroupRow>[0]>
+): SpinGroup[] {
+  if (groupRows.length === 0) return [];
+  const ids = groupRows.map((g) => g.id);
+  const placeholders = ids.map(() => '?').join(', ');
+  const entryRows = db
+    .prepare(
+      `SELECT id, group_id, slot_index, application_id, customer_name, customer_phone,
+              token_amount_tzs, added_by_user_id, added_by_name, added_at
+       FROM spin_group_entries
+       WHERE group_id IN (${placeholders})
+       ORDER BY slot_index ASC`
+    )
+    .all(...ids) as Array<Parameters<typeof mapSpinGroupEntryRow>[0]>;
+
+  const entriesByGroup = new Map<string, SpinGroupEntry[]>();
+  for (const er of entryRows) {
+    const list = entriesByGroup.get(er.group_id) || [];
+    list.push(mapSpinGroupEntryRow(er));
+    entriesByGroup.set(er.group_id, list);
+  }
+
+  return groupRows.map((gr) => mapSpinGroupRow(gr, entriesByGroup.get(gr.id) || []));
+}
+
+export function completeDueSpinGroups(): SpinGroup[] {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  const dueRows = db
+    .prepare(
+      `SELECT id FROM spin_groups
+       WHERE status = 'SPINNING' AND spin_ends_at IS NOT NULL AND spin_ends_at <= ?`
+    )
+    .all(nowIso) as Array<{ id: string }>;
+
+  if (dueRows.length === 0) return [];
+
+  return withDbTransaction(() => {
+    const updatedIds: string[] = [];
+    for (const row of dueRows) {
+      const res = db
+        .prepare(
+          `UPDATE spin_groups
+           SET status = 'COMPLETED',
+               completed_at = COALESCE(spin_ends_at, ?)
+           WHERE id = ? AND status = 'SPINNING' AND spin_ends_at <= ?`
+        )
+        .run(nowIso, row.id, nowIso);
+      if (Number(res.changes || 0) > 0) {
+        updatedIds.push(row.id);
+      }
+    }
+    if (updatedIds.length === 0) return [];
+    const ph = updatedIds.map(() => '?').join(', ');
+    const rows = db
+      .prepare(`SELECT * FROM spin_groups WHERE id IN (${ph}) ORDER BY group_number DESC`)
+      .all(...updatedIds) as Array<Parameters<typeof mapSpinGroupRow>[0]>;
+    return hydrateSpinGroups(db, rows);
+  });
+}
+
+export function createSpinApplication(params: {
+  customerName: string;
+  customerPhone: string;
+  tokenAmountTzs: SpinTokenAmountTzs;
+}): SpinApplication {
+  if (!ALLOWED_SPIN_TOKENS.includes(params.tokenAmountTzs)) {
+    throw new Error('Kiasi cha token lazima kiwe TZS 500, 1,000 au 2,000.');
+  }
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const id = `spapp-${crypto.randomUUID().slice(0, 12)}`;
+    const nowIso = new Date().toISOString();
+    let requestCode = '';
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const randNum = crypto.randomInt(1000, 9999);
+      const candidate = `SPN-${randNum}`;
+      const exists = db
+        .prepare(`SELECT id FROM spin_applications WHERE request_code = ?`)
+        .get(candidate) as { id?: string } | undefined;
+      if (!exists?.id) {
+        requestCode = candidate;
+        break;
+      }
+    }
+    if (!requestCode) {
+      requestCode = `SPN-${Date.now().toString().slice(-6)}`;
+    }
+
+    db.prepare(
+      `INSERT INTO spin_applications (
+         id, request_code, customer_name, customer_phone, token_amount_tzs,
+         status, group_id, group_number, group_label, processed_by_user_id,
+         processed_by_name, created_at, processed_at
+       ) VALUES (?, ?, ?, ?, ?, 'PENDING', NULL, NULL, NULL, NULL, NULL, ?, NULL)`
+    ).run(
+      id,
+      requestCode,
+      params.customerName.trim(),
+      params.customerPhone.trim(),
+      params.tokenAmountTzs,
+      nowIso
+    );
+
+    const row = db
+      .prepare(`SELECT * FROM spin_applications WHERE id = ?`)
+      .get(id) as Parameters<typeof mapSpinApplicationRow>[0];
+    return mapSpinApplicationRow(row);
+  });
+}
+
+export function listSpinApplicationsByPhone(customerPhone: string): SpinApplication[] {
+  completeDueSpinGroups();
+  const db = ensureDb();
+  const digits = customerPhone.replace(/\D+/g, '');
+  const tail = digits.length >= 9 ? digits.slice(-9) : digits;
+  if (!tail) return [];
+  const rows = db
+    .prepare(
+      `SELECT * FROM spin_applications
+       WHERE REPLACE(REPLACE(REPLACE(customer_phone, ' ', ''), '-', ''), '+', '') LIKE ?
+       ORDER BY created_at DESC
+       LIMIT 20`
+    )
+    .all(`%${tail}`) as Array<Parameters<typeof mapSpinApplicationRow>[0]>;
+  return rows.map(mapSpinApplicationRow);
+}
+
+function insertPlayerIntoOpenGroupTx(
+  db: DatabaseSync,
+  params: {
+    applicationId: string;
+    customerName: string;
+    customerPhone: string;
+    tokenAmountTzs: SpinTokenAmountTzs;
+    actorUserId: string;
+    actorName: string;
+    nowIso: string;
+  }
+): { group: SpinGroup; slotIndex: number } {
+  // Find oldest OPEN group for this exact token tier that still has < 5 entries
+  const candidateGroups = db
+    .prepare(
+      `SELECT * FROM spin_groups
+       WHERE status = 'OPEN' AND token_amount_tzs = ?
+       ORDER BY group_number ASC`
+    )
+    .all(params.tokenAmountTzs) as Array<Parameters<typeof mapSpinGroupRow>[0]>;
+
+  let targetGroup: Parameters<typeof mapSpinGroupRow>[0] | null = null;
+  let currentEntriesCount = 0;
+
+  for (const g of candidateGroups) {
+    const cntRow = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM spin_group_entries WHERE group_id = ?`)
+      .get(g.id) as { cnt?: number } | undefined;
+    const cnt = Number(cntRow?.cnt || 0);
+    if (cnt < SPIN_GROUP_SIZE) {
+      targetGroup = g;
+      currentEntriesCount = cnt;
+      break;
+    }
+  }
+
+  if (!targetGroup) {
+    const maxRow = db
+      .prepare(`SELECT COALESCE(MAX(group_number), 0) AS max_num FROM spin_groups`)
+      .get() as { max_num?: number } | undefined;
+    const nextGroupNumber = Number(maxRow?.max_num || 0) + 1;
+    const groupId = `spgrp-${crypto.randomUUID().slice(0, 12)}`;
+    const groupLabel = `Kundi #${nextGroupNumber}`;
+    const totalPoolTzs = params.tokenAmountTzs * SPIN_GROUP_SIZE;
+    const commissionTzs = Math.round(totalPoolTzs * SPIN_COMMISSION_RATE);
+    const payoutTzs = totalPoolTzs - commissionTzs;
+
+    db.prepare(
+      `INSERT INTO spin_groups (
+         id, group_number, group_label, token_amount_tzs, max_players, status,
+         total_pool_tzs, commission_tzs, payout_tzs,
+         winner_slot_index, winner_entry_id, winner_name, winner_phone,
+         payout_paid, payout_paid_at, spin_duration_ms, spin_started_at, spin_ends_at,
+         created_by_user_id, created_at, completed_at
+       ) VALUES (?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, NULL, NULL, NULL, NULL, 0, NULL, ?, NULL, NULL, ?, ?, NULL)`
+    ).run(
+      groupId,
+      nextGroupNumber,
+      groupLabel,
+      params.tokenAmountTzs,
+      SPIN_GROUP_SIZE,
+      totalPoolTzs,
+      commissionTzs,
+      payoutTzs,
+      SPIN_DURATION_MS,
+      params.actorUserId,
+      params.nowIso
+    );
+
+    targetGroup = db
+      .prepare(`SELECT * FROM spin_groups WHERE id = ?`)
+      .get(groupId) as Parameters<typeof mapSpinGroupRow>[0];
+    currentEntriesCount = 0;
+  }
+
+  const slotIndex = currentEntriesCount;
+  const entryId = `spent-${crypto.randomUUID().slice(0, 12)}`;
+
+  db.prepare(
+    `INSERT INTO spin_group_entries (
+       id, group_id, slot_index, application_id, customer_name, customer_phone,
+       token_amount_tzs, added_by_user_id, added_by_name, added_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    entryId,
+    targetGroup.id,
+    slotIndex,
+    params.applicationId,
+    params.customerName,
+    params.customerPhone,
+    params.tokenAmountTzs,
+    params.actorUserId,
+    params.actorName,
+    params.nowIso
+  );
+
+  db.prepare(
+    `UPDATE spin_applications
+     SET status = 'ADDED_TO_GROUP',
+         group_id = ?,
+         group_number = ?,
+         group_label = ?,
+         processed_by_user_id = ?,
+         processed_by_name = ?,
+         processed_at = ?
+     WHERE id = ?`
+  ).run(
+    targetGroup.id,
+    targetGroup.group_number,
+    targetGroup.group_label,
+    params.actorUserId,
+    params.actorName,
+    params.nowIso,
+    params.applicationId
+  );
+
+  if (slotIndex + 1 >= SPIN_GROUP_SIZE) {
+    db.prepare(`UPDATE spin_groups SET status = 'READY' WHERE id = ?`).run(targetGroup.id);
+  }
+
+  const updatedRow = db
+    .prepare(`SELECT * FROM spin_groups WHERE id = ?`)
+    .get(targetGroup.id) as Parameters<typeof mapSpinGroupRow>[0];
+  const [hydrated] = hydrateSpinGroups(db, [updatedRow]);
+  return { group: hydrated, slotIndex };
+}
+
+export function approveSpinApplicationToGroup(params: {
+  applicationId: string;
+  actorUserId: string;
+  actorName: string;
+}): { application: SpinApplication; group: SpinGroup } {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const appRow = db
+      .prepare(`SELECT * FROM spin_applications WHERE id = ?`)
+      .get(params.applicationId) as Parameters<typeof mapSpinApplicationRow>[0] | undefined;
+    if (!appRow) {
+      throw new Error('Ombi la Spin Token halijapatikana.');
+    }
+    if (appRow.status !== 'PENDING') {
+      throw new Error('Ombi hili tayari limeshashughulikiwa.');
+    }
+    const tokenAmount = Number(appRow.token_amount_tzs) as SpinTokenAmountTzs;
+    if (!ALLOWED_SPIN_TOKENS.includes(tokenAmount)) {
+      throw new Error('Kiasi cha token si sahihi.');
+    }
+    const nowIso = new Date().toISOString();
+    const { group } = insertPlayerIntoOpenGroupTx(db, {
+      applicationId: appRow.id,
+      customerName: appRow.customer_name,
+      customerPhone: appRow.customer_phone,
+      tokenAmountTzs: tokenAmount,
+      actorUserId: params.actorUserId,
+      actorName: params.actorName,
+      nowIso,
+    });
+
+    const updatedAppRow = db
+      .prepare(`SELECT * FROM spin_applications WHERE id = ?`)
+      .get(appRow.id) as Parameters<typeof mapSpinApplicationRow>[0];
+    return {
+      application: mapSpinApplicationRow(updatedAppRow),
+      group,
+    };
+  });
+}
+
+export function createAndAddDirectSpinPlayer(params: {
+  customerName: string;
+  customerPhone: string;
+  tokenAmountTzs: SpinTokenAmountTzs;
+  actorUserId: string;
+  actorName: string;
+}): { application: SpinApplication; group: SpinGroup } {
+  if (!ALLOWED_SPIN_TOKENS.includes(params.tokenAmountTzs)) {
+    throw new Error('Kiasi cha token lazima kiwe TZS 500, 1,000 au 2,000.');
+  }
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const appId = `spapp-${crypto.randomUUID().slice(0, 12)}`;
+    const nowIso = new Date().toISOString();
+    let requestCode = '';
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const randNum = crypto.randomInt(1000, 9999);
+      const candidate = `SPN-${randNum}`;
+      const exists = db
+        .prepare(`SELECT id FROM spin_applications WHERE request_code = ?`)
+        .get(candidate) as { id?: string } | undefined;
+      if (!exists?.id) {
+        requestCode = candidate;
+        break;
+      }
+    }
+    if (!requestCode) {
+      requestCode = `SPN-${Date.now().toString().slice(-6)}`;
+    }
+
+    db.prepare(
+      `INSERT INTO spin_applications (
+         id, request_code, customer_name, customer_phone, token_amount_tzs,
+         status, group_id, group_number, group_label, processed_by_user_id,
+         processed_by_name, created_at, processed_at
+       ) VALUES (?, ?, ?, ?, ?, 'PENDING', NULL, NULL, NULL, NULL, NULL, ?, NULL)`
+    ).run(
+      appId,
+      requestCode,
+      params.customerName.trim(),
+      params.customerPhone.trim(),
+      params.tokenAmountTzs,
+      nowIso
+    );
+
+    const { group } = insertPlayerIntoOpenGroupTx(db, {
+      applicationId: appId,
+      customerName: params.customerName.trim(),
+      customerPhone: params.customerPhone.trim(),
+      tokenAmountTzs: params.tokenAmountTzs,
+      actorUserId: params.actorUserId,
+      actorName: params.actorName,
+      nowIso,
+    });
+
+    const updatedAppRow = db
+      .prepare(`SELECT * FROM spin_applications WHERE id = ?`)
+      .get(appId) as Parameters<typeof mapSpinApplicationRow>[0];
+    return {
+      application: mapSpinApplicationRow(updatedAppRow),
+      group,
+    };
+  });
+}
+
+export function rejectSpinApplication(params: {
+  applicationId: string;
+  actorUserId: string;
+  actorName: string;
+}): SpinApplication {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const appRow = db
+      .prepare(`SELECT * FROM spin_applications WHERE id = ?`)
+      .get(params.applicationId) as Parameters<typeof mapSpinApplicationRow>[0] | undefined;
+    if (!appRow) {
+      throw new Error('Ombi la Spin Token halijapatikana.');
+    }
+    if (appRow.status !== 'PENDING') {
+      throw new Error('Ombi hili tayari limeshashughulikiwa.');
+    }
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `UPDATE spin_applications
+       SET status = 'REJECTED',
+           processed_by_user_id = ?,
+           processed_by_name = ?,
+           processed_at = ?
+       WHERE id = ?`
+    ).run(params.actorUserId, params.actorName, nowIso, params.applicationId);
+    const updated = db
+      .prepare(`SELECT * FROM spin_applications WHERE id = ?`)
+      .get(params.applicationId) as Parameters<typeof mapSpinApplicationRow>[0];
+    return mapSpinApplicationRow(updated);
+  });
+}
+
+export function startGroupSpin(params: {
+  groupId: string;
+}): SpinGroup {
+  completeDueSpinGroups();
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const groupRow = db
+      .prepare(`SELECT * FROM spin_groups WHERE id = ?`)
+      .get(params.groupId) as Parameters<typeof mapSpinGroupRow>[0] | undefined;
+    if (!groupRow) {
+      throw new Error('Kundi halijapatikana.');
+    }
+    if (groupRow.status !== 'READY') {
+      throw new Error('Kundi linahitaji wachezaji 5 kamili kabla ya kucheza Spin.');
+    }
+
+    const entries = db
+      .prepare(
+        `SELECT * FROM spin_group_entries WHERE group_id = ? ORDER BY slot_index ASC`
+      )
+      .all(params.groupId) as Array<Parameters<typeof mapSpinGroupEntryRow>[0]>;
+
+    if (entries.length !== SPIN_GROUP_SIZE) {
+      throw new Error(`Kundi lina wachezaji ${entries.length}/${SPIN_GROUP_SIZE} badala ya ${SPIN_GROUP_SIZE}.`);
+    }
+
+    const winnerSlotIndex = crypto.randomInt(0, SPIN_GROUP_SIZE);
+    const winnerEntry = entries.find((e) => Number(e.slot_index) === winnerSlotIndex) || entries[winnerSlotIndex];
+    const tokenTzs = Number(groupRow.token_amount_tzs);
+    const totalPoolTzs = tokenTzs * SPIN_GROUP_SIZE;
+    const commissionTzs = Math.round(totalPoolTzs * SPIN_COMMISSION_RATE);
+    const payoutTzs = totalPoolTzs - commissionTzs;
+
+    const startedMs = Date.now();
+    const spinStartedAt = new Date(startedMs).toISOString();
+    const spinEndsAt = new Date(startedMs + SPIN_DURATION_MS).toISOString();
+
+    db.prepare(
+      `UPDATE spin_groups
+       SET status = 'SPINNING',
+           total_pool_tzs = ?,
+           commission_tzs = ?,
+           payout_tzs = ?,
+           winner_slot_index = ?,
+           winner_entry_id = ?,
+           winner_name = ?,
+           winner_phone = ?,
+           spin_duration_ms = ?,
+           spin_started_at = ?,
+           spin_ends_at = ?,
+           completed_at = NULL
+       WHERE id = ? AND status = 'READY'`
+    ).run(
+      totalPoolTzs,
+      commissionTzs,
+      payoutTzs,
+      winnerSlotIndex,
+      winnerEntry.id,
+      winnerEntry.customer_name,
+      winnerEntry.customer_phone,
+      SPIN_DURATION_MS,
+      spinStartedAt,
+      spinEndsAt,
+      params.groupId
+    );
+
+    const updated = db
+      .prepare(`SELECT * FROM spin_groups WHERE id = ?`)
+      .get(params.groupId) as Parameters<typeof mapSpinGroupRow>[0];
+    const [hydrated] = hydrateSpinGroups(db, [updated]);
+    return hydrated;
+  });
+}
+
+export function markSpinGroupPayoutPaid(groupId: string): SpinGroup {
+  completeDueSpinGroups();
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const row = db
+      .prepare(`SELECT * FROM spin_groups WHERE id = ?`)
+      .get(groupId) as Parameters<typeof mapSpinGroupRow>[0] | undefined;
+    if (!row) {
+      throw new Error('Kundi halijapatikana.');
+    }
+    if (row.status !== 'COMPLETED') {
+      throw new Error('Subiri mzunguko wa sekunde 40 umalizike kabla ya kukamilisha malipo.');
+    }
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `UPDATE spin_groups SET payout_paid = 1, payout_paid_at = COALESCE(payout_paid_at, ?) WHERE id = ?`
+    ).run(nowIso, groupId);
+    const updated = db
+      .prepare(`SELECT * FROM spin_groups WHERE id = ?`)
+      .get(groupId) as Parameters<typeof mapSpinGroupRow>[0];
+    const [hydrated] = hydrateSpinGroups(db, [updated]);
+    return hydrated;
+  });
+}
+
+export function getPublicSpinState(): PublicSpinStatePayload {
+  completeDueSpinGroups();
+  const db = ensureDb();
+
+  const activeRows = db
+    .prepare(
+      `SELECT * FROM spin_groups
+       WHERE status IN ('OPEN', 'READY', 'SPINNING')
+       ORDER BY
+         CASE status WHEN 'SPINNING' THEN 0 WHEN 'READY' THEN 1 ELSE 2 END,
+         group_number ASC`
+    )
+    .all() as Array<Parameters<typeof mapSpinGroupRow>[0]>;
+
+  const recentRows = db
+    .prepare(
+      `SELECT * FROM spin_groups
+       WHERE status = 'COMPLETED'
+       ORDER BY completed_at DESC, group_number DESC
+       LIMIT 15`
+    )
+    .all() as Array<Parameters<typeof mapSpinGroupRow>[0]>;
+
+  return {
+    serverTime: new Date().toISOString(),
+    activeGroups: hydrateSpinGroups(db, activeRows),
+    recentWinners: hydrateSpinGroups(db, recentRows),
+    tokenTiers: [...ALLOWED_SPIN_TOKENS],
+    groupSize: SPIN_GROUP_SIZE,
+    commissionRate: SPIN_COMMISSION_RATE,
+    spinDurationMs: SPIN_DURATION_MS,
+  };
+}
+
+export function getAdminSpinState(): AdminSpinStatePayload {
+  const pub = getPublicSpinState();
+  const db = ensureDb();
+
+  const appRows = db
+    .prepare(
+      `SELECT * FROM spin_applications
+       ORDER BY
+         CASE status WHEN 'PENDING' THEN 0 ELSE 1 END,
+         created_at DESC
+       LIMIT 120`
+    )
+    .all() as Array<Parameters<typeof mapSpinApplicationRow>[0]>;
+
+  const allGroupRows = db
+    .prepare(
+      `SELECT * FROM spin_groups
+       ORDER BY
+         CASE status WHEN 'SPINNING' THEN 0 WHEN 'READY' THEN 1 WHEN 'OPEN' THEN 2 ELSE 3 END,
+         group_number DESC
+       LIMIT 60`
+    )
+    .all() as Array<Parameters<typeof mapSpinGroupRow>[0]>;
+
+  const statsRow = db
+    .prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN status = 'OPEN' THEN 1 ELSE 0 END), 0) AS open_groups,
+         COALESCE(SUM(CASE WHEN status = 'READY' THEN 1 ELSE 0 END), 0) AS ready_groups,
+         COALESCE(SUM(CASE WHEN status = 'SPINNING' THEN 1 ELSE 0 END), 0) AS spinning_groups,
+         COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN 1 ELSE 0 END), 0) AS completed_games,
+         COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN total_pool_tzs ELSE 0 END), 0) AS total_pool_tzs,
+         COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN commission_tzs ELSE 0 END), 0) AS total_commission_tzs,
+         COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN payout_tzs ELSE 0 END), 0) AS total_payout_tzs,
+         COALESCE(SUM(CASE WHEN status = 'COMPLETED' AND payout_paid = 0 THEN 1 ELSE 0 END), 0) AS unpaid_payouts
+       FROM spin_groups`
+    )
+    .get() as {
+    open_groups?: number;
+    ready_groups?: number;
+    spinning_groups?: number;
+    completed_games?: number;
+    total_pool_tzs?: number;
+    total_commission_tzs?: number;
+    total_payout_tzs?: number;
+    unpaid_payouts?: number;
+  };
+
+  const pendingRow = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM spin_applications WHERE status = 'PENDING'`)
+    .get() as { cnt?: number } | undefined;
+
+  return {
+    ...pub,
+    applications: appRows.map(mapSpinApplicationRow),
+    allGroups: hydrateSpinGroups(db, allGroupRows),
+    stats: {
+      pendingRequests: Number(pendingRow?.cnt || 0),
+      openGroups: Number(statsRow?.open_groups || 0),
+      readyToSpinGroups: Number(statsRow?.ready_groups || 0),
+      spinningGroups: Number(statsRow?.spinning_groups || 0),
+      completedGames: Number(statsRow?.completed_games || 0),
+      totalPoolTzs: Number(statsRow?.total_pool_tzs || 0),
+      totalCommissionTzs: Number(statsRow?.total_commission_tzs || 0),
+      totalPayoutTzs: Number(statsRow?.total_payout_tzs || 0),
+      unpaidPayoutCount: Number(statsRow?.unpaid_payouts || 0),
+    },
+  };
+}
+
