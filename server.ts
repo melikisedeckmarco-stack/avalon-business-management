@@ -97,6 +97,10 @@ import {
 } from './src/server/presenceAndAlarms.ts';
 import { registerCommunityAndSpinRoutes } from './src/server/communityAndSpinRoutes.ts';
 import {
+  startFacebookBusinessPromoWorker,
+  stopFacebookBusinessPromoWorker,
+} from './src/server/facebookAutoPoster.ts';
+import {
   startServerSelfHealer,
   stopServerSelfHealer,
 } from './src/server/selfHealer.ts';
@@ -4538,6 +4542,7 @@ async function startServer() {
   }
 
   startHotspotAndMessagingWorkers();
+  startFacebookBusinessPromoWorker();
   startServerSelfHealer({
     distDir,
     shouldServeDist,
@@ -4554,6 +4559,7 @@ async function startServer() {
     shuttingDown = true;
     stopScheduledBackupRunner();
     stopHotspotAndMessagingWorkers();
+    stopFacebookBusinessPromoWorker();
     stopServerSelfHealer();
     communitySpinHub.stop();
     presenceHub.stop();

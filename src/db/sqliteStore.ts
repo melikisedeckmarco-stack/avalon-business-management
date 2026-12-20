@@ -1712,6 +1712,33 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied017 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('017_facebook_business_auto_promo');
+  if (!applied017) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      if (!hasColumn(db, 'spin_settings', 'fb_biz_promo_enabled')) {
+        db.exec(`
+          ALTER TABLE spin_settings ADD COLUMN fb_biz_promo_enabled INTEGER NOT NULL DEFAULT 1;
+          ALTER TABLE spin_settings ADD COLUMN fb_biz_promo_interval_days INTEGER NOT NULL DEFAULT 3;
+          ALTER TABLE spin_settings ADD COLUMN fb_biz_promo_phone TEXT NOT NULL DEFAULT '0613601119';
+          ALTER TABLE spin_settings ADD COLUMN fb_biz_promo_location TEXT NOT NULL DEFAULT 'AVALON Business Center';
+          ALTER TABLE spin_settings ADD COLUMN fb_biz_last_promo_at TEXT;
+          ALTER TABLE spin_settings ADD COLUMN fb_biz_promo_last_theme TEXT NOT NULL DEFAULT '';
+        `);
+      }
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('017_facebook_business_auto_promo', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -6556,6 +6583,12 @@ export function getSpinSettings(): SpinSettings {
         promo_auto_issue_enabled?: number;
         promo_min_purchase_tzs?: number;
         promo_default_token_tzs?: number;
+        fb_biz_promo_enabled?: number;
+        fb_biz_promo_interval_days?: number;
+        fb_biz_promo_phone?: string;
+        fb_biz_promo_location?: string;
+        fb_biz_last_promo_at?: string | null;
+        fb_biz_promo_last_theme?: string | null;
         updated_at: string;
       }
     | undefined;
@@ -6585,6 +6618,12 @@ export function getSpinSettings(): SpinSettings {
       promoAutoIssueEnabled: true,
       promoMinPurchaseTzs: 200,
       promoDefaultTokenTzs: 500,
+      facebookBusinessPromoEnabled: true,
+      facebookBusinessPromoIntervalDays: 3,
+      facebookBusinessPromoPhone: '0613601119',
+      facebookBusinessPromoLocation: 'AVALON Business Center',
+      lastBusinessPromoPostedAt: null,
+      lastBusinessPromoTheme: null,
       updatedAt: new Date().toISOString(),
     };
   }
@@ -6612,6 +6651,23 @@ export function getSpinSettings(): SpinSettings {
     promoAutoIssueEnabled: Number(row.promo_auto_issue_enabled ?? 1) === 1,
     promoMinPurchaseTzs: clampInt(Number(row.promo_min_purchase_tzs ?? 200), 100, 100000),
     promoDefaultTokenTzs,
+    facebookBusinessPromoEnabled:
+      row.fb_biz_promo_enabled !== undefined
+        ? Number(row.fb_biz_promo_enabled) === 1
+        : true,
+    facebookBusinessPromoIntervalDays: clampInt(
+      Number(row.fb_biz_promo_interval_days ?? 3),
+      1,
+      30
+    ),
+    facebookBusinessPromoPhone:
+      (row.fb_biz_promo_phone || '').trim() ||
+      row.lipa_namba_number ||
+      '0613601119',
+    facebookBusinessPromoLocation:
+      (row.fb_biz_promo_location || '').trim() || 'AVALON Business Center',
+    lastBusinessPromoPostedAt: row.fb_biz_last_promo_at || null,
+    lastBusinessPromoTheme: row.fb_biz_promo_last_theme || null,
     updatedAt: row.updated_at,
   };
 }
@@ -6660,6 +6716,12 @@ export function updateSpinSettings(params: {
   promoAutoIssueEnabled?: boolean;
   promoMinPurchaseTzs?: number;
   promoDefaultTokenTzs?: number;
+  facebookBusinessPromoEnabled?: boolean;
+  facebookBusinessPromoIntervalDays?: number;
+  facebookBusinessPromoPhone?: string;
+  facebookBusinessPromoLocation?: string;
+  lastBusinessPromoPostedAt?: string;
+  lastBusinessPromoTheme?: string;
 }): SpinSettings {
   return withDbTransaction(() => {
     const db = ensureDb();
@@ -6741,6 +6803,37 @@ export function updateSpinSettings(params: {
         ? params.promoDefaultTokenTzs
         : cur.promoDefaultTokenTzs;
 
+    const fbBizPromoEnabled =
+      typeof params.facebookBusinessPromoEnabled === 'boolean'
+        ? params.facebookBusinessPromoEnabled
+          ? 1
+          : 0
+        : cur.facebookBusinessPromoEnabled
+        ? 1
+        : 0;
+    const fbBizPromoIntervalDays =
+      typeof params.facebookBusinessPromoIntervalDays === 'number'
+        ? clampInt(params.facebookBusinessPromoIntervalDays, 1, 30)
+        : cur.facebookBusinessPromoIntervalDays;
+    const fbBizPromoPhone =
+      typeof params.facebookBusinessPromoPhone === 'string' &&
+      params.facebookBusinessPromoPhone.trim()
+        ? params.facebookBusinessPromoPhone.trim().slice(0, 32)
+        : cur.facebookBusinessPromoPhone;
+    const fbBizPromoLocation =
+      typeof params.facebookBusinessPromoLocation === 'string' &&
+      params.facebookBusinessPromoLocation.trim()
+        ? params.facebookBusinessPromoLocation.trim().slice(0, 100)
+        : cur.facebookBusinessPromoLocation;
+    const lastPromoAt =
+      typeof params.lastBusinessPromoPostedAt === 'string'
+        ? params.lastBusinessPromoPostedAt
+        : cur.lastBusinessPromoPostedAt;
+    const lastPromoTheme =
+      typeof params.lastBusinessPromoTheme === 'string'
+        ? params.lastBusinessPromoTheme
+        : cur.lastBusinessPromoTheme;
+
     const nowIso = new Date().toISOString();
     db.prepare(
       `INSERT INTO spin_settings (
@@ -6748,8 +6841,10 @@ export function updateSpinSettings(params: {
          loyalty_threshold_plays, lipa_namba_number, lipa_namba_name,
          auto_approve_sms, fb_auto_post_enabled, fb_page_id, fb_page_token,
          promo_auto_issue_enabled, promo_min_purchase_tzs, promo_default_token_tzs,
+         fb_biz_promo_enabled, fb_biz_promo_interval_days, fb_biz_promo_phone,
+         fb_biz_promo_location, fb_biz_last_promo_at, fb_biz_promo_last_theme,
          updated_at
-       ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          commission_percent = excluded.commission_percent,
          animal_commission_percent = excluded.animal_commission_percent,
@@ -6764,6 +6859,12 @@ export function updateSpinSettings(params: {
          promo_auto_issue_enabled = excluded.promo_auto_issue_enabled,
          promo_min_purchase_tzs = excluded.promo_min_purchase_tzs,
          promo_default_token_tzs = excluded.promo_default_token_tzs,
+         fb_biz_promo_enabled = excluded.fb_biz_promo_enabled,
+         fb_biz_promo_interval_days = excluded.fb_biz_promo_interval_days,
+         fb_biz_promo_phone = excluded.fb_biz_promo_phone,
+         fb_biz_promo_location = excluded.fb_biz_promo_location,
+         fb_biz_last_promo_at = excluded.fb_biz_last_promo_at,
+         fb_biz_promo_last_theme = excluded.fb_biz_promo_last_theme,
          updated_at = excluded.updated_at`
     ).run(
       commissionPercent,
@@ -6779,6 +6880,12 @@ export function updateSpinSettings(params: {
       promoAutoIssueEnabled,
       promoMinPurchaseTzs,
       promoDefaultTokenTzs,
+      fbBizPromoEnabled,
+      fbBizPromoIntervalDays,
+      fbBizPromoPhone,
+      fbBizPromoLocation,
+      lastPromoAt,
+      lastPromoTheme,
       nowIso
     );
 
@@ -6802,6 +6909,60 @@ export function updateSpinSettings(params: {
 
     return getSpinSettings();
   });
+}
+
+export function recordBusinessPromoPosted(params: {
+  theme: string;
+  postedAtIso?: string;
+}): void {
+  const db = ensureDb();
+  const postedAt = params.postedAtIso || new Date().toISOString();
+  db.prepare(
+    `UPDATE spin_settings
+     SET fb_biz_last_promo_at = ?,
+         fb_biz_promo_last_theme = ?,
+         updated_at = ?
+     WHERE id = 'default'`
+  ).run(postedAt, params.theme, postedAt);
+}
+
+export function getActiveProductsForPromo(limit = 6): Array<{
+  name: string;
+  sellingPriceTzs: number;
+  unitOfMeasure: string;
+}> {
+  const db = ensureDb();
+  try {
+    const rows = db
+      .prepare(
+        `SELECT name, payload_json FROM biz_products WHERE archived = 0 ORDER BY created_at DESC LIMIT ?`
+      )
+      .all(limit) as Array<{ name: string; payload_json: string }>;
+
+    const results: Array<{ name: string; sellingPriceTzs: number; unitOfMeasure: string }> = [];
+    for (const r of rows) {
+      try {
+        const parsed = JSON.parse(r.payload_json) as {
+          sellingPriceTzs?: number;
+          unitOfMeasure?: string;
+        };
+        results.push({
+          name: r.name,
+          sellingPriceTzs: Number(parsed.sellingPriceTzs || 0),
+          unitOfMeasure: parsed.unitOfMeasure || 'Item',
+        });
+      } catch {
+        results.push({
+          name: r.name,
+          sellingPriceTzs: 0,
+          unitOfMeasure: 'Item',
+        });
+      }
+    }
+    return results;
+  } catch {
+    return [];
+  }
 }
 
 function recordPlayerPlayLoyaltyTx(

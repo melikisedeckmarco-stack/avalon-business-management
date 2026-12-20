@@ -131,6 +131,12 @@ export interface SpinSettings {
   promoAutoIssueEnabled: boolean;
   promoMinPurchaseTzs: number;
   promoDefaultTokenTzs: SpinTokenAmountTzs;
+  facebookBusinessPromoEnabled: boolean;
+  facebookBusinessPromoIntervalDays: number;
+  facebookBusinessPromoPhone: string;
+  facebookBusinessPromoLocation: string;
+  lastBusinessPromoPostedAt: string | null;
+  lastBusinessPromoTheme: string | null;
   updatedAt: string;
 }
 
@@ -184,7 +190,7 @@ export interface SpinPaymentEvent {
 
 export interface FacebookPostLog {
   id: string;
-  triggerType: 'SPIN_WINNER' | 'ANIMAL_WINNER' | 'MANUAL_PROMO' | 'TEST';
+  triggerType: 'SPIN_WINNER' | 'ANIMAL_WINNER' | 'MANUAL_PROMO' | 'BUSINESS_PROMO' | 'TEST';
   message: string;
   externalPostId: string | null;
   status: 'POSTED' | 'SKIPPED_NOT_CONFIGURED' | 'FAILED';

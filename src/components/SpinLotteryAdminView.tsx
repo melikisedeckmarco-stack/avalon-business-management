@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  Clock,
   Coins,
   ExternalLink,
   Gift,
@@ -14,6 +15,7 @@ import {
   Share2,
   Smartphone,
   Sparkles,
+  Store,
   Ticket,
   Trash2,
   Trophy,
@@ -102,11 +104,28 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
   const [cfgPromoAutoIssue, setCfgPromoAutoIssue] = useState(true);
   const [cfgPromoMinPurchase, setCfgPromoMinPurchase] = useState(200);
   const [cfgPromoDefaultTier, setCfgPromoDefaultTier] = useState<SpinTokenAmountTzs>(500);
+  const [cfgFbBizPromoEnabled, setCfgFbBizPromoEnabled] = useState(true);
+  const [cfgFbBizPromoIntervalDays, setCfgFbBizPromoIntervalDays] = useState(3);
+  const [cfgFbBizPromoPhone, setCfgFbBizPromoPhone] = useState('');
+  const [cfgFbBizPromoLocation, setCfgFbBizPromoLocation] = useState('');
+  const [bizPromoTheme, setBizPromoTheme] = useState<
+    'AUTO' | 'PRODUCTS' | 'MONEY' | 'HOTSPOT' | 'PROMO'
+  >('AUTO');
+  const [bizPromoPreviewText, setBizPromoPreviewText] = useState('');
+  const [bizPromoPreviewLoading, setBizPromoPreviewLoading] = useState(false);
   const [manualPromoName, setManualPromoName] = useState('');
   const [manualPromoPhone, setManualPromoPhone] = useState('');
   const [manualPromoTier, setManualPromoTier] = useState<SpinTokenAmountTzs>(500);
   const [manualPromoSendSms, setManualPromoSendSms] = useState(true);
   const [fbPromoMessage, setFbPromoMessage] = useState('');
+  const [fbVerifyResult, setFbVerifyResult] = useState<{
+    ok: boolean;
+    pageId?: string;
+    pageName?: string;
+    category?: string;
+    followersCount?: number;
+    errorMessage?: string;
+  } | null>(null);
   const [simSmsText, setSimSmsText] = useState(
     'Confirmed. You have received Tsh 1,000.00 from 255712345678 on 19/12/26. Transaction ID: MPESA998877.'
   );
@@ -148,6 +167,10 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
     setCfgPromoAutoIssue(s.promoAutoIssueEnabled);
     setCfgPromoMinPurchase(s.promoMinPurchaseTzs);
     setCfgPromoDefaultTier(s.promoDefaultTokenTzs);
+    setCfgFbBizPromoEnabled(s.facebookBusinessPromoEnabled ?? true);
+    setCfgFbBizPromoIntervalDays(s.facebookBusinessPromoIntervalDays ?? 3);
+    setCfgFbBizPromoPhone(s.facebookBusinessPromoPhone || '');
+    setCfgFbBizPromoLocation(s.facebookBusinessPromoLocation || '');
   }, [adminState?.settings]);
 
   const hasSpinningAny = useMemo(
@@ -693,6 +716,10 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
           promoAutoIssueEnabled: cfgPromoAutoIssue,
           promoMinPurchaseTzs: cfgPromoMinPurchase,
           promoDefaultTokenTzs: cfgPromoDefaultTier,
+          facebookBusinessPromoEnabled: cfgFbBizPromoEnabled,
+          facebookBusinessPromoIntervalDays: cfgFbBizPromoIntervalDays,
+          facebookBusinessPromoPhone: cfgFbBizPromoPhone.trim() || undefined,
+          facebookBusinessPromoLocation: cfgFbBizPromoLocation.trim() || undefined,
           ...(cfgFbPageToken.trim() ? { facebookPageToken: cfgFbPageToken.trim() } : {}),
         }),
       });
@@ -746,6 +773,49 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
     }
   };
 
+  const handleFacebookVerify = async () => {
+    if (!canEditSettings) return;
+    setBusyId('fb-verify');
+    setFeedback(null);
+    setFbVerifyResult(null);
+    try {
+      const res = await authFetch('/api/spin/admin/facebook/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pageId: cfgFbPageId.trim() || undefined,
+          pageToken: cfgFbPageToken.trim() || undefined,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        pageId?: string;
+        pageName?: string;
+        category?: string;
+        followersCount?: number;
+        errorMessage?: string;
+        error?: string;
+      };
+      const verified = {
+        ok: Boolean(res.ok && data.ok),
+        pageId: data.pageId,
+        pageName: data.pageName,
+        category: data.category,
+        followersCount: data.followersCount,
+        errorMessage: data.errorMessage || data.error,
+      };
+      setFbVerifyResult(verified);
+      setFeedback({
+        kind: verified.ok ? 'ok' : 'err',
+        text: verified.ok
+          ? `Imeunganishwa na Page: ${verified.pageName} (ID: ${verified.pageId})!`
+          : verified.errorMessage || 'Imeshindwa kuthibitisha Facebook Page.',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleFacebookTestPost = async () => {
     if (!canEditSettings) return;
     setBusyId('fb-post');
@@ -775,6 +845,65 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
       await loadState();
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleFacebookBusinessPost = async (customText?: string) => {
+    if (!canEditSettings) return;
+    setBusyId('fb-biz-post');
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/spin/admin/facebook/business-post', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          theme: bizPromoTheme,
+          message: (customText ?? fbPromoMessage).trim() || undefined,
+        }),
+      });
+      const data = (await res.json()) as {
+        log?: { status: string; errorMessage?: string | null };
+        error?: string;
+        themeLabel?: string;
+      };
+      if (!res.ok || !data.log) {
+        setFeedback({
+          kind: 'err',
+          text: data.error || 'Imeshindwa kutuma tangazo la biashara la Facebook.',
+        });
+        return;
+      }
+      setFeedback({
+        kind: data.log.status === 'POSTED' ? 'ok' : 'err',
+        text:
+          data.log.status === 'POSTED'
+            ? `Tangazo la biashara (${data.themeLabel || 'Biashara'}) limetumwa Facebook!`
+            : data.log.errorMessage || `Hali: ${data.log.status}`,
+      });
+      if (data.log.status === 'POSTED') {
+        setFbPromoMessage('');
+        setBizPromoPreviewText('');
+      }
+      await loadState();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleLoadBizPromoPreview = async (theme = bizPromoTheme) => {
+    setBizPromoPreviewLoading(true);
+    try {
+      const res = await authFetch(
+        `/api/spin/admin/facebook/promo-preview?theme=${encodeURIComponent(theme)}`
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { message?: string };
+        setBizPromoPreviewText(data.message || '');
+      }
+    } catch {
+      // ignore
+    } finally {
+      setBizPromoPreviewLoading(false);
     }
   };
 
@@ -2136,7 +2265,7 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                   disabled={!canEditSettings}
                   value={cfgFbPageId}
                   onChange={(e) => setCfgFbPageId(e.target.value)}
-                  placeholder="Facebook Page ID"
+                  placeholder="Page ID au link (mfano 1234567890)"
                   className="h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
                 />
                 <input
@@ -2147,10 +2276,113 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                   placeholder={
                     adminState?.settings.hasFacebookToken
                       ? 'Weka mpya tu kama unabadilisha token'
-                      : 'Meta Page Access Token'
+                      : 'Meta Page Access Token (EAAB...)'
                   }
                   className="h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
                 />
+              </div>
+
+              {canEditSettings && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    disabled={busyId === 'fb-verify'}
+                    onClick={() => void handleFacebookVerify()}
+                    className="h-9 px-3.5 rounded-xl border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 text-blue-700" />
+                    <span>
+                      {busyId === 'fb-verify'
+                        ? t('Inakagua...', 'Checking...')
+                        : t('Kagua Muunganisho wa Page', 'Verify Page Connection')}
+                    </span>
+                  </button>
+                  <span className="text-[11px] text-slate-500">
+                    {t(
+                      'Inahitaji ruhusa za pages_manage_posts & pages_read_engagement.',
+                      'Requires pages_manage_posts & pages_read_engagement.'
+                    )}
+                  </span>
+                </div>
+              )}
+
+              {fbVerifyResult && (
+                <div
+                  className={`rounded-xl px-3 py-2 text-xs font-semibold border ${
+                    fbVerifyResult.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-red-50 border-red-200 text-red-800'
+                  }`}
+                >
+                  {fbVerifyResult.ok
+                    ? `${fbVerifyResult.pageName} (ID: ${fbVerifyResult.pageId})${fbVerifyResult.category ? ` · ${fbVerifyResult.category}` : ''}`
+                    : fbVerifyResult.errorMessage}
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-slate-100 space-y-2">
+                <div className="flex items-center gap-1.5 text-xs font-extrabold text-royal-950">
+                  <Store className="w-3.5 h-3.5 text-blue-700" />
+                  <span>{t('Matangazo ya Kiotomatiki ya Biashara (Kila Siku 3)', 'Automated Recurring Business Posts')}</span>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={!canEditSettings}
+                    checked={cfgFbBizPromoEnabled}
+                    onChange={(e) => setCfgFbBizPromoEnabled(e.target.checked)}
+                  />
+                  <span>
+                    {t(
+                      'Tuma matangazo ya bidhaa na huduma za AVALON kiotomatiki Meta/Facebook',
+                      'Auto-post AVALON products & services to Facebook'
+                    )}
+                  </span>
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      {t('Muda (Siku)', 'Interval (Days)')}
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={30}
+                      disabled={!canEditSettings || !cfgFbBizPromoEnabled}
+                      value={cfgFbBizPromoIntervalDays}
+                      onChange={(e) => setCfgFbBizPromoIntervalDays(Number(e.target.value))}
+                      className="w-full h-9 px-3 rounded-xl border border-slate-300 font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      {t('Simu / WhatsApp', 'Contact Phone')}
+                    </label>
+                    <input
+                      type="text"
+                      disabled={!canEditSettings || !cfgFbBizPromoEnabled}
+                      value={cfgFbBizPromoPhone}
+                      onChange={(e) => setCfgFbBizPromoPhone(e.target.value)}
+                      placeholder="0613601119"
+                      className="w-full h-9 px-3 rounded-xl border border-slate-300 font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      {t('Mahali / Eneo', 'Location / Office')}
+                    </label>
+                    <input
+                      type="text"
+                      disabled={!canEditSettings || !cfgFbBizPromoEnabled}
+                      value={cfgFbBizPromoLocation}
+                      onChange={(e) => setCfgFbBizPromoLocation(e.target.value)}
+                      placeholder="AVALON Business Center"
+                      className="w-full h-9 px-3 rounded-xl border border-slate-300 text-xs"
+                    />
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -2230,32 +2462,163 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
           {/* Right: Facebook Manual Test Post + Logs + Loyalty Leaderboard */}
           <div className="lg:col-span-6 space-y-5">
             <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-base font-extrabold text-royal-950">
                   {t('Tangaza Kwenye Facebook Page Sasa', 'Facebook Page Promo & Logs')}
                 </h2>
+                <span
+                  className={`text-[11px] font-extrabold px-2.5 py-0.5 rounded-full border ${
+                    adminState?.settings?.facebookBusinessPromoEnabled &&
+                    adminState?.settings?.facebookAutoPostEnabled
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                      : 'bg-slate-100 border-slate-200 text-slate-600'
+                  }`}
+                >
+                  {adminState?.settings?.facebookBusinessPromoEnabled &&
+                  adminState?.settings?.facebookAutoPostEnabled
+                    ? `Auto: Kila siku ${adminState.settings.facebookBusinessPromoIntervalDays}`
+                    : 'Auto-Post: Imezimwa'}
+                </span>
               </div>
+
+              {/* Status and Last Sent info */}
+              <div className="bg-slate-50 rounded-xl p-3 border border-slate-200 text-xs space-y-1">
+                <div className="flex flex-wrap items-center justify-between text-slate-600">
+                  <span>{t('Tangazo lililopita la biashara:', 'Last business post:')}</span>
+                  <span className="font-bold text-slate-900 font-mono">
+                    {adminState?.settings?.lastBusinessPromoPostedAt
+                      ? new Date(
+                          adminState.settings.lastBusinessPromoPostedAt
+                        ).toLocaleString()
+                      : t('Bado halijatumwa', 'Not yet sent')}
+                  </span>
+                </div>
+                {adminState?.settings?.lastBusinessPromoTheme && (
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>{t('Mada iliyotangazwa:', 'Last theme:')}</span>
+                    <span className="font-semibold text-blue-700">
+                      {adminState.settings.lastBusinessPromoTheme}
+                    </span>
+                  </div>
+                )}
+              </div>
+
               {canEditSettings && (
-                <div className="space-y-2">
-                  <textarea
-                    rows={2}
-                    value={fbPromoMessage}
-                    onChange={(e) => setFbPromoMessage(e.target.value)}
-                    placeholder={t(
-                      'Andika tangazo fupi la AVALON au acha wazi kutuma tangazo la jaribio...',
-                      'Write promo text or leave blank to send a test post...'
-                    )}
-                    className="w-full p-3 rounded-xl border border-slate-300 text-xs"
-                  />
-                  <button
-                    type="button"
-                    disabled={busyId === 'fb-post'}
-                    onClick={() => void handleFacebookTestPost()}
-                    className="h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Share2 className="w-3.5 h-3.5" />
-                    <span>{t('Tuma Kwenye Facebook Page', 'Post to Facebook Page')}</span>
-                  </button>
+                <div className="space-y-3 pt-1">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      {t('Chagua Mada ya Tangazo:', 'Select Post Theme:')}
+                    </label>
+                    <select
+                      value={bizPromoTheme}
+                      onChange={(e) => {
+                        const nextTheme = e.target.value as typeof bizPromoTheme;
+                        setBizPromoTheme(nextTheme);
+                        void handleLoadBizPromoPreview(nextTheme);
+                      }}
+                      className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs font-semibold bg-white cursor-pointer"
+                    >
+                      <option value="AUTO">
+                        🔄 {t('Zungusha Kiotomatiki (Bidhaa → Fedha → Hotspot → Ofa)', 'Auto-Rotate Themes')}
+                      </option>
+                      <option value="PRODUCTS">
+                        🛍️ {t('1. Bidhaa na Vifaa vya Dukani (Vitu & Bei)', '1. Products & Retail Store')}
+                      </option>
+                      <option value="MONEY">
+                        💼 {t('2. Huduma za Fedha & Mawakala (M-Pesa, Benki, n.k.)', '2. Money & Agency Banking')}
+                      </option>
+                      <option value="HOTSPOT">
+                        📶 {t('3. Wi-Fi Hotspot ya Kasi (Vifurushi & Vocha)', '3. High-Speed Wi-Fi Hotspot')}
+                      </option>
+                      <option value="PROMO">
+                        🎁 {t('4. Zawadi & Promosheni za Spin', '4. Perks & Spin Lottery Rewards')}
+                      </option>
+                    </select>
+                  </div>
+
+                  {/* Preview & Instant Business Post */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={bizPromoPreviewLoading}
+                      onClick={() => void handleLoadBizPromoPreview()}
+                      className="h-9 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 text-slate-500 ${
+                          bizPromoPreviewLoading ? 'animate-spin' : ''
+                        }`}
+                      />
+                      <span>{t('Kagua Muhtasari (Preview)', 'Preview Post Text')}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={busyId === 'fb-biz-post'}
+                      onClick={() => void handleFacebookBusinessPost(bizPromoPreviewText || undefined)}
+                      className="h-9 px-3.5 rounded-xl bg-royal-950 hover:bg-royal-900 text-amber-400 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+                    >
+                      <Store className="w-3.5 h-3.5 text-amber-400" />
+                      <span>
+                        {busyId === 'fb-biz-post'
+                          ? t('Inatuma Biashara...', 'Posting Business...')
+                          : t('Tuma Tangazo la Biashara Sasa', 'Post Business Promo Now')}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Preview text area (editable before send) */}
+                  {bizPromoPreviewText && (
+                    <div className="space-y-1.5 bg-blue-50/60 border border-blue-200 rounded-xl p-3">
+                      <div className="flex items-center justify-between text-[11px] font-bold text-blue-900">
+                        <span>{t('Muhtasari wa Tangazo litakalotumwa:', 'Promo Message Preview:')}</span>
+                        <button
+                          type="button"
+                          onClick={() => setBizPromoPreviewText('')}
+                          className="text-slate-500 hover:text-red-600 cursor-pointer"
+                        >
+                          {t('Funga', 'Close')}
+                        </button>
+                      </div>
+                      <textarea
+                        rows={6}
+                        value={bizPromoPreviewText}
+                        onChange={(e) => setBizPromoPreviewText(e.target.value)}
+                        className="w-full p-2.5 rounded-lg border border-blue-200 bg-white text-xs font-sans text-slate-800"
+                      />
+                      <p className="text-[10px] text-blue-700 font-medium">
+                        {t(
+                          'Unaweza kuhariri ujumbe huu kabla ya kubonyeza "Tuma Tangazo la Biashara Sasa".',
+                          'You can edit this text directly before clicking "Post Business Promo Now".'
+                        )}
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                    <label className="block text-[11px] font-semibold text-slate-600">
+                      {t('Au andika ujumbe wowote maalum wa tangazo:', 'Or write custom announcement text:')}
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={fbPromoMessage}
+                      onChange={(e) => setFbPromoMessage(e.target.value)}
+                      placeholder={t(
+                        'Andika tangazo fupi au acha wazi kutuma jaribio...',
+                        'Write custom text or leave blank for quick test...'
+                      )}
+                      className="w-full p-3 rounded-xl border border-slate-300 text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={busyId === 'fb-post'}
+                      onClick={() => void handleFacebookTestPost()}
+                      className="h-9 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>{t('Tuma Ujumbe Huu Kwenye Facebook', 'Post Custom/Test Message')}</span>
+                    </button>
+                  </div>
                 </div>
               )}
 

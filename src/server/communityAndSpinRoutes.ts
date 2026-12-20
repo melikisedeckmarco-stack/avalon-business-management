@@ -58,7 +58,11 @@ import { resolveClientIp } from './authSecurity.ts';
 import {
   announceAnimalWinnerToFacebook,
   announceSpinWinnerToFacebook,
+  generateBusinessPromoText,
+  normalizeFacebookPageId,
+  publishBusinessPromoToFacebook,
   publishFacebookPagePost,
+  verifyFacebookPageConnection,
 } from './facebookAutoPoster.ts';
 
 interface AuthedRequest extends express.Request {
@@ -1021,7 +1025,9 @@ export function registerCommunityAndSpinRoutes(
           ? body.facebookAutoPostEnabled
           : undefined,
       facebookPageId:
-        typeof body.facebookPageId === 'string' ? body.facebookPageId : undefined,
+        typeof body.facebookPageId === 'string'
+          ? normalizeFacebookPageId(body.facebookPageId)
+          : undefined,
       facebookPageToken:
         typeof body.facebookPageToken === 'string' ? body.facebookPageToken : undefined,
       clearFacebookToken: Boolean(body.clearFacebookToken),
@@ -1036,6 +1042,22 @@ export function registerCommunityAndSpinRoutes(
       promoDefaultTokenTzs:
         typeof body.promoDefaultTokenTzs === 'number'
           ? body.promoDefaultTokenTzs
+          : undefined,
+      facebookBusinessPromoEnabled:
+        typeof body.facebookBusinessPromoEnabled === 'boolean'
+          ? body.facebookBusinessPromoEnabled
+          : undefined,
+      facebookBusinessPromoIntervalDays:
+        typeof body.facebookBusinessPromoIntervalDays === 'number'
+          ? body.facebookBusinessPromoIntervalDays
+          : undefined,
+      facebookBusinessPromoPhone:
+        typeof body.facebookBusinessPromoPhone === 'string'
+          ? body.facebookBusinessPromoPhone.trim()
+          : undefined,
+      facebookBusinessPromoLocation:
+        typeof body.facebookBusinessPromoLocation === 'string'
+          ? body.facebookBusinessPromoLocation.trim()
           : undefined,
     });
 
@@ -1178,6 +1200,86 @@ export function registerCommunityAndSpinRoutes(
       });
 
       res.json({ log });
+    }
+  );
+
+  app.post(
+    '/api/spin/admin/facebook/verify',
+    requireAuth,
+    async (req: AuthedRequest, res) => {
+      const actor = req.authUser!;
+      if (!isManagerOrOwner(actor)) {
+        res.status(403).json({
+          error: 'Mmiliki au Meneja pekee anaweza kukagua muunganisho wa Facebook.',
+        });
+        return;
+      }
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+        string,
+        unknown
+      >;
+      const pageId = asStr(body.pageId).trim() || undefined;
+      const pageToken = asStr(body.pageToken).trim() || undefined;
+      const verification = await verifyFacebookPageConnection({ pageId, pageToken });
+      res.status(verification.ok ? 200 : 400).json(verification);
+    }
+  );
+
+  app.get(
+    '/api/spin/admin/facebook/promo-preview',
+    requireAuth,
+    (req: AuthedRequest, res) => {
+      const actor = req.authUser!;
+      if (!isManagerOrOwner(actor)) {
+        res.status(403).json({ error: 'Ruhusa ya kiutawala inahitajika.' });
+        return;
+      }
+      const themeParam = asStr(req.query.theme).trim() || undefined;
+      const preview = generateBusinessPromoText(themeParam);
+      const settings = getSpinSettings();
+      res.json({
+        ...preview,
+        lastPostedAt: settings.lastBusinessPromoPostedAt,
+        lastTheme: settings.lastBusinessPromoTheme,
+        intervalDays: settings.facebookBusinessPromoIntervalDays,
+        autoEnabled:
+          settings.facebookBusinessPromoEnabled &&
+          settings.facebookAutoPostEnabled &&
+          settings.hasFacebookToken,
+      });
+    }
+  );
+
+  app.post(
+    '/api/spin/admin/facebook/business-post',
+    requireAuth,
+    async (req: AuthedRequest, res) => {
+      const actor = req.authUser!;
+      if (!isManagerOrOwner(actor)) {
+        res.status(403).json({
+          error: 'Mmiliki au Meneja pekee anaweza kutuma tangazo la biashara la Facebook.',
+        });
+        return;
+      }
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+        string,
+        unknown
+      >;
+      const theme = asStr(body.theme).trim() || undefined;
+      const customMessage = asStr(body.message).trim() || undefined;
+
+      const result = await publishBusinessPromoToFacebook({
+        theme,
+        customMessage,
+        forceEvenIfAutoDisabled: true,
+      });
+
+      broadcastLiveEvent({
+        type: 'spin:updated',
+        serverTime: new Date().toISOString(),
+      });
+
+      res.json(result);
     }
   );
 
