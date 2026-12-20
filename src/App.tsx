@@ -2010,7 +2010,14 @@ export default function App() {
   if (isWifiPortalRoute) {
     return (
       <>
-        <PublicWifiPortal />
+        <PublicWifiPortal
+          onBackHome={() => {
+            setIsWifiPortalRoute(false);
+            if (typeof window !== 'undefined') {
+              window.history.pushState({}, '', '/');
+            }
+          }}
+        />
         <PWAOfflineBanner isOffline={isOffline} />
       </>
     );

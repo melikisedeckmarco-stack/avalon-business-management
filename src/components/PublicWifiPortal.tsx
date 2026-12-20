@@ -14,6 +14,7 @@ import {
   User,
   Wifi,
   AlertCircle,
+  ArrowLeft,
 } from 'lucide-react';
 import avalonEagleLogo from '../assets/avalon-eagle.png';
 import { useLanguage } from '../i18n';
@@ -87,7 +88,11 @@ function formatDurationLabel(minutes: number, lang: 'sw' | 'en'): string {
   return lang === 'sw' ? `Dakika ${minutes}` : `${minutes} Min`;
 }
 
-export const PublicWifiPortal: React.FC = () => {
+interface PublicWifiPortalProps {
+  onBackHome?: () => void;
+}
+
+export const PublicWifiPortal: React.FC<PublicWifiPortalProps> = ({ onBackHome }) => {
   const { lang, setLang, t } = useLanguage();
   const [tab, setTab] = useState<'BUY' | 'CHECK'>('BUY');
   const [portalInfo, setPortalInfo] = useState<PortalInfoResponse | null>(null);
@@ -355,21 +360,33 @@ export const PublicWifiPortal: React.FC = () => {
       {/* Hardened Public Customer Header (ZERO employee login links or admin menus) */}
       <header className="bg-[#071942] text-white border-b border-amber-400/30 px-4 py-3.5 sticky top-0 z-30 shadow-md">
         <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <img
-              src={avalonEagleLogo}
-              alt="AVALON WI-FI"
-              className="w-9 h-9 rounded-xl border border-amber-400/60 object-cover shrink-0"
-            />
-            <div className="min-w-0">
-              <div className="font-display font-extrabold text-amber-400 text-sm sm:text-base tracking-wide truncate flex items-center gap-1.5">
-                <Wifi className="w-4 h-4 shrink-0" />
-                <span>AVALON WI-FI PORTAL</span>
-              </div>
-              <div className="text-[11px] text-blue-200 truncate">
-                {activeRouter
-                  ? `${activeRouter.ssid} · ${t('Mtandao wa Kasi', 'High-Speed Hotspot')}`
-                  : t('Nunua Vocha na Unganisha Intaneti', 'Buy Wi-Fi Voucher & Connect')}
+          <div className="flex items-center gap-3 min-w-0">
+            {onBackHome && (
+              <button
+                type="button"
+                onClick={onBackHome}
+                className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span className="hidden sm:inline">{t('Rudi Mwanzo', 'Back Home')}</span>
+              </button>
+            )}
+            <div className="flex items-center gap-2.5 min-w-0">
+              <img
+                src={avalonEagleLogo}
+                alt="AVALON WI-FI"
+                className="w-9 h-9 rounded-xl border border-amber-400/60 object-cover shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="font-display font-extrabold text-amber-400 text-sm sm:text-base tracking-wide truncate flex items-center gap-1.5">
+                  <Wifi className="w-4 h-4 shrink-0" />
+                  <span>AVALON WI-FI PORTAL</span>
+                </div>
+                <div className="text-[11px] text-blue-200 truncate">
+                  {activeRouter
+                    ? `${activeRouter.ssid} · ${t('Mtandao wa Kasi', 'High-Speed Hotspot')}`
+                    : t('Nunua Vocha na Unganisha Intaneti', 'Buy Wi-Fi Voucher & Connect')}
+                </div>
               </div>
             </div>
           </div>
