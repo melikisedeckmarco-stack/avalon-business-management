@@ -23,18 +23,22 @@ import {
   deleteCommunityComment,
   deleteCommunityPost,
   enqueueOutboxMessage,
+  findPromoSpinTokenByCode,
   getAdminSpinState,
   getPlayerLoyaltyByPhone,
   getPublicSpinState,
   getSpinSettings,
+  issuePromoSpinToken,
   listAnimalBetsByPhone,
   listCommunityPosts,
+  listPromoSpinTokensByPhone,
   listSpinApplicationsByPhone,
   markAnimalRoundPayoutsPaid,
   markSpinGroupPayoutPaid,
   parseMobileMoneySms,
   processIncomingSpinPayment,
   redeemFreeSpinTokenApplication,
+  redeemPromoSpinTokenToGroup,
   rejectAnimalSpinBet,
   rejectSpinApplication,
   startAnimalRoundSpin,
@@ -604,6 +608,79 @@ export function registerCommunityAndSpinRoutes(
     res.status(201).json({ application });
   });
 
+  app.get('/api/public/spin/promo-check', (req, res) => {
+    const code = asStr(req.query.code).trim().toUpperCase();
+    const phone = normalizePhone(req.query.phone);
+
+    if (!code && !hasValidPhoneDigits(phone)) {
+      res.status(400).json({
+        error: 'Weka kodi ya Promo Token (mfano PRM-123456) au namba yako ya simu.',
+      });
+      return;
+    }
+
+    const promoToken = code ? findPromoSpinTokenByCode(code) : null;
+    const promoTokens = hasValidPhoneDigits(phone) ? listPromoSpinTokensByPhone(phone) : [];
+    if (code && !promoToken) {
+      res.status(404).json({
+        error: 'Promo Spin Token yenye kodi hiyo haikupatikana. Hakikisha umeandika kwa usahihi.',
+      });
+      return;
+    }
+
+    res.json({ promoToken, promoTokens });
+  });
+
+  app.post('/api/public/spin/promo-redeem', (req, res) => {
+    const ip = resolveClientIp(req);
+    if (!checkRateLimit(`spin-promo-redeem:${ip}`, 20, 10 * 60_000)) {
+      res.status(429).json({
+        error: 'Majaribio mengi kwa muda mfupi. Tafadhali subiri kidogo.',
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const promoCode = asStr(body.promoCode || body.code).trim().toUpperCase();
+    const customerName = asStr(body.customerName).trim();
+
+    if (!promoCode || promoCode.length < 5) {
+      res.status(400).json({ error: 'Weka kodi sahihi ya Promo Spin Token (mfano PRM-123456).' });
+      return;
+    }
+
+    try {
+      const redeemed = redeemPromoSpinTokenToGroup({ promoCode, customerName });
+
+      appendMoneyAuditDirect({
+        userId: 'system-promo',
+        userName: 'Promosheni ya Ununuzi',
+        userRole: 'MANAGER',
+        branchId: 'ALL',
+        deviceId: 'public-promo',
+        action: 'PROMO_SPIN_TOKEN_REDEEMED',
+        summary: `Customer ${redeemed.application.customerName} (${redeemed.application.customerPhone}) redeemed Promo Token ${redeemed.promoToken.promoCode} (${formatTzs(redeemed.promoToken.tokenAmountTzs)}) directly into ${redeemed.group.groupLabel}`,
+        severity: 'INFO',
+      });
+
+      broadcastLiveEvent({
+        type: 'spin:updated',
+        groupId: redeemed.group.id,
+        groupLabel: redeemed.group.groupLabel,
+        serverTime: new Date().toISOString(),
+      });
+
+      res.status(201).json(redeemed);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Imeshindwa kutumia Promo Spin Token.',
+      });
+    }
+  });
+
   app.get('/api/public/spin/my-requests', (req, res) => {
     const phone = normalizePhone(req.query.phone);
     if (!hasValidPhoneDigits(phone)) {
@@ -613,7 +690,8 @@ export function registerCommunityAndSpinRoutes(
     const applications = listSpinApplicationsByPhone(phone);
     const animalBets = listAnimalBetsByPhone(phone);
     const loyalty = getPlayerLoyaltyByPhone(phone);
-    res.json({ applications, animalBets, loyalty });
+    const promoTokens = listPromoSpinTokensByPhone(phone);
+    res.json({ applications, animalBets, loyalty, promoTokens });
   });
 
   app.post('/api/public/animal-spin/bet', (req, res) => {
@@ -941,6 +1019,18 @@ export function registerCommunityAndSpinRoutes(
       facebookPageToken:
         typeof body.facebookPageToken === 'string' ? body.facebookPageToken : undefined,
       clearFacebookToken: Boolean(body.clearFacebookToken),
+      promoAutoIssueEnabled:
+        typeof body.promoAutoIssueEnabled === 'boolean'
+          ? body.promoAutoIssueEnabled
+          : undefined,
+      promoMinPurchaseTzs:
+        typeof body.promoMinPurchaseTzs === 'number'
+          ? body.promoMinPurchaseTzs
+          : undefined,
+      promoDefaultTokenTzs:
+        typeof body.promoDefaultTokenTzs === 'number'
+          ? body.promoDefaultTokenTzs
+          : undefined,
     });
 
     appendMoneyAuditDirect({
@@ -950,7 +1040,7 @@ export function registerCommunityAndSpinRoutes(
       branchId: actor.branchId || 'ALL',
       deviceId: req.authDeviceId || actor.deviceId,
       action: 'SPIN_SETTINGS_UPDATED',
-      summary: `Updated Spin settings: fee=${settings.commissionPercent}%, animalFee=${settings.animalCommissionPercent}%, cooldown=${settings.cooldownRounds}, loyalty=${settings.loyaltyThresholdPlays}, lipaNamba=${settings.lipaNambaNumber}, fbAuto=${settings.facebookAutoPostEnabled}`,
+      summary: `Updated Spin settings: fee=${settings.commissionPercent}%, animalFee=${settings.animalCommissionPercent}%, cooldown=${settings.cooldownRounds}, loyalty=${settings.loyaltyThresholdPlays}, promoAuto=${settings.promoAutoIssueEnabled}, promoMin=${settings.promoMinPurchaseTzs}, promoTier=${settings.promoDefaultTokenTzs}`,
       severity: 'INFO',
     });
 
@@ -961,6 +1051,83 @@ export function registerCommunityAndSpinRoutes(
     });
 
     res.json({ settings });
+  });
+
+  app.post('/api/spin/admin/promo-tokens/issue', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Auditor accounts are strictly read-only.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const customerName = asStr(body.customerName).trim() || 'Mteja wa Promosheni';
+    const customerPhone = normalizePhone(body.customerPhone);
+    const purchaseAmountTzs = Math.max(0, Math.round(Number(body.purchaseAmountTzs ?? 0)));
+    const rawTier = Number(body.tokenAmountTzs);
+    const tokenAmountTzs = ALLOWED_SPIN_TOKENS.includes(rawTier as SpinTokenAmountTzs)
+      ? (rawTier as SpinTokenAmountTzs)
+      : undefined;
+    const sourceRef =
+      asStr(body.sourceRef).trim() || `MAN-${Date.now().toString().slice(-8)}-${crypto.randomInt(100, 999)}`;
+    const sendSms = Boolean(body.sendSms);
+
+    if (!hasValidPhoneDigits(customerPhone)) {
+      res.status(400).json({ error: 'Weka namba sahihi ya simu ya mteja.' });
+      return;
+    }
+
+    const promoToken = issuePromoSpinToken({
+      sourceType: 'MANUAL_PROMO',
+      sourceRef,
+      customerName,
+      customerPhone,
+      purchaseAmountTzs,
+      tokenAmountTzs,
+      issuedByName: actor.name,
+      forceIssue: true,
+    });
+
+    if (!promoToken) {
+      res.status(400).json({ error: 'Imeshindwa kutengeneza Promo Spin Token.' });
+      return;
+    }
+
+    if (sendSms) {
+      enqueueOutboxMessage({
+        channel: 'SMS',
+        recipient: customerPhone,
+        subject: `AVALON Promo Spin Token ${promoToken.promoCode}`,
+        body: `Hongera ${customerName}! Umepokea Promo Spin Token ya BURE yenye thamani ya ${formatTzs(promoToken.tokenAmountTzs)}! Kodi yako: ${promoToken.promoCode}. Ingia ukurasa wa /spin kucheza bure sasa!`,
+        relatedEntityType: 'PROMO_SPIN_TOKEN',
+        relatedEntityId: promoToken.id,
+        messageKind: 'GENERAL',
+        branchId: actor.branchId ?? null,
+        createdByUserId: actor.id,
+        createdByName: actor.name,
+      });
+    }
+
+    appendMoneyAuditDirect({
+      userId: actor.id,
+      userName: actor.name,
+      userRole: actor.role,
+      branchId: actor.branchId || 'ALL',
+      deviceId: req.authDeviceId || actor.deviceId,
+      action: 'PROMO_SPIN_TOKEN_ISSUED',
+      summary: `Issued Manual Promo Spin Token ${promoToken.promoCode} (${formatTzs(promoToken.tokenAmountTzs)}) to ${customerName} (${customerPhone})`,
+      severity: 'INFO',
+    });
+
+    broadcastLiveEvent({
+      type: 'spin:updated',
+      serverTime: new Date().toISOString(),
+    });
+
+    res.status(201).json({ promoToken });
   });
 
   app.post(

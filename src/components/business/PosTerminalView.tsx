@@ -85,7 +85,14 @@ interface PosTerminalViewProps {
     receiptDiscountValue: number;
     payments: PosPaymentSplit[];
     notes: string;
-  }) => Promise<{ ok: boolean; error?: string; sale?: PosSale; queued?: boolean }>;
+    customerPhone?: string;
+  }) => Promise<{
+    ok: boolean;
+    error?: string;
+    sale?: PosSale;
+    queued?: boolean;
+    promoSpinToken?: { promoCode: string; tokenAmountTzs: number } | null;
+  }>;
   onCancelHeldTicket: (saleId: string, reason: string) => Promise<{ ok: boolean; error?: string }>;
   onRefundSale: (
     saleId: string,
@@ -214,6 +221,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
   const [resumedHeldSaleId, setResumedHeldSaleId] = useState<string | undefined>(undefined);
   const [ticketName, setTicketName] = useState('');
   const [customerId, setCustomerId] = useState<string>('');
+  const [walkInCustomerPhone, setWalkInCustomerPhone] = useState('');
   const [receiptDiscountType, setReceiptDiscountType] = useState<'NONE' | 'PERCENT' | 'FIXED'>('NONE');
   const [receiptDiscountValue, setReceiptDiscountValue] = useState<number>(0);
   const [notes, setNotes] = useState('');
@@ -251,6 +259,10 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
 
   // Receipt Print/Share Modal & Optional Customer Contact
   const [receiptModalSale, setReceiptModalSale] = useState<PosSale | null>(null);
+  const [receiptPromoToken, setReceiptPromoToken] = useState<{
+    promoCode: string;
+    tokenAmountTzs: number;
+  } | null>(null);
   const [copiedReceipt, setCopiedReceipt] = useState(false);
   const [receiptCustomerPhone, setReceiptCustomerPhone] = useState('');
   const [receiptCustomerEmail, setReceiptCustomerEmail] = useState('');
@@ -643,6 +655,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
     setResumedHeldSaleId(undefined);
     setTicketName('');
     setCustomerId('');
+    setWalkInCustomerPhone('');
     setReceiptDiscountType('NONE');
     setReceiptDiscountValue(0);
     setNotes('');
@@ -669,6 +682,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
     setSubmitting(true);
     setFeedback(null);
 
+    const cleanWalkInPhone = walkInCustomerPhone.trim();
     const res = await onCompleteOrHoldSale({
       mode,
       heldSaleId: resumedHeldSaleId,
@@ -690,6 +704,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
       receiptDiscountValue,
       payments: mode === 'HOLD' ? [] : paymentSplits.filter((p) => p.amountTzs > 0),
       notes,
+      customerPhone: cleanWalkInPhone || undefined,
     });
 
     setSubmitting(false);
@@ -713,13 +728,17 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
       const matchedCust = res.sale.customerId
         ? state.customers.find((c) => c.id === res.sale!.customerId)
         : undefined;
-      setReceiptCustomerPhone(matchedCust?.phone || '');
+      setReceiptCustomerPhone(matchedCust?.phone || cleanWalkInPhone || '');
       setReceiptCustomerEmail(matchedCust?.email || '');
+      setReceiptPromoToken(res.promoSpinToken ?? null);
       setReceiptSendNotice(null);
       setReceiptModalSale(res.sale);
+      const promoNotice = res.promoSpinToken
+        ? ` | Promo Spin Token: ${res.promoSpinToken.promoCode} (${formatTzs(res.promoSpinToken.tokenAmountTzs)})`
+        : '';
       setFeedback({
         type: 'ok',
-        text: `Receipt ${res.sale.receiptNumber} completed (${formatTzs(res.sale.totalTzs)}).`,
+        text: `Receipt ${res.sale.receiptNumber} completed (${formatTzs(res.sale.totalTzs)}).${promoNotice}`,
       });
     }
   };
@@ -1279,6 +1298,16 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                 className="h-10 px-2.5 rounded-xl border border-slate-200 text-slate-800"
               />
             </div>
+
+            {!customerId && (
+              <input
+                type="tel"
+                value={walkInCustomerPhone}
+                onChange={(e) => setWalkInCustomerPhone(e.target.value)}
+                placeholder="Namba ya simu ya mteja (Hiari — kupokea Promo Spin Token ya bure)"
+                className="w-full h-9 px-2.5 rounded-xl border border-slate-200 font-mono text-xs text-slate-800"
+              />
+            )}
 
             {selectedCustomer && (
               <div className="text-[11px] bg-blue-50/70 border border-blue-100 rounded-xl px-3 py-2 text-royal-900 flex items-center justify-between gap-2">
@@ -2351,6 +2380,20 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                   </div>
                 )}
               </div>
+
+              {receiptPromoToken && (
+                <div className="mt-2 rounded-lg bg-amber-50 border border-amber-300 px-3 py-2 text-center text-[11px] text-[#071942]">
+                  <div className="font-extrabold uppercase tracking-wider text-amber-800">
+                    ZAWADI YA PROMO SPIN TOKEN (BURE)
+                  </div>
+                  <div className="font-mono text-sm font-black mt-0.5">
+                    {receiptPromoToken.promoCode} &middot; {formatTzs(receiptPromoToken.tokenAmountTzs)}
+                  </div>
+                  <div className="text-[10px] text-slate-600">
+                    Kagua na tumia bure kwenye ukurasa wa /spin!
+                  </div>
+                </div>
+              )}
 
               <div className="text-center text-[10px] text-slate-500 pt-2 border-t border-dashed border-slate-300">
                 Cashier: {receiptModalSale.cashierName} · Customer:{' '}

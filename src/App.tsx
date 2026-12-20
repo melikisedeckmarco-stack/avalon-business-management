@@ -1901,7 +1901,14 @@ export default function App() {
       pointsUsed?: number;
     }>;
     notes: string;
-  }): Promise<{ ok: boolean; error?: string; sale?: PosSale; queued?: boolean }> => {
+    customerPhone?: string;
+  }): Promise<{
+    ok: boolean;
+    error?: string;
+    sale?: PosSale;
+    queued?: boolean;
+    promoSpinToken?: { promoCode: string; tokenAmountTzs: number } | null;
+  }> => {
     if (!user) return { ok: false, error: 'Not signed in.' };
 
     const idemKey = `pos-${payload.branchId}-${Date.now()}-${Math.floor(
@@ -1937,12 +1944,19 @@ export default function App() {
       return { ok: true, queued: true };
     }
 
-    const res = await bizRequest<{ sale: PosSale }>('/api/business/sales', 'POST', {
+    const res = await bizRequest<{
+      sale: PosSale;
+      promoSpinToken?: { promoCode: string; tokenAmountTzs: number } | null;
+    }>('/api/business/sales', 'POST', {
       ...payload,
       idempotencyKey: idemKey,
     });
     if (!res.ok) return { ok: false, error: res.error };
-    return { ok: true, sale: res.data?.sale };
+    return {
+      ok: true,
+      sale: res.data?.sale,
+      promoSpinToken: res.data?.promoSpinToken ?? null,
+    };
   };
 
   const handleRetryFailedPosSale = async (

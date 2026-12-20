@@ -13,6 +13,7 @@ import {
   Share2,
   Smartphone,
   Sparkles,
+  Ticket,
   Trophy,
   UserPlus,
   Users,
@@ -89,6 +90,13 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
   const [cfgFbAutoPost, setCfgFbAutoPost] = useState(false);
   const [cfgFbPageId, setCfgFbPageId] = useState('');
   const [cfgFbPageToken, setCfgFbPageToken] = useState('');
+  const [cfgPromoAutoIssue, setCfgPromoAutoIssue] = useState(true);
+  const [cfgPromoMinPurchase, setCfgPromoMinPurchase] = useState(200);
+  const [cfgPromoDefaultTier, setCfgPromoDefaultTier] = useState<SpinTokenAmountTzs>(500);
+  const [manualPromoName, setManualPromoName] = useState('');
+  const [manualPromoPhone, setManualPromoPhone] = useState('');
+  const [manualPromoTier, setManualPromoTier] = useState<SpinTokenAmountTzs>(500);
+  const [manualPromoSendSms, setManualPromoSendSms] = useState(true);
   const [fbPromoMessage, setFbPromoMessage] = useState('');
   const [simSmsText, setSimSmsText] = useState(
     'Confirmed. You have received Tsh 1,000.00 from 255712345678 on 19/12/26. Transaction ID: MPESA998877.'
@@ -128,6 +136,9 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
     setCfgAutoApproveSms(s.autoApproveSmsPayments);
     setCfgFbAutoPost(s.facebookAutoPostEnabled);
     setCfgFbPageId(s.facebookPageId);
+    setCfgPromoAutoIssue(s.promoAutoIssueEnabled);
+    setCfgPromoMinPurchase(s.promoMinPurchaseTzs);
+    setCfgPromoDefaultTier(s.promoDefaultTokenTzs);
   }, [adminState?.settings]);
 
   const hasSpinningAny = useMemo(
@@ -500,6 +511,9 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
           autoApproveSmsPayments: cfgAutoApproveSms,
           facebookAutoPostEnabled: cfgFbAutoPost,
           facebookPageId: cfgFbPageId,
+          promoAutoIssueEnabled: cfgPromoAutoIssue,
+          promoMinPurchaseTzs: cfgPromoMinPurchase,
+          promoDefaultTokenTzs: cfgPromoDefaultTier,
           ...(cfgFbPageToken.trim() ? { facebookPageToken: cfgFbPageToken.trim() } : {}),
         }),
       });
@@ -510,6 +524,43 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
       }
       setCfgFbPageToken('');
       setFeedback({ kind: 'ok', text: 'Mipangilio imehifadhiwa kikamilifu.' });
+      await loadState();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleIssueManualPromoToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isReadOnly) return;
+    setBusyId('issue-promo');
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/spin/admin/promo-tokens/issue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: manualPromoName.trim(),
+          customerPhone: manualPromoPhone.trim(),
+          tokenAmountTzs: manualPromoTier,
+          sendSms: manualPromoSendSms,
+        }),
+      });
+      const data = (await res.json()) as {
+        promoToken?: { promoCode: string; tokenAmountTzs: number };
+        error?: string;
+      };
+      if (!res.ok || !data.promoToken) {
+        setFeedback({ kind: 'err', text: data.error || 'Imeshindwa kutoa Promo Token.' });
+        return;
+      }
+      setManualPromoName('');
+      setManualPromoPhone('');
+      setFeedback({
+        kind: 'ok',
+        text: `Promo Spin Token ${data.promoToken.promoCode} (${formatTzs(data.promoToken.tokenAmountTzs)}) imetolewa${manualPromoSendSms ? ' na SMS imewekwa kwenye Outbox.' : '.'}`,
+      });
+      if (manualPromoSendSms) onOutboxUpdated?.();
       await loadState();
     } finally {
       setBusyId(null);
@@ -1616,6 +1667,68 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
               </div>
             </div>
 
+            <div className="border-t border-slate-200 pt-3 space-y-3">
+              <div className="flex items-center gap-1.5 text-xs font-extrabold text-royal-950">
+                <Ticket className="w-4 h-4 text-amber-600" />
+                <span>{t('Promosheni ya Ununuzi (Wi-Fi & Duka/POS)', 'Purchase-Linked Promo Spin Tokens')}</span>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!canEditSettings}
+                  checked={cfgPromoAutoIssue}
+                  onChange={(e) => setCfgPromoAutoIssue(e.target.checked)}
+                />
+                <span>
+                  {t(
+                    'Toa Promo Spin Token kiotomatiki mteja akinunua Wi-Fi au bidhaa dukani (bila malipo ya ziada)',
+                    'Auto-issue free Promo Spin Token on Wi-Fi & POS purchases'
+                  )}
+                </span>
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {t('Kiwango cha Chini cha Ununuzi (TZS)', 'Minimum Purchase (TZS)')}
+                  </label>
+                  <input
+                    type="number"
+                    min={100}
+                    max={100000}
+                    step={50}
+                    disabled={!canEditSettings}
+                    value={cfgPromoMinPurchase}
+                    onChange={(e) => setCfgPromoMinPurchase(Number(e.target.value))}
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {t('Thamani ya Promo Token (Chaguo-Msingi)', 'Default Promo Token Tier')}
+                  </label>
+                  <div className="flex gap-1">
+                    {ALLOWED_SPIN_TOKENS.map((tier) => (
+                      <button
+                        key={tier}
+                        type="button"
+                        disabled={!canEditSettings}
+                        onClick={() => setCfgPromoDefaultTier(tier)}
+                        className={`flex-1 h-10 rounded-xl text-xs font-bold cursor-pointer tabular-nums ${
+                          cfgPromoDefaultTier === tier
+                            ? 'bg-royal-950 text-amber-400'
+                            : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        {tier}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
             {canEditSettings && (
               <button
                 type="submit"
@@ -1684,6 +1797,105 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                   ))
                 )}
               </div>
+            </div>
+
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Ticket className="w-4 h-4 text-amber-600" />
+                  <h2 className="font-display text-base font-extrabold text-royal-950">
+                    {t('Promo Spin Tokens (Wi-Fi & Duka)', 'Promo Spin Tokens')}
+                  </h2>
+                </div>
+                <span className="text-xs font-mono font-bold text-slate-600 tabular-nums">
+                  {adminState?.stats.promoTokensRedeemedCount ?? 0}/{adminState?.stats.promoTokensIssuedCount ?? 0} {t('zimetumika', 'redeemed')}
+                </span>
+              </div>
+
+              {!isReadOnly && (
+                <form onSubmit={handleIssueManualPromoToken} className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={manualPromoName}
+                      onChange={(e) => setManualPromoName(e.target.value)}
+                      placeholder={t('Jina la mteja', 'Customer name')}
+                      className="h-9 px-3 rounded-lg border border-slate-300 text-xs bg-white"
+                    />
+                    <input
+                      type="tel"
+                      required
+                      value={manualPromoPhone}
+                      onChange={(e) => setManualPromoPhone(e.target.value)}
+                      placeholder="0712 345 678"
+                      className="h-9 px-3 rounded-lg border border-slate-300 font-mono text-xs bg-white"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex rounded-lg bg-white border border-slate-200 p-0.5 gap-0.5">
+                      {ALLOWED_SPIN_TOKENS.map((tier) => (
+                        <button
+                          key={tier}
+                          type="button"
+                          onClick={() => setManualPromoTier(tier)}
+                          className={`px-2.5 py-1 rounded-md text-xs font-bold cursor-pointer ${
+                            manualPromoTier === tier
+                              ? 'bg-royal-950 text-amber-400'
+                              : 'text-slate-700'
+                          }`}
+                        >
+                          {tier}
+                        </button>
+                      ))}
+                    </div>
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={manualPromoSendSms}
+                        onChange={(e) => setManualPromoSendSms(e.target.checked)}
+                      />
+                      <span>SMS</span>
+                    </label>
+                    <button
+                      type="submit"
+                      disabled={busyId === 'issue-promo'}
+                      className="h-8 px-3.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-extrabold cursor-pointer"
+                    >
+                      {t('Toa Promo Token', 'Issue Promo Token')}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {!adminState || adminState.promoSpinTokens.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  {t('Bado hakuna Promo Spin Token iliyotolewa.', 'No promo tokens issued yet.')}
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 max-h-[240px] overflow-y-auto">
+                  {adminState.promoSpinTokens.slice(0, 20).map((pt) => (
+                    <div key={pt.id} className="py-2 flex items-center justify-between gap-2 text-xs tabular-nums">
+                      <div className="min-w-0">
+                        <div className="font-bold text-royal-950 truncate">
+                          <span className="font-mono">{pt.promoCode}</span> &middot; {pt.customerName}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {pt.customerPhone} &middot; {pt.sourceType} ({pt.sourceRef})
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="font-mono font-extrabold text-royal-950">
+                          {formatTzs(pt.tokenAmountTzs)}
+                        </div>
+                        <div className={`text-[11px] font-bold ${pt.status === 'REDEEMED' ? 'text-emerald-700' : 'text-amber-700'}`}>
+                          {pt.status === 'REDEEMED' ? pt.redeemedGroupLabel || 'REDEEMED' : 'AVAILABLE'}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">

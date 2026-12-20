@@ -57,6 +57,11 @@ interface PendingApplicationState {
   voucherCodeIssued?: string;
   expiresAt?: string;
   remainingSeconds?: number;
+  promoSpinToken?: {
+    promoCode: string;
+    tokenAmountTzs: number;
+    status: string;
+  } | null;
 }
 
 const STORAGE_KEY = 'avalon_public_wifi_pending_app_v1';
@@ -197,6 +202,7 @@ export const PublicWifiPortal: React.FC = () => {
             expiresAt: string;
             remainingSeconds: number;
           } | null;
+          promoSpinToken?: PendingApplicationState['promoSpinToken'];
         };
         const updated: PendingApplicationState = {
           ...app,
@@ -204,6 +210,7 @@ export const PublicWifiPortal: React.FC = () => {
           voucherCodeIssued: data.voucherCodeIssued || data.session?.voucherCode,
           expiresAt: data.session?.expiresAt,
           remainingSeconds: data.session?.remainingSeconds,
+          promoSpinToken: data.promoSpinToken ?? app.promoSpinToken ?? null,
         };
         setTrackedApp(updated);
         if (data.session?.remainingSeconds) {
@@ -560,6 +567,31 @@ export const PublicWifiPortal: React.FC = () => {
                       ) : (
                         <div className="text-xs font-bold text-rose-700">
                           {t('Muda wa kifurushi umekwisha.', 'Package time has expired.')}
+                        </div>
+                      )}
+
+                      {trackedApp.promoSpinToken && (
+                        <div className="rounded-xl bg-[#071942] text-white p-3.5 space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-extrabold text-amber-300 uppercase tracking-wider inline-flex items-center gap-1.5">
+                              <Sparkles className="w-3.5 h-3.5" />
+                              <span>{t('ZAWADI YA PROMO SPIN TOKEN (BURE)', 'FREE PROMO SPIN TOKEN')}</span>
+                            </span>
+                            <span className="font-mono font-extrabold text-emerald-300">
+                              {formatTzs(trackedApp.promoSpinToken.tokenAmountTzs)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-lg font-black tracking-wider text-amber-300">
+                              {trackedApp.promoSpinToken.promoCode}
+                            </span>
+                            <a
+                              href="/spin"
+                              className="h-8 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#071942] text-xs font-extrabold inline-flex items-center gap-1"
+                            >
+                              <span>{t('Cheza Spin Bure', 'Redeem at /spin')}</span>
+                            </a>
+                          </div>
                         </div>
                       )}
 

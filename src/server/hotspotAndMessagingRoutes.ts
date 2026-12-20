@@ -41,6 +41,8 @@ import {
   deleteHotspotVoucherApplication,
   findHotspotVoucherApplicationByCode,
   findHotspotSessionByVoucher,
+  findPromoSpinTokenBySource,
+  issuePromoSpinToken,
   expireDueHotspotVoucherApplications,
 } from '../db/sqliteStore.ts';
 import type {
@@ -708,6 +710,30 @@ export function registerHotspotAndMessagingRoutes(
       severity: 'INFO',
     });
 
+    const promoSpinToken = customerPhone
+      ? issuePromoSpinToken({
+          sourceType: 'HOTSPOT_VOUCHER',
+          sourceRef: session.voucherCode,
+          customerName,
+          customerPhone,
+          purchaseAmountTzs: plan.priceTzs,
+          issuedByName: user.name,
+        })
+      : null;
+
+    if (promoSpinToken) {
+      appendMoneyAuditDirect({
+        userId: user.id,
+        userName: user.name,
+        userRole: user.role,
+        branchId: branchId || 'ALL',
+        deviceId: req.authDeviceId || user.deviceId,
+        action: 'PROMO_SPIN_TOKEN_ISSUED',
+        summary: `Issued Promo Spin Token ${promoSpinToken.promoCode} (TZS ${promoSpinToken.tokenAmountTzs}) from Wi-Fi Voucher ${session.voucherCode} to ${customerPhone}`,
+        severity: 'INFO',
+      });
+    }
+
     let queuedVoucherMsg: MessageOutboxItem | null = null;
     if (Boolean(body.sendVoucherSms) && customerPhone) {
       const settings = getMessagingSettingsRow();
@@ -715,12 +741,16 @@ export function registerHotspotAndMessagingRoutes(
         hour: '2-digit',
         minute: '2-digit',
       });
+      const promoLine = promoSpinToken
+        ? `\nPromo Spin Token (BURE): ${promoSpinToken.promoCode} (Thamani TZS ${promoSpinToken.tokenAmountTzs.toLocaleString('en-US')}) — Ingia /spin ushiriki bure!`
+        : '';
       const msgBody =
         `AVALON WI-FI (${router?.ssid || 'AVALON-WIFI'})\n` +
         `Voucher: ${session.voucherCode}\n` +
         `Kifurushi: ${plan.name} (TZS ${plan.priceTzs.toLocaleString('en-US')})\n` +
-        `Muda unaisha saa: ${expTimeStr}\n` +
-        `Asante kwa kutumia mtandao wetu! Kwa msaada: ${settings.businessPhone}`;
+        `Muda unaisha saa: ${expTimeStr}` +
+        promoLine +
+        `\nAsante kwa kutumia mtandao wetu! Kwa msaada: ${settings.businessPhone}`;
       const queued = enqueueOutboxMessage({
         channel: 'SMS',
         recipient: customerPhone,
@@ -736,7 +766,7 @@ export function registerHotspotAndMessagingRoutes(
       queuedVoucherMsg = await dispatchOutboxItem(queued);
     }
 
-    res.status(201).json({ session, voucherMessage: queuedVoucherMsg });
+    res.status(201).json({ session, voucherMessage: queuedVoucherMsg, promoSpinToken });
   });
 
   app.post('/api/hotspot/sessions/:id/extend', requireAuth, (req: AuthedRequest, res) => {
@@ -1122,9 +1152,33 @@ export function registerHotspotAndMessagingRoutes(
         severity: 'INFO',
       });
 
+      const promoSpinToken = application.customerPhone
+        ? issuePromoSpinToken({
+            sourceType: 'HOTSPOT_VOUCHER',
+            sourceRef: session.voucherCode,
+            customerName: application.customerName,
+            customerPhone: application.customerPhone,
+            purchaseAmountTzs: session.amountTzs,
+            issuedByName: user.name,
+          })
+        : null;
+
+      if (promoSpinToken) {
+        appendMoneyAuditDirect({
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          branchId: application.branchId || user.branchId || 'ALL',
+          deviceId: user.deviceId,
+          action: 'PROMO_SPIN_TOKEN_ISSUED',
+          summary: `Issued Promo Spin Token ${promoSpinToken.promoCode} (TZS ${promoSpinToken.tokenAmountTzs}) for Wi-Fi application ${application.applicationCode}`,
+          severity: 'INFO',
+        });
+      }
+
       void flushQueuedMessages().catch(() => {});
 
-      res.json({ ok: true, application, session });
+      res.json({ ok: true, application, session, promoSpinToken });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Imeshindwa kuthibitisha ombi.' });
     }
@@ -1389,6 +1443,11 @@ export function registerHotspotAndMessagingRoutes(
       }
     }
 
+    const promoSpinToken =
+      found.status === 'APPROVED' && found.voucherCodeIssued
+        ? findPromoSpinTokenBySource('HOTSPOT_VOUCHER', found.voucherCodeIssued)
+        : null;
+
     res.json({
       applicationCode: found.applicationCode,
       customerName: found.customerName,
@@ -1397,6 +1456,7 @@ export function registerHotspotAndMessagingRoutes(
       status: found.status,
       voucherCodeIssued: found.status === 'APPROVED' ? found.voucherCodeIssued : undefined,
       session: sessionInfo,
+      promoSpinToken,
     });
   });
 

@@ -39,7 +39,7 @@ export interface SpinApplication {
   customerPhone: string;
   tokenAmountTzs: SpinTokenAmountTzs;
   status: SpinApplicationStatus;
-  paymentMethod?: 'COUNTER' | 'LIPA_NAMBA_SMS' | 'PAYMENT_WEBHOOK' | 'LOYALTY_FREE';
+  paymentMethod?: 'COUNTER' | 'LIPA_NAMBA_SMS' | 'PAYMENT_WEBHOOK' | 'LOYALTY_FREE' | 'PROMO_PURCHASE';
   paymentRef?: string | null;
   usedFreeToken?: boolean;
   groupId: string | null;
@@ -104,7 +104,30 @@ export interface SpinSettings {
   hasFacebookToken: boolean;
   hasPaymentWebhookSecret: boolean;
   hasClickPesaKeys: boolean;
+  promoAutoIssueEnabled: boolean;
+  promoMinPurchaseTzs: number;
+  promoDefaultTokenTzs: SpinTokenAmountTzs;
   updatedAt: string;
+}
+
+export type PromoSpinTokenSourceType = 'HOTSPOT_VOUCHER' | 'POS_SALE' | 'MANUAL_PROMO';
+export type PromoSpinTokenStatus = 'AVAILABLE' | 'REDEEMED' | 'EXPIRED';
+
+export interface PromoSpinToken {
+  id: string;
+  promoCode: string;
+  sourceType: PromoSpinTokenSourceType;
+  sourceRef: string;
+  customerName: string;
+  customerPhone: string;
+  purchaseAmountTzs: number;
+  tokenAmountTzs: SpinTokenAmountTzs;
+  status: PromoSpinTokenStatus;
+  redeemedApplicationId: string | null;
+  redeemedGroupLabel: string | null;
+  issuedByName: string | null;
+  createdAt: string;
+  redeemedAt: string | null;
 }
 
 export interface PlayerLoyaltyStatus {
@@ -240,6 +263,8 @@ export interface PublicSpinStatePayload {
   spinDurationMs: number;
   activeAnimalRound: AnimalSpinRound | null;
   recentAnimalRounds: AnimalSpinRound[];
+  promoAutoIssueEnabled: boolean;
+  promoMinPurchaseTzs: number;
 }
 
 export interface AdminSpinStatePayload extends PublicSpinStatePayload {
@@ -251,6 +276,7 @@ export interface AdminSpinStatePayload extends PublicSpinStatePayload {
   paymentEvents: SpinPaymentEvent[];
   facebookLogs: FacebookPostLog[];
   loyaltyLeaderboard: PlayerLoyaltyStatus[];
+  promoSpinTokens: PromoSpinToken[];
   stats: {
     pendingRequests: number;
     openGroups: number;
@@ -264,5 +290,7 @@ export interface AdminSpinStatePayload extends PublicSpinStatePayload {
     animalCompletedRounds: number;
     animalCommissionTzs: number;
     pendingAnimalBetsCount: number;
+    promoTokensIssuedCount: number;
+    promoTokensRedeemedCount: number;
   };
 }

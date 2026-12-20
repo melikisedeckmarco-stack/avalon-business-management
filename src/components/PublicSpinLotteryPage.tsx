@@ -11,6 +11,7 @@ import {
   Search,
   Smartphone,
   Sparkles,
+  Ticket,
   Trophy,
   UserCheck,
   Users,
@@ -23,6 +24,7 @@ import {
   type AnimalSpinBet,
   type AnimalSpinRound,
   type PlayerLoyaltyStatus,
+  type PromoSpinToken,
   type PublicSpinStatePayload,
   type SpinApplication,
   type SpinGroup,
@@ -80,7 +82,20 @@ export const PublicSpinLotteryPage: React.FC<PublicSpinLotteryPageProps> = ({
   const [myRequests, setMyRequests] = useState<SpinApplication[] | null>(null);
   const [myAnimalBets, setMyAnimalBets] = useState<AnimalSpinBet[] | null>(null);
   const [myLoyalty, setMyLoyalty] = useState<PlayerLoyaltyStatus | null>(null);
+  const [myPromoTokens, setMyPromoTokens] = useState<PromoSpinToken[]>([]);
   const [lookupBusy, setLookupBusy] = useState(false);
+
+  // Promo Spin Token checker & redeem (Wi-Fi / POS purchase bonus)
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [promoCheckedToken, setPromoCheckedToken] = useState<PromoSpinToken | null>(null);
+  const [promoCheckBusy, setPromoCheckBusy] = useState(false);
+  const [promoRedeemBusy, setPromoRedeemBusy] = useState(false);
+  const [promoError, setPromoError] = useState<string | null>(null);
+  const [promoRedeemedSuccess, setPromoRedeemedSuccess] = useState<{
+    promoCode: string;
+    groupLabel: string;
+    tokenAmountTzs: number;
+  } | null>(null);
 
   const commissionPercent = spinState?.commissionPercent ?? 15;
   const winnerPercent = Math.max(1, 100 - commissionPercent);
@@ -148,16 +163,85 @@ export const PublicSpinLotteryPage: React.FC<PublicSpinLotteryPageProps> = ({
           applications?: SpinApplication[];
           animalBets?: AnimalSpinBet[];
           loyalty?: PlayerLoyaltyStatus;
+          promoTokens?: PromoSpinToken[];
         };
         if (Array.isArray(data.applications)) setMyRequests(data.applications);
         if (Array.isArray(data.animalBets)) setMyAnimalBets(data.animalBets);
         if (data.loyalty) setMyLoyalty(data.loyalty);
+        if (Array.isArray(data.promoTokens)) setMyPromoTokens(data.promoTokens);
       } finally {
         if (!silent) setLookupBusy(false);
       }
     },
     [lookupPhone]
   );
+
+  const handleCheckPromoToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const code = promoCodeInput.trim().toUpperCase();
+    if (code.length < 5) {
+      setPromoError(t('Weka kodi ya Promo Token (mfano PRM-123456).', 'Enter Promo Token code (e.g. PRM-123456).'));
+      return;
+    }
+    setPromoError(null);
+    setPromoRedeemedSuccess(null);
+    setPromoCheckBusy(true);
+    try {
+      const res = await fetch(`/api/public/spin/promo-check?code=${encodeURIComponent(code)}`);
+      const data = (await res.json()) as { promoToken?: PromoSpinToken; error?: string };
+      if (!res.ok || !data.promoToken) {
+        setPromoCheckedToken(null);
+        setPromoError(data.error || t('Kodi haijapatikana.', 'Promo code not found.'));
+        return;
+      }
+      setPromoCheckedToken(data.promoToken);
+    } catch {
+      setPromoError(t('Mtandao unasuasua. Jaribu tena.', 'Network error. Try again.'));
+    } finally {
+      setPromoCheckBusy(false);
+    }
+  };
+
+  const handleRedeemPromoToken = async (codeOverride?: string) => {
+    const code = (codeOverride || promoCheckedToken?.promoCode || promoCodeInput).trim().toUpperCase();
+    if (!code) return;
+    setPromoError(null);
+    setPromoRedeemedSuccess(null);
+    setPromoRedeemBusy(true);
+    try {
+      const res = await fetch('/api/public/spin/promo-redeem', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ promoCode: code }),
+      });
+      const data = (await res.json()) as {
+        promoToken?: PromoSpinToken;
+        group?: SpinGroup;
+        error?: string;
+      };
+      if (!res.ok || !data.promoToken || !data.group) {
+        setPromoError(data.error || t('Imeshindwa kutumia Promo Token.', 'Failed to redeem Promo Token.'));
+        return;
+      }
+      setPromoCheckedToken(data.promoToken);
+      setPromoRedeemedSuccess({
+        promoCode: data.promoToken.promoCode,
+        groupLabel: data.group.groupLabel,
+        tokenAmountTzs: data.promoToken.tokenAmountTzs,
+      });
+      setSelectedGroupId(data.group.id);
+      setPromoCodeInput('');
+      void fetchSpinState();
+      if (data.promoToken.customerPhone) {
+        setLookupPhone(data.promoToken.customerPhone);
+        void handleLookupRequests(data.promoToken.customerPhone, true);
+      }
+    } catch {
+      setPromoError(t('Mtandao unasuasua. Jaribu tena.', 'Network error. Try again.'));
+    } finally {
+      setPromoRedeemBusy(false);
+    }
+  };
 
   usePublicLiveSocket((ev) => {
     if (ev.type.startsWith('spin:') || ev.type.startsWith('animal:')) {
@@ -1240,8 +1324,118 @@ export const PublicSpinLotteryPage: React.FC<PublicSpinLotteryPageProps> = ({
             )}
           </div>
 
-          {/* Right Column: Tracker + Loyalty + Recent Winners */}
+          {/* Right Column: Promo Checker + Tracker + Loyalty + Recent Winners */}
           <div className="lg:col-span-6 space-y-6">
+            {/* Promotional Purchase-Linked Spin Token Checker */}
+            <div className="bg-white rounded-2xl border border-amber-300 p-5 sm:p-6 shadow-xs space-y-3.5">
+              <div>
+                <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-amber-700">
+                  <Ticket className="w-4 h-4" />
+                  <span>{t('PROMO SPIN TOKEN (ZAWADI YA WI-FI / MANUNUZI)', 'PROMO SPIN TOKEN (WI-FI / PURCHASE BONUS)')}</span>
+                </div>
+                <p className="text-xs text-slate-600 mt-1">
+                  {t(
+                    'Ukinunua Wi-Fi au bidhaa dukani na kuweka namba yako, unapokea Promo Token ya BURE. Ikague hapa uone thamani yake na uingie kundini bila kulipa tena!',
+                    'Bought Wi-Fi or shop items with your phone? Check your FREE Promo Spin Token code here and join a Spin group instantly at no extra charge.'
+                  )}
+                </p>
+              </div>
+
+              <form onSubmit={handleCheckPromoToken} className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={promoCodeInput}
+                  onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
+                  placeholder="PRM-123456"
+                  className="flex-1 h-10 px-3.5 rounded-xl border border-slate-300 font-mono text-sm uppercase focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+                <button
+                  type="submit"
+                  disabled={promoCheckBusy}
+                  className="h-10 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span>{promoCheckBusy ? '...' : t('Kagua Token', 'Check Token')}</span>
+                </button>
+              </form>
+
+              {promoError && (
+                <div className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2 text-xs font-semibold text-red-700">
+                  {promoError}
+                </div>
+              )}
+
+              {promoRedeemedSuccess && (
+                <div className="rounded-xl bg-emerald-50 border border-emerald-300 p-3.5 text-xs space-y-1">
+                  <div className="font-extrabold text-emerald-800 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>
+                      {t(
+                        `UMEINGIA ${promoRedeemedSuccess.groupLabel} BURE KWA PROMO TOKEN!`,
+                        `JOINED ${promoRedeemedSuccess.groupLabel} FREE VIA PROMO TOKEN!`
+                      )}
+                    </span>
+                  </div>
+                  <div className="text-emerald-900">
+                    {t('Kodi:', 'Code:')} <strong className="font-mono">{promoRedeemedSuccess.promoCode}</strong> &middot;{' '}
+                    {t('Thamani:', 'Value:')} <strong className="font-mono">{formatTzs(promoRedeemedSuccess.tokenAmountTzs)}</strong>
+                  </div>
+                </div>
+              )}
+
+              {promoCheckedToken && !promoRedeemedSuccess && (
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-mono font-extrabold text-sm text-[#071942]">
+                        {promoCheckedToken.promoCode}
+                      </div>
+                      <div className="text-slate-600">
+                        {promoCheckedToken.customerName} ({promoCheckedToken.customerPhone}) &middot;{' '}
+                        {promoCheckedToken.sourceType === 'HOTSPOT_VOUCHER'
+                          ? t('Bonus ya Wi-Fi', 'Wi-Fi Bonus')
+                          : promoCheckedToken.sourceType === 'POS_SALE'
+                          ? t('Bonus ya Duka/POS', 'Shop Bonus')
+                          : t('Promosheni', 'Promo')}
+                      </div>
+                    </div>
+                    <div className="text-right tabular-nums">
+                      <div className="text-[11px] text-slate-500">{t('Thamani ya Spin', 'Spin Value')}</div>
+                      <div className="font-mono text-base font-extrabold text-emerald-700">
+                        {formatTzs(promoCheckedToken.tokenAmountTzs)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {promoCheckedToken.status === 'AVAILABLE' ? (
+                    <button
+                      type="button"
+                      disabled={promoRedeemBusy}
+                      onClick={() => void handleRedeemPromoToken(promoCheckedToken.promoCode)}
+                      className="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Gift className="w-4 h-4" />
+                      <span>
+                        {promoRedeemBusy
+                          ? t('Inakuingiza Kundini...', 'Joining Group...')
+                          : t(
+                              `Tumia Bure & Ingia Kundi la ${formatTzs(promoCheckedToken.tokenAmountTzs)}`,
+                              `Redeem Free & Join ${formatTzs(promoCheckedToken.tokenAmountTzs)} Group`
+                            )}
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="font-semibold text-amber-800">
+                      {t(
+                        `Token hii ilishatumika${promoCheckedToken.redeemedGroupLabel ? ` (${promoCheckedToken.redeemedGroupLabel})` : ''}.`,
+                        `This token has already been used${promoCheckedToken.redeemedGroupLabel ? ` (${promoCheckedToken.redeemedGroupLabel})` : ''}.`
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
               <div>
                 <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#071942]">
@@ -1275,6 +1469,39 @@ export const PublicSpinLotteryPage: React.FC<PublicSpinLotteryPageProps> = ({
                 </button>
               </div>
 
+              {myPromoTokens.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold uppercase text-amber-800">
+                    {t('Promo Spin Tokens Zako:', 'Your Promo Spin Tokens:')}
+                  </div>
+                  {myPromoTokens.slice(0, 4).map((pt) => (
+                    <div
+                      key={pt.id}
+                      className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div>
+                        <span className="font-mono font-extrabold text-[#071942]">{pt.promoCode}</span> &middot;{' '}
+                        <strong className="font-mono text-emerald-700">{formatTzs(pt.tokenAmountTzs)}</strong>
+                      </div>
+                      {pt.status === 'AVAILABLE' ? (
+                        <button
+                          type="button"
+                          disabled={promoRedeemBusy}
+                          onClick={() => void handleRedeemPromoToken(pt.promoCode)}
+                          className="h-7 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold cursor-pointer"
+                        >
+                          {t('Tumia Bure', 'Redeem')}
+                        </button>
+                      ) : (
+                        <span className="text-[11px] font-semibold text-slate-500">
+                          {pt.redeemedGroupLabel || t('Imetumika', 'Used')}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {myLoyalty && (
                 <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 grid grid-cols-3 gap-2 text-center text-xs tabular-nums">
                   <div>
@@ -1300,7 +1527,7 @@ export const PublicSpinLotteryPage: React.FC<PublicSpinLotteryPageProps> = ({
 
               {myRequests && (
                 <div className="space-y-2">
-                  {myRequests.length === 0 && (!myAnimalBets || myAnimalBets.length === 0) ? (
+                  {myRequests.length === 0 && (!myAnimalBets || myAnimalBets.length === 0) && myPromoTokens.length === 0 ? (
                     <div className="text-xs text-slate-500 py-2">
                       {t('Hakuna tiketi iliyopatikana kwa namba hiyo.', 'No tickets found for this phone.')}
                     </div>

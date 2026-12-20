@@ -215,7 +215,9 @@ export type AuditAction =
   | 'ANIMAL_SPIN_STARTED'
   | 'ANIMAL_PAYOUT_COMPLETED'
   | 'LIPA_NAMBA_AUTO_MATCHED'
-  | 'FACEBOOK_POST_TRIGGERED';
+  | 'FACEBOOK_POST_TRIGGERED'
+  | 'PROMO_SPIN_TOKEN_ISSUED'
+  | 'PROMO_SPIN_TOKEN_REDEEMED';
 
 export interface AuditLogEntry {
   id: string;

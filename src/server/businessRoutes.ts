@@ -30,9 +30,11 @@ import type {
 } from '../businessTypes.ts';
 import { getDefaultPermissionsForRole } from '../data/businessDemoData.ts';
 import {
+  appendMoneyAuditDirect,
   findStoredUserById,
   getBusinessState,
   getStoredUsers,
+  issuePromoSpinToken,
   saveBusinessState,
   upsertStoredUser,
   withDbTransaction,
@@ -4326,10 +4328,12 @@ Return STRICTLY valid JSON conforming to the schema.`;
       receiptDiscountValue?: number;
       payments?: PosPaymentSplit[];
       notes?: string;
+      customerPhone?: string;
     };
 
     const businessId = user.role === 'OWNER' ? asStr(body.businessId) : user.businessId || '';
     const branchId = asStr(body.branchId) || user.branchId || '';
+    const walkInPhone = asStr(body.customerPhone).trim();
 
     try {
       const outcome = withDbTransaction(() => {
@@ -4362,13 +4366,44 @@ Return STRICTLY valid JSON conforming to the schema.`;
           return { ok: false as const, status: result.status, error: result.error };
         }
         saveBusinessState(state);
-        return { ok: true as const, sale: result.sale };
+        const custPhone =
+          walkInPhone ||
+          (result.sale.customerId
+            ? state.customers.find((c) => c.id === result.sale.customerId)?.phone || ''
+            : '');
+        return { ok: true as const, sale: result.sale, customerPhone: custPhone };
       });
       if (!outcome.ok) {
         res.status(outcome.status).json({ error: outcome.error });
         return;
       }
-      res.status(201).json({ sale: outcome.sale });
+
+      const promoSpinToken =
+        outcome.sale.status === 'COMPLETED' && outcome.customerPhone
+          ? issuePromoSpinToken({
+              sourceType: 'POS_SALE',
+              sourceRef: outcome.sale.receiptNumber,
+              customerName: outcome.sale.customerName || 'Mteja wa Duka',
+              customerPhone: outcome.customerPhone,
+              purchaseAmountTzs: outcome.sale.totalTzs,
+              issuedByName: user.name,
+            })
+          : null;
+
+      if (promoSpinToken) {
+        appendMoneyAuditDirect({
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          branchId: branchId || 'ALL',
+          deviceId: user.deviceId,
+          action: 'PROMO_SPIN_TOKEN_ISSUED',
+          summary: `Issued Promo Spin Token ${promoSpinToken.promoCode} (TZS ${promoSpinToken.tokenAmountTzs}) for POS Receipt ${outcome.sale.receiptNumber} (${outcome.customerPhone})`,
+          severity: 'INFO',
+        });
+      }
+
+      res.status(201).json({ sale: outcome.sale, promoSpinToken });
     } catch (err: unknown) {
       const e = err as { status?: number; message?: string };
       res.status(e.status || 400).json({ error: e.message || 'POS sale failed.' });

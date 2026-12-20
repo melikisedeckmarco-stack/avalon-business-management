@@ -318,6 +318,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       });
       const data = (await res.json().catch(() => ({}))) as {
         session?: HotspotSession;
+        promoSpinToken?: { promoCode: string; tokenAmountTzs: number } | null;
         error?: string;
       };
       if (!res.ok || !data.session) {
@@ -331,11 +332,14 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       setCustomerName('');
       setCustomerPhone('');
       setCustomerMac('');
+      const promoInfo = data.promoSpinToken
+        ? ` | Promo Spin Token (BURE): ${data.promoSpinToken.promoCode} (${formatTzs(data.promoSpinToken.tokenAmountTzs)})`
+        : '';
       setFeedback({
         type: 'ok',
         msg: t(
-          `Voucher ${data.session.voucherCode} (${data.session.planName}) imetolewa! Muda unaanza kuhesabu mara moja.`,
-          `Voucher ${data.session.voucherCode} (${data.session.planName}) issued! Timer starts immediately.`
+          `Voucher ${data.session.voucherCode} (${data.session.planName}) imetolewa! Muda unaanza kuhesabu mara moja.${promoInfo}`,
+          `Voucher ${data.session.voucherCode} (${data.session.planName}) issued! Timer starts immediately.${promoInfo}`
         ),
       });
       onOutboxUpdated?.();
@@ -478,6 +482,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       const data = (await res.json().catch(() => ({}))) as {
         application?: HotspotVoucherApplication;
         session?: HotspotSession;
+        promoSpinToken?: { promoCode: string; tokenAmountTzs: number } | null;
         error?: string;
       };
       if (!res.ok || !data.application || !data.session) {
@@ -492,11 +497,14 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       );
       setSessions((prev) => [data.session!, ...prev]);
       setLastApprovedBanner({ application: data.application, session: data.session });
+      const promoText = data.promoSpinToken
+        ? ` | Promo Spin Token: ${data.promoSpinToken.promoCode} (${formatTzs(data.promoSpinToken.tokenAmountTzs)})`
+        : '';
       setFeedback({
         type: 'ok',
         msg: t(
-          `Vocha ${data.session.voucherCode} imetolewa kwa ${appItem.customerName} na SMS imetumwa kwa ${appItem.customerPhone}!`,
-          `Voucher ${data.session.voucherCode} issued to ${appItem.customerName} and SMS dispatched to ${appItem.customerPhone}!`
+          `Vocha ${data.session.voucherCode} imetolewa kwa ${appItem.customerName} na SMS imetumwa kwa ${appItem.customerPhone}!${promoText}`,
+          `Voucher ${data.session.voucherCode} issued to ${appItem.customerName} and SMS dispatched to ${appItem.customerPhone}!${promoText}`
         ),
       });
       onOutboxUpdated?.();

@@ -72,6 +72,9 @@ import {
   type CommunityReactionType,
   type FacebookPostLog,
   type PlayerLoyaltyStatus,
+  type PromoSpinToken,
+  type PromoSpinTokenSourceType,
+  type PromoSpinTokenStatus,
   type PublicSpinStatePayload,
   type SpinApplication,
   type SpinApplicationStatus,
@@ -1584,6 +1587,57 @@ function runMigrations(db: DatabaseSync): void {
       db.prepare(
         `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
       ).run('014_spin_settings_loyalty_animals_autopay_fb', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied015 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('015_promo_spin_tokens');
+  if (!applied015) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      if (!hasColumn(db, 'spin_settings', 'promo_auto_issue_enabled')) {
+        db.exec(`ALTER TABLE spin_settings ADD COLUMN promo_auto_issue_enabled INTEGER NOT NULL DEFAULT 1;`);
+      }
+      if (!hasColumn(db, 'spin_settings', 'promo_min_purchase_tzs')) {
+        db.exec(`ALTER TABLE spin_settings ADD COLUMN promo_min_purchase_tzs INTEGER NOT NULL DEFAULT 200;`);
+      }
+      if (!hasColumn(db, 'spin_settings', 'promo_default_token_tzs')) {
+        db.exec(`ALTER TABLE spin_settings ADD COLUMN promo_default_token_tzs INTEGER NOT NULL DEFAULT 500;`);
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS promo_spin_tokens (
+          id TEXT PRIMARY KEY,
+          promo_code TEXT UNIQUE NOT NULL,
+          source_type TEXT NOT NULL,
+          source_ref TEXT NOT NULL,
+          customer_name TEXT NOT NULL,
+          customer_phone TEXT NOT NULL,
+          customer_phone_norm TEXT NOT NULL,
+          purchase_amount_tzs INTEGER NOT NULL DEFAULT 0,
+          token_amount_tzs INTEGER NOT NULL,
+          status TEXT NOT NULL DEFAULT 'AVAILABLE',
+          redeemed_application_id TEXT,
+          redeemed_group_label TEXT,
+          issued_by_name TEXT,
+          created_at TEXT NOT NULL,
+          redeemed_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_promo_spin_tokens_phone
+          ON promo_spin_tokens(customer_phone_norm, status, created_at DESC);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_promo_spin_tokens_source
+          ON promo_spin_tokens(source_type, source_ref);
+      `);
+
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('015_promo_spin_tokens', nowIso);
       db.exec('COMMIT;');
     } catch (err) {
       db.exec('ROLLBACK;');
@@ -6431,6 +6485,9 @@ export function getSpinSettings(): SpinSettings {
         fb_auto_post_enabled: number;
         fb_page_id: string;
         fb_page_token: string | null;
+        promo_auto_issue_enabled?: number;
+        promo_min_purchase_tzs?: number;
+        promo_default_token_tzs?: number;
         updated_at: string;
       }
     | undefined;
@@ -6457,9 +6514,19 @@ export function getSpinSettings(): SpinSettings {
       hasFacebookToken: Boolean(envFbToken),
       hasPaymentWebhookSecret,
       hasClickPesaKeys,
+      promoAutoIssueEnabled: true,
+      promoMinPurchaseTzs: 200,
+      promoDefaultTokenTzs: 500,
       updatedAt: new Date().toISOString(),
     };
   }
+
+  const rawPromoTier = Number(row.promo_default_token_tzs ?? 500);
+  const promoDefaultTokenTzs: SpinTokenAmountTzs = ALLOWED_SPIN_TOKENS.includes(
+    rawPromoTier as SpinTokenAmountTzs
+  )
+    ? (rawPromoTier as SpinTokenAmountTzs)
+    : 500;
 
   return {
     commissionPercent: clampInt(Number(row.commission_percent), 5, 35),
@@ -6474,6 +6541,9 @@ export function getSpinSettings(): SpinSettings {
     hasFacebookToken: Boolean((row.fb_page_token || '').trim() || envFbToken),
     hasPaymentWebhookSecret,
     hasClickPesaKeys,
+    promoAutoIssueEnabled: Number(row.promo_auto_issue_enabled ?? 1) === 1,
+    promoMinPurchaseTzs: clampInt(Number(row.promo_min_purchase_tzs ?? 200), 100, 100000),
+    promoDefaultTokenTzs,
     updatedAt: row.updated_at,
   };
 }
@@ -6519,6 +6589,9 @@ export function updateSpinSettings(params: {
   facebookPageId?: string;
   facebookPageToken?: string; // write-only secret; pass '' only when explicitly clearing
   clearFacebookToken?: boolean;
+  promoAutoIssueEnabled?: boolean;
+  promoMinPurchaseTzs?: number;
+  promoDefaultTokenTzs?: number;
 }): SpinSettings {
   return withDbTransaction(() => {
     const db = ensureDb();
@@ -6582,13 +6655,33 @@ export function updateSpinSettings(params: {
       fbPageToken = params.facebookPageToken.trim();
     }
 
+    const promoAutoIssueEnabled =
+      typeof params.promoAutoIssueEnabled === 'boolean'
+        ? params.promoAutoIssueEnabled
+          ? 1
+          : 0
+        : cur.promoAutoIssueEnabled
+        ? 1
+        : 0;
+    const promoMinPurchaseTzs =
+      typeof params.promoMinPurchaseTzs === 'number'
+        ? clampInt(params.promoMinPurchaseTzs, 100, 100000)
+        : cur.promoMinPurchaseTzs;
+    const promoDefaultTokenTzs =
+      typeof params.promoDefaultTokenTzs === 'number' &&
+      ALLOWED_SPIN_TOKENS.includes(params.promoDefaultTokenTzs as SpinTokenAmountTzs)
+        ? params.promoDefaultTokenTzs
+        : cur.promoDefaultTokenTzs;
+
     const nowIso = new Date().toISOString();
     db.prepare(
       `INSERT INTO spin_settings (
          id, commission_percent, animal_commission_percent, cooldown_rounds,
          loyalty_threshold_plays, lipa_namba_number, lipa_namba_name,
-         auto_approve_sms, fb_auto_post_enabled, fb_page_id, fb_page_token, updated_at
-       ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         auto_approve_sms, fb_auto_post_enabled, fb_page_id, fb_page_token,
+         promo_auto_issue_enabled, promo_min_purchase_tzs, promo_default_token_tzs,
+         updated_at
+       ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          commission_percent = excluded.commission_percent,
          animal_commission_percent = excluded.animal_commission_percent,
@@ -6600,6 +6693,9 @@ export function updateSpinSettings(params: {
          fb_auto_post_enabled = excluded.fb_auto_post_enabled,
          fb_page_id = excluded.fb_page_id,
          fb_page_token = excluded.fb_page_token,
+         promo_auto_issue_enabled = excluded.promo_auto_issue_enabled,
+         promo_min_purchase_tzs = excluded.promo_min_purchase_tzs,
+         promo_default_token_tzs = excluded.promo_default_token_tzs,
          updated_at = excluded.updated_at`
     ).run(
       commissionPercent,
@@ -6612,6 +6708,9 @@ export function updateSpinSettings(params: {
       fbAutoPostEnabled,
       fbPageId,
       fbPageToken,
+      promoAutoIssueEnabled,
+      promoMinPurchaseTzs,
+      promoDefaultTokenTzs,
       nowIso
     );
 
@@ -7361,6 +7460,282 @@ export function redeemFreeSpinTokenApplication(params: {
       application: mapSpinApplicationRow(updatedAppRow),
       group,
       loyalty: getPlayerLoyaltyByPhone(params.customerPhone),
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Promotional Purchase-Linked Free Spin Tokens (Wi-Fi / POS / Promo)
+// ---------------------------------------------------------------------------
+
+interface PromoSpinTokenDbRow {
+  id: string;
+  promo_code: string;
+  source_type: string;
+  source_ref: string;
+  customer_name: string;
+  customer_phone: string;
+  customer_phone_norm: string;
+  purchase_amount_tzs: number;
+  token_amount_tzs: number;
+  status: string;
+  redeemed_application_id: string | null;
+  redeemed_group_label: string | null;
+  issued_by_name: string | null;
+  created_at: string;
+  redeemed_at: string | null;
+}
+
+function mapPromoSpinTokenRow(row: PromoSpinTokenDbRow): PromoSpinToken {
+  const tier = Number(row.token_amount_tzs) as SpinTokenAmountTzs;
+  return {
+    id: row.id,
+    promoCode: row.promo_code,
+    sourceType: row.source_type as PromoSpinTokenSourceType,
+    sourceRef: row.source_ref,
+    customerName: row.customer_name,
+    customerPhone: row.customer_phone,
+    purchaseAmountTzs: Number(row.purchase_amount_tzs || 0),
+    tokenAmountTzs: ALLOWED_SPIN_TOKENS.includes(tier) ? tier : 500,
+    status: row.status as PromoSpinTokenStatus,
+    redeemedApplicationId: row.redeemed_application_id,
+    redeemedGroupLabel: row.redeemed_group_label,
+    issuedByName: row.issued_by_name,
+    createdAt: row.created_at,
+    redeemedAt: row.redeemed_at,
+  };
+}
+
+function computePromoTierFromPurchase(
+  purchaseAmountTzs: number,
+  defaultTier: SpinTokenAmountTzs
+): SpinTokenAmountTzs {
+  if (purchaseAmountTzs >= 10_000) return 2000;
+  if (purchaseAmountTzs >= 3_000) return defaultTier === 2000 ? 2000 : 1000;
+  return defaultTier;
+}
+
+export function issuePromoSpinToken(params: {
+  sourceType: PromoSpinTokenSourceType;
+  sourceRef: string;
+  customerName: string;
+  customerPhone: string;
+  purchaseAmountTzs: number;
+  tokenAmountTzs?: SpinTokenAmountTzs;
+  issuedByName?: string | null;
+  forceIssue?: boolean;
+}): PromoSpinToken | null {
+  const phoneNorm = normalizeTzPhoneTail(params.customerPhone);
+  if (!phoneNorm || !params.sourceRef.trim()) return null;
+
+  const settings = getSpinSettings();
+  if (!params.forceIssue) {
+    if (!settings.promoAutoIssueEnabled) return null;
+    if (params.purchaseAmountTzs < settings.promoMinPurchaseTzs) return null;
+  }
+
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const existing = db
+      .prepare(
+        `SELECT * FROM promo_spin_tokens WHERE source_type = ? AND source_ref = ? LIMIT 1`
+      )
+      .get(params.sourceType, params.sourceRef.trim()) as unknown as
+      | PromoSpinTokenDbRow
+      | undefined;
+    if (existing) {
+      return mapPromoSpinTokenRow(existing);
+    }
+
+    const tier: SpinTokenAmountTzs =
+      params.tokenAmountTzs && ALLOWED_SPIN_TOKENS.includes(params.tokenAmountTzs)
+        ? params.tokenAmountTzs
+        : computePromoTierFromPurchase(
+            Math.max(0, Math.round(params.purchaseAmountTzs)),
+            settings.promoDefaultTokenTzs
+          );
+
+    const id = `spprm-${crypto.randomUUID().slice(0, 12)}`;
+    let promoCode = '';
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const randNum = crypto.randomInt(100000, 999999);
+      const candidate = `PRM-${randNum}`;
+      const dup = db
+        .prepare(`SELECT id FROM promo_spin_tokens WHERE promo_code = ?`)
+        .get(candidate) as { id?: string } | undefined;
+      if (!dup?.id) {
+        promoCode = candidate;
+        break;
+      }
+    }
+    if (!promoCode) {
+      promoCode = `PRM-${Date.now().toString().slice(-6)}`;
+    }
+
+    const nowIso = new Date().toISOString();
+    const cleanName = params.customerName.trim().slice(0, 60) || 'Mteja wa AVALON';
+    const cleanPhone = params.customerPhone.trim().slice(0, 32);
+
+    db.prepare(
+      `INSERT INTO promo_spin_tokens (
+         id, promo_code, source_type, source_ref, customer_name, customer_phone,
+         customer_phone_norm, purchase_amount_tzs, token_amount_tzs, status,
+         redeemed_application_id, redeemed_group_label, issued_by_name, created_at, redeemed_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'AVAILABLE', NULL, NULL, ?, ?, NULL)`
+    ).run(
+      id,
+      promoCode,
+      params.sourceType,
+      params.sourceRef.trim(),
+      cleanName,
+      cleanPhone,
+      phoneNorm,
+      Math.max(0, Math.round(params.purchaseAmountTzs)),
+      tier,
+      params.issuedByName?.trim() || null,
+      nowIso
+    );
+
+    const created = db
+      .prepare(`SELECT * FROM promo_spin_tokens WHERE id = ?`)
+      .get(id) as unknown as PromoSpinTokenDbRow;
+    return mapPromoSpinTokenRow(created);
+  });
+}
+
+export function findPromoSpinTokenByCode(promoCode: string): PromoSpinToken | null {
+  const cleanCode = promoCode.trim().toUpperCase();
+  if (!cleanCode) return null;
+  const db = ensureDb();
+  const row = db
+    .prepare(`SELECT * FROM promo_spin_tokens WHERE promo_code = ? LIMIT 1`)
+    .get(cleanCode) as unknown as PromoSpinTokenDbRow | undefined;
+  return row ? mapPromoSpinTokenRow(row) : null;
+}
+
+export function findPromoSpinTokenBySource(
+  sourceType: PromoSpinTokenSourceType,
+  sourceRef: string
+): PromoSpinToken | null {
+  const cleanRef = sourceRef.trim();
+  if (!cleanRef) return null;
+  const db = ensureDb();
+  const row = db
+    .prepare(
+      `SELECT * FROM promo_spin_tokens WHERE source_type = ? AND source_ref = ? LIMIT 1`
+    )
+    .get(sourceType, cleanRef) as unknown as PromoSpinTokenDbRow | undefined;
+  return row ? mapPromoSpinTokenRow(row) : null;
+}
+
+export function listPromoSpinTokensByPhone(phone: string): PromoSpinToken[] {
+  const phoneNorm = normalizeTzPhoneTail(phone);
+  if (!phoneNorm) return [];
+  const db = ensureDb();
+  const rows = db
+    .prepare(
+      `SELECT * FROM promo_spin_tokens
+       WHERE customer_phone_norm = ?
+       ORDER BY created_at DESC
+       LIMIT 20`
+    )
+    .all(phoneNorm) as unknown as PromoSpinTokenDbRow[];
+  return rows.map(mapPromoSpinTokenRow);
+}
+
+export function redeemPromoSpinTokenToGroup(params: {
+  promoCode: string;
+  customerName?: string;
+}): { promoToken: PromoSpinToken; application: SpinApplication; group: SpinGroup } {
+  const cleanCode = params.promoCode.trim().toUpperCase();
+  if (!cleanCode || cleanCode.length < 5) {
+    throw new Error('Weka kodi sahihi ya Promo Spin Token (mfano PRM-123456).');
+  }
+
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const row = db
+      .prepare(`SELECT * FROM promo_spin_tokens WHERE promo_code = ?`)
+      .get(cleanCode) as unknown as PromoSpinTokenDbRow | undefined;
+    if (!row) {
+      throw new Error('Kodi ya Promo Spin Token haikupatikana. Hakikisha umeandika kwa usahihi.');
+    }
+    if (row.status !== 'AVAILABLE') {
+      throw new Error('Promo Spin Token hii tayari imeshatumika au muda wake umeisha.');
+    }
+
+    const tier = Number(row.token_amount_tzs) as SpinTokenAmountTzs;
+    if (!ALLOWED_SPIN_TOKENS.includes(tier)) {
+      throw new Error('Thamani ya Promo Token si sahihi.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const appId = `spapp-${crypto.randomUUID().slice(0, 12)}`;
+    const suppliedName = (params.customerName || '').trim();
+    const finalName =
+      suppliedName.length >= 2 &&
+      (row.customer_name === 'Mteja wa Wi-Fi' || row.customer_name === 'Walk-in Customer')
+        ? suppliedName.slice(0, 50)
+        : row.customer_name;
+
+    const lockRes = db
+      .prepare(
+        `UPDATE promo_spin_tokens
+         SET status = 'REDEEMED',
+             redeemed_application_id = ?,
+             redeemed_at = ?
+         WHERE id = ? AND status = 'AVAILABLE'`
+      )
+      .run(appId, nowIso, row.id);
+    if (Number(lockRes.changes || 0) !== 1) {
+      throw new Error('Promo Spin Token hii tayari imeshatumika.');
+    }
+
+    let requestCode = row.promo_code;
+    const dupAppCode = db
+      .prepare(`SELECT id FROM spin_applications WHERE request_code = ?`)
+      .get(requestCode) as { id?: string } | undefined;
+    if (dupAppCode?.id) {
+      requestCode = `PRM-${crypto.randomInt(100000, 999999)}`;
+    }
+
+    db.prepare(
+      `INSERT INTO spin_applications (
+         id, request_code, customer_name, customer_phone, token_amount_tzs,
+         status, payment_method, payment_ref, used_free_token,
+         group_id, group_number, group_label, processed_by_user_id,
+         processed_by_name, created_at, processed_at
+       ) VALUES (?, ?, ?, ?, ?, 'PENDING', 'PROMO_PURCHASE', ?, 1, NULL, NULL, NULL, NULL, NULL, ?, NULL)`
+    ).run(appId, requestCode, finalName, row.customer_phone, tier, row.promo_code, nowIso);
+
+    const { group } = insertPlayerIntoOpenGroupTx(db, {
+      applicationId: appId,
+      customerName: finalName,
+      customerPhone: row.customer_phone,
+      tokenAmountTzs: tier,
+      actorUserId: 'system-promo',
+      actorName: 'Promosheni ya Ununuzi',
+      nowIso,
+      usedFreeToken: true,
+      paymentMethod: 'PROMO_PURCHASE',
+      paymentRef: row.promo_code,
+    });
+
+    db.prepare(
+      `UPDATE promo_spin_tokens SET redeemed_group_label = ? WHERE id = ?`
+    ).run(group.groupLabel, row.id);
+
+    const updatedPromo = db
+      .prepare(`SELECT * FROM promo_spin_tokens WHERE id = ?`)
+      .get(row.id) as unknown as PromoSpinTokenDbRow;
+    const updatedAppRow = db
+      .prepare(`SELECT * FROM spin_applications WHERE id = ?`)
+      .get(appId) as Parameters<typeof mapSpinApplicationRow>[0];
+
+    return {
+      promoToken: mapPromoSpinTokenRow(updatedPromo),
+      application: mapSpinApplicationRow(updatedAppRow),
+      group,
     };
   });
 }
@@ -8597,6 +8972,8 @@ export function getPublicSpinState(): PublicSpinStatePayload {
       ? hydrateAnimalRounds(db, [activeAnimalRow], false)[0]
       : null,
     recentAnimalRounds: hydrateAnimalRounds(db, recentAnimalRows, false),
+    promoAutoIssueEnabled: settings.promoAutoIssueEnabled,
+    promoMinPurchaseTzs: settings.promoMinPurchaseTzs,
   };
 }
 
@@ -8716,6 +9093,19 @@ export function getAdminSpinState(): AdminSpinStatePayload {
     .prepare(`SELECT COUNT(*) AS cnt FROM spin_applications WHERE status = 'PENDING'`)
     .get() as { cnt?: number } | undefined;
 
+  const promoRows = db
+    .prepare(`SELECT * FROM promo_spin_tokens ORDER BY created_at DESC LIMIT 80`)
+    .all() as unknown as PromoSpinTokenDbRow[];
+
+  const promoStatsRow = db
+    .prepare(
+      `SELECT
+         COUNT(*) AS issued_cnt,
+         COALESCE(SUM(CASE WHEN status = 'REDEEMED' THEN 1 ELSE 0 END), 0) AS redeemed_cnt
+       FROM promo_spin_tokens`
+    )
+    .get() as { issued_cnt?: number; redeemed_cnt?: number } | undefined;
+
   return {
     ...pub,
     applications: appRows.map(mapSpinApplicationRow),
@@ -8747,6 +9137,7 @@ export function getAdminSpinState(): AdminSpinStatePayload {
       lastWonTierTzs: r.last_won_tier_tzs === null ? null : Number(r.last_won_tier_tzs),
       lastPlayedAt: r.last_played_at,
     })),
+    promoSpinTokens: promoRows.map(mapPromoSpinTokenRow),
     stats: {
       pendingRequests: Number(pendingRow?.cnt || 0),
       openGroups: Number(statsRow?.open_groups || 0),
@@ -8760,6 +9151,8 @@ export function getAdminSpinState(): AdminSpinStatePayload {
       animalCompletedRounds: Number(animalStatsRow?.completed_rounds || 0),
       animalCommissionTzs: Number(animalStatsRow?.total_commission_tzs || 0),
       pendingAnimalBetsCount: pendingAnimalBetRows.length,
+      promoTokensIssuedCount: Number(promoStatsRow?.issued_cnt || 0),
+      promoTokensRedeemedCount: Number(promoStatsRow?.redeemed_cnt || 0),
     },
   };
 }
