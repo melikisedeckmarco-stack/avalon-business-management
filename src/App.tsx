@@ -181,6 +181,29 @@ export default function App() {
   const [selectedBusinessId, setSelectedBusinessId] = useState<string>('');
   const [selectedBizBranchId, setSelectedBizBranchId] = useState<string>('ALL');
 
+  // Internal Staff Navigation History (supports in-app Back arrow + phone/browser Back button)
+  type NavSnapshot = {
+    module: AppModule;
+    moneyRoute: AppRoute;
+    bizRoute: BusinessRoute;
+    businessId: string;
+  };
+  const [navHistory, setNavHistory] = useState<NavSnapshot[]>([]);
+  const navHistoryRef = useRef<NavSnapshot[]>([]);
+  navHistoryRef.current = navHistory;
+  const navStateRef = useRef<NavSnapshot>({
+    module: 'MONEY_SERVICES',
+    moneyRoute: 'DASHBOARD',
+    bizRoute: 'BIZ_DASHBOARD',
+    businessId: '',
+  });
+  navStateRef.current = {
+    module: activeModule,
+    moneyRoute: activeRoute,
+    bizRoute: activeBizRoute,
+    businessId: selectedBusinessId,
+  };
+
   // Connectivity & Sync flags
   const [isOffline, setIsOffline] = useState<boolean>(
     typeof navigator !== 'undefined' ? !navigator.onLine : false
@@ -229,9 +252,157 @@ export default function App() {
     );
   });
 
+  const userLoggedInRef = useRef<boolean>(false);
+  userLoggedInRef.current = Boolean(user);
+
+  const navigateWithHistory = useCallback(
+    (patch: Partial<NavSnapshot>) => {
+      const cur = navStateRef.current;
+      const next: NavSnapshot = {
+        module: patch.module ?? cur.module,
+        moneyRoute: patch.moneyRoute ?? cur.moneyRoute,
+        bizRoute: patch.bizRoute ?? cur.bizRoute,
+        businessId: patch.businessId ?? cur.businessId,
+      };
+      if (
+        next.module === cur.module &&
+        next.moneyRoute === cur.moneyRoute &&
+        next.bizRoute === cur.bizRoute &&
+        next.businessId === cur.businessId
+      ) {
+        return;
+      }
+      setNavHistory((prev) => [...prev.slice(-29), cur]);
+      setActiveModule(next.module);
+      setActiveRoute(next.moneyRoute);
+      setActiveBizRoute(next.bizRoute);
+      if (patch.businessId !== undefined) {
+        setSelectedBusinessId(next.businessId);
+      }
+      if (typeof window !== 'undefined') {
+        try {
+          window.history.pushState(
+            { ...(window.history.state || {}), avalonInternalNav: next },
+            '',
+            window.location.href
+          );
+        } catch {
+          // Ignore history API errors inside restricted frames
+        }
+      }
+    },
+    []
+  );
+
+  const handleSelectModule = useCallback(
+    (mod: AppModule) => {
+      navigateWithHistory({ module: mod });
+    },
+    [navigateWithHistory]
+  );
+
+  const handleNavigateMoney = useCallback(
+    (route: AppRoute) => {
+      navigateWithHistory({ module: 'MONEY_SERVICES', moneyRoute: route });
+    },
+    [navigateWithHistory]
+  );
+
+  const handleNavigateBiz = useCallback(
+    (route: BusinessRoute) => {
+      navigateWithHistory({ module: 'BUSINESS_MANAGEMENT', bizRoute: route });
+    },
+    [navigateWithHistory]
+  );
+
+  const getHomeSnapshot = useCallback((u: UserAccount | null): NavSnapshot => {
+    if (!u) {
+      return {
+        module: 'MONEY_SERVICES',
+        moneyRoute: 'DASHBOARD',
+        bizRoute: 'BIZ_DASHBOARD',
+        businessId: '',
+      };
+    }
+    const defaultBizRoute: BusinessRoute = u.role === 'CASHIER' ? 'POS' : 'BIZ_DASHBOARD';
+    const defaultModule: AppModule =
+      u.role === 'OWNER' || (u.role === 'AUDITOR' && u.moduleAccess === 'BOTH')
+        ? 'OWNER_CONSOLIDATED'
+        : u.moduleAccess === 'BUSINESS' || u.role === 'BUSINESS_MANAGER'
+        ? 'BUSINESS_MANAGEMENT'
+        : 'MONEY_SERVICES';
+    return {
+      module: defaultModule,
+      moneyRoute: 'DASHBOARD',
+      bizRoute: defaultBizRoute,
+      businessId: u.businessId || navStateRef.current.businessId,
+    };
+  }, []);
+
+  const handleGoBack = useCallback(() => {
+    const prev = navHistoryRef.current;
+    let nextSnap: NavSnapshot;
+    if (prev.length > 0) {
+      nextSnap = prev[prev.length - 1];
+      setNavHistory(prev.slice(0, -1));
+      setActiveModule(nextSnap.module);
+      setActiveRoute(nextSnap.moneyRoute);
+      setActiveBizRoute(nextSnap.bizRoute);
+      if (nextSnap.businessId) {
+        setSelectedBusinessId(nextSnap.businessId);
+      }
+    } else {
+      // Smart fallback when no prior history exists (e.g., after reload on a sub-page)
+      const cur = navStateRef.current;
+      const home = getHomeSnapshot(userRef.current);
+      if (cur.module === 'MONEY_SERVICES' && cur.moneyRoute !== 'DASHBOARD') {
+        nextSnap = { ...cur, moneyRoute: 'DASHBOARD' };
+        setActiveRoute('DASHBOARD');
+      } else if (
+        cur.module === 'BUSINESS_MANAGEMENT' &&
+        cur.bizRoute !== home.bizRoute
+      ) {
+        nextSnap = { ...cur, bizRoute: home.bizRoute };
+        setActiveBizRoute(home.bizRoute);
+      } else {
+        nextSnap = home;
+        setActiveModule(home.module);
+        if (home.module === 'MONEY_SERVICES') setActiveRoute('DASHBOARD');
+        if (home.module === 'BUSINESS_MANAGEMENT') setActiveBizRoute(home.bizRoute);
+      }
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        window.history.replaceState(
+          { ...(window.history.state || {}), avalonInternalNav: nextSnap },
+          '',
+          window.location.href
+        );
+      } catch {
+        // Ignore restricted frame errors
+      }
+    }
+  }, [getHomeSnapshot]);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const onPopState = () => {
+    const onPopState = (ev: PopStateEvent) => {
+      const stateObj = ev.state as { avalonInternalNav?: NavSnapshot } | null;
+      if (userLoggedInRef.current && stateObj?.avalonInternalNav) {
+        const snap = stateObj.avalonInternalNav;
+        setActiveModule(snap.module);
+        setActiveRoute(snap.moneyRoute);
+        setActiveBizRoute(snap.bizRoute);
+        if (snap.businessId) {
+          setSelectedBusinessId(snap.businessId);
+        }
+        setNavHistory((prev) => (prev.length > 0 ? prev.slice(0, -1) : prev));
+        return;
+      }
+      if (userLoggedInRef.current && navHistory.length > 0) {
+        handleGoBack();
+        return;
+      }
       setShowLoginView(
         window.location.pathname === '/login' ||
           window.location.search.includes('view=login')
@@ -254,7 +425,7 @@ export default function App() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [handleGoBack, navHistory.length]);
 
   // Persist offline queues safely on device
   useEffect(() => {
@@ -364,6 +535,7 @@ export default function App() {
     setServerState(EMPTY_MONEY_STATE);
     setBusinessState(EMPTY_BUSINESS_STATE);
     setSelectedBusinessId('');
+    setNavHistory([]);
   }, []);
 
   // Track Firebase Auth readiness & status for permanent Cloud Vault sync
@@ -803,16 +975,38 @@ export default function App() {
       }
       setActiveRoute('DASHBOARD');
       setActiveBizRoute(u.role === 'CASHIER' ? 'POS' : 'BIZ_DASHBOARD');
+      setNavHistory([]);
 
+      let initialModule: AppModule;
       if (
         u.role === 'OWNER' ||
         (u.role === 'AUDITOR' && u.moduleAccess === 'BOTH')
       ) {
-        setActiveModule('OWNER_CONSOLIDATED');
+        initialModule = 'OWNER_CONSOLIDATED';
       } else if (u.moduleAccess === 'BUSINESS' || u.role === 'BUSINESS_MANAGER') {
-        setActiveModule('BUSINESS_MANAGEMENT');
+        initialModule = 'BUSINESS_MANAGEMENT';
       } else {
-        setActiveModule('MONEY_SERVICES');
+        initialModule = 'MONEY_SERVICES';
+      }
+      setActiveModule(initialModule);
+      if (typeof window !== 'undefined') {
+        try {
+          window.history.replaceState(
+            {
+              ...(window.history.state || {}),
+              avalonInternalNav: {
+                module: initialModule,
+                moneyRoute: 'DASHBOARD' as AppRoute,
+                bizRoute: (u.role === 'CASHIER' ? 'POS' : 'BIZ_DASHBOARD') as BusinessRoute,
+                businessId: u.businessId || '',
+              },
+            },
+            '',
+            window.location.href
+          );
+        } catch {
+          // Ignore restricted frame errors
+        }
       }
 
       setSelectedBranchId(
@@ -2275,16 +2469,41 @@ export default function App() {
   const totalPendingSync = pendingMoneyCount + pendingPosCount;
   const totalFailedSync = failedMoneyCount + failedPosCount;
 
+  const homeSnap = getHomeSnapshot(user);
+  const isAtHomeView =
+    safeModule === homeSnap.module &&
+    (safeModule !== 'MONEY_SERVICES' || safeMoneyRoute === 'DASHBOARD') &&
+    (safeModule !== 'BUSINESS_MANAGEMENT' || safeBizRoute === homeSnap.bizRoute);
+  const canGoBack = navHistory.length > 0 || !isAtHomeView;
+  const previousSnap = navHistory.length > 0 ? navHistory[navHistory.length - 1] : null;
+  const backLabel = previousSnap
+    ? previousSnap.module === 'OWNER_CONSOLIDATED'
+      ? 'Muhtasari Mkuu'
+      : previousSnap.module === 'HOTSPOT_WIFI'
+      ? 'Wi-Fi & Hotspot'
+      : previousSnap.module === 'MESSAGING_CENTER'
+      ? 'Ujumbe & Risiti'
+      : previousSnap.module === 'GPS_CENTER'
+      ? 'GPS & Ramani'
+      : previousSnap.module === 'SPIN_COMMUNITY'
+      ? 'Bahati Nasibu'
+      : previousSnap.module === 'CUSTOMER_ORDERS'
+      ? 'Oda za Wateja'
+      : previousSnap.module === 'MONEY_SERVICES'
+      ? previousSnap.moneyRoute
+      : previousSnap.bizRoute.replace('BIZ_', '')
+    : undefined;
+
   return (
     <AppShell
       user={user}
       activeModule={safeModule}
-      onSelectModule={setActiveModule}
+      onSelectModule={handleSelectModule}
       branches={serverState.branches}
       selectedBranchId={selectedBranchId}
       onSelectBranch={setSelectedBranchId}
       activeRoute={safeMoneyRoute}
-      onNavigate={(route) => setActiveRoute(route)}
+      onNavigate={handleNavigateMoney}
       businesses={businessState.businesses}
       selectedBusinessId={activeBusiness?.id || ''}
       onSelectBusiness={(bizId) => {
@@ -2295,7 +2514,7 @@ export default function App() {
       selectedBizBranchId={safeBizBranchId}
       onSelectBizBranch={setSelectedBizBranchId}
       activeBizRoute={safeBizRoute}
-      onNavigateBiz={(route) => setActiveBizRoute(route)}
+      onNavigateBiz={handleNavigateBiz}
       isOffline={isOffline}
       onToggleOffline={() => setIsOffline((prev) => !prev)}
       pendingSyncCount={totalPendingSync}
@@ -2307,6 +2526,9 @@ export default function App() {
       demoModeAllowed={demoModeAllowed}
       outboxPendingCount={outboxPendingCount}
       pendingCustomerOrdersCount={pendingCustomerOrdersCount}
+      canGoBack={canGoBack}
+      onGoBack={handleGoBack}
+      backLabel={backLabel}
     >
       {/* EXECUTIVE CONSOLIDATED OVERVIEW */}
       {safeModule === 'OWNER_CONSOLIDATED' && (
@@ -2316,16 +2538,20 @@ export default function App() {
           businessState={businessState}
           demoModeAllowed={demoModeAllowed}
           onSwitchToMoney={(route) => {
-            setActiveModule('MONEY_SERVICES');
-            if (route) setActiveRoute(route);
+            navigateWithHistory({
+              module: 'MONEY_SERVICES',
+              moneyRoute: route || activeRoute,
+            });
           }}
           onSwitchToBusiness={(bizId, route) => {
-            setSelectedBusinessId(bizId);
             setSelectedBizBranchId('ALL');
-            setActiveModule('BUSINESS_MANAGEMENT');
-            if (route) setActiveBizRoute(route);
+            navigateWithHistory({
+              module: 'BUSINESS_MANAGEMENT',
+              businessId: bizId,
+              bizRoute: route || activeBizRoute,
+            });
           }}
-          onSetModule={setActiveModule}
+          onSetModule={handleSelectModule}
           onSendDirectMessage={handleSendDirectMessage}
         />
       )}
@@ -2402,10 +2628,10 @@ export default function App() {
               selectedBranchId={selectedBranchId}
               onSelectBranch={setSelectedBranchId}
               transactions={combinedTransactions}
-              onNavigate={setActiveRoute}
+              onNavigate={handleNavigateMoney}
               onQuickStartTx={(txType) => {
                 setQuickTxType(txType);
-                setActiveRoute('RECORD');
+                handleNavigateMoney('RECORD');
               }}
               onSendDirectMessage={handleSendDirectMessage}
             />
@@ -2424,7 +2650,7 @@ export default function App() {
               onParseSmsTextAI={handleParseSmsTextAI}
               onSendDirectMessage={handleSendDirectMessage}
               authFetch={authFetch}
-              onDone={() => setActiveRoute('DASHBOARD')}
+              onDone={handleGoBack}
             />
           )}
 
@@ -2540,7 +2766,7 @@ export default function App() {
               state={businessState}
               selectedBranchId={safeBizBranchId}
               onSelectBranch={setSelectedBizBranchId}
-              onNavigate={setActiveBizRoute}
+              onNavigate={handleNavigateBiz}
               demoModeAllowed={demoModeAllowed}
               onSendDirectMessage={handleSendDirectMessage}
             />
@@ -2847,7 +3073,7 @@ export default function App() {
         onTestAlarmSound={devicePresence.testAlarmSound}
         onOpenGpsCenter={() => {
           setAdminModalState((prev) => ({ ...prev, open: false }));
-          setActiveModule('GPS_CENTER');
+          handleSelectModule('GPS_CENTER');
         }}
       />
       {!isOffline && devicePresence.activeAlarms.length === 0 && (
@@ -2868,7 +3094,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              setActiveModule('CUSTOMER_ORDERS');
+              handleSelectModule('CUSTOMER_ORDERS');
               setNewOrderToast(null);
             }}
             className="flex-1 text-left cursor-pointer min-w-0"

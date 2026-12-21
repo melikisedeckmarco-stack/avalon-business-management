@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   BarChart3,
   Boxes,
   Building2,
@@ -71,6 +72,9 @@ interface AppShellProps {
   demoModeAllowed?: boolean;
   outboxPendingCount?: number;
   pendingCustomerOrdersCount?: number;
+  canGoBack?: boolean;
+  onGoBack?: () => void;
+  backLabel?: string;
   children: React.ReactNode;
 }
 
@@ -270,6 +274,9 @@ export const AppShell: React.FC<AppShellProps> = ({
   demoModeAllowed = true,
   outboxPendingCount = 0,
   pendingCustomerOrdersCount = 0,
+  canGoBack = false,
+  onGoBack,
+  backLabel,
   children,
 }) => {
   const { lang, t } = useLanguage();
@@ -842,8 +849,8 @@ export const AppShell: React.FC<AppShellProps> = ({
         {/* Clean Single-Row Sticky Top Bar */}
         <header className="sticky top-0 z-20 pt-safe bg-white/95 backdrop-blur-md border-b border-slate-200 no-print">
           <div className="h-[52px] lg:h-16 px-3 sm:px-4 lg:px-8 flex items-center justify-between gap-2.5">
-            {/* Left Zone: Mobile Menu + Brand OR Desktop Title + Context Selectors */}
-            <div className="flex items-center gap-2 min-w-0">
+            {/* Left Zone: Mobile Back/Menu + Brand OR Desktop Back + Title + Context Selectors */}
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
@@ -852,6 +859,18 @@ export const AppShell: React.FC<AppShellProps> = ({
               >
                 <Menu className="w-5 h-5" />
               </button>
+
+              {canGoBack && onGoBack && (
+                <button
+                  type="button"
+                  onClick={onGoBack}
+                  aria-label={backLabel ? t(`Rudi: ${backLabel}`, `Back to ${backLabel}`) : t('Rudi nyuma', 'Go back')}
+                  title={backLabel ? t(`Rudi: ${backLabel}`, `Back to ${backLabel}`) : t('Rudi nyuma', 'Go back')}
+                  className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-royal-950 border border-slate-200/80 transition-colors cursor-pointer shrink-0"
+                >
+                  <ArrowLeft className="w-5 h-5" />
+                </button>
+              )}
 
               <div className="lg:hidden flex items-center gap-2 min-w-0">
                 <BrandMark variant="dark" compact title="AVALON" />
@@ -862,6 +881,18 @@ export const AppShell: React.FC<AppShellProps> = ({
               </div>
 
               <div className="hidden lg:flex items-center gap-2.5 text-sm min-w-0">
+                {canGoBack && onGoBack && (
+                  <button
+                    type="button"
+                    onClick={onGoBack}
+                    aria-label={backLabel ? t(`Rudi: ${backLabel}`, `Back to ${backLabel}`) : t('Rudi nyuma', 'Go back')}
+                    title={backLabel ? t(`Rudi: ${backLabel}`, `Back to ${backLabel}`) : t('Rudi nyuma', 'Go back')}
+                    className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-royal-50 hover:border-royal-200 text-royal-950 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <ArrowLeft className="w-4 h-4 shrink-0" />
+                    <span>{t('Rudi', 'Back')}</span>
+                  </button>
+                )}
                 <span className="font-display font-bold text-royal-950 whitespace-nowrap shrink-0">
                   {headerPageTitle}
                 </span>
