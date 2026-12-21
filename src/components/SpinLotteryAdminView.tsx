@@ -37,6 +37,7 @@ import { usePublicLiveSocket } from '../hooks/usePublicLiveSocket';
 import { useLanguage } from '../i18n';
 import type { UserAccount } from '../types';
 import { formatTzs } from '../utils/formatters';
+import { loadUiSubState, saveUiSubState } from '../utils/storage';
 import { AnimalSpinWheelCanvas } from './AnimalSpinWheelCanvas';
 import { PublicCommunityFeed } from './PublicCommunityFeed';
 import { SpinWheelCanvas } from './SpinWheelCanvas';
@@ -63,7 +64,19 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
     user.role === 'MANAGER' ||
     user.role === 'BUSINESS_MANAGER';
 
-  const [tab, setTab] = useState<AdminTab>('SPIN');
+  const spinUiKey = `spin_admin_ui:${user.id}`;
+  const [tab, setTab] = useState<AdminTab>(() => {
+    const saved = loadUiSubState<{ tab?: AdminTab }>(spinUiKey, {});
+    return saved.tab === 'ANIMALS' ||
+      saved.tab === 'PAYMENTS' ||
+      saved.tab === 'SETTINGS' ||
+      saved.tab === 'COMMUNITY'
+      ? saved.tab
+      : 'SPIN';
+  });
+  useEffect(() => {
+    saveUiSubState(spinUiKey, { tab });
+  }, [spinUiKey, tab]);
   const [adminState, setAdminState] = useState<AdminSpinStatePayload | null>(null);
   const [serverOffsetMs, setServerOffsetMs] = useState(0);
   const [selectedGroupId, setSelectedGroupId] = useState<string>('');

@@ -23,7 +23,12 @@ import type {
   DirectMessagePayload,
   DirectMessageResult,
 } from '../utils/messagingClient';
-import { exportGenericCsv, exportTransactionsCsv } from '../utils/storage';
+import {
+  exportGenericCsv,
+  exportTransactionsCsv,
+  loadUiSubState,
+  saveUiSubState,
+} from '../utils/storage';
 import { CashDenominationCalculator } from './CashDenominationCalculator';
 
 type ReportPeriod = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'ALL';
@@ -98,7 +103,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     if (s === 'EXCESS') return t('ZIADA', 'EXCESS');
     return s;
   };
-  const [activeTab, setActiveTab] = useState<ReportTab>('RECONCILIATION');
+  const reportsUiKey = `reports_ui:${user.id}`;
+  const [activeTab, setActiveTab] = useState<ReportTab>(() => {
+    const saved = loadUiSubState<{ activeTab?: ReportTab }>(reportsUiKey, {});
+    return saved.activeTab === 'MOVEMENTS' ||
+      saved.activeTab === 'COMMISSIONS' ||
+      saved.activeTab === 'BRANCHES'
+      ? saved.activeTab
+      : 'RECONCILIATION';
+  });
+  useEffect(() => {
+    saveUiSubState(reportsUiKey, { activeTab });
+  }, [reportsUiKey, activeTab]);
   const [digestFeedback, setDigestFeedback] = useState<{
     type: 'ok' | 'err';
     msg: string;

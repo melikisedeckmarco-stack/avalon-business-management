@@ -40,6 +40,11 @@ import {
   formatDateTime,
   formatTzs,
 } from '../../utils/formatters.ts';
+import {
+  loadUiSubState,
+  removeUiSubState,
+  saveUiSubState,
+} from '../../utils/storage.ts';
 import type {
   DirectMessagePayload,
   DirectMessageResult,
@@ -190,7 +195,13 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
       ),
     [state.terminals, business.id, effectiveBranchId]
   );
-  const [selectedTerminalId, setSelectedTerminalId] = useState<string>('');
+  const posUiKey = `pos_ui:${user.id}:${business.id}:${effectiveBranchId || 'none'}`;
+  const posDraftKey = `pos_draft:${user.id}:${business.id}:${effectiveBranchId || 'none'}`;
+
+  const [selectedTerminalId, setSelectedTerminalId] = useState<string>(() => {
+    const saved = loadUiSubState<{ selectedTerminalId?: string }>(posUiKey, {});
+    return saved.selectedTerminalId || '';
+  });
   useEffect(() => {
     if (branchTerminals.length === 0) {
       setSelectedTerminalId('');
@@ -198,12 +209,19 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
     }
     setSelectedTerminalId((prev) => {
       if (prev && branchTerminals.some((t) => t.id === prev)) return prev;
+      const saved = loadUiSubState<{ selectedTerminalId?: string }>(posUiKey, {});
+      if (
+        saved.selectedTerminalId &&
+        branchTerminals.some((t) => t.id === saved.selectedTerminalId)
+      ) {
+        return saved.selectedTerminalId;
+      }
       const assigned = user.assignedTerminalIds?.find((id) =>
         branchTerminals.some((t) => t.id === id)
       );
       return assigned || branchTerminals[0].id;
     });
-  }, [branchTerminals, user.assignedTerminalIds]);
+  }, [branchTerminals, user.assignedTerminalIds, posUiKey]);
 
   const openShift = state.shifts.find(
     (s) =>
@@ -212,19 +230,127 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
       (selectedTerminalId ? s.terminalId === selectedTerminalId || !s.terminalId : true)
   );
 
-  const [tab, setTab] = useState<'REGISTER' | 'TICKETS' | 'HISTORY'>('REGISTER');
+  const [tab, setTab] = useState<'REGISTER' | 'TICKETS' | 'HISTORY'>(() => {
+    const saved = loadUiSubState<{ tab?: string }>(posUiKey, {});
+    return saved.tab === 'TICKETS' || saved.tab === 'HISTORY' ? saved.tab : 'REGISTER';
+  });
   const [search, setSearch] = useState('');
   const [barcodeInput, setBarcodeInput] = useState('');
-  const [selectedCategoryId, setSelectedCategoryId] = useState<string>('ALL');
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>(() => {
+    const saved = loadUiSubState<{ selectedCategoryId?: string }>(posUiKey, {});
+    return saved.selectedCategoryId || 'ALL';
+  });
 
-  const [cart, setCart] = useState<CartLine[]>([]);
-  const [resumedHeldSaleId, setResumedHeldSaleId] = useState<string | undefined>(undefined);
-  const [ticketName, setTicketName] = useState('');
-  const [customerId, setCustomerId] = useState<string>('');
-  const [walkInCustomerPhone, setWalkInCustomerPhone] = useState('');
-  const [receiptDiscountType, setReceiptDiscountType] = useState<'NONE' | 'PERCENT' | 'FIXED'>('NONE');
-  const [receiptDiscountValue, setReceiptDiscountValue] = useState<number>(0);
-  const [notes, setNotes] = useState('');
+  type PosDraftPayload = {
+    cart: CartLine[];
+    resumedHeldSaleId?: string;
+    ticketName: string;
+    customerId: string;
+    walkInCustomerPhone: string;
+    receiptDiscountType: 'NONE' | 'PERCENT' | 'FIXED';
+    receiptDiscountValue: number;
+    notes: string;
+  };
+  const initialDraft = loadUiSubState<Partial<PosDraftPayload>>(posDraftKey, {});
+  const [cart, setCart] = useState<CartLine[]>(() =>
+    Array.isArray(initialDraft.cart) ? initialDraft.cart : []
+  );
+  const [resumedHeldSaleId, setResumedHeldSaleId] = useState<string | undefined>(
+    initialDraft.resumedHeldSaleId
+  );
+  const [ticketName, setTicketName] = useState(() => initialDraft.ticketName || '');
+  const [customerId, setCustomerId] = useState<string>(() => initialDraft.customerId || '');
+  const [walkInCustomerPhone, setWalkInCustomerPhone] = useState(
+    () => initialDraft.walkInCustomerPhone || ''
+  );
+  const [receiptDiscountType, setReceiptDiscountType] = useState<'NONE' | 'PERCENT' | 'FIXED'>(
+    () =>
+      initialDraft.receiptDiscountType === 'PERCENT' ||
+      initialDraft.receiptDiscountType === 'FIXED'
+        ? initialDraft.receiptDiscountType
+        : 'NONE'
+  );
+  const [receiptDiscountValue, setReceiptDiscountValue] = useState<number>(
+    () => (typeof initialDraft.receiptDiscountValue === 'number' ? initialDraft.receiptDiscountValue : 0)
+  );
+  const [notes, setNotes] = useState(() => initialDraft.notes || '');
+
+  // Reload POS UI preferences & branch cart draft if shop or branch changes
+  const prevPosScopeRef = useRef<string>(`${business.id}:${effectiveBranchId || 'none'}`);
+  useEffect(() => {
+    const scope = `${business.id}:${effectiveBranchId || 'none'}`;
+    if (prevPosScopeRef.current === scope) return;
+    prevPosScopeRef.current = scope;
+    const savedUi = loadUiSubState<{
+      tab?: string;
+      selectedCategoryId?: string;
+      selectedTerminalId?: string;
+    }>(posUiKey, {});
+    setTab(savedUi.tab === 'TICKETS' || savedUi.tab === 'HISTORY' ? savedUi.tab : 'REGISTER');
+    setSelectedCategoryId(savedUi.selectedCategoryId || 'ALL');
+    if (savedUi.selectedTerminalId) {
+      setSelectedTerminalId(savedUi.selectedTerminalId);
+    }
+    const draft = loadUiSubState<Partial<PosDraftPayload>>(posDraftKey, {});
+    setCart(Array.isArray(draft.cart) ? draft.cart : []);
+    setResumedHeldSaleId(draft.resumedHeldSaleId);
+    setTicketName(draft.ticketName || '');
+    setCustomerId(draft.customerId || '');
+    setWalkInCustomerPhone(draft.walkInCustomerPhone || '');
+    setReceiptDiscountType(
+      draft.receiptDiscountType === 'PERCENT' || draft.receiptDiscountType === 'FIXED'
+        ? draft.receiptDiscountType
+        : 'NONE'
+    );
+    setReceiptDiscountValue(
+      typeof draft.receiptDiscountValue === 'number' ? draft.receiptDiscountValue : 0
+    );
+    setNotes(draft.notes || '');
+  }, [business.id, effectiveBranchId, posUiKey, posDraftKey]);
+
+  useEffect(() => {
+    saveUiSubState(posUiKey, {
+      tab,
+      selectedCategoryId,
+      selectedTerminalId,
+    });
+  }, [posUiKey, tab, selectedCategoryId, selectedTerminalId]);
+
+  useEffect(() => {
+    if (
+      cart.length === 0 &&
+      !resumedHeldSaleId &&
+      !ticketName &&
+      !customerId &&
+      !walkInCustomerPhone &&
+      receiptDiscountType === 'NONE' &&
+      receiptDiscountValue === 0 &&
+      !notes
+    ) {
+      removeUiSubState(posDraftKey);
+      return;
+    }
+    saveUiSubState<PosDraftPayload>(posDraftKey, {
+      cart,
+      resumedHeldSaleId,
+      ticketName,
+      customerId,
+      walkInCustomerPhone,
+      receiptDiscountType,
+      receiptDiscountValue,
+      notes,
+    });
+  }, [
+    posDraftKey,
+    cart,
+    resumedHeldSaleId,
+    ticketName,
+    customerId,
+    walkInCustomerPhone,
+    receiptDiscountType,
+    receiptDiscountValue,
+    notes,
+  ]);
 
   // Variant / modifier selection modal
   const [pickerProduct, setPickerProduct] = useState<Product | null>(null);

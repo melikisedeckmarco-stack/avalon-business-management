@@ -75,16 +75,21 @@ import {
 } from './utils/posStorage';
 import {
   buildIdempotencyKey,
+  buildNavHash,
   clearOfflineSnapshot,
+  clearPersistedNavState,
   getOrCreateClientDeviceId,
   isDuplicateTransaction,
   loadCachedRuntimeMode,
   loadOfflineQueue,
   loadOfflineSnapshot,
+  loadPersistedNavState,
+  parseNavHash,
   saveCachedRuntimeMode,
   saveCompanyRecoveryPack,
   saveOfflineQueue,
   saveOfflineSnapshot,
+  savePersistedNavState,
   type OfflineSessionSnapshot,
 } from './utils/storage';
 
@@ -156,8 +161,37 @@ export default function App() {
   const remoteCloudIndexRef = useRef<RemoteWorkspaceIndex | null>(null);
   const cloudSyncInFlightRef = useRef<boolean>(false);
 
+  const [bizInitialFetchDone, setBizInitialFetchDone] = useState<boolean>(() => {
+    const snap = loadOfflineSnapshot();
+    return Boolean(snap?.businessState?.businesses?.length);
+  });
+
+  // Resolve initial navigation synchronously from URL hash or persisted localStorage so reloads
+  // stay on POS / Hotspot / current page without flashing Overview
+  const initialBootNav = useMemo(() => {
+    const snap = loadOfflineSnapshot();
+    const saved = loadPersistedNavState(snap?.user?.id);
+    const hashNav = parseNavHash();
+    const module: AppModule =
+      hashNav?.module || saved?.module || 'MONEY_SERVICES';
+    const moneyRoute: AppRoute =
+      hashNav?.moneyRoute || saved?.moneyRoute || 'DASHBOARD';
+    const bizRoute: BusinessRoute =
+      hashNav?.bizRoute || saved?.bizRoute || 'BIZ_DASHBOARD';
+    const selectedBusinessId =
+      hashNav?.businessId || saved?.selectedBusinessId || '';
+    return {
+      module,
+      moneyRoute,
+      bizRoute,
+      selectedBranchId: saved?.selectedBranchId || 'ALL',
+      selectedBusinessId,
+      selectedBizBranchId: saved?.selectedBizBranchId || 'ALL',
+    };
+  }, []);
+
   // Active Module
-  const [activeModule, setActiveModule] = useState<AppModule>('MONEY_SERVICES');
+  const [activeModule, setActiveModule] = useState<AppModule>(initialBootNav.module);
 
   // Module 1: Money Services state
   const [serverState, setServerState] =
@@ -165,8 +199,8 @@ export default function App() {
   const [offlineQueue, setOfflineQueue] = useState<Transaction[]>(() =>
     loadOfflineQueue()
   );
-  const [activeRoute, setActiveRoute] = useState<AppRoute>('DASHBOARD');
-  const [selectedBranchId, setSelectedBranchId] = useState<string>('ALL');
+  const [activeRoute, setActiveRoute] = useState<AppRoute>(initialBootNav.moneyRoute);
+  const [selectedBranchId, setSelectedBranchId] = useState<string>(initialBootNav.selectedBranchId);
   const [quickTxType, setQuickTxType] = useState<TransactionType>('CASH_IN');
 
   // Module 2: Business Management state
@@ -177,9 +211,9 @@ export default function App() {
     () => loadPosOfflineQueue()
   );
   const [activeBizRoute, setActiveBizRoute] =
-    useState<BusinessRoute>('BIZ_DASHBOARD');
-  const [selectedBusinessId, setSelectedBusinessId] = useState<string>('');
-  const [selectedBizBranchId, setSelectedBizBranchId] = useState<string>('ALL');
+    useState<BusinessRoute>(initialBootNav.bizRoute);
+  const [selectedBusinessId, setSelectedBusinessId] = useState<string>(initialBootNav.selectedBusinessId);
+  const [selectedBizBranchId, setSelectedBizBranchId] = useState<string>(initialBootNav.selectedBizBranchId);
 
   // Internal Staff Navigation History (supports in-app Back arrow + phone/browser Back button)
   type NavSnapshot = {
@@ -281,10 +315,17 @@ export default function App() {
       }
       if (typeof window !== 'undefined') {
         try {
+          const baseHref = window.location.href.split('#')[0];
+          const nextHash = buildNavHash({
+            module: next.module,
+            moneyRoute: next.moneyRoute,
+            bizRoute: next.bizRoute,
+            businessId: next.businessId,
+          });
           window.history.pushState(
             { ...(window.history.state || {}), avalonInternalNav: next },
             '',
-            window.location.href
+            `${baseHref}${nextHash}`
           );
         } catch {
           // Ignore history API errors inside restricted frames
@@ -702,6 +743,8 @@ export default function App() {
       }
     } catch {
       // Keep cached state
+    } finally {
+      setBizInitialFetchDone(true);
     }
   }, [userId, authFetch, isOffline, hasBizAccess, clearSessionState]);
 
@@ -974,68 +1017,105 @@ export default function App() {
   ]);
 
   const applyAuthenticatedUser = useCallback(
-    (u: UserAccount, options?: { preserveNavigation?: boolean }) => {
+    (
+      u: UserAccount,
+      options?: { preserveNavigation?: boolean; resetToHome?: boolean }
+    ) => {
       setUser(u);
       if (options?.preserveNavigation) {
         return;
       }
-      setActiveRoute('DASHBOARD');
-      setActiveBizRoute(u.role === 'CASHIER' ? 'POS' : 'BIZ_DASHBOARD');
-      setNavHistory([]);
 
-      let initialModule: AppModule;
+      const defaultBizRoute: BusinessRoute = u.role === 'CASHIER' ? 'POS' : 'BIZ_DASHBOARD';
+      let defaultModule: AppModule;
       if (
         u.role === 'OWNER' ||
         (u.role === 'AUDITOR' && u.moduleAccess === 'BOTH')
       ) {
-        initialModule = 'OWNER_CONSOLIDATED';
+        defaultModule = 'OWNER_CONSOLIDATED';
       } else if (u.moduleAccess === 'BUSINESS' || u.role === 'BUSINESS_MANAGER') {
-        initialModule = 'BUSINESS_MANAGEMENT';
+        defaultModule = 'BUSINESS_MANAGEMENT';
       } else {
-        initialModule = 'MONEY_SERVICES';
+        defaultModule = 'MONEY_SERVICES';
       }
-      setActiveModule(initialModule);
+
+      // Restore previous screen on page reload / network recovery unless explicit fresh login
+      const hashNav = options?.resetToHome ? null : parseNavHash();
+      const savedNav = options?.resetToHome ? null : loadPersistedNavState(u.id);
+
+      const targetModule: AppModule =
+        hashNav?.module || savedNav?.module || defaultModule;
+      const targetMoneyRoute: AppRoute =
+        hashNav?.moneyRoute || savedNav?.moneyRoute || 'DASHBOARD';
+      const targetBizRoute: BusinessRoute =
+        hashNav?.bizRoute || savedNav?.bizRoute || defaultBizRoute;
+      const targetBusinessId =
+        hashNav?.businessId ||
+        savedNav?.selectedBusinessId ||
+        u.businessId ||
+        '';
+
+      setActiveModule(targetModule);
+      setActiveRoute(targetMoneyRoute);
+      setActiveBizRoute(targetBizRoute);
+      setNavHistory([]);
+
       if (typeof window !== 'undefined') {
         try {
+          const baseHref = window.location.href.split('#')[0];
+          const nextHash = buildNavHash({
+            module: targetModule,
+            moneyRoute: targetMoneyRoute,
+            bizRoute: targetBizRoute,
+            businessId: targetBusinessId,
+          });
           window.history.replaceState(
             {
               ...(window.history.state || {}),
               avalonInternalNav: {
-                module: initialModule,
-                moneyRoute: 'DASHBOARD' as AppRoute,
-                bizRoute: (u.role === 'CASHIER' ? 'POS' : 'BIZ_DASHBOARD') as BusinessRoute,
-                businessId: u.businessId || '',
+                module: targetModule,
+                moneyRoute: targetMoneyRoute,
+                bizRoute: targetBizRoute,
+                businessId: targetBusinessId,
               },
             },
             '',
-            window.location.href
+            `${baseHref}${nextHash}`
           );
         } catch {
           // Ignore restricted frame errors
         }
       }
 
-      setSelectedBranchId(
-        u.role === 'OWNER' || u.role === 'AUDITOR'
-          ? 'ALL'
-          : u.branchId || ''
-      );
+      if (savedNav?.selectedBranchId) {
+        setSelectedBranchId(savedNav.selectedBranchId);
+      } else {
+        setSelectedBranchId(
+          u.role === 'OWNER' || u.role === 'AUDITOR'
+            ? 'ALL'
+            : u.branchId || ''
+        );
+      }
 
-      if (u.businessId) {
-        setSelectedBusinessId(u.businessId);
+      if (targetBusinessId) {
+        setSelectedBusinessId(targetBusinessId);
       }
       const currentBranches = businessBranchesRef.current;
       const userAssignedBizBranch =
         (u.assignedBranchIds && u.assignedBranchIds[0]) ||
         (currentBranches.some((b) => b.id === u.branchId) ? u.branchId : null);
 
-      setSelectedBizBranchId(
-        u.role === 'OWNER' || u.role === 'AUDITOR'
-          ? 'ALL'
-          : userAssignedBizBranch ||
-              currentBranches.find((b) => b.businessId === u.businessId)?.id ||
-              ''
-      );
+      if (savedNav?.selectedBizBranchId) {
+        setSelectedBizBranchId(savedNav.selectedBizBranchId);
+      } else {
+        setSelectedBizBranchId(
+          u.role === 'OWNER' || u.role === 'AUDITOR'
+            ? 'ALL'
+            : userAssignedBizBranch ||
+                currentBranches.find((b) => b.businessId === u.businessId)?.id ||
+                ''
+        );
+      }
     },
     []
   );
@@ -1056,6 +1136,7 @@ export default function App() {
       if (snap.businessState && !bizStateReadyRef.current) {
         bizStateReadyRef.current = true;
         setBusinessState(snap.businessState);
+        setBizInitialFetchDone(true);
       }
       applyAuthenticatedUser(snap.user, { preserveNavigation });
       setBootedOfflineSnapshot(markOffline);
@@ -1307,7 +1388,8 @@ export default function App() {
     setBootedOfflineSnapshot(false);
     moneyStateReadyRef.current = false;
     bizStateReadyRef.current = false;
-    applyAuthenticatedUser(payload.user);
+    setBizInitialFetchDone(false);
+    applyAuthenticatedUser(payload.user, { resetToHome: true });
   };
 
   const handleLogout = async () => {
@@ -1318,9 +1400,21 @@ export default function App() {
         // Ignore network errors on logout
       }
     }
+    clearPersistedNavState();
     clearSessionState();
     setAdminModalState({ open: false, tab: 'DEVICES' });
     setActiveRoute('DASHBOARD');
+    if (typeof window !== 'undefined' && window.location.hash.startsWith('#nav=')) {
+      try {
+        window.history.replaceState(
+          window.history.state,
+          '',
+          window.location.href.split('#')[0]
+        );
+      } catch {
+        // Ignore frame errors
+      }
+    }
   };
 
   // Unified Sync (Money Services + POS Sales)
@@ -2457,6 +2551,65 @@ export default function App() {
       ? matchedStaffBizBranchId
       : 'ALL';
 
+  // Persist current module, route, and shop/branch selection on every change
+  // so browser reload / poor internet reconnect keeps the user on the exact same page.
+  useEffect(() => {
+    if (!user || isHydratingAuth || isWifiPortalRoute || isSpinLotteryRoute || showLoginView) {
+      return;
+    }
+    savePersistedNavState({
+      userId: user.id,
+      module: safeModule,
+      moneyRoute: safeMoneyRoute,
+      bizRoute: safeBizRoute,
+      selectedBranchId,
+      selectedBusinessId: activeBusiness?.id || selectedBusinessId,
+      selectedBizBranchId,
+      updatedAt: new Date().toISOString(),
+    });
+    if (typeof window !== 'undefined') {
+      try {
+        const expectedHash = buildNavHash({
+          module: safeModule,
+          moneyRoute: safeMoneyRoute,
+          bizRoute: safeBizRoute,
+          businessId: activeBusiness?.id || selectedBusinessId,
+        });
+        if (window.location.hash !== expectedHash) {
+          const baseHref = window.location.href.split('#')[0];
+          window.history.replaceState(
+            {
+              ...(window.history.state || {}),
+              avalonInternalNav: {
+                module: safeModule,
+                moneyRoute: safeMoneyRoute,
+                bizRoute: safeBizRoute,
+                businessId: activeBusiness?.id || selectedBusinessId,
+              },
+            },
+            '',
+            `${baseHref}${expectedHash}`
+          );
+        }
+      } catch {
+        // Ignore frame restrictions
+      }
+    }
+  }, [
+    user,
+    isHydratingAuth,
+    isWifiPortalRoute,
+    isSpinLotteryRoute,
+    showLoginView,
+    safeModule,
+    safeMoneyRoute,
+    safeBizRoute,
+    selectedBranchId,
+    selectedBusinessId,
+    activeBusiness?.id,
+    selectedBizBranchId,
+  ]);
+
   // Pending & Failed sync counters
   const pendingMoneyCount = combinedTransactions.filter(
     (t) => t.syncStatus === 'PENDING_SYNC'
@@ -2737,7 +2890,19 @@ export default function App() {
       )}
 
       {/* MODULE 2: BUSINESS MANAGEMENT & POS */}
-      {safeModule === 'BUSINESS_MANAGEMENT' && !activeBusiness && (
+      {safeModule === 'BUSINESS_MANAGEMENT' && !activeBusiness && !bizInitialFetchDone && !isOffline && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center shadow-sm">
+          <div className="w-10 h-10 border-4 border-royal-200 border-t-royal-800 rounded-full animate-spin mx-auto mb-3" />
+          <div className="text-sm font-bold text-royal-950">
+            Inapakia ukurasa wa POS na biashara zako...
+          </div>
+          <p className="text-xs text-slate-500 mt-1">
+            Subiri sekunde chache wakati seva inasawazisha taarifa.
+          </p>
+        </div>
+      )}
+
+      {safeModule === 'BUSINESS_MANAGEMENT' && !activeBusiness && (bizInitialFetchDone || isOffline) && (
         <BusinessSettingsView
           user={user}
           business={null}

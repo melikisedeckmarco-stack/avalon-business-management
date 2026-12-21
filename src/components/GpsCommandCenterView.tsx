@@ -29,6 +29,7 @@ import type {
 } from '../presenceTypes.ts';
 import type { UserAccount } from '../types.ts';
 import { formatDateTime } from '../utils/formatters.ts';
+import { loadUiSubState, saveUiSubState } from '../utils/storage.ts';
 
 type MapLayerMode = 'STREET' | 'SATELLITE' | 'DARK';
 type SideTab = 'STAFF' | 'ROUTERS' | 'BRANCHES' | 'ZONES';
@@ -164,10 +165,26 @@ export const GpsCommandCenterView: React.FC<GpsCommandCenterViewProps> = ({
   const { t } = useLanguage();
   const isOwner = user.role === 'OWNER';
 
+  const gpsUiKey = `gps_ui:${user.id}`;
   const [overview, setOverview] = useState<GpsOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [layerMode, setLayerMode] = useState<MapLayerMode>('SATELLITE');
-  const [sideTab, setSideTab] = useState<SideTab>('STAFF');
+  const [layerMode, setLayerMode] = useState<MapLayerMode>(() => {
+    const saved = loadUiSubState<{ layerMode?: MapLayerMode }>(gpsUiKey, {});
+    return saved.layerMode === 'STREET' || saved.layerMode === 'DARK'
+      ? saved.layerMode
+      : 'SATELLITE';
+  });
+  const [sideTab, setSideTab] = useState<SideTab>(() => {
+    const saved = loadUiSubState<{ sideTab?: SideTab }>(gpsUiKey, {});
+    return saved.sideTab === 'ROUTERS' ||
+      saved.sideTab === 'BRANCHES' ||
+      saved.sideTab === 'ZONES'
+      ? saved.sideTab
+      : 'STAFF';
+  });
+  useEffect(() => {
+    saveUiSubState(gpsUiKey, { layerMode, sideTab });
+  }, [gpsUiKey, layerMode, sideTab]);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Trail state

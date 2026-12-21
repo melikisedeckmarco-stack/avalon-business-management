@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Download, MessageCircle, Printer, TrendingUp } from 'lucide-react';
 import type { Business, BusinessAppState, BusinessBranch } from '../../businessTypes.ts';
 import { useLanguage } from '../../i18n.tsx';
@@ -10,7 +10,7 @@ import {
   getSaleRefundedTotal,
   isPostedPosSale,
 } from '../../utils/posStorage.ts';
-import { exportGenericCsv } from '../../utils/storage.ts';
+import { exportGenericCsv, loadUiSubState, saveUiSubState } from '../../utils/storage.ts';
 import type { DirectMessagePayload, DirectMessageResult } from '../../utils/messagingClient.ts';
 
 interface BusinessReportsViewProps {
@@ -58,7 +58,14 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
     user.role === 'BUSINESS_MANAGER' ||
     Boolean(user.permissions?.canViewCostAndProfit);
 
-  const [reportTab, setReportTab] = useState<ReportTab>('SUMMARY');
+  const bizRepUiKey = `biz_reports_ui:${user.id}:${business.id}`;
+  const [reportTab, setReportTab] = useState<ReportTab>(() => {
+    const saved = loadUiSubState<{ reportTab?: ReportTab }>(bizRepUiKey, {});
+    return saved.reportTab || 'SUMMARY';
+  });
+  useEffect(() => {
+    saveUiSubState(bizRepUiKey, { reportTab });
+  }, [bizRepUiKey, reportTab]);
   const [preset, setPreset] = useState<'TODAY' | '7D' | '30D' | 'ALL' | 'CUSTOM'>('30D');
   const [profitGranularity, setProfitGranularity] = useState<'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY'>('DAILY');
   const [sendingZReport, setSendingZReport] = useState(false);

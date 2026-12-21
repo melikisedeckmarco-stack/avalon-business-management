@@ -1,5 +1,12 @@
-import type { Business, BusinessAppState, Product } from '../businessTypes.ts';
-import type { AvalonAppState, Branch, Transaction, UserAccount } from '../types.ts';
+import type { Business, BusinessAppState, BusinessRoute, Product } from '../businessTypes.ts';
+import type {
+  AppModule,
+  AppRoute,
+  AvalonAppState,
+  Branch,
+  Transaction,
+  UserAccount,
+} from '../types.ts';
 import {
   PROVIDER_NAMES,
   SYNC_STATUS_LABELS,
@@ -12,6 +19,195 @@ const CLIENT_DEVICE_ID_KEY = 'avalon_client_device_id_v1';
 const OFFLINE_SNAPSHOT_KEY = 'avalon_offline_session_snapshot_v1';
 const RUNTIME_MODE_KEY = 'avalon_runtime_mode_v1';
 const COMPANY_RECOVERY_KEY = 'avalon_company_recovery_pack_v1';
+const NAV_STATE_KEY = 'avalon_nav_state_v1';
+const UI_SUBSTATE_PREFIX = 'avalon_ui_substate_v1:';
+
+const VALID_APP_MODULES = new Set<AppModule>([
+  'MONEY_SERVICES',
+  'BUSINESS_MANAGEMENT',
+  'OWNER_CONSOLIDATED',
+  'HOTSPOT_WIFI',
+  'MESSAGING_CENTER',
+  'GPS_CENTER',
+  'SPIN_COMMUNITY',
+  'CUSTOMER_ORDERS',
+]);
+
+const VALID_MONEY_ROUTES = new Set<AppRoute>([
+  'DASHBOARD',
+  'RECORD',
+  'LEDGER',
+  'FLOATS',
+  'REPORTS',
+  'AUDIT',
+  'BRANCHES',
+]);
+
+const VALID_BIZ_ROUTES = new Set<BusinessRoute>([
+  'BIZ_DASHBOARD',
+  'POS',
+  'PRODUCTS',
+  'INVENTORY',
+  'PURCHASES',
+  'CUSTOMERS',
+  'STAFF_SHIFTS',
+  'BIZ_REPORTS',
+  'BIZ_SETTINGS',
+]);
+
+export interface PersistedNavState {
+  userId: string;
+  module: AppModule;
+  moneyRoute: AppRoute;
+  bizRoute: BusinessRoute;
+  selectedBranchId: string;
+  selectedBusinessId: string;
+  selectedBizBranchId: string;
+  updatedAt: string;
+}
+
+export function loadPersistedNavState(userId?: string): PersistedNavState | null {
+  try {
+    const raw = window.localStorage.getItem(NAV_STATE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedNavState> | null;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.userId !== 'string') {
+      return null;
+    }
+    if (userId && parsed.userId !== userId) {
+      return null;
+    }
+    if (!parsed.module || !VALID_APP_MODULES.has(parsed.module)) {
+      return null;
+    }
+    const moneyRoute: AppRoute =
+      parsed.moneyRoute && VALID_MONEY_ROUTES.has(parsed.moneyRoute)
+        ? parsed.moneyRoute
+        : 'DASHBOARD';
+    const bizRoute: BusinessRoute =
+      parsed.bizRoute && VALID_BIZ_ROUTES.has(parsed.bizRoute)
+        ? parsed.bizRoute
+        : 'BIZ_DASHBOARD';
+    return {
+      userId: parsed.userId,
+      module: parsed.module,
+      moneyRoute,
+      bizRoute,
+      selectedBranchId:
+        typeof parsed.selectedBranchId === 'string' && parsed.selectedBranchId
+          ? parsed.selectedBranchId
+          : 'ALL',
+      selectedBusinessId:
+        typeof parsed.selectedBusinessId === 'string' ? parsed.selectedBusinessId : '',
+      selectedBizBranchId:
+        typeof parsed.selectedBizBranchId === 'string' && parsed.selectedBizBranchId
+          ? parsed.selectedBizBranchId
+          : 'ALL',
+      updatedAt:
+        typeof parsed.updatedAt === 'string'
+          ? parsed.updatedAt
+          : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function savePersistedNavState(state: PersistedNavState): void {
+  try {
+    window.localStorage.setItem(NAV_STATE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearPersistedNavState(): void {
+  try {
+    window.localStorage.removeItem(NAV_STATE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function parseNavHash(): {
+  module?: AppModule;
+  moneyRoute?: AppRoute;
+  bizRoute?: BusinessRoute;
+  businessId?: string;
+} | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const h = window.location.hash || '';
+    if (!h.startsWith('#nav=')) return null;
+    const payload = decodeURIComponent(h.slice(5));
+    const parts = payload.split('/');
+    const mod = parts[0] as AppModule | undefined;
+    if (!mod || !VALID_APP_MODULES.has(mod)) return null;
+    const sub = parts[1];
+    const extra = parts[2];
+    const result: {
+      module?: AppModule;
+      moneyRoute?: AppRoute;
+      bizRoute?: BusinessRoute;
+      businessId?: string;
+    } = { module: mod };
+    if (mod === 'MONEY_SERVICES' && sub && VALID_MONEY_ROUTES.has(sub as AppRoute)) {
+      result.moneyRoute = sub as AppRoute;
+    } else if (
+      mod === 'BUSINESS_MANAGEMENT' &&
+      sub &&
+      VALID_BIZ_ROUTES.has(sub as BusinessRoute)
+    ) {
+      result.bizRoute = sub as BusinessRoute;
+      if (extra) result.businessId = extra;
+    }
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+export function buildNavHash(params: {
+  module: AppModule;
+  moneyRoute: AppRoute;
+  bizRoute: BusinessRoute;
+  businessId?: string;
+}): string {
+  if (params.module === 'MONEY_SERVICES') {
+    return `#nav=${encodeURIComponent(`${params.module}/${params.moneyRoute}`)}`;
+  }
+  if (params.module === 'BUSINESS_MANAGEMENT') {
+    const bizPart = params.businessId ? `/${params.businessId}` : '';
+    return `#nav=${encodeURIComponent(`${params.module}/${params.bizRoute}${bizPart}`)}`;
+  }
+  return `#nav=${encodeURIComponent(params.module)}`;
+}
+
+export function loadUiSubState<T>(key: string, fallback: T): T {
+  try {
+    const raw = window.localStorage.getItem(`${UI_SUBSTATE_PREFIX}${key}`);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveUiSubState<T>(key: string, value: T): void {
+  try {
+    window.localStorage.setItem(`${UI_SUBSTATE_PREFIX}${key}`, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function removeUiSubState(key: string): void {
+  try {
+    window.localStorage.removeItem(`${UI_SUBSTATE_PREFIX}${key}`);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 const DEMO_BRANCH_ID_SET = new Set([
   'br-kariakoo',

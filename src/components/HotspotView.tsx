@@ -34,6 +34,7 @@ import type {
 import type { Branch, UserAccount } from '../types.ts';
 import { formatDateTime, formatTzs } from '../utils/formatters.ts';
 import { sendDirectMessage } from '../utils/messagingClient.ts';
+import { loadUiSubState, saveUiSubState } from '../utils/storage.ts';
 import { useLanguage } from '../i18n.tsx';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal.tsx';
 
@@ -121,7 +122,11 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
   onOutboxUpdated,
 }) => {
   const { t } = useLanguage();
-  const [subTab, setSubTab] = useState<'SESSIONS' | 'APPLIED' | 'SETUP'>('SESSIONS');
+  const hotspotUiKey = `hotspot_ui:${user.id}`;
+  const [subTab, setSubTab] = useState<'SESSIONS' | 'APPLIED' | 'SETUP'>(() => {
+    const saved = loadUiSubState<{ subTab?: string }>(hotspotUiKey, {});
+    return saved.subTab === 'APPLIED' || saved.subTab === 'SETUP' ? saved.subTab : 'SESSIONS';
+  });
   const [routers, setRouters] = useState<HotspotRouter[]>([]);
   const [plans, setPlans] = useState<HotspotPlan[]>([]);
   const [sessions, setSessions] = useState<HotspotSession[]>([]);
@@ -152,7 +157,18 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
   // Filter sessions
   const [statusFilter, setStatusFilter] = useState<
     'ALL' | 'ACTIVE' | 'EXPIRED' | 'REVOKED'
-  >('ALL');
+  >(() => {
+    const saved = loadUiSubState<{ statusFilter?: string }>(hotspotUiKey, {});
+    return saved.statusFilter === 'ACTIVE' ||
+      saved.statusFilter === 'EXPIRED' ||
+      saved.statusFilter === 'REVOKED'
+      ? saved.statusFilter
+      : 'ALL';
+  });
+
+  useEffect(() => {
+    saveUiSubState(hotspotUiKey, { subTab, statusFilter });
+  }, [hotspotUiKey, subTab, statusFilter]);
 
   // Plan editor
   const [editingPlanId, setEditingPlanId] = useState<string | null>(null);
