@@ -616,6 +616,45 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   const branchBal = selectedBranch ? balancesByBranch[selectedBranch.id] : undefined;
   const isFloatTransfer = txType === 'FLOAT_TRANSFER';
 
+  const providerCashStats = useMemo(() => {
+    const stats: Record<
+      ProviderId,
+      { netCashFlowTzs: number; cashInTzs: number; cashOutTzs: number; txCount: number }
+    > = {
+      M_PESA: { netCashFlowTzs: 0, cashInTzs: 0, cashOutTzs: 0, txCount: 0 },
+      AIRTEL_MONEY: { netCashFlowTzs: 0, cashInTzs: 0, cashOutTzs: 0, txCount: 0 },
+      YAS_TIGO_PESA: { netCashFlowTzs: 0, cashInTzs: 0, cashOutTzs: 0, txCount: 0 },
+      HALOPESA: { netCashFlowTzs: 0, cashInTzs: 0, cashOutTzs: 0, txCount: 0 },
+      CRDB: { netCashFlowTzs: 0, cashInTzs: 0, cashOutTzs: 0, txCount: 0 },
+      NMB: { netCashFlowTzs: 0, cashInTzs: 0, cashOutTzs: 0, txCount: 0 },
+    };
+    if (!selectedBranch) return stats;
+    const seen = new Set<string>();
+    for (const tx of existingTransactions) {
+      if (tx.branchId !== selectedBranch.id) continue;
+      if (tx.status !== 'CONFIRMED' && tx.status !== 'REVERSED') continue;
+      if (seen.has(tx.id) || seen.has(tx.idempotencyKey)) continue;
+      seen.add(tx.id);
+      seen.add(tx.idempotencyKey);
+      const impact = getCashImpact(tx.type, tx.amountTzs, tx.reversedOriginalType);
+      const bucket = stats[tx.provider];
+      if (!bucket) continue;
+      bucket.txCount += 1;
+      bucket.netCashFlowTzs += impact;
+      if (impact > 0) bucket.cashInTzs += impact;
+      if (impact < 0) bucket.cashOutTzs += Math.abs(impact);
+      if (
+        tx.type === 'FLOAT_TRANSFER' &&
+        tx.destinationProvider &&
+        tx.destinationProvider !== tx.provider &&
+        stats[tx.destinationProvider]
+      ) {
+        stats[tx.destinationProvider].txCount += 1;
+      }
+    }
+    return stats;
+  }, [existingTransactions, selectedBranch]);
+
   if (!selectedBranch) {
     return (
       <div className="max-w-xl mx-auto bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-3">
@@ -666,45 +705,6 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   const projectedCash = currentCash + cashDelta;
   const projectedSourceBal = currentSourceBal + sourceDelta;
   const projectedDestBal = currentDestBal + destDelta;
-
-  const providerCashStats = useMemo(() => {
-    const stats: Record<
-      ProviderId,
-      { netCashFlowTzs: number; cashInTzs: number; cashOutTzs: number; txCount: number }
-    > = {
-      M_PESA: { netCashFlowTzs: 0, cashInTzs: 0, cashOutTzs: 0, txCount: 0 },
-      AIRTEL_MONEY: { netCashFlowTzs: 0, cashInTzs: 0, cashOutTzs: 0, txCount: 0 },
-      YAS_TIGO_PESA: { netCashFlowTzs: 0, cashInTzs: 0, cashOutTzs: 0, txCount: 0 },
-      HALOPESA: { netCashFlowTzs: 0, cashInTzs: 0, cashOutTzs: 0, txCount: 0 },
-      CRDB: { netCashFlowTzs: 0, cashInTzs: 0, cashOutTzs: 0, txCount: 0 },
-      NMB: { netCashFlowTzs: 0, cashInTzs: 0, cashOutTzs: 0, txCount: 0 },
-    };
-    if (!selectedBranch) return stats;
-    const seen = new Set<string>();
-    for (const tx of existingTransactions) {
-      if (tx.branchId !== selectedBranch.id) continue;
-      if (tx.status !== 'CONFIRMED' && tx.status !== 'REVERSED') continue;
-      if (seen.has(tx.id) || seen.has(tx.idempotencyKey)) continue;
-      seen.add(tx.id);
-      seen.add(tx.idempotencyKey);
-      const impact = getCashImpact(tx.type, tx.amountTzs, tx.reversedOriginalType);
-      const bucket = stats[tx.provider];
-      if (!bucket) continue;
-      bucket.txCount += 1;
-      bucket.netCashFlowTzs += impact;
-      if (impact > 0) bucket.cashInTzs += impact;
-      if (impact < 0) bucket.cashOutTzs += Math.abs(impact);
-      if (
-        tx.type === 'FLOAT_TRANSFER' &&
-        tx.destinationProvider &&
-        tx.destinationProvider !== tx.provider &&
-        stats[tx.destinationProvider]
-      ) {
-        stats[tx.destinationProvider].txCount += 1;
-      }
-    }
-    return stats;
-  }, [existingTransactions, selectedBranch]);
 
   const txDirectionHint = (() => {
     switch (txType) {
