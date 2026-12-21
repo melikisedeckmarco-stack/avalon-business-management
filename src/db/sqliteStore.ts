@@ -26,6 +26,7 @@ import type {
 } from '../businessTypes.ts';
 import { BUSINESS_DEMO_USERS, INITIAL_BUSINESS_STATE } from '../data/businessDemoData.ts';
 import { DEMO_USERS, INITIAL_DEMO_STATE } from '../data/demoData.ts';
+import { formatPaymentAccountsForSms } from '../constants/paymentChannels.ts';
 import type {
   AlarmStatus,
   DeviceAlarmRecord,
@@ -10007,6 +10008,7 @@ export function updateCustomerOrderStatus(
       customer_name: string;
       customer_phone: string;
       is_free_delivery: number;
+      total_amount_tzs: number;
       payload_json: string;
     } | undefined;
 
@@ -10021,7 +10023,8 @@ export function updateCustomerOrderStatus(
 
     if (status === 'ACCEPTED') {
       const freeText = row.is_free_delivery === 1 ? ' Umepewa offer ya FREE DELIVERY (ndani ya km 3)!' : '';
-      const smsBody = `Habari ${row.customer_name}, Order yako #${orderId.slice(-6)} imekubaliwa na Avalon! Lipia ili iwe processed.${freeText} Asante.`;
+      const totalFormatted = `${Math.round(Number(row.total_amount_tzs || 0)).toLocaleString('en-US')} TZS`;
+      const smsBody = `Habari ${row.customer_name}, Order yako #${orderId.slice(-6)} (${totalFormatted}) imekubaliwa na Avalon!${freeText} Lipia ili iwe processed. ${formatPaymentAccountsForSms()} Asante.`;
       try {
         enqueueOutboxMessage({
           channel: 'SMS',

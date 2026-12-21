@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { formatTzs } from '../utils/formatters';
 import { useLanguage } from '../i18n';
+import { formatPaymentAccountsForSms } from '../constants/paymentChannels';
 
 interface CustomerOrderItem {
   productId: string;
@@ -47,14 +48,20 @@ interface CustomerOrdersAdminViewProps {
     role: string;
     branchNames?: string[];
   };
+  authFetch: (url: string, options?: RequestInit) => Promise<Response>;
 }
 
-export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = ({ currentUser }) => {
+export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = ({
+  currentUser,
+  authFetch,
+}) => {
   const { t } = useLanguage();
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const isOwner = currentUser.role.toUpperCase() === 'OWNER';
 
@@ -62,7 +69,7 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/business/customer-orders');
+      const res = await authFetch('/api/business/customer-orders');
       if (!res.ok) throw new Error('Imeshindwa kupakia oda za wateja.');
       const data = await res.json();
       setOrders(data.orders || []);
@@ -75,13 +82,14 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
 
   useEffect(() => {
     void fetchOrders();
-  }, []);
+  }, [authFetch]);
 
   const handleUpdateStatus = async (orderId: string, nextStatus: CustomerOrder['status']) => {
     setBusyId(orderId);
     setError(null);
+    setSuccessMsg(null);
     try {
-      const res = await fetch(`/api/business/customer-orders/${orderId}/status`, {
+      const res = await authFetch(`/api/business/customer-orders/${orderId}/status`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: nextStatus }),
@@ -89,6 +97,13 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Imeshindwa kusasisha hali ya oda.');
       setOrders((prev) => prev.map((o) => (o.id === orderId ? data.order : o)));
+      if (nextStatus === 'ACCEPTED') {
+        setSuccessMsg(
+          `Oda #${orderId} imekubaliwa! SMS ya malipo (NMB, EQUITY, CRDB, M-Pesa, HaloPesa — MERKISEDECK) imewekwa kwenye foleni.`
+        );
+      } else if (nextStatus === 'PROCESSED') {
+        setSuccessMsg(`Oda #${orderId} imekamilika (PROCESSED) na SMS ya uthibitisho imewekwa kwenye foleni.`);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Hitilafu imetokea.');
     } finally {
@@ -98,20 +113,22 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
 
   const handleDeleteOrder = async (orderId: string, orderStatus: string) => {
     if (!isOwner && orderStatus === 'PROCESSED') {
-      alert('Mmiliki wa mfumo pekee ndiye anayeweza kufuta oda zilizolipwa na kuwekwa processed.');
+      setError('Mmiliki wa mfumo pekee ndiye anayeweza kufuta oda zilizolipwa na kuwekwa processed.');
       return;
     }
-    if (!confirm('Je, una uhakika unataka kufuta oda hii?')) return;
 
     setBusyId(orderId);
     setError(null);
+    setSuccessMsg(null);
     try {
-      const res = await fetch(`/api/business/customer-orders/${orderId}`, {
+      const res = await authFetch(`/api/business/customer-orders/${orderId}`, {
         method: 'DELETE',
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Imeshindwa kufuta oda.');
       setOrders((prev) => prev.filter((o) => o.id !== orderId));
+      setConfirmDeleteId(null);
+      setSuccessMsg(`Oda #${orderId} imefutwa kikamilifu.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Hitilafu imetokea.');
     } finally {
@@ -146,6 +163,17 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
           <span>{t('Onyesha Upya', 'Refresh')}</span>
         </button>
       </div>
+
+      <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-xs text-[#071942] font-medium">
+        {formatPaymentAccountsForSms()}
+      </div>
+
+      {successMsg && (
+        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-bold flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{successMsg}</span>
+        </div>
+      )}
 
       {error && (
         <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium flex items-center gap-2">
@@ -279,17 +307,37 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                   </div>
 
                   {/* Delete button (Owner only for PROCESSED, or owner can delete any) */}
-                  {(isOwner || order.status !== 'PROCESSED') && (
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => handleDeleteOrder(order.id, order.status)}
-                      className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Futa Oda</span>
-                    </button>
-                  )}
+                  {(isOwner || order.status !== 'PROCESSED') &&
+                    (confirmDeleteId === order.id ? (
+                      <div className="inline-flex items-center gap-2">
+                        <span className="text-xs font-bold text-rose-700">Futa oda?</span>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleDeleteOrder(order.id, order.status)}
+                          className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs cursor-pointer"
+                        >
+                          Ndio, Futa
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold text-xs cursor-pointer"
+                        >
+                          Ghairi
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => setConfirmDeleteId(order.id)}
+                        className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Futa Oda</span>
+                      </button>
+                    ))}
                 </div>
               </div>
             );

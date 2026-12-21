@@ -2306,7 +2306,7 @@ export default function App() {
       )}
 
       {safeModule === 'CUSTOMER_ORDERS' && (
-        <CustomerOrdersAdminView currentUser={user} />
+        <CustomerOrdersAdminView currentUser={user} authFetch={authFetch} />
       )}
 
       {/* MODULE 1: MONEY SERVICES (Unchanged behavior) */}

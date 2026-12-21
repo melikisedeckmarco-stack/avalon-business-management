@@ -18,6 +18,7 @@ import { useLanguage } from '../i18n';
 import { formatTzs } from '../utils/formatters';
 import { PublicCommunityFeed } from './PublicCommunityFeed';
 import { PublicStorefrontModal } from './PublicStorefrontModal';
+import { BankAndMobilePaymentHub } from './BankAndMobilePaymentHub';
 
 interface PublicProfileData {
   agencyBranches: Array<{ name: string; region: string; address: string }>;
@@ -471,6 +472,14 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
               </button>
             </div>
           )}
+
+          {/* Official Bank & Mobile Money Payment Channels */}
+          <section
+            id="malipo"
+            className="scroll-mt-20 rounded-2xl bg-white p-5 sm:p-7 border border-slate-200 shadow-xs"
+          >
+            <BankAndMobilePaymentHub />
+          </section>
 
           <div className="rounded-2xl bg-[#071942] text-white p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>

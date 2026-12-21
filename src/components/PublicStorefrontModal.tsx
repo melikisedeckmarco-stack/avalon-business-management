@@ -13,9 +13,11 @@ import {
   Minus,
   Trash2,
   Sparkles,
+  CreditCard,
 } from 'lucide-react';
 import { formatTzs } from '../utils/formatters';
 import { useLanguage } from '../i18n';
+import { BankAndMobilePaymentHub } from './BankAndMobilePaymentHub';
 
 interface BranchItem {
   id: string;
@@ -62,6 +64,7 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
   const [deliveryDistanceKm, setDeliveryDistanceKm] = useState<number>(1.5);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [successOrder, setSuccessOrder] = useState<any | null>(null);
+  const [showPaymentChannels, setShowPaymentChannels] = useState<boolean>(false);
 
   useEffect(() => {
     let active = true;
@@ -217,23 +220,35 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
         {/* Content Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
           {successOrder ? (
-            <div className="py-12 text-center space-y-4 max-w-lg mx-auto">
-              <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
-                <CheckCircle2 className="w-10 h-10" />
-              </div>
-              <h3 className="font-display font-extrabold text-2xl text-slate-900">
-                Oda Yako Imepokewa Mafanikio!
-              </h3>
-              <p className="text-sm text-slate-600 leading-relaxed">
-                Namba ya Oda: <strong className="text-emerald-700">#{successOrder.id}</strong>. Mhudumu wa duka ataikagua na kukutumia ujumbe wa SMS kwenye namba yako <strong className="text-slate-900">{successOrder.customerPhone}</strong> kukubali oda na maelezo ya malipo.
-              </p>
-              {successOrder.isFreeDelivery && (
-                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 font-bold flex items-center justify-center gap-2">
-                  <Sparkles className="w-4 h-4 text-amber-600 shrink-0" />
-                  <span>Umepewa OFFER YA FREE DELIVERY (kwa kuwa upo chini ya km 3)!</span>
+            <div className="py-4 sm:py-6 space-y-6">
+              <div className="text-center space-y-3 max-w-xl mx-auto">
+                <div className="w-14 h-14 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-8 h-8" />
                 </div>
-              )}
-              <div className="pt-4">
+                <h3 className="font-display font-extrabold text-xl sm:text-2xl text-slate-900">
+                  Oda Yako Imepokewa Mafanikio!
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  Namba ya Oda: <strong className="text-emerald-700 font-mono">#{successOrder.id}</strong>. Mhudumu wa duka ataikagua na kukutumia SMS kwenye namba{' '}
+                  <strong className="text-slate-900">{successOrder.customerPhone}</strong>. Unaweza kulipia sasa kupitia benki au simu hapa chini (jina: <strong>MERKISEDECK</strong>).
+                </p>
+                {successOrder.isFreeDelivery && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 font-bold flex items-center justify-center gap-2">
+                    <Sparkles className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>Umepewa OFFER YA FREE DELIVERY (kwa kuwa upo ndani ya km 3)!</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-slate-50 p-4 sm:p-5 rounded-2xl border border-slate-200">
+                <BankAndMobilePaymentHub
+                  amountTzs={Number(successOrder.totalAmountTzs || 0)}
+                  orderRef={String(successOrder.id || '').slice(-6)}
+                  compact
+                />
+              </div>
+
+              <div className="text-center pt-1">
                 <button
                   type="button"
                   onClick={() => setSuccessOrder(null)}
@@ -507,8 +522,30 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
                     <Truck className="w-4 h-4" />
                     <span>{submitting ? 'Inatuma Oda...' : `Weka Oda Sasa (${formatTzs(grandTotalTzs)})`}</span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowPaymentChannels((prev) => !prev)}
+                    className="w-full py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-[#071942] font-bold text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <CreditCard className="w-3.5 h-3.5 text-amber-600" />
+                    <span>
+                      {showPaymentChannels
+                        ? t('Ficha Akaunti za Malipo', 'Hide Payment Accounts')
+                        : t('Tazama Akaunti za Malipo (NMB, Equity, CRDB, Simu)', 'View Payment Accounts (Banks & Mobile)')}
+                    </span>
+                  </button>
                 </div>
               </div>
+
+              {showPaymentChannels && (
+                <div className="lg:col-span-12 bg-slate-50 p-4 sm:p-5 rounded-2xl border border-slate-200">
+                  <BankAndMobilePaymentHub
+                    amountTzs={grandTotalTzs > 0 ? grandTotalTzs : undefined}
+                    compact
+                  />
+                </div>
+              )}
             </div>
           )}
         </div>
