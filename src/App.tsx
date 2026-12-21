@@ -17,6 +17,7 @@ import { PublicSpinLotteryPage } from './components/PublicSpinLotteryPage';
 import { PublicWifiPortal } from './components/PublicWifiPortal';
 import { MessagingCenterView } from './components/MessagingCenterView';
 import { SpinLotteryAdminView } from './components/SpinLotteryAdminView';
+import { CustomerOrdersAdminView } from './components/CustomerOrdersAdminView';
 import { auth, signInWithGoogle, signOutFirebase } from './firebase';
 import {
   loadCloudVaultFromFirestore,
@@ -2302,6 +2303,10 @@ export default function App() {
           }}
           onOutboxUpdated={() => void refreshOutboxCount()}
         />
+      )}
+
+      {safeModule === 'CUSTOMER_ORDERS' && (
+        <CustomerOrdersAdminView currentUser={user} />
       )}
 
       {/* MODULE 1: MONEY SERVICES (Unchanged behavior) */}

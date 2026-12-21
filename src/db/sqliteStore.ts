@@ -1747,6 +1747,45 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied018 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('018_customer_orders');
+  if (!applied018) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS biz_customer_orders (
+          id TEXT PRIMARY KEY,
+          business_id TEXT,
+          branch_id TEXT,
+          customer_name TEXT NOT NULL,
+          customer_phone TEXT NOT NULL,
+          fulfillment_type TEXT NOT NULL,
+          delivery_address TEXT,
+          delivery_distance_km REAL DEFAULT 0,
+          is_free_delivery INTEGER DEFAULT 0,
+          delivery_fee_tzs REAL DEFAULT 0,
+          items_json TEXT NOT NULL,
+          total_amount_tzs REAL NOT NULL,
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          payload_json TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_biz_customer_orders_branch ON biz_customer_orders(branch_id);
+        CREATE INDEX IF NOT EXISTS idx_biz_customer_orders_status ON biz_customer_orders(status);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('018_customer_orders', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -9807,5 +9846,253 @@ export function getAdminSpinState(): AdminSpinStatePayload {
     },
   };
 }
+
+export interface CustomerOrderItem {
+  productId: string;
+  productName: string;
+  quantity: number;
+  unitPriceTzs: number;
+  totalPriceTzs: number;
+}
+
+export interface CustomerOrder {
+  id: string;
+  businessId?: string;
+  branchId?: string;
+  customerName: string;
+  customerPhone: string;
+  fulfillmentType: 'DELIVERY' | 'PICKUP';
+  deliveryAddress?: string;
+  deliveryDistanceKm: number;
+  isFreeDelivery: boolean;
+  deliveryFeeTzs: number;
+  items: CustomerOrderItem[];
+  totalAmountTzs: number;
+  status: 'PENDING' | 'ACCEPTED' | 'PROCESSING' | 'PROCESSED' | 'CANCELLED';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function createCustomerOrder(params: {
+  businessId?: string;
+  branchId?: string;
+  customerName: string;
+  customerPhone: string;
+  fulfillmentType: 'DELIVERY' | 'PICKUP';
+  deliveryAddress?: string;
+  deliveryDistanceKm?: number;
+  items: CustomerOrderItem[];
+}): CustomerOrder {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const id = `ord-${crypto.randomUUID().slice(0, 10)}`;
+    const nowIso = new Date().toISOString();
+    const distance = Number(params.deliveryDistanceKm || 0);
+    const isDelivery = params.fulfillmentType === 'DELIVERY';
+    const isFree = isDelivery && distance <= 3.0;
+    const deliveryFee = isDelivery && !isFree ? 3000 : 0;
+    const itemsTotal = params.items.reduce((sum, it) => sum + Number(it.totalPriceTzs || 0), 0);
+    const totalAmount = itemsTotal + deliveryFee;
+
+    const record: CustomerOrder = {
+      id,
+      businessId: params.businessId || '',
+      branchId: params.branchId || '',
+      customerName: params.customerName.trim(),
+      customerPhone: params.customerPhone.trim(),
+      fulfillmentType: params.fulfillmentType,
+      deliveryAddress: (params.deliveryAddress || '').trim(),
+      deliveryDistanceKm: distance,
+      isFreeDelivery: isFree,
+      deliveryFeeTzs: deliveryFee,
+      items: params.items,
+      totalAmountTzs: totalAmount,
+      status: 'PENDING',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    (db.prepare(`
+      INSERT INTO biz_customer_orders (
+        id, business_id, branch_id, customer_name, customer_phone,
+        fulfillment_type, delivery_address, delivery_distance_km,
+        is_free_delivery, delivery_fee_tzs, items_json, total_amount_tzs,
+        status, created_at, updated_at, payload_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)
+    `) as any).run(
+      record.id,
+      record.businessId,
+      record.branchId,
+      record.customerName,
+      record.customerPhone,
+      record.fulfillmentType,
+      record.deliveryAddress,
+      record.deliveryDistanceKm,
+      record.isFreeDelivery ? 1 : 0,
+      record.deliveryFeeTzs,
+      JSON.stringify(record.items),
+      record.totalAmountTzs,
+      record.createdAt,
+      record.updatedAt,
+      JSON.stringify(record)
+    );
+
+    return record;
+  });
+}
+
+export function listCustomerOrders(branchIds?: string[]): CustomerOrder[] {
+  const db = ensureDb();
+  let rows: Array<{
+    id: string;
+    business_id: string;
+    branch_id: string;
+    customer_name: string;
+    customer_phone: string;
+    fulfillment_type: string;
+    delivery_address: string;
+    delivery_distance_km: number;
+    is_free_delivery: number;
+    delivery_fee_tzs: number;
+    items_json: string;
+    total_amount_tzs: number;
+    status: string;
+    created_at: string;
+    updated_at: string;
+    payload_json: string;
+  }>;
+
+  if (branchIds && branchIds.length > 0) {
+    const ph = branchIds.map(() => '?').join(',');
+    const stmt = db.prepare(`SELECT * FROM biz_customer_orders WHERE branch_id IN (${ph}) ORDER BY created_at DESC`);
+    rows = (stmt.all as any)(...branchIds) as typeof rows;
+  } else {
+    rows = db.prepare(`SELECT * FROM biz_customer_orders ORDER BY created_at DESC`).all() as typeof rows;
+  }
+
+  return rows.map((r) => {
+    let items: CustomerOrderItem[] = [];
+    try {
+      items = JSON.parse(r.items_json);
+    } catch {
+      items = [];
+    }
+    return {
+      id: r.id,
+      businessId: r.business_id,
+      branchId: r.branch_id,
+      customerName: r.customer_name,
+      customerPhone: r.customer_phone,
+      fulfillmentType: r.fulfillment_type as CustomerOrder['fulfillmentType'],
+      deliveryAddress: r.delivery_address,
+      deliveryDistanceKm: Number(r.delivery_distance_km || 0),
+      isFreeDelivery: r.is_free_delivery === 1,
+      deliveryFeeTzs: Number(r.delivery_fee_tzs || 0),
+      items,
+      totalAmountTzs: Number(r.total_amount_tzs || 0),
+      status: r.status as CustomerOrder['status'],
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  });
+}
+
+export function updateCustomerOrderStatus(
+  orderId: string,
+  status: CustomerOrder['status']
+): CustomerOrder | null {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const row = db.prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`).get(orderId) as {
+      customer_name: string;
+      customer_phone: string;
+      is_free_delivery: number;
+      payload_json: string;
+    } | undefined;
+
+    if (!row) return null;
+    const nowIso = new Date().toISOString();
+
+    db.prepare(`
+      UPDATE biz_customer_orders
+      SET status = ?, updated_at = ?
+      WHERE id = ?
+    `).run(status, nowIso, orderId);
+
+    if (status === 'ACCEPTED') {
+      const freeText = row.is_free_delivery === 1 ? ' Umepewa offer ya FREE DELIVERY (ndani ya km 3)!' : '';
+      const smsBody = `Habari ${row.customer_name}, Order yako #${orderId.slice(-6)} imekubaliwa na Avalon! Lipia ili iwe processed.${freeText} Asante.`;
+      try {
+        enqueueOutboxMessage({
+          channel: 'SMS',
+          recipient: row.customer_phone,
+          body: smsBody,
+          messageKind: 'GENERAL',
+          relatedEntityType: 'CUSTOMER_ORDER',
+          relatedEntityId: orderId,
+        });
+      } catch {
+        // ignore
+      }
+    } else if (status === 'PROCESSED') {
+      const smsBody = `Habari ${row.customer_name}, Order yako #${orderId.slice(-6)} imeshalipiwa na imeshakuwa processed kikamilifu! Asante sana kwa kufanya biashara na Avalon.`;
+      try {
+        enqueueOutboxMessage({
+          channel: 'SMS',
+          recipient: row.customer_phone,
+          body: smsBody,
+          messageKind: 'GENERAL',
+          relatedEntityType: 'CUSTOMER_ORDER',
+          relatedEntityId: orderId,
+        });
+      } catch {
+        // ignore
+      }
+    }
+
+    const updatedRow = db.prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`).get(orderId) as any;
+    let items: CustomerOrderItem[] = [];
+    try {
+      items = JSON.parse(updatedRow.items_json);
+    } catch {
+      items = [];
+    }
+
+    return {
+      id: updatedRow.id,
+      businessId: updatedRow.business_id,
+      branchId: updatedRow.branch_id,
+      customerName: updatedRow.customer_name,
+      customerPhone: updatedRow.customer_phone,
+      fulfillmentType: updatedRow.fulfillment_type,
+      deliveryAddress: updatedRow.delivery_address,
+      deliveryDistanceKm: Number(updatedRow.delivery_distance_km || 0),
+      isFreeDelivery: updatedRow.is_free_delivery === 1,
+      deliveryFeeTzs: Number(updatedRow.delivery_fee_tzs || 0),
+      items,
+      totalAmountTzs: Number(updatedRow.total_amount_tzs || 0),
+      status: updatedRow.status,
+      createdAt: updatedRow.created_at,
+      updatedAt: updatedRow.updated_at,
+    };
+  });
+}
+
+export function deleteCustomerOrder(orderId: string, userRole: string): boolean {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const row = db.prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`).get(orderId) as { status: string } | undefined;
+    if (!row) return false;
+
+    const isOwner = userRole.toUpperCase() === 'OWNER';
+    if (!isOwner && row.status === 'PROCESSED') {
+      throw new Error('Mmiliki wa mfumo pekee ndiye anayeweza kufuta oda zilizolipwa na kuwekwa processed.');
+    }
+
+    db.prepare(`DELETE FROM biz_customer_orders WHERE id = ?`).run(orderId);
+    return true;
+  });
+}
+
 
 

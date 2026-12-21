@@ -455,6 +455,18 @@ export const AppShell: React.FC<AppShellProps> = ({
             <Trophy className="w-4 h-4 shrink-0" />
             <span>{t('Bahati Nasibu (Spin)', 'Spin Lottery & Chat')}</span>
           </button>
+          <button
+            type="button"
+            onClick={() => onSelectModule('CUSTOMER_ORDERS')}
+            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+              activeModule === 'CUSTOMER_ORDERS'
+                ? 'bg-amber-400 text-royal-950'
+                : 'text-blue-100 hover:bg-white/10'
+            }`}
+          >
+            <ShoppingBag className="w-4 h-4 shrink-0" />
+            <span>{t('Oda za Wateja', 'Customer Orders')}</span>
+          </button>
         </div>
 
         {/* Active Module Navigation */}

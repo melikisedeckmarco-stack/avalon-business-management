@@ -12,7 +12,8 @@ export type AppModule =
   | 'HOTSPOT_WIFI'
   | 'MESSAGING_CENTER'
   | 'GPS_CENTER'
-  | 'SPIN_COMMUNITY';
+  | 'SPIN_COMMUNITY'
+  | 'CUSTOMER_ORDERS';
 
 export type ProviderId =
   | 'M_PESA'

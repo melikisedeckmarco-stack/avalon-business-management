@@ -51,6 +51,14 @@ import {
   togglePinCommunityPost,
   updateSpinSettings,
   verifyDeviceBridgeToken,
+  getMoneyState,
+  getBusinessState,
+  createCustomerOrder,
+  listCustomerOrders,
+  updateCustomerOrderStatus,
+  deleteCustomerOrder,
+  type CustomerOrderItem,
+  type CustomerOrder,
 } from '../db/sqliteStore.ts';
 import type { UserAccount } from '../types.ts';
 import { formatTzs } from '../utils/formatters.ts';
@@ -2012,6 +2020,145 @@ export function registerCommunityAndSpinRoutes(
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Imeshindwa kuthibitisha malipo ya wanyama.',
       });
+    }
+  });
+
+  // Public Storefront Data (Branches & Products)
+  app.get('/api/public/storefront/data', (_req, res) => {
+    const moneyState = getMoneyState();
+    const bizState = getBusinessState();
+    const branches = [
+      ...moneyState.branches.map((b) => ({ id: b.id, name: b.name, region: b.region, address: b.address, type: 'money' })),
+      ...bizState.branches.map((b) => ({ id: b.id, name: b.name, region: b.region, address: b.address, businessId: b.businessId, type: 'business' })),
+    ];
+    const products = bizState.products
+      .filter((p) => !p.archived)
+      .map((p) => ({
+        id: p.id,
+        businessId: p.businessId,
+        branchId: null,
+        name: p.name,
+        categoryId: p.categoryId,
+        sku: p.sku,
+        sellingPriceTzs: p.sellingPriceTzs,
+        stockQuantity: p.trackStock ? 10 : 99,
+      }));
+
+    res.json({ branches, products });
+  });
+
+  // Public Place Customer Order
+  app.post('/api/public/storefront/orders', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const customerName = asStr(body.customerName).trim();
+    const customerPhone = asStr(body.customerPhone).trim();
+    const fulfillmentType = asStr(body.fulfillmentType).trim().toUpperCase() === 'DELIVERY' ? 'DELIVERY' : 'PICKUP';
+    const deliveryAddress = asStr(body.deliveryAddress).trim();
+    const deliveryDistanceKm = Number(body.deliveryDistanceKm || 0);
+    const branchId = asStr(body.branchId).trim() || undefined;
+    const businessId = asStr(body.businessId).trim() || undefined;
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+
+    if (!customerName || !customerPhone) {
+      res.status(400).json({ error: 'Tafadhali jaza jina lako na namba ya simu.' });
+      return;
+    }
+    if (rawItems.length === 0) {
+      res.status(400).json({ error: 'Kikapu chako hakina bidhaa.' });
+      return;
+    }
+
+    const items: CustomerOrderItem[] = rawItems.map((it: any) => ({
+      productId: asStr(it.productId),
+      productName: asStr(it.productName || it.name),
+      quantity: Math.max(1, Number(it.quantity || 1)),
+      unitPriceTzs: Number(it.unitPriceTzs || it.price || 0),
+      totalPriceTzs: Math.max(1, Number(it.quantity || 1)) * Number(it.unitPriceTzs || it.price || 0),
+    }));
+
+    try {
+      const order = createCustomerOrder({
+        businessId,
+        branchId,
+        customerName,
+        customerPhone,
+        fulfillmentType,
+        deliveryAddress,
+        deliveryDistanceKm,
+        items,
+      });
+
+      broadcastLiveEvent({
+        type: 'order:created',
+        orderId: order.id,
+        serverTime: new Date().toISOString(),
+      });
+
+      res.json({ order });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Imeshindwa kuweka oda.' });
+    }
+  });
+
+  // Authenticated Business Customer Orders
+  app.get('/api/business/customer-orders', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    let targetBranchIds: string[] | undefined = undefined;
+    if (!isManagerOrOwner(actor)) {
+      targetBranchIds = actor.assignedBranchIds && actor.assignedBranchIds.length > 0 ? actor.assignedBranchIds : undefined;
+    }
+    const orders = listCustomerOrders(targetBranchIds);
+    res.json({ orders });
+  });
+
+  app.post('/api/business/customer-orders/:id/status', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!isManagerOrOwner(actor) && actor.role !== 'CASHIER') {
+      res.status(403).json({ error: 'Huna ruhusa ya kusimamia oda za wateja.' });
+      return;
+    }
+    const orderId = req.params.id;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const status = asStr(body.status).trim().toUpperCase() as CustomerOrder['status'];
+
+    if (!['PENDING', 'ACCEPTED', 'PROCESSING', 'PROCESSED', 'CANCELLED'].includes(status)) {
+      res.status(400).json({ error: 'Hali (status) ya oda sio sahihi.' });
+      return;
+    }
+
+    const updated = updateCustomerOrderStatus(orderId, status);
+    if (!updated) {
+      res.status(404).json({ error: 'Oda haijapatikana.' });
+      return;
+    }
+
+    broadcastLiveEvent({
+      type: 'order:updated',
+      orderId,
+      status,
+      serverTime: new Date().toISOString(),
+    });
+
+    res.json({ order: updated });
+  });
+
+  app.delete('/api/business/customer-orders/:id', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    const orderId = req.params.id;
+    try {
+      const success = deleteCustomerOrder(orderId, actor.role);
+      if (!success) {
+        res.status(404).json({ error: 'Oda haijapatikana.' });
+        return;
+      }
+      broadcastLiveEvent({
+        type: 'order:deleted',
+        orderId,
+        serverTime: new Date().toISOString(),
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(403).json({ error: err instanceof Error ? err.message : 'Imeshindwa kufuta oda.' });
     }
   });
 

@@ -17,6 +17,7 @@ import avalonEagleLogo from '../assets/avalon-eagle.png';
 import { useLanguage } from '../i18n';
 import { formatTzs } from '../utils/formatters';
 import { PublicCommunityFeed } from './PublicCommunityFeed';
+import { PublicStorefrontModal } from './PublicStorefrontModal';
 
 interface PublicProfileData {
   agencyBranches: Array<{ name: string; region: string; address: string }>;
@@ -47,6 +48,7 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
 }) => {
   const { lang, setLang, t } = useLanguage();
   const [liveProfile, setLiveProfile] = useState<PublicProfileData | null>(null);
+  const [showStorefrontModal, setShowStorefrontModal] = useState<boolean>(false);
 
   useEffect(() => {
     let active = true;
@@ -98,6 +100,15 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                 <span>{t('Cheza Spin', 'Play Spin')}</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setShowStorefrontModal(true)}
+              className="min-h-[38px] px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+            >
+              <Store className="w-3.5 h-3.5 text-amber-300" />
+              <span>{t('Agiza Bidhaa', 'Storefront')}</span>
+            </button>
 
             <div className="inline-flex rounded-lg bg-white/10 border border-white/15 p-0.5 text-[11px] font-bold">
               <button
@@ -501,6 +512,9 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
           </a>
         </p>
       </footer>
+      {showStorefrontModal && (
+        <PublicStorefrontModal onClose={() => setShowStorefrontModal(false)} />
+      )}
     </div>
   );
 };
