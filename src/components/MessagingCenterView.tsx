@@ -4,11 +4,13 @@ import {
   CheckCircle2,
   Copy,
   KeyRound,
+  Lock,
   Mail,
   MessageCircle,
   RefreshCw,
   Send,
   Settings2,
+  ShieldAlert,
   Smartphone,
   Trash2,
 } from 'lucide-react';
@@ -247,15 +249,56 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
     }
   };
 
-  const handleGenerateBridgeToken = async () => {
+  const [showBridgePinModal, setShowBridgePinModal] = useState(false);
+  const [bridgePinInput, setBridgePinInput] = useState('');
+  const [bridgePinError, setBridgePinError] = useState<string | null>(null);
+  const [rotatingBridgeToken, setRotatingBridgeToken] = useState(false);
+
+  const openBridgePinChallenge = () => {
     if (!isOwner || isOffline) return;
-    const res = await authFetch('/api/messages/device-bridge-token', {
-      method: 'POST',
-    });
-    const data = (await res.json().catch(() => ({}))) as { bridgeToken?: string };
-    if (res.ok && data.bridgeToken) {
+    setBridgePinInput('');
+    setBridgePinError(null);
+    setShowBridgePinModal(true);
+  };
+
+  const handleGenerateBridgeToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOwner || isOffline) return;
+    if (!bridgePinInput.trim()) {
+      setBridgePinError(t('Weka PIN / Msimbo wa Mmiliki kwanza.', 'Enter Owner PIN / access code first.'));
+      return;
+    }
+    setRotatingBridgeToken(true);
+    setBridgePinError(null);
+    try {
+      const res = await authFetch('/api/messages/device-bridge-token', {
+        method: 'POST',
+        body: JSON.stringify({ accessCode: bridgePinInput }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        bridgeToken?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.bridgeToken) {
+        setBridgePinError(
+          data.error ||
+            t('PIN ya Mmiliki si sahihi. Token haijabadilishwa.', 'Invalid Owner PIN. Token was NOT changed.')
+        );
+        return;
+      }
       setRevealedBridgeToken(data.bridgeToken);
+      setBridgePinInput('');
+      setShowBridgePinModal(false);
+      setFeedback({
+        type: 'ok',
+        msg: t(
+          'SIM Bridge Token mpya imetengenezwa! Ihifadhi na uiweke kwenye MacroDroid.',
+          'New SIM Bridge Token generated! Copy and update MacroDroid on your phones.'
+        ),
+      });
       await loadState();
+    } finally {
+      setRotatingBridgeToken(false);
     }
   };
 
@@ -872,11 +915,12 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
 
             <button
               type="button"
-              onClick={() => void handleGenerateBridgeToken()}
+              onClick={openBridgePinChallenge}
               className="min-h-[42px] px-4 rounded-xl bg-royal-900 hover:bg-royal-800 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
             >
+              <Lock className="w-3.5 h-3.5 text-amber-400" />
               <KeyRound className="w-4 h-4 text-amber-400" />
-              <span>{t('Tengeneza / Badili SIM Bridge Token', 'Generate / Rotate SIM Bridge Token')}</span>
+              <span>{t('Tengeneza / Badili SIM Bridge Token (Inahitaji PIN)', 'Generate / Rotate SIM Bridge Token (PIN Protected)')}</span>
             </button>
 
             {revealedBridgeToken && (
@@ -987,6 +1031,85 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
         onCancel={() => setPendingDeleteMsg(null)}
         onConfirm={() => void handleConfirmDeleteMsg()}
       />
+
+      {showBridgePinModal && (
+        <div
+          className="fixed inset-0 z-50 bg-royal-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={(e) => void handleGenerateBridgeToken(e)}
+            className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4 border border-slate-200"
+          >
+            <div className="flex items-start gap-3 pb-3 border-b border-slate-100">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                <ShieldAlert className="w-5 h-5" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <h3 className="font-display font-bold text-royal-950 text-base">
+                  {t('Uthibitisho wa PIN ya Mmiliki', 'Owner PIN Confirmation Required')}
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
+                  {t(
+                    'Tahadhari: Kubadilisha Bridge Token kutafuta Token ya zamani na simu za MacroDroid zitaacha kuwasiliana mpaka uziwekee Token mpya. Weka PIN / msimbo wako wa Mmiliki kuendelea.',
+                    'Warning: Rotating the Bridge Token invalidates the previous token until MacroDroid phones are updated. Enter your Owner PIN / access code to continue.'
+                  )}
+                </p>
+              </div>
+            </div>
+
+            {bridgePinError && (
+              <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-900">
+                {bridgePinError}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {t('PIN / Msimbo wa Mmiliki *', 'Owner PIN / Access Code *')}
+              </label>
+              <input
+                type="password"
+                autoFocus
+                required
+                autoComplete="off"
+                value={bridgePinInput}
+                onChange={(e) => setBridgePinInput(e.target.value)}
+                placeholder={t('Weka PIN yako hapa...', 'Enter Owner PIN...')}
+                className="w-full h-11 px-3 rounded-xl border border-slate-300 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-royal-900/20 focus:border-royal-900"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={rotatingBridgeToken}
+                onClick={() => {
+                  setShowBridgePinModal(false);
+                  setBridgePinInput('');
+                  setBridgePinError(null);
+                }}
+                className="min-h-[40px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                {t('Ghairi', 'Cancel')}
+              </button>
+              <button
+                type="submit"
+                disabled={rotatingBridgeToken}
+                className="min-h-[40px] px-4 rounded-xl bg-royal-900 hover:bg-royal-800 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-amber-400" />
+                <span>
+                  {rotatingBridgeToken
+                    ? t('Inahakiki...', 'Verifying...')
+                    : t('Thibitisha & Badili Token', 'Verify & Rotate Token')}
+                </span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

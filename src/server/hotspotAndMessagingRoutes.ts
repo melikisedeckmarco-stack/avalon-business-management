@@ -44,6 +44,7 @@ import {
   findPromoSpinTokenBySource,
   issuePromoSpinToken,
   expireDueHotspotVoucherApplications,
+  findStoredUserById,
 } from '../db/sqliteStore.ts';
 import type {
   HotspotRouterType,
@@ -55,6 +56,7 @@ import type {
   MessagingSettings,
 } from '../hotspotAndMessagingTypes.ts';
 import type { UserAccount } from '../types.ts';
+import { verifyUserAccessCode } from './authSecurity.ts';
 import {
   bootWhatsAppBridgeIfPaired,
   disconnectWhatsAppBridge,
@@ -1738,7 +1740,38 @@ export function registerHotspotAndMessagingRoutes(
       res.status(403).json({ error: 'Only Owner can generate the SIM device bridge token.' });
       return;
     }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      accessCode?: unknown;
+    };
+    const foundOwner = findStoredUserById(user.id);
+    if (!foundOwner || !verifyUserAccessCode(foundOwner, body.accessCode)) {
+      appendMoneyAuditDirect({
+        userId: user.id,
+        userName: user.name,
+        userRole: user.role,
+        branchId: user.branchId || 'ALL',
+        deviceId: user.deviceId || 'WEB',
+        action: 'PERMISSION_DENIED',
+        summary: 'Blocked Bridge Token rotation: invalid or missing Owner PIN/access code.',
+        severity: 'WARNING',
+      });
+      res.status(401).json({
+        error:
+          'PIN / Msimbo wa Mmiliki si sahihi. Weka PIN sahihi ili uweze kutengeneza au kubadili Bridge Token.',
+      });
+      return;
+    }
     const plainToken = rotateDeviceBridgeToken();
+    appendMoneyAuditDirect({
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      branchId: user.branchId || 'ALL',
+      deviceId: user.deviceId || 'WEB',
+      action: 'SETTINGS_UPDATED',
+      summary: 'Owner verified PIN and rotated Android SIM Bridge Token.',
+      severity: 'INFO',
+    });
     res.json({ ok: true, bridgeToken: plainToken });
   });
 
