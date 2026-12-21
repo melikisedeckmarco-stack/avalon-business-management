@@ -32,6 +32,7 @@ interface CustomerOrderItem {
 
 interface CustomerOrder {
   id: string;
+  trackingCode?: string;
   businessId?: string;
   branchId?: string;
   customerName: string;
@@ -52,6 +53,8 @@ interface CustomerOrder {
   paidAmountTzs?: number;
   paidAt?: string | null;
   paymentSmsRaw?: string | null;
+  acceptedAt?: string | null;
+  expiresAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -622,7 +625,7 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
                   <div className="flex flex-wrap items-center gap-2.5">
                     <span className="font-display font-extrabold text-sm text-[#071942] bg-blue-50 px-3 py-1 rounded-lg border border-blue-100">
-                      #{order.id}
+                      {order.trackingCode ? `${order.trackingCode}` : `#${order.id}`}
                     </span>
                     <span
                       className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 ${
@@ -637,6 +640,18 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                     {order.paymentMethod === 'PAY_AT_STORE' && !isPaid && (
                       <span className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-blue-100 text-[#071942] border border-blue-200">
                         LIPA DUKANI
+                      </span>
+                    )}
+                    {order.status === 'ACCEPTED' && !isPaid && order.expiresAt && (
+                      <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                        Inafutika baada ya masaa{' '}
+                        {Math.max(
+                          0,
+                          Math.ceil(
+                            (new Date(order.expiresAt).getTime() - Date.now()) /
+                              (60 * 60 * 1000)
+                          )
+                        )}
                       </span>
                     )}
                     <div className="flex items-center gap-2 text-xs font-bold text-slate-700">

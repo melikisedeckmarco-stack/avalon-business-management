@@ -1883,6 +1883,61 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied022 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('022_customer_order_tracking_72h');
+  if (!applied022) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      if (!hasColumn(db, 'biz_customer_orders', 'tracking_code')) {
+        db.exec(`
+          ALTER TABLE biz_customer_orders ADD COLUMN tracking_code TEXT;
+          ALTER TABLE biz_customer_orders ADD COLUMN accepted_at TEXT;
+          ALTER TABLE biz_customer_orders ADD COLUMN expires_at TEXT;
+        `);
+      }
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_biz_customer_orders_tracking_code
+          ON biz_customer_orders(tracking_code);
+      `);
+      // Backfill existing rows with a deterministic tracking code and 72h expiry for ACCEPTED unpaid orders
+      const existingRows = db
+        .prepare(`SELECT id, status, payment_status, updated_at, tracking_code FROM biz_customer_orders`)
+        .all() as Array<{
+          id: string;
+          status: string;
+          payment_status: string;
+          updated_at: string;
+          tracking_code?: string | null;
+        }>;
+      const updateBackfill = db.prepare(`
+        UPDATE biz_customer_orders
+        SET tracking_code = ?, accepted_at = COALESCE(accepted_at, ?), expires_at = COALESCE(expires_at, ?)
+        WHERE id = ?
+      `);
+      for (const er of existingRows) {
+        const code =
+          (er.tracking_code || '').trim() ||
+          `AV-${er.id.replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase()}`;
+        const isAcceptedUnpaid = er.status === 'ACCEPTED' && er.payment_status !== 'PAID';
+        const accAt = isAcceptedUnpaid ? er.updated_at || nowIso : null;
+        const expAt =
+          isAcceptedUnpaid && accAt
+            ? new Date(new Date(accAt).getTime() + 72 * 60 * 60 * 1000).toISOString()
+            : null;
+        updateBackfill.run(code, accAt, expAt, er.id);
+      }
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('022_customer_order_tracking_72h', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -10039,6 +10094,7 @@ export interface CustomerOrderItem {
 
 export interface CustomerOrder {
   id: string;
+  trackingCode: string;
   businessId?: string;
   branchId?: string;
   customerName: string;
@@ -10059,6 +10115,8 @@ export interface CustomerOrder {
   paidAmountTzs?: number;
   paidAt?: string | null;
   paymentSmsRaw?: string | null;
+  acceptedAt?: string | null;
+  expiresAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -10078,6 +10136,17 @@ export interface OrderPaymentEvent {
   createdAt: string;
 }
 
+function generateOrderTrackingCode(db: ReturnType<typeof ensureDb>): string {
+  for (let i = 0; i < 10; i++) {
+    const code = `AV-${crypto.randomInt(100000, 999999)}`;
+    const exists = db
+      .prepare(`SELECT 1 FROM biz_customer_orders WHERE tracking_code = ?`)
+      .get(code);
+    if (!exists) return code;
+  }
+  return `AV-${Date.now().toString().slice(-6)}`;
+}
+
 function mapCustomerOrderRow(r: any): CustomerOrder {
   let items: CustomerOrderItem[] = [];
   try {
@@ -10085,8 +10154,10 @@ function mapCustomerOrderRow(r: any): CustomerOrder {
   } catch {
     items = [];
   }
+  const fallbackCode = `AV-${String(r.id || '').replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase()}`;
   return {
     id: r.id,
+    trackingCode: r.tracking_code || fallbackCode,
     businessId: r.business_id,
     branchId: r.branch_id,
     customerName: r.customer_name,
@@ -10107,6 +10178,8 @@ function mapCustomerOrderRow(r: any): CustomerOrder {
     paidAmountTzs: Number(r.paid_amount_tzs || 0),
     paidAt: r.paid_at || null,
     paymentSmsRaw: r.payment_sms_raw || null,
+    acceptedAt: r.accepted_at || null,
+    expiresAt: r.expires_at || null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -10143,6 +10216,7 @@ export function createCustomerOrder(params: {
   return withDbTransaction(() => {
     const db = ensureDb();
     const id = `ord-${crypto.randomUUID().slice(0, 10)}`;
+    const trackingCode = generateOrderTrackingCode(db);
     const nowIso = new Date().toISOString();
     const distance = Number(params.deliveryDistanceKm || 0);
     const isDelivery = params.fulfillmentType === 'DELIVERY';
@@ -10155,6 +10229,7 @@ export function createCustomerOrder(params: {
 
     const record: CustomerOrder = {
       id,
+      trackingCode,
       businessId: params.businessId || '',
       branchId: params.branchId || '',
       customerName: params.customerName.trim(),
@@ -10175,19 +10250,22 @@ export function createCustomerOrder(params: {
       paidAmountTzs: 0,
       paidAt: null,
       paymentSmsRaw: null,
+      acceptedAt: null,
+      expiresAt: null,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
 
     (db.prepare(`
       INSERT INTO biz_customer_orders (
-        id, business_id, branch_id, customer_name, customer_phone,
+        id, tracking_code, business_id, branch_id, customer_name, customer_phone,
         fulfillment_type, delivery_address, delivery_distance_km,
         is_free_delivery, delivery_fee_tzs, items_json, total_amount_tzs,
         status, payment_status, payment_method, created_at, updated_at, payload_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 'UNPAID', ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 'UNPAID', ?, ?, ?, ?)
     `) as any).run(
       record.id,
+      record.trackingCode,
       record.businessId,
       record.branchId,
       record.customerName,
@@ -10209,7 +10287,101 @@ export function createCustomerOrder(params: {
   });
 }
 
+export function purgeExpiredAcceptedCustomerOrders(): { deletedCount: number; deletedIds: string[] } {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  const expiredRows = db
+    .prepare(
+      `SELECT id FROM biz_customer_orders
+       WHERE status = 'ACCEPTED'
+         AND payment_status != 'PAID'
+         AND expires_at IS NOT NULL
+         AND expires_at <= ?`
+    )
+    .all(nowIso) as Array<{ id: string }>;
+
+  if (expiredRows.length === 0) {
+    return { deletedCount: 0, deletedIds: [] };
+  }
+
+  const deletedIds = expiredRows.map((r) => r.id);
+  const ph = deletedIds.map(() => '?').join(',');
+  (db.prepare(`DELETE FROM biz_customer_orders WHERE id IN (${ph})`).run as any)(...deletedIds);
+  return { deletedCount: deletedIds.length, deletedIds };
+}
+
+export function trackCustomerOrderByCode(rawCode: string): {
+  trackingCode: string;
+  orderRef: string;
+  customerFirstName: string;
+  maskedPhone: string;
+  fulfillmentType: 'DELIVERY' | 'PICKUP';
+  isFreeDelivery: boolean;
+  deliveryFeeTzs: number;
+  items: CustomerOrderItem[];
+  totalAmountTzs: number;
+  status: CustomerOrder['status'];
+  paymentStatus: CustomerOrder['paymentStatus'];
+  paymentMethod: CustomerOrder['paymentMethod'];
+  acceptedAt: string | null;
+  expiresAt: string | null;
+  remainingHours: number | null;
+  isActive: boolean;
+  createdAt: string;
+} | null {
+  purgeExpiredAcceptedCustomerOrders();
+  const db = ensureDb();
+  const cleaned = rawCode.trim().toUpperCase().replace(/^#+/, '');
+  if (!cleaned || cleaned.length < 4) return null;
+
+  const row = db
+    .prepare(
+      `SELECT * FROM biz_customer_orders
+       WHERE UPPER(COALESCE(tracking_code, '')) = ?
+          OR UPPER(id) = ?
+          OR UPPER(SUBSTR(id, -6)) = ?
+       LIMIT 1`
+    )
+    .get(cleaned, cleaned, cleaned) as any;
+
+  if (!row) return null;
+  const order = mapCustomerOrderRow(row);
+  const firstName = (order.customerName || 'Mteja').trim().split(/\s+/)[0];
+  const digits = (order.customerPhone || '').replace(/\D+/g, '');
+  const maskedPhone =
+    digits.length >= 6
+      ? `${digits.slice(0, 3)}***${digits.slice(-3)}`
+      : '***';
+
+  let remainingHours: number | null = null;
+  if (order.status === 'ACCEPTED' && order.paymentStatus !== 'PAID' && order.expiresAt) {
+    const diffMs = new Date(order.expiresAt).getTime() - Date.now();
+    remainingHours = Math.max(0, Math.ceil(diffMs / (60 * 60 * 1000)));
+  }
+
+  return {
+    trackingCode: order.trackingCode,
+    orderRef: order.id.slice(-6).toUpperCase(),
+    customerFirstName: firstName,
+    maskedPhone,
+    fulfillmentType: order.fulfillmentType,
+    isFreeDelivery: order.isFreeDelivery,
+    deliveryFeeTzs: order.deliveryFeeTzs,
+    items: order.items,
+    totalAmountTzs: order.totalAmountTzs,
+    status: order.status,
+    paymentStatus: order.paymentStatus,
+    paymentMethod: order.paymentMethod,
+    acceptedAt: order.acceptedAt || null,
+    expiresAt: order.expiresAt || null,
+    remainingHours,
+    isActive: order.status !== 'CANCELLED',
+    createdAt: order.createdAt,
+  };
+}
+
 export function listCustomerOrders(branchIds?: string[]): CustomerOrder[] {
+  purgeExpiredAcceptedCustomerOrders();
   const db = ensureDb();
   let rows: any[];
 
@@ -10501,6 +10673,7 @@ export function updateCustomerOrderStatus(
   return withDbTransaction(() => {
     const db = ensureDb();
     const row = db.prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`).get(orderId) as {
+      tracking_code?: string | null;
       customer_name: string;
       customer_phone: string;
       is_free_delivery: number;
@@ -10513,6 +10686,9 @@ export function updateCustomerOrderStatus(
     if (!row) return null;
     const nowIso = new Date().toISOString();
     const isPayAtStore = row.payment_method === 'PAY_AT_STORE';
+    const trackingCode =
+      (row.tracking_code || '').trim() ||
+      `AV-${orderId.replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase()}`;
 
     if (status === 'PROCESSED') {
       const nextProvider =
@@ -10524,9 +10700,21 @@ export function updateCustomerOrderStatus(
             payment_provider = COALESCE(payment_provider, ?),
             paid_amount_tzs = CASE WHEN COALESCE(paid_amount_tzs, 0) > 0 THEN paid_amount_tzs ELSE total_amount_tzs END,
             paid_at = COALESCE(paid_at, ?),
+            expires_at = NULL,
             updated_at = ?
         WHERE id = ?
       `).run(status, nextProvider, nowIso, nowIso, orderId);
+    } else if (status === 'ACCEPTED') {
+      const expiresAtIso = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
+      db.prepare(`
+        UPDATE biz_customer_orders
+        SET status = ?,
+            tracking_code = COALESCE(tracking_code, ?),
+            accepted_at = COALESCE(accepted_at, ?),
+            expires_at = ?,
+            updated_at = ?
+        WHERE id = ?
+      `).run(status, trackingCode, nowIso, expiresAtIso, nowIso, orderId);
     } else {
       db.prepare(`
         UPDATE biz_customer_orders
@@ -10539,8 +10727,8 @@ export function updateCustomerOrderStatus(
       const freeText = row.is_free_delivery === 1 ? ' Umepewa offer ya FREE DELIVERY (ndani ya km 3)!' : '';
       const totalFormatted = `${Math.round(Number(row.total_amount_tzs || 0)).toLocaleString('en-US')} TZS`;
       const smsBody = isPayAtStore
-        ? `Habari ${row.customer_name}, Order yako #${orderId.slice(-6)} (${totalFormatted}) imekubaliwa na Avalon!${freeText} Umechagua KULIPIA DUKANI — karibu dukani ulipe na mhudumu atathibitisha malipo na kukupa oda yako. Asante.`
-        : `Habari ${row.customer_name}, Order yako #${orderId.slice(-6)} (${totalFormatted}) imekubaliwa na Avalon!${freeText} Lipia ili iwe processed. ${formatPaymentAccountsForSms()} Asante.`;
+        ? `Habari ${row.customer_name}, Order yako imekubaliwa na Avalon! Code ya kufuatilia: ${trackingCode} (${totalFormatted}).${freeText} Umechagua KULIPIA DUKANI — karibu dukani ndani ya masaa 72 (kabla haijafutwa kiotomatiki). Fuatilia kwenye ukurasa wetu kwa code ${trackingCode}. Asante.`
+        : `Habari ${row.customer_name}, Order yako imekubaliwa na Avalon! Code ya kufuatilia: ${trackingCode} (${totalFormatted}).${freeText} Lipia ndani ya masaa 72 ili iwe processed (kabla haijafutwa kiotomatiki). ${formatPaymentAccountsForSms()} Asante.`;
       try {
         enqueueOutboxMessage({
           channel: 'SMS',
@@ -10554,7 +10742,7 @@ export function updateCustomerOrderStatus(
         // ignore
       }
     } else if (status === 'PROCESSED') {
-      const smsBody = `Habari ${row.customer_name}, Order yako #${orderId.slice(-6)} imeshalipiwa${isPayAtStore ? ' dukani' : ''} na imeshakuwa processed kikamilifu! Asante sana kwa kufanya biashara na Avalon.`;
+      const smsBody = `Habari ${row.customer_name}, Order yako (${trackingCode}) imeshalipiwa${isPayAtStore ? ' dukani' : ''} na imeshakuwa processed kikamilifu! Asante sana kwa kufanya biashara na Avalon.`;
       try {
         enqueueOutboxMessage({
           channel: 'SMS',

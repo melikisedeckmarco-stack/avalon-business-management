@@ -4,6 +4,7 @@ import {
   Building2,
   MapPin,
   MessageCircle,
+  PackageCheck,
   Phone,
   ShieldCheck,
   Smartphone,
@@ -18,6 +19,7 @@ import { useLanguage } from '../i18n';
 import { formatTzs } from '../utils/formatters';
 import { PublicCommunityFeed } from './PublicCommunityFeed';
 import { PublicStorefrontModal } from './PublicStorefrontModal';
+import { PublicOrderTrackerModal } from './PublicOrderTrackerModal';
 import { BankAndMobilePaymentHub } from './BankAndMobilePaymentHub';
 
 interface PublicProfileData {
@@ -50,6 +52,7 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
   const { lang, setLang, t } = useLanguage();
   const [liveProfile, setLiveProfile] = useState<PublicProfileData | null>(null);
   const [showStorefrontModal, setShowStorefrontModal] = useState<boolean>(false);
+  const [showOrderTrackerModal, setShowOrderTrackerModal] = useState<boolean>(false);
 
   useEffect(() => {
     let active = true;
@@ -109,6 +112,15 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
             >
               <Store className="w-3.5 h-3.5 text-amber-300" />
               <span>{t('Agiza Bidhaa', 'Storefront')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowOrderTrackerModal(true)}
+              className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/20 border border-amber-400/40 text-amber-300 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+            >
+              <PackageCheck className="w-3.5 h-3.5" />
+              <span>{t('Fuatilia Oda', 'Track Order')}</span>
             </button>
 
             <div className="inline-flex rounded-lg bg-white/10 border border-white/15 p-0.5 text-[11px] font-bold">
@@ -523,6 +535,9 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
       </footer>
       {showStorefrontModal && (
         <PublicStorefrontModal onClose={() => setShowStorefrontModal(false)} />
+      )}
+      {showOrderTrackerModal && (
+        <PublicOrderTrackerModal onClose={() => setShowOrderTrackerModal(false)} />
       )}
     </div>
   );

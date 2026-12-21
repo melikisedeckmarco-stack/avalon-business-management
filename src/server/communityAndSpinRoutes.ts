@@ -56,6 +56,8 @@ import {
   listCustomerOrders,
   updateCustomerOrderStatus,
   deleteCustomerOrder,
+  purgeExpiredAcceptedCustomerOrders,
+  trackCustomerOrderByCode,
   listOrderPaymentEvents,
   matchIncomingPaymentToCustomerOrder,
   linkPaymentEventToOrder,
@@ -2206,6 +2208,24 @@ export function registerCommunityAndSpinRoutes(
     }
   });
 
+  // Public Order Status Tracker by Tracking Code (also purges expired >72h unpaid ACCEPTED orders)
+  app.get('/api/public/storefront/orders/track', (req, res) => {
+    const code = asStr(req.query.code).trim();
+    if (!code) {
+      res.status(400).json({ error: 'Weka code yako ya kufuatilia oda (mf. AV-834921).' });
+      return;
+    }
+    const order = trackCustomerOrderByCode(code);
+    if (!order) {
+      res.status(404).json({
+        error:
+          'Oda yenye code hii haijapatikana. Huenda code si sahihi au oda ilipita masaa 72 bila kulipiwa ikafutwa kiotomatiki.',
+      });
+      return;
+    }
+    res.json({ order });
+  });
+
   // Authenticated Business Customer Orders
   app.get('/api/business/customer-orders', requireAuth, (req: AuthedRequest, res) => {
     const actor = req.authUser!;
@@ -2354,8 +2374,28 @@ export function registerCommunityAndSpinRoutes(
     }
   });
 
+  // Periodic 72-hour auto-expiry cleanup for unpaid ACCEPTED customer orders (every 30 minutes)
+  const expiredOrdersCleanupInterval = setInterval(() => {
+    try {
+      const purged = purgeExpiredAcceptedCustomerOrders();
+      if (purged.deletedCount > 0) {
+        broadcastLiveEvent({
+          type: 'order:expired_cleanup',
+          deletedCount: purged.deletedCount,
+          serverTime: new Date().toISOString(),
+        });
+      }
+    } catch {
+      // ignore cleanup error
+    }
+  }, 30 * 60 * 1000);
+  if (typeof expiredOrdersCleanupInterval.unref === 'function') {
+    expiredOrdersCleanupInterval.unref();
+  }
+
   const stop = () => {
     clearInterval(pingInterval);
+    clearInterval(expiredOrdersCleanupInterval);
     for (const t of Array.from(spinCompletionTimers)) {
       clearTimeout(t);
     }

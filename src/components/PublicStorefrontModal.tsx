@@ -551,6 +551,20 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
                   <strong className="text-slate-900">{successOrder.customerPhone}</strong>.
                 </p>
 
+                {successOrder.trackingCode && (
+                  <div className="p-3.5 rounded-2xl bg-[#071942] text-white space-y-1">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                      Code ya Kufuatilia Oda Yako (Hifadhi Code Hii)
+                    </div>
+                    <div className="font-mono font-extrabold text-xl sm:text-2xl tracking-widest text-amber-400">
+                      {successOrder.trackingCode}
+                    </div>
+                    <div className="text-[11px] text-blue-200">
+                      Ikishakubaliwa (ACCEPTED), tumia code hii kwenye kitufe cha &ldquo;Fuatilia Oda&rdquo; ukurasa wa mwanzo. Oda isiyolipiwa hufutwa baada ya masaa 72.
+                    </div>
+                  </div>
+                )}
+
                 {successOrder.paymentMethod === 'PAY_AT_STORE' ? (
                   <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-emerald-900 font-medium space-y-1.5 text-left">
                     <div className="font-extrabold text-emerald-800 flex items-center gap-2">
