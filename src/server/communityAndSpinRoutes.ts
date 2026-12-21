@@ -2149,6 +2149,10 @@ export function registerCommunityAndSpinRoutes(
     const customerName = asStr(body.customerName).trim();
     const customerPhone = asStr(body.customerPhone).trim();
     const fulfillmentType = asStr(body.fulfillmentType).trim().toUpperCase() === 'DELIVERY' ? 'DELIVERY' : 'PICKUP';
+    const paymentMethod =
+      asStr(body.paymentMethod).trim().toUpperCase() === 'PAY_AT_STORE'
+        ? 'PAY_AT_STORE'
+        : 'ONLINE';
     const deliveryAddress = asStr(body.deliveryAddress).trim();
     const deliveryDistanceKm = Number(body.deliveryDistanceKm || 0);
     const branchId = asStr(body.branchId).trim() || undefined;
@@ -2184,6 +2188,7 @@ export function registerCommunityAndSpinRoutes(
         customerName,
         customerPhone,
         fulfillmentType,
+        paymentMethod,
         deliveryAddress,
         deliveryDistanceKm,
         items,

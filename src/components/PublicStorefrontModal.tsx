@@ -189,6 +189,7 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
   const [fulfillmentType, setFulfillmentType] = useState<'DELIVERY' | 'PICKUP'>('DELIVERY');
+  const [paymentMethod, setPaymentMethod] = useState<'PAY_AT_STORE' | 'ONLINE'>('PAY_AT_STORE');
   const [deliveryAddress, setDeliveryAddress] = useState<string>('');
   const [deliveryDistanceKm, setDeliveryDistanceKm] = useState<number>(1.5);
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -448,6 +449,7 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
         customerName: customerName.trim(),
         customerPhone: customerPhone.trim(),
         fulfillmentType,
+        paymentMethod,
         deliveryAddress: deliveryAddress.trim(),
         deliveryDistanceKm,
         branchId: selectedBranchId || undefined,
@@ -511,10 +513,10 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
               <button
                 type="button"
                 onClick={() => setMobileCartOpen((prev) => !prev)}
-                className="lg:hidden h-9 px-3 rounded-xl bg-amber-400 text-[#071942] font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                className="lg:hidden h-9 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
               >
                 <ShoppingCart className="w-4 h-4" />
-                <span>{totalUnitsInCart}</span>
+                <span>{cart.length > 0 ? `Weka Order (${totalUnitsInCart})` : 'Kikapu (0)'}</span>
               </button>
             )}
             <button
@@ -541,11 +543,33 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
                 </h3>
                 <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
                   Namba ya Oda:{' '}
-                  <strong className="text-emerald-700 font-mono">#{successOrder.id}</strong>. Mhudumu
-                  wa duka ataikagua na kukutumia SMS kwenye namba{' '}
-                  <strong className="text-slate-900">{successOrder.customerPhone}</strong>. Unaweza
-                  kulipia sasa kupitia benki au simu hapa chini (jina: <strong>MERKISEDECK</strong>).
+                  <strong className="text-emerald-700 font-mono">#{successOrder.id}</strong> · Jumla:{' '}
+                  <strong className="text-slate-900 font-mono">
+                    {formatTzs(Number(successOrder.totalAmountTzs || 0))}
+                  </strong>
+                  . Mhudumu wa duka ataikagua na kukutumia SMS kwenye namba{' '}
+                  <strong className="text-slate-900">{successOrder.customerPhone}</strong>.
                 </p>
+
+                {successOrder.paymentMethod === 'PAY_AT_STORE' ? (
+                  <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-emerald-900 font-medium space-y-1.5 text-left">
+                    <div className="font-extrabold text-emerald-800 flex items-center gap-2">
+                      <Store className="w-4 h-4 shrink-0" />
+                      <span>Umechagua: Kulipia Dukani (Pay at Store)</span>
+                    </div>
+                    <p className="leading-relaxed">
+                      Oda yako imetumwa kwa mhudumu wa duka. Ukifika dukani taja namba ya oda{' '}
+                      <strong className="font-mono">#{String(successOrder.id || '').slice(-6)}</strong>,
+                      lipa kiasi chako na mhudumu atathibitisha malipo (PAID) na kukukabidhi mzigo wako.
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-600">
+                    Unaweza kulipia sasa kupitia benki au simu hapa chini (jina:{' '}
+                    <strong>MERKISEDECK</strong>).
+                  </p>
+                )}
+
                 {successOrder.isFreeDelivery && (
                   <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 font-bold flex items-center justify-center gap-2">
                     <Sparkles className="w-4 h-4 text-amber-600 shrink-0" />
@@ -554,13 +578,41 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
                 )}
               </div>
 
-              <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200">
-                <BankAndMobilePaymentHub
-                  amountTzs={Number(successOrder.totalAmountTzs || 0)}
-                  orderRef={String(successOrder.id || '').slice(-6)}
-                  compact
-                />
-              </div>
+              {successOrder.paymentMethod === 'PAY_AT_STORE' ? (
+                <div className="space-y-3">
+                  <div className="text-center">
+                    <button
+                      type="button"
+                      onClick={() => setShowPaymentChannels((prev) => !prev)}
+                      className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#071942] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <CreditCard className="w-3.5 h-3.5 text-amber-600" />
+                      <span>
+                        {showPaymentChannels
+                          ? 'Ficha Akaunti za Malipo ya Simu/Benki'
+                          : 'Ungependa kulipia kwa Benki/Simu badala yake? Bonyeza hapa'}
+                      </span>
+                    </button>
+                  </div>
+                  {showPaymentChannels && (
+                    <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200">
+                      <BankAndMobilePaymentHub
+                        amountTzs={Number(successOrder.totalAmountTzs || 0)}
+                        orderRef={String(successOrder.id || '').slice(-6)}
+                        compact
+                      />
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200">
+                  <BankAndMobilePaymentHub
+                    amountTzs={Number(successOrder.totalAmountTzs || 0)}
+                    orderRef={String(successOrder.id || '').slice(-6)}
+                    compact
+                  />
+                </div>
+              )}
 
               <div className="text-center pt-1">
                 <button
@@ -1081,6 +1133,57 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
                         </div>
                       </div>
                     )}
+                    {/* 4. Payment Method Selector (Pay at Store vs Pay Online) */}
+                    <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                      <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider">
+                        4. Njia ya Malipo
+                      </label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setPaymentMethod('PAY_AT_STORE')}
+                          className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                            paymentMethod === 'PAY_AT_STORE'
+                              ? 'bg-emerald-50 border-emerald-600 ring-1 ring-emerald-500/30'
+                              : 'bg-white border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-extrabold text-[#071942]">
+                              Lipa Dukani (Pay at Store)
+                            </span>
+                            {paymentMethod === 'PAY_AT_STORE' && (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                            )}
+                          </div>
+                          <p className="text-[10px] text-slate-600 mt-0.5 leading-snug">
+                            Lipa ukiwa dukani — mhudumu atathibitisha malipo na kukupa oda yako.
+                          </p>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setPaymentMethod('ONLINE')}
+                          className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                            paymentMethod === 'ONLINE'
+                              ? 'bg-blue-50 border-[#071942] ring-1 ring-[#071942]/20'
+                              : 'bg-white border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-extrabold text-[#071942]">
+                              Lipa Sasa (Benki / Simu)
+                            </span>
+                            {paymentMethod === 'ONLINE' && (
+                              <CheckCircle2 className="w-4 h-4 text-[#071942] shrink-0" />
+                            )}
+                          </div>
+                          <p className="text-[10px] text-slate-600 mt-0.5 leading-snug">
+                            NMB, Equity, CRDB, M-Pesa, HaloPesa (jina: <strong>MERKISEDECK</strong>).
+                          </p>
+                        </button>
+                      </div>
+                    </div>
                   </form>
 
                   {/* Summary & Submit */}
@@ -1122,7 +1225,7 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
                       <span>
                         {submitting
                           ? 'Inatuma Oda...'
-                          : `Weka Oda Sasa (${formatTzs(grandTotalTzs)})`}
+                          : `Weka Order Sasa (${formatTzs(grandTotalTzs)})`}
                       </span>
                     </button>
 
@@ -1153,6 +1256,41 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
             </div>
           )}
         </div>
+
+        {/* Sticky Bottom "Weka Order Sasa / Place Order" Action Bar when items are selected */}
+        {!successOrder && !loading && cart.length > 0 && !mobileCartOpen && (
+          <div className="shrink-0 bg-[#071942] border-t-2 border-amber-400 px-3 sm:px-5 py-2.5 flex items-center justify-between gap-3 shadow-2xl">
+            <div className="min-w-0 text-white">
+              <div className="text-[11px] text-amber-300 font-bold truncate">
+                Umechagua bidhaa {totalUnitsInCart} ·{' '}
+                {paymentMethod === 'PAY_AT_STORE' ? 'Lipa Dukani' : 'Lipa Benki/Simu'}
+              </div>
+              <div className="font-mono font-extrabold text-sm sm:text-base text-white tabular-nums">
+                {formatTzs(grandTotalTzs)}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                  setMobileCartOpen(true);
+                } else {
+                  const formEl = document.getElementById('storefront-checkout-form');
+                  formEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  const firstInput = formEl?.querySelector('input');
+                  if (firstInput instanceof HTMLInputElement) {
+                    firstInput.focus();
+                  }
+                }
+              }}
+              className="px-4 sm:px-6 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-white font-extrabold text-xs sm:text-sm inline-flex items-center gap-2 shadow-lg cursor-pointer shrink-0 transition-colors"
+            >
+              <ShoppingBag className="w-4 h-4 shrink-0" />
+              <span>Weka Order Sasa</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* MODAL: VARIANT / MODIFIER PICKER (matching PosTerminalView) */}

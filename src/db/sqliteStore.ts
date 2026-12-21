@@ -1861,6 +1861,28 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied021 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('021_customer_order_payment_method');
+  if (!applied021) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      if (!hasColumn(db, 'biz_customer_orders', 'payment_method')) {
+        db.exec(`
+          ALTER TABLE biz_customer_orders ADD COLUMN payment_method TEXT NOT NULL DEFAULT 'ONLINE';
+        `);
+      }
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('021_customer_order_payment_method', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -10030,6 +10052,7 @@ export interface CustomerOrder {
   totalAmountTzs: number;
   status: 'PENDING' | 'ACCEPTED' | 'PROCESSING' | 'PROCESSED' | 'CANCELLED';
   paymentStatus: 'UNPAID' | 'PAID';
+  paymentMethod: 'PAY_AT_STORE' | 'ONLINE';
   paymentProvider?: string | null;
   paymentRef?: string | null;
   paymentReceivedLine?: string | null;
@@ -10077,6 +10100,7 @@ function mapCustomerOrderRow(r: any): CustomerOrder {
     totalAmountTzs: Number(r.total_amount_tzs || 0),
     status: r.status as CustomerOrder['status'],
     paymentStatus: r.payment_status === 'PAID' ? 'PAID' : 'UNPAID',
+    paymentMethod: r.payment_method === 'PAY_AT_STORE' ? 'PAY_AT_STORE' : 'ONLINE',
     paymentProvider: r.payment_provider || null,
     paymentRef: r.payment_ref || null,
     paymentReceivedLine: r.payment_received_line || null,
@@ -10111,6 +10135,7 @@ export function createCustomerOrder(params: {
   customerName: string;
   customerPhone: string;
   fulfillmentType: 'DELIVERY' | 'PICKUP';
+  paymentMethod?: 'PAY_AT_STORE' | 'ONLINE';
   deliveryAddress?: string;
   deliveryDistanceKm?: number;
   items: CustomerOrderItem[];
@@ -10125,6 +10150,8 @@ export function createCustomerOrder(params: {
     const deliveryFee = isDelivery && !isFree ? 3000 : 0;
     const itemsTotal = params.items.reduce((sum, it) => sum + Number(it.totalPriceTzs || 0), 0);
     const totalAmount = itemsTotal + deliveryFee;
+    const paymentMethod: 'PAY_AT_STORE' | 'ONLINE' =
+      params.paymentMethod === 'PAY_AT_STORE' ? 'PAY_AT_STORE' : 'ONLINE';
 
     const record: CustomerOrder = {
       id,
@@ -10141,6 +10168,7 @@ export function createCustomerOrder(params: {
       totalAmountTzs: totalAmount,
       status: 'PENDING',
       paymentStatus: 'UNPAID',
+      paymentMethod,
       paymentProvider: null,
       paymentRef: null,
       paymentReceivedLine: null,
@@ -10156,8 +10184,8 @@ export function createCustomerOrder(params: {
         id, business_id, branch_id, customer_name, customer_phone,
         fulfillment_type, delivery_address, delivery_distance_km,
         is_free_delivery, delivery_fee_tzs, items_json, total_amount_tzs,
-        status, payment_status, created_at, updated_at, payload_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 'UNPAID', ?, ?, ?)
+        status, payment_status, payment_method, created_at, updated_at, payload_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 'UNPAID', ?, ?, ?, ?)
     `) as any).run(
       record.id,
       record.businessId,
@@ -10171,6 +10199,7 @@ export function createCustomerOrder(params: {
       record.deliveryFeeTzs,
       JSON.stringify(record.items),
       record.totalAmountTzs,
+      record.paymentMethod,
       record.createdAt,
       record.updatedAt,
       JSON.stringify(record)
@@ -10476,18 +10505,28 @@ export function updateCustomerOrderStatus(
       customer_phone: string;
       is_free_delivery: number;
       total_amount_tzs: number;
+      payment_method?: string;
+      payment_provider?: string | null;
       payload_json: string;
     } | undefined;
 
     if (!row) return null;
     const nowIso = new Date().toISOString();
+    const isPayAtStore = row.payment_method === 'PAY_AT_STORE';
 
     if (status === 'PROCESSED') {
+      const nextProvider =
+        row.payment_provider || (isPayAtStore ? 'DUKANI (CASH/POS)' : null);
       db.prepare(`
         UPDATE biz_customer_orders
-        SET status = ?, payment_status = 'PAID', updated_at = ?
+        SET status = ?,
+            payment_status = 'PAID',
+            payment_provider = COALESCE(payment_provider, ?),
+            paid_amount_tzs = CASE WHEN COALESCE(paid_amount_tzs, 0) > 0 THEN paid_amount_tzs ELSE total_amount_tzs END,
+            paid_at = COALESCE(paid_at, ?),
+            updated_at = ?
         WHERE id = ?
-      `).run(status, nowIso, orderId);
+      `).run(status, nextProvider, nowIso, nowIso, orderId);
     } else {
       db.prepare(`
         UPDATE biz_customer_orders
@@ -10499,7 +10538,9 @@ export function updateCustomerOrderStatus(
     if (status === 'ACCEPTED') {
       const freeText = row.is_free_delivery === 1 ? ' Umepewa offer ya FREE DELIVERY (ndani ya km 3)!' : '';
       const totalFormatted = `${Math.round(Number(row.total_amount_tzs || 0)).toLocaleString('en-US')} TZS`;
-      const smsBody = `Habari ${row.customer_name}, Order yako #${orderId.slice(-6)} (${totalFormatted}) imekubaliwa na Avalon!${freeText} Lipia ili iwe processed. ${formatPaymentAccountsForSms()} Asante.`;
+      const smsBody = isPayAtStore
+        ? `Habari ${row.customer_name}, Order yako #${orderId.slice(-6)} (${totalFormatted}) imekubaliwa na Avalon!${freeText} Umechagua KULIPIA DUKANI — karibu dukani ulipe na mhudumu atathibitisha malipo na kukupa oda yako. Asante.`
+        : `Habari ${row.customer_name}, Order yako #${orderId.slice(-6)} (${totalFormatted}) imekubaliwa na Avalon!${freeText} Lipia ili iwe processed. ${formatPaymentAccountsForSms()} Asante.`;
       try {
         enqueueOutboxMessage({
           channel: 'SMS',
@@ -10513,7 +10554,7 @@ export function updateCustomerOrderStatus(
         // ignore
       }
     } else if (status === 'PROCESSED') {
-      const smsBody = `Habari ${row.customer_name}, Order yako #${orderId.slice(-6)} imeshalipiwa na imeshakuwa processed kikamilifu! Asante sana kwa kufanya biashara na Avalon.`;
+      const smsBody = `Habari ${row.customer_name}, Order yako #${orderId.slice(-6)} imeshalipiwa${isPayAtStore ? ' dukani' : ''} na imeshakuwa processed kikamilifu! Asante sana kwa kufanya biashara na Avalon.`;
       try {
         enqueueOutboxMessage({
           channel: 'SMS',

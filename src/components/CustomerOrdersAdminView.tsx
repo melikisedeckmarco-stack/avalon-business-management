@@ -45,6 +45,7 @@ interface CustomerOrder {
   totalAmountTzs: number;
   status: 'PENDING' | 'ACCEPTED' | 'PROCESSING' | 'PROCESSED' | 'CANCELLED';
   paymentStatus: 'UNPAID' | 'PAID';
+  paymentMethod?: 'PAY_AT_STORE' | 'ONLINE';
   paymentProvider?: string | null;
   paymentRef?: string | null;
   paymentReceivedLine?: string | null;
@@ -594,6 +595,11 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       <span>{isPaid ? 'PAID (IMELIPIWA)' : 'UNPAID'}</span>
                     </span>
+                    {order.paymentMethod === 'PAY_AT_STORE' && !isPaid && (
+                      <span className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-blue-100 text-[#071942] border border-blue-200">
+                        LIPA DUKANI
+                      </span>
+                    )}
                     <div className="flex items-center gap-2 text-xs font-bold text-slate-700">
                       <User className="w-3.5 h-3.5 text-slate-400" />
                       <span>{order.customerName}</span>
@@ -629,7 +635,11 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                 {isPaid && order.paymentProvider && (
                   <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <strong className="text-emerald-800">Malipo yamethibitishwa (SMS Auto):</strong>
+                      <strong className="text-emerald-800">
+                        {order.paymentProvider === 'DUKANI (CASH/POS)'
+                          ? 'Malipo yamethibitishwa dukani na mhudumu:'
+                          : 'Malipo yamethibitishwa (SMS Auto):'}
+                      </strong>
                       <span className="font-bold">{order.paymentProvider}</span>
                       {order.paidAmountTzs ? (
                         <span className="font-mono font-extrabold">{formatTzs(order.paidAmountTzs)}</span>
@@ -724,7 +734,9 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                       onClick={() => handleUpdateStatus(order.id, 'PROCESSED')}
                       className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs transition-colors cursor-pointer"
                     >
-                      Imelipiwa & Processed & SMS
+                      {order.paymentMethod === 'PAY_AT_STORE' && !isPaid
+                        ? 'Thibitisha Amelipa & Mpe Order'
+                        : 'Imelipiwa & Processed & SMS'}
                     </button>
                   </div>
 
