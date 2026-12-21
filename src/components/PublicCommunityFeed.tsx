@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
   MessageSquare,
   Pin,
   Send,
+  Smile,
   ThumbsDown,
   ThumbsUp,
   Trash2,
@@ -50,6 +51,43 @@ function getInitials(name: string): string {
   return (parts[0][0] + parts[1][0]).toUpperCase();
 }
 
+const QUICK_EMOJIS = ['😊', '😂', '❤️', '👍', '🙏', '🔥', '🎉', '👏'];
+
+const REPLY_EMOJIS = [
+  '😊', '😂', '❤️', '👍', '🙏', '🔥', '👏', '🎉',
+  '👌', '💪', '💯', '✅', '⭐', '😢', '🤔', '😎',
+];
+
+const EMOJI_CATEGORIES = [
+  {
+    id: 'FACES',
+    swLabel: 'Hisia',
+    enLabel: 'Faces',
+    emojis: [
+      '😀', '😄', '😂', '🤣', '😍', '🥰', '😎', '🥳',
+      '🤩', '😊', '😉', '🤗', '🤔', '😮', '😢', '🙏',
+    ],
+  },
+  {
+    id: 'GESTURES',
+    swLabel: 'Ishara',
+    enLabel: 'Reactions',
+    emojis: [
+      '👍', '👎', '👏', '🙌', '👌', '🤝', '💪', '✌️',
+      '🤞', '❤️', '🧡', '💛', '💚', '💙', '🔥', '💯',
+    ],
+  },
+  {
+    id: 'BUSINESS',
+    swLabel: 'Biashara',
+    enLabel: 'More',
+    emojis: [
+      '🎉', '🏆', '💰', '💵', '🏪', '🛍️', '📦', '🚚',
+      '📶', '⚡', '⭐', '🌟', '✅', '🚀', '👑', '🦅',
+    ],
+  },
+] as const;
+
 export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
   staffAuthFetch,
   canModerate = false,
@@ -72,6 +110,38 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
   const [expandedPostIds, setExpandedPostIds] = useState<Record<string, boolean>>({});
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
   const [commentSubmitting, setCommentSubmitting] = useState<Record<string, boolean>>({});
+
+  const [postEmojiOpen, setPostEmojiOpen] = useState(false);
+  const [emojiCategory, setEmojiCategory] = useState<(typeof EMOJI_CATEGORIES)[number]['id']>('FACES');
+  const [openCommentEmojiPostId, setOpenCommentEmojiPostId] = useState<string | null>(null);
+  const postTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const insertPostEmoji = (emoji: string) => {
+    const el = postTextareaRef.current;
+    if (el && typeof el.selectionStart === 'number') {
+      const start = el.selectionStart;
+      const end = el.selectionEnd ?? start;
+      setMessage((prev) => {
+        const next = prev.slice(0, start) + emoji + prev.slice(end);
+        return next.length <= 600 ? next : prev;
+      });
+      requestAnimationFrame(() => {
+        el.focus();
+        const cursor = Math.min(start + emoji.length, 600);
+        el.setSelectionRange(cursor, cursor);
+      });
+    } else {
+      setMessage((prev) => (prev + emoji).length <= 600 ? prev + emoji : prev);
+    }
+  };
+
+  const insertCommentEmoji = (postId: string, emoji: string) => {
+    setCommentDrafts((prev) => {
+      const current = prev[postId] || '';
+      if (current.length + emoji.length > 400) return prev;
+      return { ...prev, [postId]: current + emoji };
+    });
+  };
 
   const fetchPosts = useCallback(async () => {
     try {
@@ -141,6 +211,7 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
         return;
       }
       setMessage('');
+      setPostEmojiOpen(false);
       setPosts((prev) => [data.post!, ...prev]);
     } catch {
       setError(t('Mtandao unasuasua. Jaribu tena.', 'Network error. Please try again.'));
@@ -243,6 +314,7 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
         return;
       }
       setCommentDrafts((prev) => ({ ...prev, [postId]: '' }));
+      setOpenCommentEmojiPostId((prev) => (prev === postId ? null : prev));
       setExpandedPostIds((prev) => ({ ...prev, [postId]: true }));
       setPosts((prev) =>
         prev.map((p) =>
@@ -342,6 +414,7 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
             </label>
             <div className="flex flex-col sm:flex-row gap-2">
               <textarea
+                ref={postTextareaRef}
                 rows={2}
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
@@ -352,15 +425,90 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
                 )}
                 className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-sm text-slate-900 resize-none focus:outline-none focus:ring-2 focus:ring-[#071942]"
               />
+              <div className="flex items-center gap-2 sm:self-end shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setPostEmojiOpen((prev) => !prev)}
+                  aria-label={t('Chagua emoji', 'Choose emoji')}
+                  aria-expanded={postEmojiOpen}
+                  className={`min-h-[44px] min-w-[44px] px-3 rounded-xl border inline-flex items-center justify-center gap-1.5 text-xs font-bold cursor-pointer transition-colors ${
+                    postEmojiOpen
+                      ? 'bg-amber-100 border-amber-400 text-[#071942]'
+                      : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Smile className="w-5 h-5" />
+                  <span className="sm:hidden">{t('Emoji', 'Emoji')}</span>
+                </button>
+                <button
+                  type="submit"
+                  disabled={posting}
+                  className="flex-1 sm:flex-none min-h-[44px] px-5 rounded-xl bg-[#071942] hover:bg-[#0f2966] disabled:opacity-60 text-amber-400 text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0 transition-colors"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>{posting ? t('Inatuma...', 'Posting...') : t('Chapisha', 'Post')}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Quick-Tap Emoji Row */}
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-2">
+              {QUICK_EMOJIS.map((em) => (
+                <button
+                  key={em}
+                  type="button"
+                  onClick={() => insertPostEmoji(em)}
+                  aria-label={`Weka ${em}`}
+                  className="min-h-[36px] min-w-[36px] rounded-lg hover:bg-slate-100 active:scale-95 text-lg flex items-center justify-center cursor-pointer transition-transform shrink-0"
+                >
+                  {em}
+                </button>
+              ))}
               <button
-                type="submit"
-                disabled={posting}
-                className="min-h-[44px] sm:self-end px-5 rounded-xl bg-[#071942] hover:bg-[#0f2966] disabled:opacity-60 text-amber-400 text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0 transition-colors"
+                type="button"
+                onClick={() => setPostEmojiOpen((prev) => !prev)}
+                className="min-h-[36px] px-2.5 rounded-lg text-[11px] font-bold text-[#071942] hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Send className="w-4 h-4" />
-                <span>{posting ? t('Inatuma...', 'Posting...') : t('Chapisha', 'Post')}</span>
+                {postEmojiOpen ? t('Ficha', 'Hide') : t('Zaidi +', 'More +')}
               </button>
             </div>
+
+            {/* Categorized Emoji Picker */}
+            {postEmojiOpen && (
+              <div className="mt-2 rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2.5">
+                <div className="flex items-center gap-1 border-b border-slate-200 pb-2">
+                  {EMOJI_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setEmojiCategory(cat.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors whitespace-nowrap ${
+                        emojiCategory === cat.id
+                          ? 'bg-[#071942] text-amber-300'
+                          : 'text-slate-600 hover:bg-white'
+                      }`}
+                    >
+                      {isSw ? cat.swLabel : cat.enLabel}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-8 gap-1">
+                  {(EMOJI_CATEGORIES.find((c) => c.id === emojiCategory) || EMOJI_CATEGORIES[0]).emojis.map(
+                    (em) => (
+                      <button
+                        key={em}
+                        type="button"
+                        onClick={() => insertPostEmoji(em)}
+                        aria-label={`Weka ${em}`}
+                        className="min-h-[40px] rounded-lg hover:bg-white active:scale-95 text-xl flex items-center justify-center cursor-pointer transition-all"
+                      >
+                        {em}
+                      </button>
+                    )
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </div>
         {error && (
@@ -582,30 +730,63 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
                     </div>
                   ))}
 
-                  {/* Inline Comment Box */}
-                  <form
-                    onSubmit={(e) => void handleSubmitComment(post.id, e)}
-                    className="flex items-center gap-2 pt-1"
-                  >
-                    <input
-                      type="text"
-                      value={commentDrafts[post.id] || ''}
-                      onChange={(e) =>
-                        setCommentDrafts((prev) => ({ ...prev, [post.id]: e.target.value }))
-                      }
-                      maxLength={400}
-                      placeholder={t('Andika maoni yako...', 'Write a comment...')}
-                      className="flex-1 h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#071942]"
-                    />
-                    <button
-                      type="submit"
-                      disabled={Boolean(commentSubmitting[post.id])}
-                      className="h-9 px-3.5 rounded-lg bg-[#071942] hover:bg-[#0f2966] disabled:opacity-50 text-amber-400 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  {/* Inline Comment Box with Emoji Picker */}
+                  <div className="space-y-1.5 pt-1">
+                    <form
+                      onSubmit={(e) => void handleSubmitComment(post.id, e)}
+                      className="flex items-center gap-2"
                     >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>{t('Jibu', 'Reply')}</span>
-                    </button>
-                  </form>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOpenCommentEmojiPostId((prev) => (prev === post.id ? null : post.id))
+                        }
+                        aria-label={t('Chagua emoji kwa maoni', 'Add emoji to comment')}
+                        aria-expanded={openCommentEmojiPostId === post.id}
+                        className={`min-h-[38px] min-w-[38px] rounded-lg border flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
+                          openCommentEmojiPostId === post.id
+                            ? 'bg-amber-100 border-amber-400 text-[#071942]'
+                            : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Smile className="w-4 h-4" />
+                      </button>
+                      <input
+                        type="text"
+                        value={commentDrafts[post.id] || ''}
+                        onChange={(e) =>
+                          setCommentDrafts((prev) => ({ ...prev, [post.id]: e.target.value }))
+                        }
+                        maxLength={400}
+                        placeholder={t('Andika maoni yako...', 'Write a comment...')}
+                        className="flex-1 min-w-0 h-9.5 px-3 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#071942]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={Boolean(commentSubmitting[post.id])}
+                        className="min-h-[38px] px-3.5 rounded-lg bg-[#071942] hover:bg-[#0f2966] disabled:opacity-50 text-amber-400 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>{t('Jibu', 'Reply')}</span>
+                      </button>
+                    </form>
+
+                    {openCommentEmojiPostId === post.id && (
+                      <div className="grid grid-cols-8 gap-1 p-2 rounded-xl bg-white border border-slate-200 shadow-xs">
+                        {REPLY_EMOJIS.map((em) => (
+                          <button
+                            key={em}
+                            type="button"
+                            onClick={() => insertCommentEmoji(post.id, em)}
+                            aria-label={`Weka ${em}`}
+                            className="min-h-[36px] rounded-lg hover:bg-slate-100 active:scale-95 text-lg flex items-center justify-center cursor-pointer transition-transform"
+                          >
+                            {em}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </article>
             );
