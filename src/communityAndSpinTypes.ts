@@ -133,6 +133,7 @@ export interface SpinSettings {
   promoDefaultTokenTzs: SpinTokenAmountTzs;
   facebookBusinessPromoEnabled: boolean;
   facebookBusinessPromoIntervalDays: number;
+  facebookBusinessPromoMediaMode?: 'ANIMATION' | 'IMAGE' | 'TEXT';
   facebookBusinessPromoPhone: string;
   facebookBusinessPromoLocation: string;
   facebookBusinessPromoEmail: string;

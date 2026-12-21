@@ -1833,6 +1833,34 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied020 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('020_facebook_daily_cartoon_promo');
+  if (!applied020) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      if (!hasColumn(db, 'spin_settings', 'fb_biz_promo_media_mode')) {
+        db.exec(`
+          ALTER TABLE spin_settings ADD COLUMN fb_biz_promo_media_mode TEXT NOT NULL DEFAULT 'ANIMATION';
+        `);
+      }
+      // Switch default 3-day interval to 1 post per day for daily Facebook cartoons
+      db.exec(`
+        UPDATE spin_settings
+        SET fb_biz_promo_interval_days = 1
+        WHERE id = 'default' AND (fb_biz_promo_interval_days IS NULL OR fb_biz_promo_interval_days = 3);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('020_facebook_daily_cartoon_promo', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -6679,6 +6707,7 @@ export function getSpinSettings(): SpinSettings {
         promo_default_token_tzs?: number;
         fb_biz_promo_enabled?: number;
         fb_biz_promo_interval_days?: number;
+        fb_biz_promo_media_mode?: string;
         fb_biz_promo_phone?: string;
         fb_biz_promo_location?: string;
         fb_biz_last_promo_at?: string | null;
@@ -6715,7 +6744,8 @@ export function getSpinSettings(): SpinSettings {
       promoMinPurchaseTzs: 200,
       promoDefaultTokenTzs: 500,
       facebookBusinessPromoEnabled: true,
-      facebookBusinessPromoIntervalDays: 3,
+      facebookBusinessPromoIntervalDays: 1,
+      facebookBusinessPromoMediaMode: 'ANIMATION',
       facebookBusinessPromoPhone: '0613601119',
       facebookBusinessPromoLocation: 'AVALON Business Center',
       facebookBusinessPromoEmail: 'avalonpossystem@gmail.com',
@@ -6732,6 +6762,10 @@ export function getSpinSettings(): SpinSettings {
   )
     ? (rawPromoTier as SpinTokenAmountTzs)
     : 500;
+
+  const rawMediaMode = (row.fb_biz_promo_media_mode || 'ANIMATION').trim().toUpperCase();
+  const facebookBusinessPromoMediaMode: 'ANIMATION' | 'IMAGE' | 'TEXT' =
+    rawMediaMode === 'IMAGE' || rawMediaMode === 'TEXT' ? rawMediaMode : 'ANIMATION';
 
   return {
     commissionPercent: clampInt(Number(row.commission_percent), 5, 35),
@@ -6754,10 +6788,11 @@ export function getSpinSettings(): SpinSettings {
         ? Number(row.fb_biz_promo_enabled) === 1
         : true,
     facebookBusinessPromoIntervalDays: clampInt(
-      Number(row.fb_biz_promo_interval_days ?? 3),
+      Number(row.fb_biz_promo_interval_days ?? 1),
       1,
       30
     ),
+    facebookBusinessPromoMediaMode,
     facebookBusinessPromoPhone:
       (row.fb_biz_promo_phone || '').trim() ||
       row.lipa_namba_number ||
@@ -6821,6 +6856,7 @@ export function updateSpinSettings(params: {
   promoDefaultTokenTzs?: number;
   facebookBusinessPromoEnabled?: boolean;
   facebookBusinessPromoIntervalDays?: number;
+  facebookBusinessPromoMediaMode?: 'ANIMATION' | 'IMAGE' | 'TEXT';
   facebookBusinessPromoPhone?: string;
   facebookBusinessPromoLocation?: string;
   facebookBusinessPromoEmail?: string;
@@ -6920,6 +6956,11 @@ export function updateSpinSettings(params: {
       typeof params.facebookBusinessPromoIntervalDays === 'number'
         ? clampInt(params.facebookBusinessPromoIntervalDays, 1, 30)
         : cur.facebookBusinessPromoIntervalDays;
+    const rawMediaParam = (params.facebookBusinessPromoMediaMode || '').trim().toUpperCase();
+    const fbBizPromoMediaMode: 'ANIMATION' | 'IMAGE' | 'TEXT' =
+      rawMediaParam === 'ANIMATION' || rawMediaParam === 'IMAGE' || rawMediaParam === 'TEXT'
+        ? rawMediaParam
+        : cur.facebookBusinessPromoMediaMode || 'ANIMATION';
     const fbBizPromoPhone =
       typeof params.facebookBusinessPromoPhone === 'string' &&
       params.facebookBusinessPromoPhone.trim()
@@ -6946,10 +6987,10 @@ export function updateSpinSettings(params: {
          loyalty_threshold_plays, lipa_namba_number, lipa_namba_name,
          auto_approve_sms, fb_auto_post_enabled, fb_page_id, fb_page_token,
          promo_auto_issue_enabled, promo_min_purchase_tzs, promo_default_token_tzs,
-         fb_biz_promo_enabled, fb_biz_promo_interval_days, fb_biz_promo_phone,
-         fb_biz_promo_location, fb_biz_last_promo_at, fb_biz_promo_last_theme,
-         updated_at
-       ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         fb_biz_promo_enabled, fb_biz_promo_interval_days, fb_biz_promo_media_mode,
+         fb_biz_promo_phone, fb_biz_promo_location, fb_biz_last_promo_at,
+         fb_biz_promo_last_theme, updated_at
+       ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          commission_percent = excluded.commission_percent,
          animal_commission_percent = excluded.animal_commission_percent,
@@ -6966,6 +7007,7 @@ export function updateSpinSettings(params: {
          promo_default_token_tzs = excluded.promo_default_token_tzs,
          fb_biz_promo_enabled = excluded.fb_biz_promo_enabled,
          fb_biz_promo_interval_days = excluded.fb_biz_promo_interval_days,
+         fb_biz_promo_media_mode = excluded.fb_biz_promo_media_mode,
          fb_biz_promo_phone = excluded.fb_biz_promo_phone,
          fb_biz_promo_location = excluded.fb_biz_promo_location,
          fb_biz_last_promo_at = excluded.fb_biz_last_promo_at,
@@ -6987,6 +7029,7 @@ export function updateSpinSettings(params: {
       promoDefaultTokenTzs,
       fbBizPromoEnabled,
       fbBizPromoIntervalDays,
+      fbBizPromoMediaMode,
       fbBizPromoPhone,
       fbBizPromoLocation,
       lastPromoAt,

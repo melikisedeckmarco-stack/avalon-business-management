@@ -1108,6 +1108,12 @@ export function registerCommunityAndSpinRoutes(
         typeof body.facebookBusinessPromoIntervalDays === 'number'
           ? body.facebookBusinessPromoIntervalDays
           : undefined,
+      facebookBusinessPromoMediaMode:
+        body.facebookBusinessPromoMediaMode === 'ANIMATION' ||
+        body.facebookBusinessPromoMediaMode === 'IMAGE' ||
+        body.facebookBusinessPromoMediaMode === 'TEXT'
+          ? body.facebookBusinessPromoMediaMode
+          : undefined,
       facebookBusinessPromoPhone:
         typeof body.facebookBusinessPromoPhone === 'string'
           ? body.facebookBusinessPromoPhone.trim()
@@ -1324,10 +1330,16 @@ export function registerCommunityAndSpinRoutes(
       >;
       const theme = asStr(body.theme).trim() || undefined;
       const customMessage = asStr(body.message).trim() || undefined;
+      const rawMediaMode = asStr(body.mediaMode).trim().toUpperCase();
+      const mediaMode =
+        rawMediaMode === 'ANIMATION' || rawMediaMode === 'IMAGE' || rawMediaMode === 'TEXT'
+          ? rawMediaMode
+          : undefined;
 
       const result = await publishBusinessPromoToFacebook({
         theme,
         customMessage,
+        mediaMode,
         forceEvenIfAutoDisabled: true,
       });
 

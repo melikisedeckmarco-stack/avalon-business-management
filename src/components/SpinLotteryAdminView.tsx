@@ -105,13 +105,18 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
   const [cfgPromoMinPurchase, setCfgPromoMinPurchase] = useState(200);
   const [cfgPromoDefaultTier, setCfgPromoDefaultTier] = useState<SpinTokenAmountTzs>(500);
   const [cfgFbBizPromoEnabled, setCfgFbBizPromoEnabled] = useState(true);
-  const [cfgFbBizPromoIntervalDays, setCfgFbBizPromoIntervalDays] = useState(3);
+  const [cfgFbBizPromoIntervalDays, setCfgFbBizPromoIntervalDays] = useState(1);
+  const [cfgFbBizPromoMediaMode, setCfgFbBizPromoMediaMode] = useState<
+    'ANIMATION' | 'IMAGE' | 'TEXT'
+  >('ANIMATION');
   const [cfgFbBizPromoPhone, setCfgFbBizPromoPhone] = useState('');
   const [cfgFbBizPromoLocation, setCfgFbBizPromoLocation] = useState('');
   const [bizPromoTheme, setBizPromoTheme] = useState<
-    'AUTO' | 'PRODUCTS' | 'MONEY' | 'HOTSPOT' | 'PROMO'
+    'AUTO' | 'HOW_IT_WORKS' | 'PRODUCTS' | 'GAMES' | 'MONEY' | 'HOTSPOT'
   >('AUTO');
   const [bizPromoPreviewText, setBizPromoPreviewText] = useState('');
+  const [bizPromoPreviewImageUrl, setBizPromoPreviewImageUrl] = useState('');
+  const [bizPromoPreviewVideoUrl, setBizPromoPreviewVideoUrl] = useState('');
   const [bizPromoPreviewLoading, setBizPromoPreviewLoading] = useState(false);
   const [manualPromoName, setManualPromoName] = useState('');
   const [manualPromoPhone, setManualPromoPhone] = useState('');
@@ -168,7 +173,8 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
     setCfgPromoMinPurchase(s.promoMinPurchaseTzs);
     setCfgPromoDefaultTier(s.promoDefaultTokenTzs);
     setCfgFbBizPromoEnabled(s.facebookBusinessPromoEnabled ?? true);
-    setCfgFbBizPromoIntervalDays(s.facebookBusinessPromoIntervalDays ?? 3);
+    setCfgFbBizPromoIntervalDays(s.facebookBusinessPromoIntervalDays ?? 1);
+    setCfgFbBizPromoMediaMode(s.facebookBusinessPromoMediaMode ?? 'ANIMATION');
     setCfgFbBizPromoPhone(s.facebookBusinessPromoPhone || '');
     setCfgFbBizPromoLocation(s.facebookBusinessPromoLocation || '');
   }, [adminState?.settings]);
@@ -718,6 +724,7 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
           promoDefaultTokenTzs: cfgPromoDefaultTier,
           facebookBusinessPromoEnabled: cfgFbBizPromoEnabled,
           facebookBusinessPromoIntervalDays: cfgFbBizPromoIntervalDays,
+          facebookBusinessPromoMediaMode: cfgFbBizPromoMediaMode,
           facebookBusinessPromoPhone: cfgFbBizPromoPhone.trim() || undefined,
           facebookBusinessPromoLocation: cfgFbBizPromoLocation.trim() || undefined,
           ...(cfgFbPageToken.trim() ? { facebookPageToken: cfgFbPageToken.trim() } : {}),
@@ -858,6 +865,7 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           theme: bizPromoTheme,
+          mediaMode: cfgFbBizPromoMediaMode,
           message: (customText ?? fbPromoMessage).trim() || undefined,
         }),
       });
@@ -883,6 +891,8 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
       if (data.log.status === 'POSTED') {
         setFbPromoMessage('');
         setBizPromoPreviewText('');
+        setBizPromoPreviewImageUrl('');
+        setBizPromoPreviewVideoUrl('');
       }
       await loadState();
     } finally {
@@ -897,8 +907,14 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
         `/api/spin/admin/facebook/promo-preview?theme=${encodeURIComponent(theme)}`
       );
       if (res.ok) {
-        const data = (await res.json()) as { message?: string };
+        const data = (await res.json()) as {
+          message?: string;
+          imageUrl?: string;
+          videoUrl?: string;
+        };
         setBizPromoPreviewText(data.message || '');
+        setBizPromoPreviewImageUrl(data.imageUrl || '');
+        setBizPromoPreviewVideoUrl(data.videoUrl || '');
       }
     } catch {
       // ignore
@@ -2323,7 +2339,7 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
               <div className="pt-2 border-t border-slate-100 space-y-2">
                 <div className="flex items-center gap-1.5 text-xs font-extrabold text-royal-950">
                   <Store className="w-3.5 h-3.5 text-blue-700" />
-                  <span>{t('Matangazo ya Kiotomatiki ya Biashara (Kila Siku 3)', 'Automated Recurring Business Posts')}</span>
+                  <span>{t('Matangazo ya Kila Siku ya Cartoon & Animation (Facebook)', 'Automated Daily Cartoon & Video Posts')}</span>
                 </div>
 
                 <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
@@ -2335,13 +2351,13 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                   />
                   <span>
                     {t(
-                      'Tuma matangazo ya bidhaa na huduma za AVALON kiotomatiki Meta/Facebook',
-                      'Auto-post AVALON products & services to Facebook'
+                      'Tuma post 1 nzuri kila siku kiotomatiki (namna mfumo unavyofanya kazi, link, duka, michezo & huduma)',
+                      'Auto-post 1 cartoon/animation post every day to Facebook'
                     )}
                   </span>
                 </label>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 pt-1">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                       {t('Muda (Siku)', 'Interval (Days)')}
@@ -2355,6 +2371,25 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                       onChange={(e) => setCfgFbBizPromoIntervalDays(Number(e.target.value))}
                       className="w-full h-9 px-3 rounded-xl border border-slate-300 font-mono text-xs"
                     />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      {t('Aina ya Media', 'Media Type')}
+                    </label>
+                    <select
+                      disabled={!canEditSettings || !cfgFbBizPromoEnabled}
+                      value={cfgFbBizPromoMediaMode}
+                      onChange={(e) =>
+                        setCfgFbBizPromoMediaMode(
+                          e.target.value as 'ANIMATION' | 'IMAGE' | 'TEXT'
+                        )
+                      }
+                      className="w-full h-9 px-2.5 rounded-xl border border-slate-300 text-xs font-semibold bg-white"
+                    >
+                      <option value="ANIMATION">Video Animation (MP4)</option>
+                      <option value="IMAGE">Picha Cartoon (JPG)</option>
+                      <option value="TEXT">Maandishi Pekee</option>
+                    </select>
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
@@ -2519,19 +2554,22 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                       className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs font-semibold bg-white cursor-pointer"
                     >
                       <option value="AUTO">
-                        🔄 {t('Zungusha Kiotomatiki (Bidhaa → Fedha → Hotspot → Ofa)', 'Auto-Rotate Themes')}
+                        🔄 {t('Zungusha Kila Siku (Maelekezo → Duka → Michezo → Fedha → Wi-Fi)', 'Auto-Rotate Daily Themes')}
+                      </option>
+                      <option value="HOW_IT_WORKS">
+                        🚀 {t('1. Jinsi Mfumo Unavyofanya Kazi & Kujihudumia', '1. How Avalon Works & Self-Service')}
                       </option>
                       <option value="PRODUCTS">
-                        🛍️ {t('1. Bidhaa na Vifaa vya Dukani (Vitu & Bei)', '1. Products & Retail Store')}
+                        🛍️ {t('2. Duka la Mtandaoni (Vibox, Dose & Free Delivery)', '2. Online Store & Products')}
+                      </option>
+                      <option value="GAMES">
+                        🎮 {t('3. Michezo ya Spin (Watu 5 & Wanyama 20) & Zawadi', '3. Spin Games & Rewards')}
                       </option>
                       <option value="MONEY">
-                        💼 {t('2. Huduma za Fedha & Mawakala (M-Pesa, Benki, n.k.)', '2. Money & Agency Banking')}
+                        💼 {t('4. Huduma za Fedha, Benki & Bili', '4. Money, Banks & Bills')}
                       </option>
                       <option value="HOTSPOT">
-                        📶 {t('3. Wi-Fi Hotspot ya Kasi (Vifurushi & Vocha)', '3. High-Speed Wi-Fi Hotspot')}
-                      </option>
-                      <option value="PROMO">
-                        🎁 {t('4. Zawadi & Promosheni za Spin', '4. Perks & Spin Lottery Rewards')}
+                        📶 {t('5. Wi-Fi Hotspot ya Kasi (Vifurushi & Vocha)', '5. High-Speed Wi-Fi Hotspot')}
                       </option>
                     </select>
                   </div>
@@ -2549,7 +2587,7 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                           bizPromoPreviewLoading ? 'animate-spin' : ''
                         }`}
                       />
-                      <span>{t('Kagua Muhtasari (Preview)', 'Preview Post Text')}</span>
+                      <span>{t('Kagua Cartoon & Ujumbe', 'Preview Cartoon & Text')}</span>
                     </button>
 
                     <button
@@ -2561,35 +2599,88 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                       <Store className="w-3.5 h-3.5 text-amber-400" />
                       <span>
                         {busyId === 'fb-biz-post'
-                          ? t('Inatuma Biashara...', 'Posting Business...')
-                          : t('Tuma Tangazo la Biashara Sasa', 'Post Business Promo Now')}
+                          ? t('Inatuma Tangazo...', 'Posting...')
+                          : t('Tuma Tangazo la Cartoon Sasa', 'Post Cartoon Promo Now')}
                       </span>
                     </button>
                   </div>
 
-                  {/* Preview text area (editable before send) */}
+                  {/* Preview text & cartoon/animation media */}
                   {bizPromoPreviewText && (
-                    <div className="space-y-1.5 bg-blue-50/60 border border-blue-200 rounded-xl p-3">
+                    <div className="space-y-2.5 bg-blue-50/60 border border-blue-200 rounded-xl p-3">
                       <div className="flex items-center justify-between text-[11px] font-bold text-blue-900">
-                        <span>{t('Muhtasari wa Tangazo litakalotumwa:', 'Promo Message Preview:')}</span>
+                        <span>{t('Muhtasari wa Cartoon & Ujumbe:', 'Cartoon & Message Preview:')}</span>
                         <button
                           type="button"
-                          onClick={() => setBizPromoPreviewText('')}
+                          onClick={() => {
+                            setBizPromoPreviewText('');
+                            setBizPromoPreviewImageUrl('');
+                            setBizPromoPreviewVideoUrl('');
+                          }}
                           className="text-slate-500 hover:text-red-600 cursor-pointer"
                         >
                           {t('Funga', 'Close')}
                         </button>
                       </div>
+
+                      {(bizPromoPreviewVideoUrl || bizPromoPreviewImageUrl) &&
+                        cfgFbBizPromoMediaMode !== 'TEXT' && (
+                          <div className="space-y-2">
+                            <div className="rounded-xl overflow-hidden border border-blue-200 bg-[#071942] max-w-xs mx-auto shadow-sm">
+                              {cfgFbBizPromoMediaMode === 'ANIMATION' &&
+                              bizPromoPreviewVideoUrl ? (
+                                <video
+                                  key={bizPromoPreviewVideoUrl}
+                                  src={bizPromoPreviewVideoUrl}
+                                  poster={bizPromoPreviewImageUrl || undefined}
+                                  controls
+                                  autoPlay
+                                  loop
+                                  muted
+                                  playsInline
+                                  className="w-full h-auto block"
+                                />
+                              ) : (
+                                <img
+                                  src={bizPromoPreviewImageUrl}
+                                  alt="AVALON Cartoon Promo"
+                                  className="w-full h-auto block"
+                                />
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center justify-center gap-2 text-[11px]">
+                              {bizPromoPreviewVideoUrl && (
+                                <a
+                                  href={bizPromoPreviewVideoUrl}
+                                  download
+                                  className="px-2.5 py-1 rounded-lg bg-[#071942] text-amber-300 font-bold hover:opacity-90"
+                                >
+                                  Pakua Video (MP4)
+                                </a>
+                              )}
+                              {bizPromoPreviewImageUrl && (
+                                <a
+                                  href={bizPromoPreviewImageUrl}
+                                  download
+                                  className="px-2.5 py-1 rounded-lg bg-white border border-blue-200 text-[#071942] font-bold hover:bg-blue-100"
+                                >
+                                  Pakua Picha (JPG)
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
                       <textarea
-                        rows={6}
+                        rows={7}
                         value={bizPromoPreviewText}
                         onChange={(e) => setBizPromoPreviewText(e.target.value)}
                         className="w-full p-2.5 rounded-lg border border-blue-200 bg-white text-xs font-sans text-slate-800"
                       />
                       <p className="text-[10px] text-blue-700 font-medium">
                         {t(
-                          'Unaweza kuhariri ujumbe huu kabla ya kubonyeza "Tuma Tangazo la Biashara Sasa".',
-                          'You can edit this text directly before clicking "Post Business Promo Now".'
+                          'Unaweza kuhariri ujumbe huu au kupakua video/picha kushiriki WhatsApp Status na Instagram.',
+                          'You can edit this text or download the MP4 animation/JPG image for WhatsApp Status & Instagram.'
                         )}
                       </p>
                     </div>

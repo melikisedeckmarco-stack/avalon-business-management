@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { AnimalSpinRound, FacebookPostLog, SpinGroup } from '../communityAndSpinTypes.ts';
 import {
   getActiveProductsForPromo,
@@ -7,6 +9,47 @@ import {
   recordFacebookPostLog,
 } from '../db/sqliteStore.ts';
 import { formatTzs } from '../utils/formatters.ts';
+
+export type PromoMediaMode = 'ANIMATION' | 'IMAGE' | 'TEXT';
+
+export type BusinessPromoTheme =
+  | 'HOW_IT_WORKS'
+  | 'PRODUCTS'
+  | 'GAMES'
+  | 'MONEY'
+  | 'HOTSPOT'
+  | 'PROMO';
+
+interface PromoMediaAsset {
+  fileBase: string;
+  imageUrl: string;
+  videoUrl: string;
+  imagePath: string;
+  videoPath: string;
+  title: string;
+}
+
+const PROMO_MEDIA_DIR = path.resolve(process.cwd(), 'public', 'promo-media');
+
+function buildMediaAsset(fileBase: string, title: string): PromoMediaAsset {
+  return {
+    fileBase,
+    title,
+    imageUrl: `/promo-media/${fileBase}.jpg`,
+    videoUrl: `/promo-media/${fileBase}.mp4`,
+    imagePath: path.join(PROMO_MEDIA_DIR, `${fileBase}.jpg`),
+    videoPath: path.join(PROMO_MEDIA_DIR, `${fileBase}.mp4`),
+  };
+}
+
+export const PROMO_MEDIA_CATALOG: Record<BusinessPromoTheme, PromoMediaAsset> = {
+  HOW_IT_WORKS: buildMediaAsset('how_it_works', 'Jinsi AVALON Inavyofanya Kazi'),
+  PRODUCTS: buildMediaAsset('products', 'Duka la Mtandaoni — Jihudumie'),
+  GAMES: buildMediaAsset('games', 'Michezo ya AVALON Spin & Zawadi'),
+  PROMO: buildMediaAsset('games', 'Michezo ya AVALON Spin & Zawadi'),
+  MONEY: buildMediaAsset('money', 'Huduma za Fedha & Mawakala'),
+  HOTSPOT: buildMediaAsset('hotspot', 'AVALON Wi-Fi Hotspot Kasi Kubwa'),
+};
 
 export function normalizeFacebookPageId(raw: string): string {
   let clean = raw.trim();
@@ -119,10 +162,93 @@ export async function verifyFacebookPageConnection(override?: {
   }
 }
 
+async function postFacebookVideoBinary(params: {
+  pageId: string;
+  pageToken: string;
+  message: string;
+  videoPath: string;
+  title?: string;
+}): Promise<{ ok: boolean; postId?: string; errorMessage?: string }> {
+  if (!fs.existsSync(params.videoPath)) {
+    return { ok: false, errorMessage: 'Faili la video ya animation halikupatikana.' };
+  }
+  const buffer = fs.readFileSync(params.videoPath);
+  const blob = new Blob([buffer], { type: 'video/mp4' });
+  const form = new FormData();
+  form.append('description', params.message);
+  if (params.title) form.append('title', params.title);
+  form.append('access_token', params.pageToken);
+  form.append('source', blob, path.basename(params.videoPath));
+
+  const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(params.pageId)}/videos`;
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    body: form,
+    signal: AbortSignal.timeout(45_000),
+  });
+  const rawText = await response.text();
+  let parsed: { id?: string; error?: { message?: string } } = {};
+  try {
+    parsed = JSON.parse(rawText) as typeof parsed;
+  } catch {
+    parsed = {};
+  }
+  if (!response.ok || !parsed.id) {
+    return {
+      ok: false,
+      errorMessage: parsed.error?.message || `Meta Graph API Video HTTP ${response.status}`,
+    };
+  }
+  return { ok: true, postId: parsed.id };
+}
+
+async function postFacebookPhotoBinary(params: {
+  pageId: string;
+  pageToken: string;
+  message: string;
+  imagePath: string;
+}): Promise<{ ok: boolean; postId?: string; errorMessage?: string }> {
+  if (!fs.existsSync(params.imagePath)) {
+    return { ok: false, errorMessage: 'Faili la picha ya cartoon halikupatikana.' };
+  }
+  const buffer = fs.readFileSync(params.imagePath);
+  const blob = new Blob([buffer], { type: 'image/jpeg' });
+  const form = new FormData();
+  form.append('caption', params.message);
+  form.append('access_token', params.pageToken);
+  form.append('source', blob, path.basename(params.imagePath));
+
+  const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(params.pageId)}/photos`;
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    body: form,
+    signal: AbortSignal.timeout(25_000),
+  });
+  const rawText = await response.text();
+  let parsed: { id?: string; post_id?: string; error?: { message?: string } } = {};
+  try {
+    parsed = JSON.parse(rawText) as typeof parsed;
+  } catch {
+    parsed = {};
+  }
+  const resolvedId = parsed.post_id || parsed.id;
+  if (!response.ok || !resolvedId) {
+    return {
+      ok: false,
+      errorMessage: parsed.error?.message || `Meta Graph API Photo HTTP ${response.status}`,
+    };
+  }
+  return { ok: true, postId: resolvedId };
+}
+
 export async function publishFacebookPagePost(params: {
   triggerType: FacebookPostLog['triggerType'];
   message: string;
   forceEvenIfAutoDisabled?: boolean;
+  mediaMode?: PromoMediaMode;
+  imagePath?: string;
+  videoPath?: string;
+  mediaTitle?: string;
 }): Promise<FacebookPostLog> {
   const saved = getSpinFacebookSecretCredentials();
   const pageId = normalizeFacebookPageId(saved.pageId);
@@ -157,7 +283,64 @@ export async function publishFacebookPagePost(params: {
     });
   }
 
+  const desiredMode: PromoMediaMode = params.mediaMode || 'TEXT';
+
   try {
+    // 1. Try animated MP4 video upload first if requested
+    if (desiredMode === 'ANIMATION' && params.videoPath && fs.existsSync(params.videoPath)) {
+      const videoRes = await postFacebookVideoBinary({
+        pageId,
+        pageToken,
+        message,
+        videoPath: params.videoPath,
+        title: params.mediaTitle,
+      });
+      if (videoRes.ok && videoRes.postId) {
+        return recordFacebookPostLog({
+          triggerType: params.triggerType,
+          message,
+          externalPostId: videoRes.postId,
+          status: 'POSTED',
+        });
+      }
+      // Graceful fallback to cartoon JPG photo if video upload fails
+      if (params.imagePath && fs.existsSync(params.imagePath)) {
+        const photoFallback = await postFacebookPhotoBinary({
+          pageId,
+          pageToken,
+          message,
+          imagePath: params.imagePath,
+        });
+        if (photoFallback.ok && photoFallback.postId) {
+          return recordFacebookPostLog({
+            triggerType: params.triggerType,
+            message,
+            externalPostId: photoFallback.postId,
+            status: 'POSTED',
+          });
+        }
+      }
+    }
+
+    // 2. Try cartoon JPG photo upload if requested
+    if (desiredMode === 'IMAGE' && params.imagePath && fs.existsSync(params.imagePath)) {
+      const photoRes = await postFacebookPhotoBinary({
+        pageId,
+        pageToken,
+        message,
+        imagePath: params.imagePath,
+      });
+      if (photoRes.ok && photoRes.postId) {
+        return recordFacebookPostLog({
+          triggerType: params.triggerType,
+          message,
+          externalPostId: photoRes.postId,
+          status: 'POSTED',
+        });
+      }
+    }
+
+    // 3. Fallback (or TEXT mode): standard Facebook /feed post
     const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/feed`;
     const body = new URLSearchParams({
       message,
@@ -214,16 +397,24 @@ export async function announceSpinWinnerToFacebook(
   if (!autoPostEnabled) return null;
   if (!group.winnerName) return null;
 
+  const settings = getSpinSettings();
+  const publicUrl =
+    (settings.facebookBusinessPromoPublicUrl || '').trim() ||
+    'https://avalon-tz.duckdns.org/hub';
+
   const message =
     `🎉 HONGERA MSHINDI WA AVALON SPIN (${group.groupLabel})!\n\n` +
     `🏆 Mshindi: ${group.winnerName}\n` +
     `🪙 Token: ${formatTzs(group.tokenAmountTzs)} (Wachezaji 5)\n` +
     `💰 Zawadi Iliyotoka: ${formatTzs(group.payoutTzs)}\n\n` +
-    `Karibu AVALON Tech Tanzania ujaribu bahati yako sasa!`;
+    `🎮 Cheza na ujaribu bahati yako sasa hapa:\n${publicUrl}`;
 
+  const gamesMedia = PROMO_MEDIA_CATALOG.GAMES;
   return publishFacebookPagePost({
     triggerType: 'SPIN_WINNER',
     message,
+    mediaMode: fs.existsSync(gamesMedia.imagePath) ? 'IMAGE' : 'TEXT',
+    imagePath: gamesMedia.imagePath,
   });
 }
 
@@ -233,6 +424,11 @@ export async function announceAnimalWinnerToFacebook(
   const { autoPostEnabled } = getSpinFacebookSecretCredentials();
   if (!autoPostEnabled) return null;
   if (!round.winningAnimalName) return null;
+
+  const settings = getSpinSettings();
+  const publicUrl =
+    (settings.facebookBusinessPromoPublicUrl || '').trim() ||
+    'https://avalon-tz.duckdns.org/hub';
 
   const winners = round.bets.filter((b) => b.isWinner);
   const winnersLine =
@@ -245,28 +441,33 @@ export async function announceAnimalWinnerToFacebook(
     `🎯 Mshale umesimama kwa: ${round.winningAnimalName.toUpperCase()}\n` +
     `💼 Jumla ya Dimbwi: ${formatTzs(round.totalPoolTzs)}\n` +
     `${winnersLine}\n\n` +
-    `Chagua mnyama wako wa bahati kwenye ukurasa wetu wa AVALON!`;
+    `🎮 Chagua mnyama wako wa bahati sasa hapa:\n${publicUrl}`;
 
+  const gamesMedia = PROMO_MEDIA_CATALOG.GAMES;
   return publishFacebookPagePost({
     triggerType: 'ANIMAL_WINNER',
     message,
+    mediaMode: fs.existsSync(gamesMedia.imagePath) ? 'IMAGE' : 'TEXT',
+    imagePath: gamesMedia.imagePath,
   });
 }
 
-export type BusinessPromoTheme = 'PRODUCTS' | 'MONEY' | 'HOTSPOT' | 'PROMO';
-
 export function resolveNextBusinessPromoTheme(lastTheme?: string | null): BusinessPromoTheme {
   const norm = (lastTheme || '').trim().toUpperCase();
-  if (norm === 'PRODUCTS') return 'MONEY';
+  if (norm === 'HOW_IT_WORKS') return 'PRODUCTS';
+  if (norm === 'PRODUCTS') return 'GAMES';
+  if (norm === 'GAMES' || norm === 'PROMO') return 'MONEY';
   if (norm === 'MONEY') return 'HOTSPOT';
-  if (norm === 'HOTSPOT') return 'PROMO';
-  return 'PRODUCTS';
+  return 'HOW_IT_WORKS';
 }
 
 export function generateBusinessPromoText(themeChoice?: string): {
   theme: BusinessPromoTheme;
   message: string;
   themeLabel: string;
+  imageUrl: string;
+  videoUrl: string;
+  mediaTitle: string;
 } {
   const settings = getSpinSettings();
   const phone =
@@ -285,12 +486,41 @@ export function generateBusinessPromoText(themeChoice?: string): {
 
   const choiceUpper = (themeChoice || '').trim().toUpperCase();
   const theme: BusinessPromoTheme =
+    choiceUpper === 'HOW_IT_WORKS' ||
     choiceUpper === 'PRODUCTS' ||
+    choiceUpper === 'GAMES' ||
     choiceUpper === 'MONEY' ||
     choiceUpper === 'HOTSPOT' ||
     choiceUpper === 'PROMO'
       ? choiceUpper
       : resolveNextBusinessPromoTheme(settings.lastBusinessPromoTheme);
+
+  const media = PROMO_MEDIA_CATALOG[theme];
+
+  if (theme === 'HOW_IT_WORKS') {
+    const message =
+      `🚀 JINSI MFUMO WA AVALON UNAVYOFANYA KAZI — JIHUDUMIE KWA SIMU YAKO!\n\n` +
+      `Huna haja ya kupanga foleni! Sasa mteja anaweza kujihudumia mwenyewe hatua kwa hatua:\n\n` +
+      `1️⃣ Fungua link ya mfumo na bonyeza "Agiza Bidhaa"\n` +
+      `2️⃣ Chagua Duka au Store unayotaka\n` +
+      `3️⃣ Chagua bidhaa kwenye vibox au bonyeza "Dose / Idadi" (kwa idadi au kiasi cha pesa TZS)\n` +
+      `4️⃣ Weka oda (Lete Delivery au Chukua Dukani — Free Delivery ndani ya KM 3!)\n` +
+      `5️⃣ Lipia kwa urahisi kupitia NMB, CRDB, Equity, M-Pesa au HaloPesa (jina: MERKISEDECK)\n` +
+      `6️⃣ Pokea SMS ya uthibitisho mara oda ikipokelewa na kukamilika!\n\n` +
+      `🌐 Fungua Mfumo Sasa (Duka, Michezo, Wi-Fi & Huduma Zote):\n${publicUrl}\n\n` +
+      `📞 Simu / WhatsApp: ${phone}\n` +
+      `📧 Email: ${email}\n` +
+      `📍 ${location}`;
+
+    return {
+      theme,
+      message,
+      themeLabel: 'Jinsi Mfumo Unavyofanya Kazi (Self-Service Guide)',
+      imageUrl: media.imageUrl,
+      videoUrl: media.videoUrl,
+      mediaTitle: media.title,
+    };
+  }
 
   if (theme === 'PRODUCTS') {
     const products = getActiveProductsForPromo(5);
@@ -302,106 +532,127 @@ export function generateBusinessPromoText(themeChoice?: string): {
                 `• ${p.name}${p.sellingPriceTzs > 0 ? ` — ${formatTzs(p.sellingPriceTzs)}` : ''}`
             )
             .join('\n')
-        : '• Vifaa vya Simu na Kompyuta (Accessories & Cables)\n' +
-          '• Vifaa vya Ofisi na Stationery (Printing & Office Supplies)\n' +
-          '• Bidhaa za Kila Siku zenye ubora wa hali ya juu';
+        : '• Bidhaa za Kila Siku, Vifaa vya Simu na Kompyuta\n' +
+          '• Vifaa vya Ofisi na Stationery zenye ubora wa juu\n' +
+          '• Huduma ya kuhesabu Dose / Idadi kwa bei ya papo hapo';
 
     const message =
-      `🛍️ KARIBU AVALON BUSINESS — BIDHAA BORA NA BEI NAFUU!\n\n` +
-      `Tunakuletea bidhaa na vifaa bora vyenye ubora wa hali ya juu kwa mahitaji yako:\n\n` +
+      `🛍️ DUKA LA MTANDAONI LA AVALON — CHAGUA MWENYEWE & AGIZA SASA!\n\n` +
+      `Sasa unaweza kuona bidhaa zote kwenye vibox kama mhudumu wa duka, ukachagua idadi au dose ya pesa yako na kuweka oda papo hapo:\n\n` +
       `${productItemsText}\n\n` +
-      `✨ Huduma ya haraka, risiti halali na ukarimu wa hali ya juu!\n\n` +
-      `🌐 Fungua Hub Yetu Kuona Huduma Zote (Spin, Wi-Fi, Pesa & Maoni):\n` +
-      `${publicUrl}\n\n` +
-      `📧 Email: ${email}\n` +
+      `🛵 OFFER: Free Delivery kwa wateja waliopo ndani ya KM 3!\n` +
+      `📲 Unapokea SMS moja kwa moja oda yako ikikubaliwa na ikishakamilika.\n\n` +
+      `🌐 Fungua Duka & Agiza Sasa:\n${publicUrl}\n\n` +
       `📞 Piga / WhatsApp: ${phone}\n` +
-      `📍 Tufikie: ${location}\n` +
-      `Karibu tukuhudumie leo!`;
+      `📧 Email: ${email}\n` +
+      `📍 Tufikie: ${location}`;
 
     return {
       theme,
       message,
-      themeLabel: 'Bidhaa na Vifaa vya Dukani (Retail & Products)',
+      themeLabel: 'Duka la Mtandaoni & Bidhaa (Self-Service Store)',
+      imageUrl: media.imageUrl,
+      videoUrl: media.videoUrl,
+      mediaTitle: media.title,
+    };
+  }
+
+  if (theme === 'GAMES' || theme === 'PROMO') {
+    const message =
+      `🎮 MICHEZO YA AVALON SPIN & ZAWADI ZA PAPO HAPO!\n\n` +
+      `Njoo ufurahie michezo ya kijamii yenye uwazi na zawadi za kila siku:\n` +
+      `🎡 Spin ya Watu 5 — kikundi kikijaa mshindi anazungushwa live!\n` +
+      `🦁 Spin ya Wanyama 20 — chagua mnyama wako wa bahati ushinde dimbwi!\n` +
+      `🪙 Kila manunuzi ya bidhaa au vocha ya Wi-Fi yanakupa nafasi ya kupata TOKEN ZA BURE!\n` +
+      `💬 Ukumbi wa Wateja (Community Chat) — ona washindi live na shiriki maoni yako!\n\n` +
+      `🌐 Ingia Ucheze & Ujionee Sasa:\n${publicUrl}\n\n` +
+      `📞 Mawasiliano: ${phone}\n` +
+      `📧 Email: ${email}\n` +
+      `📍 ${location}`;
+
+    return {
+      theme,
+      message,
+      themeLabel: 'Michezo ya Spin & Zawadi za Wateja (Games & Rewards)',
+      imageUrl: media.imageUrl,
+      videoUrl: media.videoUrl,
+      mediaTitle: media.title,
     };
   }
 
   if (theme === 'MONEY') {
     const message =
-      `💼 HUDUMA ZA FEDHA NA MAWAKALA WA UHAKIKA — AVALON!\n\n` +
+      `💼 HUDUMA ZA FEDHA, BENKI & BILI — AVALON!\n\n` +
       `Fanya miamala yako kwa urahisi, usalama na bila foleni:\n` +
-      `✅ M-Pesa | Mixx by Yas (Tigo Pesa) | Airtel Money | Halopesa\n` +
-      `✅ Benki: CRDB Wakala & NMB Wakala (Kuweka na Kutoa)\n` +
-      `✅ Malipo ya Bili: LUKU ya Umeme, Maji & GePG ya Serikali\n` +
-      `✅ Vifurushi vya TV: DStv, Azam TV, Startimes\n\n` +
-      `Float ipo ya kutosha muda wote! Karibu upate huduma ya kiwango.\n\n` +
-      `🌐 Kituo Kikuu cha Huduma Mtandaoni (Hub & Community):\n` +
-      `${publicUrl}\n\n` +
-      `📧 Email: ${email}\n` +
+      `✅ M-Pesa (0747401119) & HaloPesa (0613601119)\n` +
+      `✅ Benki: NMB (30310076487) • CRDB (0152891261800) • Equity (3017111380158)\n` +
+      `✅ Jina la Akaunti Zote: MERKISEDECK\n` +
+      `✅ Malipo ya Bili: LUKU, Maji, GePG, DStv, Azam TV & Startimes\n\n` +
+      `🌐 Kituo Kikuu cha Huduma Mtandaoni:\n${publicUrl}\n\n` +
       `📞 Mawasiliano: ${phone}\n` +
+      `📧 Email: ${email}\n` +
       `📍 Mahali: ${location}`;
 
     return {
       theme,
       message,
       themeLabel: 'Huduma za Fedha na Mawakala (Mobile Money & Banking)',
+      imageUrl: media.imageUrl,
+      videoUrl: media.videoUrl,
+      mediaTitle: media.title,
     };
   }
 
-  if (theme === 'HOTSPOT') {
-    const message =
-      `📶 UNGANISHA INTANETI YA KASI KUBWA — AVALON HOTSPOT!\n\n` +
-      `Kazi zako, masomo, video na mitandao ya kijamii sasa vinakwenda kwa kasi bila kukwama:\n` +
-      `🚀 Kasi ya juu ya uhakika (High Speed Internet)\n` +
-      `⚡ Vifurushi vya nafuu: Saa 1, Siku Nzima, Wiki au Mwezi\n` +
-      `📲 Omba Vocha na uunganishwe papo hapo kupitia Hub yetu!\n\n` +
-      `🌐 Ingia hapa kuona kifurushi chako na kuomba vocha:\n` +
-      `${publicUrl}\n\n` +
-      `📧 Email: ${email}\n` +
-      `📞 Ulizia Vocha: ${phone}\n` +
-      `📍 Eneo la Hotspot: ${location}`;
-
-    return {
-      theme,
-      message,
-      themeLabel: 'Wi-Fi Hotspot ya Kasi Kubwa (High-Speed Internet)',
-    };
-  }
-
-  // PROMO theme
+  // HOTSPOT theme
   const message =
-    `🎁 NUNUA BIDHAA AU FANYA MUAMALA UJISHINDIE ZAWADI — AVALON SPIN & COMMUNITY!\n\n` +
-    `Wateja wote wanaofanya manunuzi au miamala katika kituo chetu wanapata fursa maalum:\n` +
-    `🪙 Token za BURE za mchezo wa AVALON SPIN (Watu 5 & Wanyama 20)\n` +
-    `🏆 Zawadi za papo hapo za fedha taslimu na bonasi\n` +
-    `💬 Ukumbi wa Wateja (Community Chat) kushiriki maoni na kuona washindi wetu live!\n\n` +
-    `🌐 Cheza na ujionee kila kitu moja kwa moja kwenye Hub yetu:\n` +
-    `${publicUrl}\n\n` +
+    `📶 AVALON WI-FI HOTSPOT — INTANETI YA KASI KUBWA BILA KUKWAMA!\n\n` +
+    `Kazi zako, masomo, video na mitandao ya kijamii sasa vinakwenda kwa kasi ya ajabu:\n` +
+    `🚀 Kasi ya juu ya uhakika (High-Speed Internet)\n` +
+    `⚡ Vifurushi nafuu: Saa 1, Siku Nzima, Wiki au Mwezi\n` +
+    `🎁 Pata nafasi ya kucheza AVALON SPIN unapochukua vocha!\n` +
+    `📲 Omba vocha yako mtandaoni na uunganishwe papo hapo!\n\n` +
+    `🌐 Ingia Hapa Kuona Vifurushi & Kuomba Vocha:\n${publicUrl}\n\n` +
+    `📞 Ulizia Vocha: ${phone}\n` +
     `📧 Email: ${email}\n` +
-    `📞 Mawasiliano: ${phone}\n` +
-    `📍 Mahali: ${location}`;
+    `📍 Eneo la Hotspot: ${location}`;
 
   return {
     theme,
     message,
-    themeLabel: 'Zawadi na Promosheni za Wateja (Perks & Spin Rewards)',
+    themeLabel: 'Wi-Fi Hotspot ya Kasi Kubwa (High-Speed Internet)',
+    imageUrl: media.imageUrl,
+    videoUrl: media.videoUrl,
+    mediaTitle: media.title,
   };
 }
 
 export async function publishBusinessPromoToFacebook(params?: {
   theme?: string;
   customMessage?: string;
+  mediaMode?: PromoMediaMode;
   forceEvenIfAutoDisabled?: boolean;
 }): Promise<{
   log: FacebookPostLog;
   theme: BusinessPromoTheme;
   themeLabel: string;
+  mediaMode: PromoMediaMode;
+  imageUrl: string;
+  videoUrl: string;
 }> {
+  const settings = getSpinSettings();
   const generated = generateBusinessPromoText(params?.theme);
   const message = (params?.customMessage || '').trim() || generated.message;
+  const mediaMode: PromoMediaMode =
+    params?.mediaMode || settings.facebookBusinessPromoMediaMode || 'ANIMATION';
+  const mediaAsset = PROMO_MEDIA_CATALOG[generated.theme];
 
   const log = await publishFacebookPagePost({
     triggerType: 'BUSINESS_PROMO',
     message,
+    mediaMode,
+    imagePath: mediaAsset.imagePath,
+    videoPath: mediaAsset.videoPath,
+    mediaTitle: mediaAsset.title,
     forceEvenIfAutoDisabled: params?.forceEvenIfAutoDisabled,
   });
 
@@ -416,6 +667,9 @@ export async function publishBusinessPromoToFacebook(params?: {
     log,
     theme: generated.theme,
     themeLabel: generated.themeLabel,
+    mediaMode,
+    imageUrl: generated.imageUrl,
+    videoUrl: generated.videoUrl,
   };
 }
 
@@ -437,8 +691,9 @@ export async function checkAndTriggerScheduledBusinessPromo(): Promise<{
     return { triggered: false, reason: 'Missing Facebook Page ID or Token.' };
   }
 
-  const intervalDays = settings.facebookBusinessPromoIntervalDays || 3;
-  const intervalMs = Math.max(1, intervalDays) * 24 * 60 * 60 * 1000;
+  // Default to 1 post every day
+  const intervalDays = Math.max(1, settings.facebookBusinessPromoIntervalDays || 1);
+  const intervalMs = intervalDays * 24 * 60 * 60 * 1000;
 
   if (settings.lastBusinessPromoPostedAt) {
     const lastTime = new Date(settings.lastBusinessPromoPostedAt).getTime();
@@ -467,7 +722,7 @@ let businessPromoWorkerTimer: ReturnType<typeof setInterval> | null = null;
 export function startFacebookBusinessPromoWorker(): void {
   if (businessPromoWorkerTimer) return;
 
-  // Run initial check 15 seconds after boot to catch any past-due post
+  // Run initial check 15 seconds after boot to catch any past-due daily post
   const initialTimeout = setTimeout(() => {
     void checkAndTriggerScheduledBusinessPromo().catch((err) => {
       console.warn('Initial Facebook business promo check warning:', err);
@@ -493,4 +748,3 @@ export function stopFacebookBusinessPromoWorker(): void {
     businessPromoWorkerTimer = null;
   }
 }
-
