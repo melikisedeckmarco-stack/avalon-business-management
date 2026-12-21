@@ -219,7 +219,10 @@ export type AuditAction =
   | 'ORDER_PAYMENT_AUTO_MATCHED'
   | 'FACEBOOK_POST_TRIGGERED'
   | 'PROMO_SPIN_TOKEN_ISSUED'
-  | 'PROMO_SPIN_TOKEN_REDEEMED';
+  | 'PROMO_SPIN_TOKEN_REDEEMED'
+  | 'WAKALA_SMS_RECEIVED'
+  | 'WAKALA_SMS_POSTED'
+  | 'WAKALA_SIM_ROUTE_UPDATED';
 
 export interface AuditLogEntry {
   id: string;
@@ -281,4 +284,45 @@ export interface BalanceAuditRecord {
   balanceAfterTzs: number;
   actor: string;
   deviceId: string;
+}
+
+export interface WakalaSimRoute {
+  id: string;
+  simPhone: string;
+  label: string;
+  branchId: string;
+  defaultProvider: ProviderId;
+  autoPost: boolean;
+  active: boolean;
+  lastSeenAt: string | null;
+  lastProvider: string | null;
+  totalEvents: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type WakalaSmsStatus =
+  | 'PENDING_REVIEW'
+  | 'POSTED'
+  | 'IGNORED'
+  | 'DUPLICATE';
+
+export interface WakalaSmsInboxItem {
+  id: string;
+  provider: ProviderId;
+  txType: TransactionType;
+  amountTzs: number;
+  commissionTzs: number;
+  reference: string;
+  customerIdentifier: string;
+  receivedLine: string;
+  branchId: string;
+  senderLabel: string;
+  rawText: string;
+  confidence: 'HIGH' | 'MEDIUM' | 'LOW';
+  status: WakalaSmsStatus;
+  postedTransactionId: string | null;
+  errorNote: string | null;
+  createdAt: string;
+  updatedAt: string;
 }

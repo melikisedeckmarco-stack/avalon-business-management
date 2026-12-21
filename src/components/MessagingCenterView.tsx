@@ -17,7 +17,7 @@ import type {
   MessageOutboxItem,
   MessagingSettings,
 } from '../hotspotAndMessagingTypes.ts';
-import type { UserAccount } from '../types.ts';
+import type { Branch, UserAccount } from '../types.ts';
 import { formatDateTime, formatPhoneForSms, formatPhoneForWhatsApp } from '../utils/formatters.ts';
 import { useLanguage } from '../i18n.tsx';
 import {
@@ -28,20 +28,25 @@ import {
 } from '../utils/messagingClient.ts';
 import { ContactPickerButton } from './ContactPickerButton.tsx';
 import { WhatsAppBridgeCard } from './WhatsAppBridgeCard.tsx';
+import { WakalaBridgeHubCard } from './WakalaBridgeHubCard.tsx';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal.tsx';
 
 interface MessagingCenterViewProps {
   user: UserAccount;
   authFetch: (url: string, options?: RequestInit) => Promise<Response>;
   isOffline: boolean;
+  branches?: Branch[];
   onOutboxUpdated?: () => void;
+  onWakalaPosted?: () => void;
 }
 
 export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
   user,
   authFetch,
   isOffline,
+  branches = [],
   onOutboxUpdated,
+  onWakalaPosted,
 }) => {
   const { t } = useLanguage();
   const [settings, setSettings] = useState<MessagingSettings | null>(null);
@@ -958,6 +963,19 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
           </section>
         </div>
       )}
+
+      {(user.role === 'OWNER' || user.role === 'MANAGER') && (
+        <WakalaBridgeHubCard
+          user={user}
+          authFetch={authFetch}
+          isOffline={isOffline}
+          branches={branches}
+          revealedBridgeToken={revealedBridgeToken}
+          originUrl={originUrl}
+          onDataChanged={onWakalaPosted}
+        />
+      )}
+
       <ConfirmDeleteModal
         isOpen={Boolean(pendingDeleteMsg)}
         itemLabel={

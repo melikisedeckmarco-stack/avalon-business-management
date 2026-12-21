@@ -1,14 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   Camera,
   CheckCircle2,
   ClipboardPaste,
+  Inbox,
   Loader2,
+  RefreshCw,
   ShieldAlert,
   Sparkles,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { PROVIDERS } from '../data/demoData';
 import { getTxTypeLabel, useLanguage } from '../i18n';
@@ -27,6 +30,7 @@ import type {
   TransactionStatus,
   TransactionType,
   UserAccount,
+  WakalaSmsInboxItem,
 } from '../types';
 import {
   ALL_PROVIDER_IDS,
@@ -84,6 +88,7 @@ interface TransactionFormViewProps {
   ) => Promise<{ ok: boolean; scan?: SmsImageScanResponse; error?: string }>;
   onSendDirectMessage?: (payload: DirectMessagePayload) => Promise<DirectMessageResult>;
   authFetch?: (url: string, options?: RequestInit) => Promise<Response>;
+  onWakalaPosted?: () => void;
   onDone: () => void;
 }
 
@@ -183,6 +188,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   onParseSmsTextAI,
   onSendDirectMessage,
   authFetch,
+  onWakalaPosted,
   onDone,
 }) => {
   const { lang, t } = useLanguage();
@@ -230,6 +236,100 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   } | null>(null);
   const [smsMissingRefHint, setSmsMissingRefHint] = useState(false);
   const [smsAiNote, setSmsAiNote] = useState<string | null>(null);
+
+  // Live Wakala SMS Bridge Inbox (all 6 channels)
+  const [wakalaInbox, setWakalaInbox] = useState<WakalaSmsInboxItem[]>([]);
+  const [loadingWakalaInbox, setLoadingWakalaInbox] = useState(false);
+  const [postingInboxId, setPostingInboxId] = useState<string | null>(null);
+  const [inboxFeedback, setInboxFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
+
+  const loadWakalaInbox = useCallback(async () => {
+    if (!authFetch || isOffline || user.role === 'AUDITOR') return;
+    setLoadingWakalaInbox(true);
+    try {
+      const res = await authFetch('/api/wakala/bridge-status?status=PENDING_REVIEW');
+      if (res.ok) {
+        const data = (await res.json()) as { inbox?: WakalaSmsInboxItem[] };
+        setWakalaInbox(data.inbox || []);
+      }
+    } catch {
+      // ignore transient poll error
+    } finally {
+      setLoadingWakalaInbox(false);
+    }
+  }, [authFetch, isOffline, user.role]);
+
+  useEffect(() => {
+    void loadWakalaInbox();
+  }, [loadWakalaInbox]);
+
+  const handlePrefillFromInbox = (item: WakalaSmsInboxItem) => {
+    if (user.role === 'OWNER' && branches.some((b) => b.id === item.branchId)) {
+      setBranchId(item.branchId);
+    }
+    setProvider(item.provider);
+    setTxType(item.txType);
+    setAmountInput(item.amountTzs > 0 ? String(item.amountTzs) : '');
+    setCommissionOverride(item.commissionTzs > 0 ? String(item.commissionTzs) : '');
+    setReference(item.reference || '');
+    setCustomerIdentifier(item.customerIdentifier || '');
+    setNotes(
+      `Kutoka Wakala SMS (${item.receivedLine || item.senderLabel})`
+    );
+    setSmsParseMsg(
+      t(
+        `Fomu imejazwa kutoka Inbox ya Wakala (${PROVIDER_NAMES[item.provider]} · Ref ${item.reference || 'N/A'}). Hakiki kisha hifadhi.`,
+        `Form filled from Wakala SMS Inbox (${PROVIDER_NAMES[item.provider]} · Ref ${item.reference || 'N/A'}). Verify and save.`
+      )
+    );
+    setFormError(null);
+  };
+
+  const handleOneTapPostInbox = async (item: WakalaSmsInboxItem) => {
+    if (!authFetch || isOffline) return;
+    setPostingInboxId(item.id);
+    setInboxFeedback(null);
+    try {
+      const res = await authFetch(`/api/wakala/sms-inbox/${item.id}/post`, {
+        method: 'POST',
+        body: JSON.stringify({ branchId: user.role === 'OWNER' ? item.branchId : branchId }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        tx?: Transaction;
+        error?: string;
+      };
+      if (!res.ok || !data.tx) {
+        setInboxFeedback({
+          type: 'err',
+          msg: data.error || t('Imeshindwa kurekodi muamala.', 'Failed to post transaction.'),
+        });
+        return;
+      }
+      setSuccessTx(data.tx);
+      setInboxFeedback({
+        type: 'ok',
+        msg: t(
+          `Muamala ${data.tx.reference} (${formatTzs(data.tx.amountTzs)}) umethibitishwa kwenye Ledger!`,
+          `Transaction ${data.tx.reference} (${formatTzs(data.tx.amountTzs)}) recorded to Ledger!`
+        ),
+      });
+      await loadWakalaInbox();
+      onWakalaPosted?.();
+    } finally {
+      setPostingInboxId(null);
+    }
+  };
+
+  const handleDismissInboxItem = async (id: string) => {
+    if (!authFetch || isOffline) return;
+    const res = await authFetch(`/api/wakala/sms-inbox/${id}/dismiss`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    if (res.ok) {
+      await loadWakalaInbox();
+    }
+  };
 
   const applyExtractedSmsFields = (opts: {
     nextProvider: ProviderId | null;
@@ -966,6 +1066,103 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
               'Kagua Mtumaji juu ya SMS ni Msimbo Rasmi (mfano M-PESA / Mixx by Yas / AirtelMoney / HaloPesa), siyo namba ya 07/06.',
               'Verify SMS Sender ID is an official network/bank shortcode, not a personal 07/06 phone number.'
             )}
+          </div>
+        </div>
+      )}
+
+      {authFetch && !isOffline && (wakalaInbox.length > 0 || inboxFeedback) && (
+        <div className="rounded-2xl border border-amber-300 bg-amber-50/80 p-4 space-y-3 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Inbox className="w-4 h-4 text-amber-700" />
+              <h2 className="font-display text-sm font-bold text-royal-950">
+                {t(
+                  `SMS za Wakala Zilizopokelewa (${wakalaInbox.length} zinasubiri)`,
+                  `Incoming Wakala SMS Queue (${wakalaInbox.length} pending)`
+                )}
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadWakalaInbox()}
+              className="min-h-[30px] px-2.5 rounded-lg bg-white border border-amber-200 text-[11px] font-semibold text-royal-950 inline-flex items-center gap-1 cursor-pointer"
+            >
+              <RefreshCw className={`w-3 h-3 ${loadingWakalaInbox ? 'animate-spin' : ''}`} />
+              <span>{t('Sasisha', 'Refresh')}</span>
+            </button>
+          </div>
+
+          {inboxFeedback && (
+            <div
+              className={`rounded-lg px-3 py-2 text-xs font-semibold ${
+                inboxFeedback.type === 'ok'
+                  ? 'bg-emerald-100 text-emerald-900'
+                  : 'bg-red-100 text-red-900'
+              }`}
+            >
+              {inboxFeedback.msg}
+            </div>
+          )}
+
+          <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+            {wakalaInbox.map((item) => (
+              <div
+                key={item.id}
+                className="rounded-xl bg-white border border-amber-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-bold text-royal-950">
+                      {PROVIDER_NAMES[item.provider]}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-700">
+                      {getTxTypeLabel(item.txType, lang)}
+                    </span>
+                    <span className="font-mono font-bold text-royal-900">
+                      {formatTzs(item.amountTzs)}
+                    </span>
+                    {item.reference && (
+                      <span className="font-mono text-[11px] text-slate-600">
+                        Ref: {item.reference}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    {item.customerIdentifier || 'Wakala'}
+                    {item.receivedLine ? ` · SIM ${item.receivedLine}` : ''}
+                    {item.errorNote ? ` · ${item.errorNote}` : ''}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handlePrefillFromInbox(item)}
+                    className="min-h-[32px] px-2.5 rounded-lg border border-royal-900/20 bg-slate-50 hover:bg-slate-100 text-royal-950 text-[11px] font-semibold cursor-pointer"
+                  >
+                    {t('Jaza Fomu', 'Fill Form')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={postingInboxId === item.id}
+                    onClick={() => void handleOneTapPostInbox(item)}
+                    className="min-h-[32px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    {postingInboxId === item.id
+                      ? t('Inarikodi...', 'Posting...')
+                      : t('Kubali & Rekodi', 'Approve & Post')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDismissInboxItem(item.id)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 cursor-pointer"
+                    title={t('Puuza', 'Ignore')}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}

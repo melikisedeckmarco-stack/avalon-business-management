@@ -61,11 +61,19 @@ import {
   listOrderPaymentEvents,
   matchIncomingPaymentToCustomerOrder,
   linkPaymentEventToOrder,
+  listWakalaSimRoutes,
+  upsertWakalaSimRoute,
+  deleteWakalaSimRoute,
+  listWakalaSmsInbox,
+  ingestWakalaSms,
+  approveAndPostWakalaSms,
+  dismissWakalaSms,
+  getMoneyState,
   type CustomerOrderItem,
   type CustomerOrder,
 } from '../db/sqliteStore.ts';
-import type { UserAccount } from '../types.ts';
-import { formatTzs } from '../utils/formatters.ts';
+import type { ProviderId, TransactionType, UserAccount } from '../types.ts';
+import { ALL_PROVIDER_IDS, formatTzs, PROVIDER_NAMES } from '../utils/formatters.ts';
 import { resolveClientIp } from './authSecurity.ts';
 import {
   announceAnimalWinnerToFacebook,
@@ -814,30 +822,47 @@ export function registerCommunityAndSpinRoutes(
   // AUTOMATIC LIPA NAMBA PAYMENT CAPTURE (SMS Bridge + Aggregator Webhook)
   // -------------------------------------------------------------------------
 
-  app.post('/api/public/payments/sms-bridge', (req, res) => {
+  const handleIncomingSmsBridge = (
+    req: express.Request,
+    res: express.Response,
+    forcedRole?: 'WAKALA' | 'PAYMENTS'
+  ) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
     const authHeader = asStr(req.header('authorization'));
     const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
       ? authHeader.slice(7).trim()
       : '';
     const headerToken = asStr(req.header('x-avalon-bridge-token')).trim();
-    const token = bearerToken || headerToken;
+    const queryOrBodyToken = asStr(req.query.token || body.token).trim();
+    const token = bearerToken || headerToken || queryOrBodyToken;
 
     if (!token || !verifyDeviceBridgeToken(token)) {
       res.status(401).json({ error: 'Invalid or missing Avalon SMS Bridge token.' });
       return;
     }
 
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
-      string,
-      unknown
-    >;
-    const rawText = asStr(body.rawText || body.message || body.smsBody).trim();
-    const hintProvider = asStr(body.provider).trim();
+    const rawText = asStr(
+      body.rawText || body.message || body.smsBody || req.query.rawText
+    ).trim();
+    const hintProvider = asStr(body.provider || req.query.provider).trim();
 
     if (!rawText && !body.amountTzs) {
       res.status(400).json({ error: 'SMS text (rawText) or structured amountTzs is required.' });
       return;
     }
+
+    const rawRole = asStr(forcedRole || body.channelRole || req.query.channelRole)
+      .trim()
+      .toUpperCase();
+    const channelRole: 'AUTO' | 'WAKALA' | 'PAYMENTS' =
+      rawRole === 'WAKALA' || rawRole === 'PAYMENTS' ? rawRole : 'AUTO';
+    const branchId = asStr(body.branchId || req.query.branchId).trim();
+    const senderLabel = asStr(
+      body.senderLabel || body.sender || body.from || req.query.senderLabel
+    ).trim();
 
     const parsed = parseMobileMoneySms(rawText, hintProvider);
     const provider = (hintProvider || parsed.provider).toUpperCase();
@@ -845,109 +870,174 @@ export function registerCommunityAndSpinRoutes(
     const senderPhone = normalizePhone(body.senderPhone || parsed.senderPhone);
     const senderName = asStr(body.senderName).trim() || parsed.senderName;
     const receivedLine =
-      asStr(body.receivedLine || body.simNumber || body.recipientPhone).trim() ||
-      parsed.receivedLine;
+      asStr(
+        body.receivedLine ||
+          body.simNumber ||
+          body.recipientPhone ||
+          req.query.receivedLine ||
+          req.query.simNumber
+      ).trim() || parsed.receivedLine;
     const amountTzs = Math.round(Number(body.amountTzs || parsed.amountTzs || 0));
     const isBankProvider = ['NMB', 'CRDB', 'EQUITY'].includes(provider);
 
     try {
       let spinResult: ReturnType<typeof processIncomingSpinPayment> | null = null;
-      if (!isBankProvider && !parsed.isDebit) {
-        spinResult = processIncomingSpinPayment({
-          source: 'SMS_BRIDGE',
-          provider,
-          txRef,
-          senderPhone,
-          amountTzs,
-          rawText: rawText || `${provider} ${txRef} ${senderPhone} TZS ${amountTzs}`,
-        });
+      let orderMatch: ReturnType<typeof matchIncomingPaymentToCustomerOrder> | null = null;
+      let wakalaResult: ReturnType<typeof ingestWakalaSms> | null = null;
 
-        if (spinResult.matchedSpinGroup) {
-          appendMoneyAuditDirect({
-            userId: 'system-lipa-namba',
-            userName: 'Lipa Namba SMS Auto',
-            userRole: 'MANAGER',
-            branchId: 'ALL',
-            deviceId: 'sms-bridge',
-            action: 'LIPA_NAMBA_AUTO_MATCHED',
-            summary: `Auto-matched ${provider} ${txRef} (${formatTzs(amountTzs)}) -> ${spinResult.matchedSpinApplication?.customerName} added to ${spinResult.matchedSpinGroup.groupLabel}`,
-            severity: 'INFO',
+      if (channelRole !== 'WAKALA') {
+        if (!isBankProvider && !parsed.isDebit) {
+          spinResult = processIncomingSpinPayment({
+            source: 'SMS_BRIDGE',
+            provider,
+            txRef,
+            senderPhone,
+            amountTzs,
+            rawText: rawText || `${provider} ${txRef} ${senderPhone} TZS ${amountTzs}`,
           });
+
+          if (spinResult.matchedSpinGroup) {
+            appendMoneyAuditDirect({
+              userId: 'system-lipa-namba',
+              userName: 'Lipa Namba SMS Auto',
+              userRole: 'MANAGER',
+              branchId: 'ALL',
+              deviceId: 'sms-bridge',
+              action: 'LIPA_NAMBA_AUTO_MATCHED',
+              summary: `Auto-matched ${provider} ${txRef} (${formatTzs(amountTzs)}) -> ${spinResult.matchedSpinApplication?.customerName} added to ${spinResult.matchedSpinGroup.groupLabel}`,
+              severity: 'INFO',
+            });
+            broadcastLiveEvent({
+              type: 'spin:updated',
+              groupId: spinResult.matchedSpinGroup.id,
+              serverTime: new Date().toISOString(),
+            });
+          } else if (spinResult.matchedAnimalRound) {
+            appendMoneyAuditDirect({
+              userId: 'system-lipa-namba',
+              userName: 'Lipa Namba SMS Auto',
+              userRole: 'MANAGER',
+              branchId: 'ALL',
+              deviceId: 'sms-bridge',
+              action: 'LIPA_NAMBA_AUTO_MATCHED',
+              summary: `Auto-matched ${provider} ${txRef} (${formatTzs(amountTzs)}) -> Animal bet ${spinResult.matchedAnimalBet?.betCode} confirmed in ${spinResult.matchedAnimalRound.roundLabel}`,
+              severity: 'INFO',
+            });
+            broadcastLiveEvent({
+              type: 'animal:updated',
+              roundId: spinResult.matchedAnimalRound.id,
+              serverTime: new Date().toISOString(),
+            });
+          }
+
           broadcastLiveEvent({
-            type: 'spin:updated',
-            groupId: spinResult.matchedSpinGroup.id,
-            serverTime: new Date().toISOString(),
-          });
-        } else if (spinResult.matchedAnimalRound) {
-          appendMoneyAuditDirect({
-            userId: 'system-lipa-namba',
-            userName: 'Lipa Namba SMS Auto',
-            userRole: 'MANAGER',
-            branchId: 'ALL',
-            deviceId: 'sms-bridge',
-            action: 'LIPA_NAMBA_AUTO_MATCHED',
-            summary: `Auto-matched ${provider} ${txRef} (${formatTzs(amountTzs)}) -> Animal bet ${spinResult.matchedAnimalBet?.betCode} confirmed in ${spinResult.matchedAnimalRound.roundLabel}`,
-            severity: 'INFO',
-          });
-          broadcastLiveEvent({
-            type: 'animal:updated',
-            roundId: spinResult.matchedAnimalRound.id,
+            type: 'spin:payment_event',
+            event: spinResult.event,
             serverTime: new Date().toISOString(),
           });
         }
 
-        broadcastLiveEvent({
-          type: 'spin:payment_event',
-          event: spinResult.event,
-          serverTime: new Date().toISOString(),
-        });
+        if (!spinResult?.matchedSpinGroup && !spinResult?.matchedAnimalRound) {
+          orderMatch = matchIncomingPaymentToCustomerOrder({
+            source: 'SMS_BRIDGE',
+            provider,
+            txRef,
+            senderPhone,
+            senderName,
+            receivedLine,
+            amountTzs,
+            rawText: rawText || `${provider} ${txRef} ${senderPhone} TZS ${amountTzs}`,
+            isDebit: parsed.isDebit,
+            explicitOrderCode: parsed.explicitOrderCode,
+          });
+
+          if (orderMatch.matchedOrder) {
+            appendMoneyAuditDirect({
+              userId: 'system-order-sms',
+              userName: 'Bank/SIM SMS Auto-Pay',
+              userRole: 'MANAGER',
+              branchId: orderMatch.matchedOrder.branchId || 'ALL',
+              deviceId: `sms-bridge-${receivedLine || 'sim'}`,
+              action: 'ORDER_PAYMENT_AUTO_MATCHED',
+              summary: `Auto-marked Order ${orderMatch.matchedOrder.id} PAID via ${provider} (${receivedLine || 'N/A'}) Ref ${txRef} — ${formatTzs(amountTzs)}`,
+              severity: 'INFO',
+            });
+            broadcastLiveEvent({
+              type: 'order:updated',
+              orderId: orderMatch.matchedOrder.id,
+              paymentStatus: 'PAID',
+              serverTime: new Date().toISOString(),
+            });
+          }
+        }
       }
 
-      // If not matched to a spin lottery entry, attempt automatic Customer Order matching
-      let orderMatch: ReturnType<typeof matchIncomingPaymentToCustomerOrder> | null = null;
-      if (!spinResult?.matchedSpinGroup && !spinResult?.matchedAnimalRound) {
-        orderMatch = matchIncomingPaymentToCustomerOrder({
-          source: 'SMS_BRIDGE',
-          provider,
-          txRef,
-          senderPhone,
-          senderName,
-          receivedLine,
-          amountTzs,
+      // Wakala Agency SIM/Bank capture (M-Pesa, HaloPesa, Tigo/Mixx, Airtel Money, NMB, CRDB)
+      if (
+        channelRole === 'WAKALA' ||
+        (channelRole === 'AUTO' &&
+          !spinResult?.matchedSpinGroup &&
+          !spinResult?.matchedAnimalRound &&
+          !orderMatch?.matchedOrder)
+      ) {
+        wakalaResult = ingestWakalaSms({
           rawText: rawText || `${provider} ${txRef} ${senderPhone} TZS ${amountTzs}`,
-          isDebit: parsed.isDebit,
-          explicitOrderCode: parsed.explicitOrderCode,
+          receivedLine,
+          senderLabel,
+          hintProvider,
+          branchId: branchId || undefined,
+          forceAutoPost: Boolean(body.autoPost === true),
         });
 
-        if (orderMatch.matchedOrder) {
-          appendMoneyAuditDirect({
-            userId: 'system-order-sms',
-            userName: 'Bank/SIM SMS Auto-Pay',
-            userRole: 'MANAGER',
-            branchId: orderMatch.matchedOrder.branchId || 'ALL',
-            deviceId: `sms-bridge-${receivedLine || 'sim'}`,
-            action: 'ORDER_PAYMENT_AUTO_MATCHED',
-            summary: `Auto-marked Order ${orderMatch.matchedOrder.id} PAID via ${provider} (${receivedLine || 'N/A'}) Ref ${txRef} — ${formatTzs(amountTzs)}`,
-            severity: 'INFO',
-          });
+        if (wakalaResult.item) {
+          if (!wakalaResult.duplicate) {
+            appendMoneyAuditDirect({
+              userId: 'system-wakala-bridge',
+              userName: 'Wakala SMS Bridge',
+              userRole: 'MANAGER',
+              branchId: wakalaResult.item.branchId || 'ALL',
+              deviceId: `sim-${receivedLine || 'wakala'}`,
+              action: wakalaResult.autoPosted ? 'WAKALA_SMS_POSTED' : 'WAKALA_SMS_RECEIVED',
+              summary: `${wakalaResult.autoPosted ? 'Auto-posted' : 'Captured'} Wakala SMS (${PROVIDER_NAMES[wakalaResult.item.provider]}) Ref ${wakalaResult.item.reference || 'N/A'} — ${formatTzs(wakalaResult.item.amountTzs)}`,
+              severity: 'INFO',
+            });
+          }
           broadcastLiveEvent({
-            type: 'order:updated',
-            orderId: orderMatch.matchedOrder.id,
-            paymentStatus: 'PAID',
+            type: 'wakala:sms_received',
+            itemId: wakalaResult.item.id,
+            branchId: wakalaResult.item.branchId,
+            provider: wakalaResult.item.provider,
+            autoPosted: wakalaResult.autoPosted,
             serverTime: new Date().toISOString(),
           });
+          if (wakalaResult.autoPosted) {
+            broadcastLiveEvent({
+              type: 'money:updated',
+              branchId: wakalaResult.item.branchId,
+              serverTime: new Date().toISOString(),
+            });
+          }
         }
       }
 
       res.json({
-        ...(spinResult || { duplicate: orderMatch?.duplicate || false }),
+        ...(spinResult || { duplicate: orderMatch?.duplicate || wakalaResult?.duplicate || false }),
         orderMatch,
+        wakalaResult,
       });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Failed to process payment SMS.',
       });
     }
+  };
+
+  app.post('/api/public/payments/sms-bridge', (req, res) => {
+    handleIncomingSmsBridge(req, res);
+  });
+
+  app.post('/api/public/payments/wakala-bridge', (req, res) => {
+    handleIncomingSmsBridge(req, res, 'WAKALA');
   });
 
   app.post('/api/public/payments/webhook/:provider', (req, res) => {
@@ -2382,6 +2472,254 @@ export function registerCommunityAndSpinRoutes(
       res.json({ ok: true });
     } catch (err) {
       res.status(403).json({ error: err instanceof Error ? err.message : 'Imeshindwa kufuta oda.' });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Wakala 6-Channel SIM Routing & Auto-Capture Management Endpoints
+  // -------------------------------------------------------------------------
+
+  app.get('/api/wakala/bridge-status', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role === 'BUSINESS_MANAGER') {
+      res.status(403).json({ error: 'Huna ruhusa ya kufikia mfumo wa Wakala.' });
+      return;
+    }
+    const isGlobal = actor.role === 'OWNER' || actor.role === 'AUDITOR';
+    const branchFilter = isGlobal ? asStr(req.query.branchId).trim() || null : actor.branchId;
+    const statusFilter = asStr(req.query.status).trim() || null;
+
+    const allRoutes = listWakalaSimRoutes();
+    const scopedRoutes = branchFilter
+      ? allRoutes.filter((r) => r.branchId === branchFilter)
+      : allRoutes;
+
+    const inbox = listWakalaSmsInbox({
+      branchId: branchFilter,
+      status: statusFilter,
+      limit: 80,
+    });
+    const allInboxForCounts = listWakalaSmsInbox({ branchId: branchFilter, limit: 200 });
+    const pendingCount = allInboxForCounts.filter((i) => i.status === 'PENDING_REVIEW').length;
+
+    const moneyState = getMoneyState();
+    const branches = isGlobal
+      ? moneyState.branches
+      : moneyState.branches.filter((b) => b.id === actor.branchId);
+
+    const channelReadiness = ALL_PROVIDER_IDS.map((pid) => {
+      const routesForProv = allRoutes.filter((r) => r.defaultProvider === pid);
+      const eventsForProv = allInboxForCounts.filter((i) => i.provider === pid);
+      const lastRouteSeen = routesForProv
+        .map((r) => r.lastSeenAt)
+        .filter((d): d is string => Boolean(d))
+        .sort()
+        .pop();
+      const lastInboxSeen = eventsForProv[0]?.createdAt || null;
+      const lastSeenAt =
+        lastRouteSeen && lastInboxSeen
+          ? lastRouteSeen > lastInboxSeen
+            ? lastRouteSeen
+            : lastInboxSeen
+          : lastRouteSeen || lastInboxSeen || null;
+
+      return {
+        providerId: pid,
+        name: PROVIDER_NAMES[pid],
+        configuredSimsCount: routesForProv.length,
+        activeSimsCount: routesForProv.filter((r) => r.active).length,
+        lastSeenAt,
+        totalCaptured: eventsForProv.length,
+        pendingCount: eventsForProv.filter((i) => i.status === 'PENDING_REVIEW').length,
+      };
+    });
+
+    res.json({
+      simRoutes: scopedRoutes,
+      inbox,
+      pendingCount,
+      branches: branches.map((b) => ({ id: b.id, name: b.name, code: b.code })),
+      channelReadiness,
+    });
+  });
+
+  app.post('/api/wakala/sim-routes', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER' && actor.role !== 'MANAGER') {
+      res.status(403).json({ error: 'Owner au Manager pekee ndiye anayeweza kusajili laini za Wakala.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const requestedBranchId = asStr(body.branchId).trim();
+    const branchId =
+      actor.role === 'OWNER'
+        ? requestedBranchId || getMoneyState().branches[0]?.id || 'br-kariakoo'
+        : actor.branchId || requestedBranchId;
+    const defaultProvider = asStr(body.defaultProvider).trim().toUpperCase() as ProviderId;
+
+    if (!ALL_PROVIDER_IDS.includes(defaultProvider)) {
+      res.status(400).json({ error: 'Chagua mtandao au benki sahihi (M-Pesa, HaloPesa, Tigo/Mixx, Airtel, NMB, CRDB).' });
+      return;
+    }
+
+    try {
+      const route = upsertWakalaSimRoute({
+        id: asStr(body.id).trim() || undefined,
+        simPhone: asStr(body.simPhone),
+        label: asStr(body.label),
+        branchId,
+        defaultProvider,
+        autoPost: Boolean(body.autoPost),
+        active: body.active === undefined ? true : Boolean(body.active),
+      });
+      appendMoneyAuditDirect({
+        userId: actor.id,
+        userName: actor.name,
+        userRole: actor.role,
+        branchId: route.branchId,
+        deviceId: actor.deviceId,
+        action: 'WAKALA_SIM_ROUTE_UPDATED',
+        summary: `Saved Wakala SIM route ${route.simPhone} -> ${PROVIDER_NAMES[route.defaultProvider]} (AutoPost: ${route.autoPost ? 'ON' : 'OFF'})`,
+        severity: 'INFO',
+      });
+      res.json({ route });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Imeshindwa kuhifadhi laini ya Wakala.' });
+    }
+  });
+
+  app.delete('/api/wakala/sim-routes/:id', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER' && actor.role !== 'MANAGER') {
+      res.status(403).json({ error: 'Owner au Manager pekee ndiye anayeweza kufuta laini.' });
+      return;
+    }
+    const deleted = deleteWakalaSimRoute(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Laini haikupatikana.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/wakala/sms-inbox/:id/post', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role === 'AUDITOR' || actor.role === 'BUSINESS_MANAGER') {
+      res.status(403).json({ error: 'Huna ruhusa ya kurikodi miamala ya Wakala.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    try {
+      const result = approveAndPostWakalaSms(req.params.id, actor, {
+        branchId: asStr(body.branchId).trim() || undefined,
+        provider: ALL_PROVIDER_IDS.includes(asStr(body.provider).toUpperCase() as ProviderId)
+          ? (asStr(body.provider).toUpperCase() as ProviderId)
+          : undefined,
+        type: asStr(body.type).trim() ? (asStr(body.type).trim().toUpperCase() as TransactionType) : undefined,
+        amountTzs: body.amountTzs !== undefined ? Number(body.amountTzs) : undefined,
+        estimatedCommissionTzs:
+          body.estimatedCommissionTzs !== undefined ? Number(body.estimatedCommissionTzs) : undefined,
+        reference: typeof body.reference === 'string' ? body.reference : undefined,
+        customerIdentifier: typeof body.customerIdentifier === 'string' ? body.customerIdentifier : undefined,
+        notes: typeof body.notes === 'string' ? body.notes : undefined,
+      });
+
+      broadcastLiveEvent({
+        type: 'wakala:sms_received',
+        itemId: result.item.id,
+        branchId: result.item.branchId,
+        autoPosted: true,
+        serverTime: new Date().toISOString(),
+      });
+      broadcastLiveEvent({
+        type: 'money:updated',
+        branchId: result.tx.branchId,
+        serverTime: new Date().toISOString(),
+      });
+
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Imeshindwa kurikodi SMS.' });
+    }
+  });
+
+  app.post('/api/wakala/sms-inbox/:id/dismiss', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role === 'AUDITOR' || actor.role === 'BUSINESS_MANAGER') {
+      res.status(403).json({ error: 'Huna ruhusa ya kubadilisha hali ya SMS.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const item = dismissWakalaSms(req.params.id, asStr(body.reason).trim() || undefined);
+    if (!item) {
+      res.status(404).json({ error: 'SMS haikupatikana.' });
+      return;
+    }
+    broadcastLiveEvent({
+      type: 'wakala:sms_received',
+      itemId: item.id,
+      branchId: item.branchId,
+      serverTime: new Date().toISOString(),
+    });
+    res.json({ item });
+  });
+
+  app.post('/api/wakala/test-parse', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER' && actor.role !== 'MANAGER') {
+      res.status(403).json({ error: 'Owner au Manager pekee ndiye anayeweza kufanya majaribio.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const rawText = asStr(body.rawText).trim();
+    if (!rawText) {
+      res.status(400).json({ error: 'Weka ujumbe wa SMS wa kujaribu.' });
+      return;
+    }
+    try {
+      const result = ingestWakalaSms({
+        rawText,
+        receivedLine: asStr(body.receivedLine).trim() || undefined,
+        senderLabel: asStr(body.senderLabel).trim() || undefined,
+        hintProvider: asStr(body.provider).trim() || undefined,
+        branchId:
+          actor.role === 'OWNER'
+            ? asStr(body.branchId).trim() || undefined
+            : actor.branchId || undefined,
+        forceAutoPost: Boolean(body.autoPost === true),
+      });
+      if (result.item) {
+        broadcastLiveEvent({
+          type: 'wakala:sms_received',
+          itemId: result.item.id,
+          branchId: result.item.branchId,
+          provider: result.item.provider,
+          autoPosted: result.autoPosted,
+          serverTime: new Date().toISOString(),
+        });
+        if (result.autoPosted) {
+          broadcastLiveEvent({
+            type: 'money:updated',
+            branchId: result.item.branchId,
+            serverTime: new Date().toISOString(),
+          });
+        }
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Jaribio limeshindikana.' });
     }
   });
 

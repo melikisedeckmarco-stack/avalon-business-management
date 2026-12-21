@@ -822,6 +822,12 @@ export default function App() {
         if (ev.type === 'order:updated' && ev.status === 'PROCESSED' && hasBizAccess) {
           void refreshBusinessState();
         }
+      } else if (
+        (ev.type === 'money:updated' ||
+          (ev.type === 'wakala:sms_received' && ev.autoPosted)) &&
+        hasMoneyAccess
+      ) {
+        void refreshServerState();
       }
     },
     Boolean(userId && !isOffline)
@@ -2573,7 +2579,11 @@ export default function App() {
           user={user}
           authFetch={authFetch}
           isOffline={isOffline}
+          branches={serverState.branches}
           onOutboxUpdated={() => void refreshOutboxCount()}
+          onWakalaPosted={() => {
+            if (hasMoneyAccess) void refreshServerState();
+          }}
         />
       )}
 
@@ -2650,6 +2660,7 @@ export default function App() {
               onParseSmsTextAI={handleParseSmsTextAI}
               onSendDirectMessage={handleSendDirectMessage}
               authFetch={authFetch}
+              onWakalaPosted={() => void refreshServerState()}
               onDone={handleGoBack}
             />
           )}

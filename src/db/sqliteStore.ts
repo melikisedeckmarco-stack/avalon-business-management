@@ -55,10 +55,28 @@ import type {
   AvalonAppState,
   Branch,
   FloatAdjustment,
+  ProviderId,
   ReconciliationRecord,
   Transaction,
+  TransactionType,
   UserAccount,
+  WakalaSimRoute,
+  WakalaSmsInboxItem,
+  WakalaSmsStatus,
 } from '../types.ts';
+import { computeBranchBalances } from '../utils/balanceEngine.ts';
+import {
+  ALL_PROVIDER_IDS,
+  containsSensitiveSecretPattern,
+  estimateCommissionTzs,
+  formatTzs,
+  getCashImpact,
+  getTransactionProviderDeltas,
+  isProviderAllowedForType,
+  PROVIDER_NAMES,
+  TRANSACTION_TYPE_LABELS,
+} from '../utils/formatters.ts';
+import { normalizeTzPhone, parseAgentSmsText } from '../utils/smsParser.ts';
 import {
   ALLOWED_SPIN_TOKENS,
   SAFARI_ANIMALS,
@@ -1989,6 +2007,63 @@ function runMigrations(db: DatabaseSync): void {
       db.prepare(
         `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
       ).run('024_customer_order_pos_sync', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied025 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('025_wakala_sms_inbox_and_sim_routes');
+  if (!applied025) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS wakala_sim_routes (
+          id TEXT PRIMARY KEY,
+          sim_phone TEXT NOT NULL UNIQUE,
+          label TEXT NOT NULL,
+          branch_id TEXT NOT NULL,
+          default_provider TEXT NOT NULL,
+          auto_post INTEGER NOT NULL DEFAULT 0,
+          active INTEGER NOT NULL DEFAULT 1,
+          last_seen_at TEXT,
+          last_provider TEXT,
+          total_events INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS wakala_sms_inbox (
+          id TEXT PRIMARY KEY,
+          provider TEXT NOT NULL,
+          tx_type TEXT NOT NULL,
+          amount_tzs INTEGER NOT NULL,
+          commission_tzs INTEGER NOT NULL DEFAULT 0,
+          reference TEXT NOT NULL,
+          customer_identifier TEXT NOT NULL,
+          received_line TEXT NOT NULL,
+          branch_id TEXT NOT NULL,
+          sender_label TEXT NOT NULL,
+          raw_text TEXT NOT NULL,
+          confidence TEXT NOT NULL,
+          status TEXT NOT NULL,
+          posted_transaction_id TEXT,
+          error_note TEXT,
+          sms_hash TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_wakala_sms_hash ON wakala_sms_inbox(sms_hash);
+        CREATE INDEX IF NOT EXISTS idx_wakala_sms_status ON wakala_sms_inbox(status, created_at DESC);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('025_wakala_sms_inbox_and_sim_routes', nowIso);
       db.exec('COMMIT;');
     } catch (err) {
       db.exec('ROLLBACK;');
@@ -9511,7 +9586,13 @@ export function parseMobileMoneySms(rawText: string, hintProvider?: string): {
   if (!provider) {
     if (upper.includes('NMB') || upper.includes('30310076487')) {
       provider = 'NMB';
-    } else if (upper.includes('CRDB') || upper.includes('SIMBANKING') || upper.includes('0152891261800')) {
+    } else if (
+      upper.includes('CRDB') ||
+      upper.includes('SIMBANKING') ||
+      upper.includes('FAHARIHUDUMA') ||
+      upper.includes('FAHARI HUDUMA') ||
+      upper.includes('0152891261800')
+    ) {
       provider = 'CRDB';
     } else if (upper.includes('EQUITY') || upper.includes('EAZZY') || upper.includes('3017111380158')) {
       provider = 'EQUITY';
@@ -11153,6 +11234,670 @@ export function deleteCustomerOrder(orderId: string, userRole: string): boolean 
     return true;
   });
 }
+
+// ---------------------------------------------------------------------------
+// Wakala Agency SIM Routing & 6-Channel SMS Auto-Capture Inbox
+// (M-Pesa, HaloPesa, Tigo Pesa / Mixx by Yas, Airtel Money, NMB, CRDB)
+// ---------------------------------------------------------------------------
+
+function normalizeWakalaSimPhone(raw: string): string {
+  const cleaned = normalizeTzPhone(String(raw || '').trim());
+  const digits = cleaned.replace(/[^\d]/g, '');
+  if (/^0[67]\d{8}$/.test(cleaned)) return cleaned;
+  if (/^255([67]\d{8})$/.test(digits)) return `0${digits.slice(3)}`;
+  return String(raw || '').trim().replace(/\s+/g, '').slice(0, 32);
+}
+
+function normalizeWakalaRef(ref: string): string {
+  return String(ref || '').trim().toUpperCase().replace(/\s+/g, '');
+}
+
+function mapWakalaSimRouteRow(r: any): WakalaSimRoute {
+  return {
+    id: String(r.id),
+    simPhone: String(r.sim_phone),
+    label: String(r.label),
+    branchId: String(r.branch_id),
+    defaultProvider: String(r.default_provider) as ProviderId,
+    autoPost: Number(r.auto_post) === 1,
+    active: Number(r.active) === 1,
+    lastSeenAt: r.last_seen_at ? String(r.last_seen_at) : null,
+    lastProvider: r.last_provider ? String(r.last_provider) : null,
+    totalEvents: Number(r.total_events || 0),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+function mapWakalaSmsInboxRow(r: any): WakalaSmsInboxItem {
+  return {
+    id: String(r.id),
+    provider: String(r.provider) as ProviderId,
+    txType: String(r.tx_type) as TransactionType,
+    amountTzs: Number(r.amount_tzs || 0),
+    commissionTzs: Number(r.commission_tzs || 0),
+    reference: String(r.reference || ''),
+    customerIdentifier: String(r.customer_identifier || ''),
+    receivedLine: String(r.received_line || ''),
+    branchId: String(r.branch_id || ''),
+    senderLabel: String(r.sender_label || ''),
+    rawText: String(r.raw_text || ''),
+    confidence: (r.confidence || 'MEDIUM') as 'HIGH' | 'MEDIUM' | 'LOW',
+    status: String(r.status) as WakalaSmsStatus,
+    postedTransactionId: r.posted_transaction_id ? String(r.posted_transaction_id) : null,
+    errorNote: r.error_note ? String(r.error_note) : null,
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+export function listWakalaSimRoutes(): WakalaSimRoute[] {
+  const db = ensureDb();
+  const rows = db
+    .prepare(`SELECT * FROM wakala_sim_routes ORDER BY created_at ASC`)
+    .all();
+  return rows.map(mapWakalaSimRouteRow);
+}
+
+export function upsertWakalaSimRoute(input: {
+  id?: string;
+  simPhone: string;
+  label: string;
+  branchId: string;
+  defaultProvider: ProviderId;
+  autoPost: boolean;
+  active?: boolean;
+}): WakalaSimRoute {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const simPhone = normalizeWakalaSimPhone(input.simPhone);
+    if (!simPhone || simPhone.length < 4) {
+      throw new Error('Weka namba halali ya laini au kifaa cha Wakala (mfano 0754XXXXXX).');
+    }
+    if (!ALL_PROVIDER_IDS.includes(input.defaultProvider)) {
+      throw new Error('Mtandao au benki iliyochaguliwa si sahihi.');
+    }
+    const label = String(input.label || '').trim().slice(0, 80) || `${PROVIDER_NAMES[input.defaultProvider]} (${simPhone})`;
+    const nowIso = new Date().toISOString();
+
+    const existing = input.id
+      ? (db.prepare(`SELECT * FROM wakala_sim_routes WHERE id = ?`).get(input.id) as any)
+      : (db.prepare(`SELECT * FROM wakala_sim_routes WHERE sim_phone = ?`).get(simPhone) as any);
+
+    if (existing) {
+      db.prepare(`
+        UPDATE wakala_sim_routes
+        SET sim_phone = ?, label = ?, branch_id = ?, default_provider = ?, auto_post = ?, active = ?, updated_at = ?
+        WHERE id = ?
+      `).run(
+        simPhone,
+        label,
+        input.branchId,
+        input.defaultProvider,
+        input.autoPost ? 1 : 0,
+        input.active === false ? 0 : 1,
+        nowIso,
+        existing.id
+      );
+      const updated = db.prepare(`SELECT * FROM wakala_sim_routes WHERE id = ?`).get(existing.id);
+      return mapWakalaSimRouteRow(updated);
+    }
+
+    const id = `sim-${crypto.randomUUID().slice(0, 12)}`;
+    db.prepare(`
+      INSERT INTO wakala_sim_routes (
+        id, sim_phone, label, branch_id, default_provider, auto_post, active,
+        last_seen_at, last_provider, total_events, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?)
+    `).run(
+      id,
+      simPhone,
+      label,
+      input.branchId,
+      input.defaultProvider,
+      input.autoPost ? 1 : 0,
+      input.active === false ? 0 : 1,
+      nowIso,
+      nowIso
+    );
+    const created = db.prepare(`SELECT * FROM wakala_sim_routes WHERE id = ?`).get(id);
+    return mapWakalaSimRouteRow(created);
+  });
+}
+
+export function deleteWakalaSimRoute(id: string): boolean {
+  const db = ensureDb();
+  const res = db.prepare(`DELETE FROM wakala_sim_routes WHERE id = ?`).run(id);
+  return Number(res.changes || 0) > 0;
+}
+
+export function listWakalaSmsInbox(opts?: {
+  branchId?: string | null;
+  status?: string | null;
+  limit?: number;
+}): WakalaSmsInboxItem[] {
+  const db = ensureDb();
+  const clauses: string[] = [];
+  const params: Array<string | number> = [];
+
+  if (opts?.branchId && opts.branchId !== 'ALL') {
+    clauses.push(`branch_id = ?`);
+    params.push(opts.branchId);
+  }
+  if (opts?.status && opts.status !== 'ALL') {
+    clauses.push(`status = ?`);
+    params.push(opts.status);
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const limit = Math.min(200, Math.max(10, Number(opts?.limit || 80)));
+  const rows = db
+    .prepare(`SELECT * FROM wakala_sms_inbox ${whereSql} ORDER BY created_at DESC LIMIT ?`)
+    .all(...params, limit);
+  return rows.map(mapWakalaSmsInboxRow);
+}
+
+function mapProviderAliasToId(raw: string | undefined | null): ProviderId | null {
+  const u = String(raw || '').trim().toUpperCase();
+  if (!u) return null;
+  if (u === 'M_PESA' || u === 'M-PESA' || u === 'MPESA' || u === 'VODACOM') return 'M_PESA';
+  if (u === 'HALOPESA' || u === 'HALO_PESA' || u === 'HALOTEL') return 'HALOPESA';
+  if (
+    u === 'YAS_TIGO_PESA' ||
+    u === 'TIGO_PESA' ||
+    u === 'TIGOPESA' ||
+    u === 'TIGO' ||
+    u === 'MIXX' ||
+    u === 'MIXX-YAS' ||
+    u === 'MIXX_BY_YAS' ||
+    u === 'YAS'
+  ) {
+    return 'YAS_TIGO_PESA';
+  }
+  if (u === 'AIRTEL_MONEY' || u === 'AIRTEL-MONEY' || u === 'AIRTEL') return 'AIRTEL_MONEY';
+  if (u === 'NMB' || u === 'NMB_WAKALA') return 'NMB';
+  if (u === 'CRDB' || u === 'CRDB_WAKALA' || u === 'SIMBANKING') return 'CRDB';
+  return null;
+}
+
+function tryPostWakalaTransactionToMoneyLedger(
+  state: AvalonAppState,
+  params: {
+    branchId: string;
+    provider: ProviderId;
+    type: TransactionType;
+    amountTzs: number;
+    estimatedCommissionTzs: number;
+    reference: string;
+    customerIdentifier: string;
+    notes: string;
+    actorId: string;
+    actorName: string;
+    actorRole: UserAccount['role'];
+    deviceId: string;
+  }
+): { ok: true; tx: Transaction } | { ok: false; reason: string } {
+  const branch = state.branches.find((b) => b.id === params.branchId);
+  if (!branch) {
+    return { ok: false, reason: `Tawi (${params.branchId}) halijapatikana kwenye Money Services.` };
+  }
+
+  const ref = normalizeWakalaRef(params.reference);
+  if (ref.length < 4) {
+    return { ok: false, reason: 'Namba ya muamala (Reference) haikupatikana au ni fupi mno.' };
+  }
+  if (!Number.isFinite(params.amountTzs) || params.amountTzs <= 0) {
+    return { ok: false, reason: 'Kiasi cha muamala hakikupatikana kwenye SMS.' };
+  }
+  if (!isProviderAllowedForType(params.provider, params.type)) {
+    return {
+      ok: false,
+      reason: `Aina ya muamala (${params.type}) haiendani na ${PROVIDER_NAMES[params.provider]}.`,
+    };
+  }
+
+  const idemKey = `idem-${params.branchId}-${params.provider}-${ref}`;
+  const isDuplicate = state.transactions.some(
+    (t) =>
+      t.idempotencyKey === idemKey ||
+      (normalizeWakalaRef(t.reference) === ref && t.provider === params.provider)
+  );
+  if (isDuplicate) {
+    return {
+      ok: false,
+      reason: `Muamala ${ref} (${PROVIDER_NAMES[params.provider]}) tayari upo kwenye Ledger.`,
+    };
+  }
+
+  const bal = computeBranchBalances(branch, state.transactions, state.floatAdjustments);
+  const cashDelta = getCashImpact(params.type, params.amountTzs);
+  if (bal.currentCashTzs + cashDelta < 0) {
+    return {
+      ok: false,
+      reason: `Salio la Cash la ${branch.name} (${formatTzs(bal.currentCashTzs)}) halitoshi kutoa ${formatTzs(params.amountTzs)}.`,
+    };
+  }
+
+  const deltas = getTransactionProviderDeltas({
+    type: params.type,
+    provider: params.provider,
+    amountTzs: params.amountTzs,
+  });
+  for (const d of deltas) {
+    if (bal.providers[d.provider].currentBalanceTzs + d.delta < 0) {
+      return {
+        ok: false,
+        reason: `Salio la Float ya ${PROVIDER_NAMES[d.provider]} kwenye ${branch.name} (${formatTzs(bal.providers[d.provider].currentBalanceTzs)}) halitoshi.`,
+      };
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const txRecord: Transaction = {
+    id: `tx-${crypto.randomUUID()}`,
+    idempotencyKey: idemKey,
+    reference: ref,
+    branchId: params.branchId,
+    userId: params.actorId,
+    userName: params.actorName,
+    userRole: params.actorRole,
+    deviceId: params.deviceId,
+    type: params.type,
+    provider: params.provider,
+    amountTzs: Math.round(params.amountTzs),
+    estimatedCommissionTzs: Math.max(0, Math.round(params.estimatedCommissionTzs)),
+    confirmedProfitTzs: null,
+    status: 'CONFIRMED',
+    customerIdentifier: params.customerIdentifier.trim() || 'Wakala SMS',
+    notes: params.notes.trim(),
+    createdAt: nowIso,
+    confirmedAt: nowIso,
+    confirmedBy: params.actorName,
+    syncStatus: 'SYNCED',
+    syncedAt: nowIso,
+  };
+
+  state.transactions = [txRecord, ...state.transactions];
+  state.auditLogs = [
+    {
+      id: `aud-${crypto.randomUUID()}`,
+      timestamp: nowIso,
+      userId: params.actorId,
+      userName: params.actorName,
+      userRole: params.actorRole,
+      branchId: params.branchId,
+      deviceId: params.deviceId,
+      action: 'WAKALA_SMS_POSTED',
+      summary: `Wakala SMS -> ${PROVIDER_NAMES[params.provider]} ${TRANSACTION_TYPE_LABELS[params.type]} ${formatTzs(params.amountTzs)} (Ref: ${ref})`,
+      severity: 'INFO',
+    },
+    ...state.auditLogs,
+  ];
+
+  saveMoneyState(state);
+  return { ok: true, tx: txRecord };
+}
+
+export function ingestWakalaSms(params: {
+  rawText: string;
+  receivedLine?: string;
+  senderLabel?: string;
+  hintProvider?: string;
+  branchId?: string;
+  forceAutoPost?: boolean;
+}): {
+  ignored: boolean;
+  duplicate: boolean;
+  autoPosted: boolean;
+  reason?: string;
+  item?: WakalaSmsInboxItem;
+  postedTransaction?: Transaction;
+} {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const rawText = String(params.rawText || '').trim();
+    if (!rawText) {
+      return { ignored: true, duplicate: false, autoPosted: false, reason: 'SMS tupu.' };
+    }
+
+    // Security policy: never store SMS containing OTP / PIN / Passwords
+    if (containsSensitiveSecretPattern(rawText)) {
+      return {
+        ignored: true,
+        duplicate: false,
+        autoPosted: false,
+        reason: 'Ujumbe una neno la siri / OTP / PIN — umezuiwa kwa usalama (Zero-PIN policy).',
+      };
+    }
+
+    const normalizedSim = normalizeWakalaSimPhone(params.receivedLine || '');
+    const simRouteRow = normalizedSim
+      ? (db
+          .prepare(`SELECT * FROM wakala_sim_routes WHERE sim_phone = ? AND active = 1`)
+          .get(normalizedSim) as any)
+      : undefined;
+    const simRoute = simRouteRow ? mapWakalaSimRouteRow(simRouteRow) : null;
+
+    const hintProv =
+      mapProviderAliasToId(params.hintProvider) || simRoute?.defaultProvider || null;
+
+    const combinedText =
+      params.senderLabel && !rawText.toLowerCase().includes(params.senderLabel.toLowerCase())
+        ? `From: ${params.senderLabel}\n${rawText}`
+        : rawText;
+
+    const parsed = parseAgentSmsText(
+      combinedText,
+      hintProv || 'M_PESA',
+      hintProv === 'CRDB' || hintProv === 'NMB' ? 'BANK_DEPOSIT' : 'CASH_IN',
+      hintProv
+    );
+
+    const effectiveProvider: ProviderId = parsed.provider || hintProv || 'M_PESA';
+    const isBank = effectiveProvider === 'CRDB' || effectiveProvider === 'NMB';
+    const effectiveTxType: TransactionType =
+      parsed.txType && isProviderAllowedForType(effectiveProvider, parsed.txType)
+        ? parsed.txType
+        : isBank
+        ? 'BANK_DEPOSIT'
+        : 'CASH_IN';
+
+    // Update SIM route health telemetry even if it was promo/OTP (without storing OTP text)
+    const nowIso = new Date().toISOString();
+    if (simRoute) {
+      db.prepare(`
+        UPDATE wakala_sim_routes
+        SET last_seen_at = ?, last_provider = ?, total_events = COALESCE(total_events, 0) + 1, updated_at = ?
+        WHERE id = ?
+      `).run(nowIso, effectiveProvider, nowIso, simRoute.id);
+    }
+
+    if (parsed.isPromotionalOrOtp) {
+      return {
+        ignored: true,
+        duplicate: false,
+        autoPosted: false,
+        reason: 'SMS ya matangazo/OTP imepuuzwa kiotomatiki.',
+      };
+    }
+
+    const amountTzs = parsed.amountTzs && parsed.amountTzs > 0 ? Math.round(parsed.amountTzs) : 0;
+    const ref = normalizeWakalaRef(parsed.reference);
+
+    if (amountTzs <= 0 && !ref) {
+      return {
+        ignored: true,
+        duplicate: false,
+        autoPosted: false,
+        reason: 'SMS haina kiasi wala namba ya muamala (si SMS ya muamala).',
+      };
+    }
+
+    const smsHash = crypto
+      .createHash('sha256')
+      .update(`${effectiveProvider}|${ref || rawText.slice(0, 140)}|${amountTzs}`)
+      .digest('hex')
+      .slice(0, 32);
+
+    const existingByHash = db
+      .prepare(`SELECT * FROM wakala_sms_inbox WHERE sms_hash = ?`)
+      .get(smsHash) as any;
+    if (existingByHash) {
+      return {
+        ignored: false,
+        duplicate: true,
+        autoPosted: false,
+        reason: 'SMS hii tayari ilishapokelewa awali.',
+        item: mapWakalaSmsInboxRow(existingByHash),
+      };
+    }
+
+    if (ref.length >= 4) {
+      const existingByRef = db
+        .prepare(`SELECT * FROM wakala_sms_inbox WHERE provider = ? AND reference = ? LIMIT 1`)
+        .get(effectiveProvider, ref) as any;
+      if (existingByRef) {
+        return {
+          ignored: false,
+          duplicate: true,
+          autoPosted: false,
+          reason: `Muamala ${ref} wa ${PROVIDER_NAMES[effectiveProvider]} tayari upo kwenye Inbox.`,
+          item: mapWakalaSmsInboxRow(existingByRef),
+        };
+      }
+    }
+
+    const state = getMoneyState();
+    const resolvedBranchId =
+      (params.branchId && state.branches.some((b) => b.id === params.branchId)
+        ? params.branchId
+        : undefined) ||
+      (simRoute && state.branches.some((b) => b.id === simRoute.branchId)
+        ? simRoute.branchId
+        : undefined) ||
+      state.branches[0]?.id ||
+      'br-kariakoo';
+
+    const commissionTzs =
+      parsed.commissionTzs !== null
+        ? parsed.commissionTzs
+        : estimateCommissionTzs(effectiveTxType, effectiveProvider, amountTzs);
+
+    const overallConfidence: 'HIGH' | 'MEDIUM' | 'LOW' = parsed.isSuspiciousPersonalSender
+      ? 'LOW'
+      : parsed.provider &&
+        ref.length >= 5 &&
+        amountTzs > 0 &&
+        parsed.txTypeConfidence === 'HIGH'
+      ? 'HIGH'
+      : amountTzs > 0 && ref.length >= 4
+      ? 'MEDIUM'
+      : 'LOW';
+
+    const shouldTryAutoPost =
+      Boolean(params.forceAutoPost || simRoute?.autoPost) &&
+      overallConfidence === 'HIGH' &&
+      !parsed.isSuspiciousPersonalSender &&
+      amountTzs > 0 &&
+      ref.length >= 4;
+
+    let status: WakalaSmsStatus = 'PENDING_REVIEW';
+    let postedTx: Transaction | undefined;
+    let errorNote: string | null = parsed.isSuspiciousPersonalSender
+      ? parsed.suspiciousReason
+      : null;
+
+    if (shouldTryAutoPost) {
+      const postRes = tryPostWakalaTransactionToMoneyLedger(state, {
+        branchId: resolvedBranchId,
+        provider: effectiveProvider,
+        type: effectiveTxType,
+        amountTzs,
+        estimatedCommissionTzs: commissionTzs,
+        reference: ref,
+        customerIdentifier: parsed.customerIdentifier || 'Wakala SMS',
+        notes: `Auto-captured SMS (${normalizedSim || simRoute?.label || 'Android Bridge'})`,
+        actorId: 'system-wakala-bridge',
+        actorName: simRoute ? `Wakala Bridge (${simRoute.label})` : 'Wakala SMS Bridge',
+        actorRole: 'MANAGER',
+        deviceId: normalizedSim ? `SIM-${normalizedSim}` : 'WAKALA-SMS-BRIDGE',
+      });
+      if (postRes.ok) {
+        status = 'POSTED';
+        postedTx = postRes.tx;
+      } else {
+        status = 'PENDING_REVIEW';
+        errorNote = `Imewekwa kwenye mapitio: ${postRes.reason}`;
+      }
+    }
+
+    const id = `wsms-${crypto.randomUUID().slice(0, 12)}`;
+    const senderLabelFinal = (params.senderLabel || parsed.senderLabel || effectiveProvider).slice(0, 48);
+
+    db.prepare(`
+      INSERT INTO wakala_sms_inbox (
+        id, provider, tx_type, amount_tzs, commission_tzs, reference, customer_identifier,
+        received_line, branch_id, sender_label, raw_text, confidence, status,
+        posted_transaction_id, error_note, sms_hash, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      effectiveProvider,
+      effectiveTxType,
+      amountTzs,
+      commissionTzs,
+      ref,
+      parsed.customerIdentifier || '',
+      normalizedSim || '',
+      resolvedBranchId,
+      senderLabelFinal,
+      rawText.slice(0, 1200),
+      overallConfidence,
+      status,
+      postedTx?.id || null,
+      errorNote,
+      smsHash,
+      nowIso,
+      nowIso
+    );
+
+    const saved = mapWakalaSmsInboxRow(
+      db.prepare(`SELECT * FROM wakala_sms_inbox WHERE id = ?`).get(id)
+    );
+
+    return {
+      ignored: false,
+      duplicate: false,
+      autoPosted: Boolean(postedTx),
+      item: saved,
+      postedTransaction: postedTx,
+    };
+  });
+}
+
+export function approveAndPostWakalaSms(
+  inboxId: string,
+  actor: { id: string; name: string; role: UserAccount['role']; deviceId: string; branchId?: string | null },
+  overrides?: {
+    branchId?: string;
+    provider?: ProviderId;
+    type?: TransactionType;
+    amountTzs?: number;
+    estimatedCommissionTzs?: number;
+    reference?: string;
+    customerIdentifier?: string;
+    notes?: string;
+  }
+): { item: WakalaSmsInboxItem; tx: Transaction } {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const row = db.prepare(`SELECT * FROM wakala_sms_inbox WHERE id = ?`).get(inboxId) as any;
+    if (!row) {
+      throw new Error('SMS hiyo ya Wakala haikupatikana.');
+    }
+    const existing = mapWakalaSmsInboxRow(row);
+    if (existing.status === 'POSTED' && existing.postedTransactionId) {
+      throw new Error('SMS hii tayari imesharikodiwa kwenye Ledger.');
+    }
+
+    const branchId =
+      actor.role === 'OWNER'
+        ? overrides?.branchId || existing.branchId
+        : actor.branchId || existing.branchId;
+
+    if (actor.role !== 'OWNER' && branchId !== actor.branchId) {
+      throw new Error('Huna ruhusa ya kurikodi muamala kwa tawi jingine.');
+    }
+
+    const provider = overrides?.provider || existing.provider;
+    const txType = overrides?.type || existing.txType;
+    const amountTzs =
+      overrides?.amountTzs !== undefined ? Math.round(Number(overrides.amountTzs)) : existing.amountTzs;
+    const commissionTzs =
+      overrides?.estimatedCommissionTzs !== undefined
+        ? Math.max(0, Math.round(Number(overrides.estimatedCommissionTzs)))
+        : existing.commissionTzs;
+    const reference = overrides?.reference !== undefined ? overrides.reference : existing.reference;
+    const customerIdentifier =
+      overrides?.customerIdentifier !== undefined
+        ? overrides.customerIdentifier
+        : existing.customerIdentifier;
+    const notes =
+      overrides?.notes !== undefined
+        ? overrides.notes
+        : `Imethibitishwa kutoka Wakala SMS (${existing.receivedLine || existing.senderLabel})`;
+
+    if (containsSensitiveSecretPattern(`${reference} ${customerIdentifier} ${notes}`)) {
+      throw new Error('Usiweke PIN, OTP au neno la siri kwenye maelezo ya muamala.');
+    }
+
+    const state = getMoneyState();
+    const postRes = tryPostWakalaTransactionToMoneyLedger(state, {
+      branchId,
+      provider,
+      type: txType,
+      amountTzs,
+      estimatedCommissionTzs: commissionTzs,
+      reference,
+      customerIdentifier: customerIdentifier || 'Wakala SMS',
+      notes,
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.role,
+      deviceId: actor.deviceId,
+    });
+
+    if (!postRes.ok) {
+      throw new Error(postRes.reason);
+    }
+
+    const nowIso = new Date().toISOString();
+    db.prepare(`
+      UPDATE wakala_sms_inbox
+      SET status = 'POSTED',
+          provider = ?,
+          tx_type = ?,
+          amount_tzs = ?,
+          commission_tzs = ?,
+          reference = ?,
+          branch_id = ?,
+          posted_transaction_id = ?,
+          error_note = NULL,
+          updated_at = ?
+      WHERE id = ?
+    `).run(
+      provider,
+      txType,
+      amountTzs,
+      commissionTzs,
+      normalizeWakalaRef(reference),
+      branchId,
+      postRes.tx.id,
+      nowIso,
+      inboxId
+    );
+
+    const updatedItem = mapWakalaSmsInboxRow(
+      db.prepare(`SELECT * FROM wakala_sms_inbox WHERE id = ?`).get(inboxId)
+    );
+    return { item: updatedItem, tx: postRes.tx };
+  });
+}
+
+export function dismissWakalaSms(inboxId: string, reason?: string): WakalaSmsInboxItem | null {
+  const db = ensureDb();
+  const row = db.prepare(`SELECT * FROM wakala_sms_inbox WHERE id = ?`).get(inboxId) as any;
+  if (!row) return null;
+  const nowIso = new Date().toISOString();
+  db.prepare(`
+    UPDATE wakala_sms_inbox
+    SET status = 'IGNORED', error_note = COALESCE(?, error_note), updated_at = ?
+    WHERE id = ? AND status != 'POSTED'
+  `).run(reason ? reason.slice(0, 180) : null, nowIso, inboxId);
+  const updated = db.prepare(`SELECT * FROM wakala_sms_inbox WHERE id = ?`).get(inboxId);
+  return updated ? mapWakalaSmsInboxRow(updated) : null;
+}
+
 
 
 
