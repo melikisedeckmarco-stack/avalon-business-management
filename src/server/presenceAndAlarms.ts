@@ -1,7 +1,7 @@
 import type http from 'node:http';
 import { isIP } from 'node:net';
 import type express from 'express';
-import webpush from 'web-push';
+import * as webpush from 'web-push';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   ackDeviceAlarm,
