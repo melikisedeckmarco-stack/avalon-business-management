@@ -56,6 +56,93 @@
   display: none;
 }
 
+@keyframes emoji-picker-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes emoji-tap-bounce {
+  0% {
+    transform: scale(1);
+  }
+  38% {
+    transform: scale(1.32);
+  }
+  72% {
+    transform: scale(0.94);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes emoji-float-burst {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.55);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, -8px) scale(1.2);
+  }
+  65% {
+    opacity: 1;
+    transform: translate(-50%, -30px) scale(1.08);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -52px) scale(0.92);
+  }
+}
+
+@keyframes community-item-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  60% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.008);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.emoji-picker-pop {
+  transform-origin: bottom center;
+  animation: emoji-picker-pop 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.emoji-tap-bounce {
+  animation: emoji-tap-bounce 260ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.emoji-float-burst {
+  animation: emoji-float-burst 720ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.community-item-pop {
+  animation: community-item-pop 300ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .emoji-picker-pop,
+  .emoji-tap-bounce,
+  .emoji-float-burst,
+  .community-item-pop {
+    animation: none !important;
+  }
+}
+
 @media print {
   .no-print {
     display: none !important;

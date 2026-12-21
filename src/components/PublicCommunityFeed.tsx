@@ -88,6 +88,24 @@ const EMOJI_CATEGORIES = [
   },
 ] as const;
 
+interface EmojiBurst {
+  id: number;
+  emoji: string;
+  target: string;
+  offsetPct: number;
+}
+
+function extractBurstEmojis(text: string): string[] {
+  const matches = text.match(/\p{Extended_Pictographic}/gu);
+  if (!matches || matches.length === 0) return [];
+  const unique: string[] = [];
+  for (const ch of matches) {
+    if (!unique.includes(ch)) unique.push(ch);
+    if (unique.length >= 4) break;
+  }
+  return unique;
+}
+
 export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
   staffAuthFetch,
   canModerate = false,
@@ -114,9 +132,81 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
   const [postEmojiOpen, setPostEmojiOpen] = useState(false);
   const [emojiCategory, setEmojiCategory] = useState<(typeof EMOJI_CATEGORIES)[number]['id']>('FACES');
   const [openCommentEmojiPostId, setOpenCommentEmojiPostId] = useState<string | null>(null);
+  const [bouncingKey, setBouncingKey] = useState<string | null>(null);
+  const [emojiBursts, setEmojiBursts] = useState<EmojiBurst[]>([]);
+  const [freshPostIds, setFreshPostIds] = useState<Record<string, boolean>>({});
+  const [freshCommentIds, setFreshCommentIds] = useState<Record<string, boolean>>({});
   const postTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const burstSeqRef = useRef(0);
+  const timersRef = useRef<number[]>([]);
 
-  const insertPostEmoji = (emoji: string) => {
+  useEffect(() => {
+    return () => {
+      timersRef.current.forEach((id) => window.clearTimeout(id));
+      timersRef.current = [];
+    };
+  }, []);
+
+  const scheduleTimeout = (fn: () => void, ms: number) => {
+    const id = window.setTimeout(() => {
+      timersRef.current = timersRef.current.filter((tId) => tId !== id);
+      fn();
+    }, ms);
+    timersRef.current.push(id);
+  };
+
+  const spawnEmojiBursts = (target: string, emojis: string[]) => {
+    if (emojis.length === 0) return;
+    const total = emojis.length;
+    const created: EmojiBurst[] = emojis.map((emoji, idx) => {
+      burstSeqRef.current += 1;
+      const spread = total === 1 ? 50 : 28 + (idx / (total - 1)) * 44;
+      return {
+        id: burstSeqRef.current,
+        emoji,
+        target,
+        offsetPct: spread,
+      };
+    });
+    const ids = new Set(created.map((b) => b.id));
+    setEmojiBursts((prev) => [...prev, ...created]);
+    scheduleTimeout(() => {
+      setEmojiBursts((prev) => prev.filter((b) => !ids.has(b.id)));
+    }, 760);
+  };
+
+  const triggerBounce = (key: string) => {
+    setBouncingKey(key);
+    scheduleTimeout(() => {
+      setBouncingKey((curr) => (curr === key ? null : curr));
+    }, 280);
+  };
+
+  const markFreshPost = (id: string) => {
+    setFreshPostIds((prev) => ({ ...prev, [id]: true }));
+    scheduleTimeout(() => {
+      setFreshPostIds((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }, 450);
+  };
+
+  const markFreshComment = (id: string) => {
+    setFreshCommentIds((prev) => ({ ...prev, [id]: true }));
+    scheduleTimeout(() => {
+      setFreshCommentIds((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }, 450);
+  };
+
+  const insertPostEmoji = (emoji: string, sourceKey: string) => {
+    triggerBounce(sourceKey);
+    spawnEmojiBursts('POST_COMPOSER', [emoji]);
     const el = postTextareaRef.current;
     if (el && typeof el.selectionStart === 'number') {
       const start = el.selectionStart;
@@ -131,11 +221,13 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
         el.setSelectionRange(cursor, cursor);
       });
     } else {
-      setMessage((prev) => (prev + emoji).length <= 600 ? prev + emoji : prev);
+      setMessage((prev) => ((prev + emoji).length <= 600 ? prev + emoji : prev));
     }
   };
 
-  const insertCommentEmoji = (postId: string, emoji: string) => {
+  const insertCommentEmoji = (postId: string, emoji: string, sourceKey: string) => {
+    triggerBounce(sourceKey);
+    spawnEmojiBursts(`COMMENT_${postId}`, [emoji]);
     setCommentDrafts((prev) => {
       const current = prev[postId] || '';
       if (current.length + emoji.length > 400) return prev;
@@ -210,9 +302,14 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
         setError(data.error || t('Imeshindwa kutuma ujumbe.', 'Failed to publish post.'));
         return;
       }
+      const sentEmojis = extractBurstEmojis(cleanMsg);
       setMessage('');
       setPostEmojiOpen(false);
+      markFreshPost(data.post.id);
       setPosts((prev) => [data.post!, ...prev]);
+      if (sentEmojis.length > 0) {
+        spawnEmojiBursts('POST_COMPOSER', sentEmojis);
+      }
     } catch {
       setError(t('Mtandao unasuasua. Jaribu tena.', 'Network error. Please try again.'));
     } finally {
@@ -313,14 +410,19 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
         setError(data.error || t('Imeshindwa kutuma maoni.', 'Failed to post comment.'));
         return;
       }
+      const sentEmojis = extractBurstEmojis(cleanCmt);
       setCommentDrafts((prev) => ({ ...prev, [postId]: '' }));
       setOpenCommentEmojiPostId((prev) => (prev === postId ? null : prev));
       setExpandedPostIds((prev) => ({ ...prev, [postId]: true }));
+      markFreshComment(data.comment.id);
       setPosts((prev) =>
         prev.map((p) =>
           p.id === postId ? { ...p, comments: [...p.comments, data.comment!] } : p
         )
       );
+      if (sentEmojis.length > 0) {
+        spawnEmojiBursts(`COMMENT_${postId}`, sentEmojis);
+      }
     } catch {
       setError(t('Mtandao unasuasua. Jaribu tena.', 'Network error. Please try again.'));
     } finally {
@@ -392,8 +494,25 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
       {/* Composer Box */}
       <form
         onSubmit={handleSubmitPost}
-        className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3"
+        className="relative bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3"
       >
+        {/* Floating Emoji Burst Overlay for Post Composer */}
+        <div
+          className="pointer-events-none absolute inset-x-0 top-0 h-0 overflow-visible z-20"
+          aria-hidden="true"
+        >
+          {emojiBursts
+            .filter((b) => b.target === 'POST_COMPOSER')
+            .map((burst) => (
+              <span
+                key={burst.id}
+                style={{ left: `${burst.offsetPct}%` }}
+                className="emoji-float-burst absolute top-2 text-2xl sm:text-3xl select-none"
+              >
+                {burst.emoji}
+              </span>
+            ))}
+        </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="sm:col-span-1">
             <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -453,17 +572,22 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
 
             {/* Quick-Tap Emoji Row */}
             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-2">
-              {QUICK_EMOJIS.map((em) => (
-                <button
-                  key={em}
-                  type="button"
-                  onClick={() => insertPostEmoji(em)}
-                  aria-label={`Weka ${em}`}
-                  className="min-h-[36px] min-w-[36px] rounded-lg hover:bg-slate-100 active:scale-95 text-lg flex items-center justify-center cursor-pointer transition-transform shrink-0"
-                >
-                  {em}
-                </button>
-              ))}
+              {QUICK_EMOJIS.map((em) => {
+                const key = `quick-${em}`;
+                return (
+                  <button
+                    key={em}
+                    type="button"
+                    onClick={() => insertPostEmoji(em, key)}
+                    aria-label={`Weka ${em}`}
+                    className={`min-h-[36px] min-w-[36px] rounded-lg hover:bg-slate-100 active:scale-95 text-lg flex items-center justify-center cursor-pointer transition-transform shrink-0 ${
+                      bouncingKey === key ? 'emoji-tap-bounce' : ''
+                    }`}
+                  >
+                    {em}
+                  </button>
+                );
+              })}
               <button
                 type="button"
                 onClick={() => setPostEmojiOpen((prev) => !prev)}
@@ -475,7 +599,7 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
 
             {/* Categorized Emoji Picker */}
             {postEmojiOpen && (
-              <div className="mt-2 rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2.5">
+              <div className="emoji-picker-pop mt-2 rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2.5 shadow-sm">
                 <div className="flex items-center gap-1 border-b border-slate-200 pb-2">
                   {EMOJI_CATEGORIES.map((cat) => (
                     <button
@@ -494,17 +618,22 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
                 </div>
                 <div className="grid grid-cols-8 gap-1">
                   {(EMOJI_CATEGORIES.find((c) => c.id === emojiCategory) || EMOJI_CATEGORIES[0]).emojis.map(
-                    (em) => (
-                      <button
-                        key={em}
-                        type="button"
-                        onClick={() => insertPostEmoji(em)}
-                        aria-label={`Weka ${em}`}
-                        className="min-h-[40px] rounded-lg hover:bg-white active:scale-95 text-xl flex items-center justify-center cursor-pointer transition-all"
-                      >
-                        {em}
-                      </button>
-                    )
+                    (em) => {
+                      const key = `picker-${emojiCategory}-${em}`;
+                      return (
+                        <button
+                          key={em}
+                          type="button"
+                          onClick={() => insertPostEmoji(em, key)}
+                          aria-label={`Weka ${em}`}
+                          className={`min-h-[40px] rounded-lg hover:bg-white active:scale-95 text-xl flex items-center justify-center cursor-pointer transition-all ${
+                            bouncingKey === key ? 'emoji-tap-bounce' : ''
+                          }`}
+                        >
+                          {em}
+                        </button>
+                      );
+                    }
                   )}
                 </div>
               </div>
@@ -548,7 +677,9 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
             return (
               <article
                 key={post.id}
-                className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3"
+                className={`bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3 ${
+                  freshPostIds[post.id] ? 'community-item-pop' : ''
+                }`}
               >
                 {/* Post Header */}
                 <div className="flex items-start justify-between gap-3">
@@ -677,7 +808,9 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
                   {visibleComments.map((cmt) => (
                     <div
                       key={cmt.id}
-                      className="bg-white rounded-xl border border-slate-200/80 px-3 py-2.5 space-y-1.5"
+                      className={`bg-white rounded-xl border border-slate-200/80 px-3 py-2.5 space-y-1.5 ${
+                        freshCommentIds[cmt.id] ? 'community-item-pop' : ''
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="text-xs">
@@ -731,7 +864,25 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
                   ))}
 
                   {/* Inline Comment Box with Emoji Picker */}
-                  <div className="space-y-1.5 pt-1">
+                  <div className="relative space-y-1.5 pt-1">
+                    {/* Floating Emoji Burst Overlay for Comment Reply */}
+                    <div
+                      className="pointer-events-none absolute inset-x-0 top-0 h-0 overflow-visible z-20"
+                      aria-hidden="true"
+                    >
+                      {emojiBursts
+                        .filter((b) => b.target === `COMMENT_${post.id}`)
+                        .map((burst) => (
+                          <span
+                            key={burst.id}
+                            style={{ left: `${burst.offsetPct}%` }}
+                            className="emoji-float-burst absolute top-0 text-xl sm:text-2xl select-none"
+                          >
+                            {burst.emoji}
+                          </span>
+                        ))}
+                    </div>
+
                     <form
                       onSubmit={(e) => void handleSubmitComment(post.id, e)}
                       className="flex items-center gap-2"
@@ -772,18 +923,23 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
                     </form>
 
                     {openCommentEmojiPostId === post.id && (
-                      <div className="grid grid-cols-8 gap-1 p-2 rounded-xl bg-white border border-slate-200 shadow-xs">
-                        {REPLY_EMOJIS.map((em) => (
-                          <button
-                            key={em}
-                            type="button"
-                            onClick={() => insertCommentEmoji(post.id, em)}
-                            aria-label={`Weka ${em}`}
-                            className="min-h-[36px] rounded-lg hover:bg-slate-100 active:scale-95 text-lg flex items-center justify-center cursor-pointer transition-transform"
-                          >
-                            {em}
-                          </button>
-                        ))}
+                      <div className="emoji-picker-pop grid grid-cols-8 gap-1 p-2 rounded-xl bg-white border border-slate-200 shadow-sm">
+                        {REPLY_EMOJIS.map((em) => {
+                          const key = `reply-${post.id}-${em}`;
+                          return (
+                            <button
+                              key={em}
+                              type="button"
+                              onClick={() => insertCommentEmoji(post.id, em, key)}
+                              aria-label={`Weka ${em}`}
+                              className={`min-h-[36px] rounded-lg hover:bg-slate-100 active:scale-95 text-lg flex items-center justify-center cursor-pointer transition-transform ${
+                                bouncingKey === key ? 'emoji-tap-bounce' : ''
+                              }`}
+                            >
+                              {em}
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
