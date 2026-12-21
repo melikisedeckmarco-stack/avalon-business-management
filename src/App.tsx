@@ -2375,6 +2375,129 @@ export default function App() {
     }
   };
 
+  // Enforce safe module & route boundaries (computed before early returns so hooks never change count)
+  const safeModule: AppModule = !user
+    ? activeModule
+    : activeModule === 'HOTSPOT_WIFI' ||
+      activeModule === 'MESSAGING_CENTER' ||
+      activeModule === 'GPS_CENTER' ||
+      activeModule === 'SPIN_COMMUNITY' ||
+      activeModule === 'CUSTOMER_ORDERS'
+    ? activeModule
+    : activeModule === 'OWNER_CONSOLIDATED' &&
+      user.role !== 'OWNER' &&
+      !(user.role === 'AUDITOR' && user.moduleAccess === 'BOTH')
+    ? hasBizAccess
+      ? 'BUSINESS_MANAGEMENT'
+      : 'MONEY_SERVICES'
+    : activeModule === 'MONEY_SERVICES' && !hasMoneyAccess
+    ? 'BUSINESS_MANAGEMENT'
+    : activeModule === 'BUSINESS_MANAGEMENT' && !hasBizAccess
+    ? 'MONEY_SERVICES'
+    : activeModule;
+
+  const safeMoneyRoute: AppRoute = !user
+    ? activeRoute
+    : user.role === 'CASHIER' &&
+      (activeRoute === 'BRANCHES' || activeRoute === 'AUDIT')
+    ? 'DASHBOARD'
+    : user.role === 'AUDITOR' && activeRoute === 'RECORD'
+    ? 'DASHBOARD'
+    : activeRoute;
+
+  const safeBizRoute: BusinessRoute = !user
+    ? activeBizRoute
+    : user.role === 'AUDITOR' && activeBizRoute === 'POS'
+    ? 'BIZ_DASHBOARD'
+    : activeBizRoute;
+
+  // Active Business & Store resolution
+  const activeBusiness: Business | null =
+    businessState.businesses.find((b) => b.id === selectedBusinessId) ||
+    businessState.businesses[0] ||
+    null;
+
+  const activeBizBranches = activeBusiness
+    ? businessState.branches.filter((br) => br.businessId === activeBusiness.id)
+    : [];
+
+  const matchedStaffBizBranchId =
+    (user?.branchId && activeBizBranches.some((b) => b.id === user.branchId)
+      ? user.branchId
+      : null) ||
+    user?.assignedBranchIds?.find((id) =>
+      activeBizBranches.some((b) => b.id === id)
+    ) ||
+    activeBizBranches[0]?.id ||
+    'ALL';
+
+  const safeBizBranchId =
+    selectedBizBranchId !== 'ALL' &&
+    activeBizBranches.some((b) => b.id === selectedBizBranchId)
+      ? selectedBizBranchId
+      : user?.role === 'CASHIER' || user?.role === 'MANAGER'
+      ? matchedStaffBizBranchId
+      : 'ALL';
+
+  // Persist current module, route, and shop/branch selection on every change
+  // so browser reload / poor internet reconnect keeps the user on the exact same page.
+  useEffect(() => {
+    if (!user || isHydratingAuth || isWifiPortalRoute || isSpinLotteryRoute || showLoginView) {
+      return;
+    }
+    savePersistedNavState({
+      userId: user.id,
+      module: safeModule,
+      moneyRoute: safeMoneyRoute,
+      bizRoute: safeBizRoute,
+      selectedBranchId,
+      selectedBusinessId: activeBusiness?.id || selectedBusinessId,
+      selectedBizBranchId,
+      updatedAt: new Date().toISOString(),
+    });
+    if (typeof window !== 'undefined') {
+      try {
+        const expectedHash = buildNavHash({
+          module: safeModule,
+          moneyRoute: safeMoneyRoute,
+          bizRoute: safeBizRoute,
+          businessId: activeBusiness?.id || selectedBusinessId,
+        });
+        if (window.location.hash !== expectedHash) {
+          const baseHref = window.location.href.split('#')[0];
+          window.history.replaceState(
+            {
+              ...(window.history.state || {}),
+              avalonInternalNav: {
+                module: safeModule,
+                moneyRoute: safeMoneyRoute,
+                bizRoute: safeBizRoute,
+                businessId: activeBusiness?.id || selectedBusinessId,
+              },
+            },
+            '',
+            `${baseHref}${expectedHash}`
+          );
+        }
+      } catch {
+        // Ignore frame restrictions
+      }
+    }
+  }, [
+    user,
+    isHydratingAuth,
+    isWifiPortalRoute,
+    isSpinLotteryRoute,
+    showLoginView,
+    safeModule,
+    safeMoneyRoute,
+    safeBizRoute,
+    selectedBranchId,
+    selectedBusinessId,
+    activeBusiness?.id,
+    selectedBizBranchId,
+  ]);
+
   if (isWifiPortalRoute) {
     return (
       <>
@@ -2489,126 +2612,6 @@ export default function App() {
       </>
     );
   }
-
-  // Enforce safe module & route boundaries
-  const safeModule: AppModule =
-    activeModule === 'HOTSPOT_WIFI' ||
-    activeModule === 'MESSAGING_CENTER' ||
-    activeModule === 'GPS_CENTER' ||
-    activeModule === 'SPIN_COMMUNITY' ||
-    activeModule === 'CUSTOMER_ORDERS'
-      ? activeModule
-      : activeModule === 'OWNER_CONSOLIDATED' &&
-        user.role !== 'OWNER' &&
-        !(user.role === 'AUDITOR' && user.moduleAccess === 'BOTH')
-      ? hasBizAccess
-        ? 'BUSINESS_MANAGEMENT'
-        : 'MONEY_SERVICES'
-      : activeModule === 'MONEY_SERVICES' && !hasMoneyAccess
-      ? 'BUSINESS_MANAGEMENT'
-      : activeModule === 'BUSINESS_MANAGEMENT' && !hasBizAccess
-      ? 'MONEY_SERVICES'
-      : activeModule;
-
-  const safeMoneyRoute: AppRoute =
-    user.role === 'CASHIER' &&
-    (activeRoute === 'BRANCHES' || activeRoute === 'AUDIT')
-      ? 'DASHBOARD'
-      : user.role === 'AUDITOR' && activeRoute === 'RECORD'
-      ? 'DASHBOARD'
-      : activeRoute;
-
-  const safeBizRoute: BusinessRoute =
-    user.role === 'AUDITOR' && activeBizRoute === 'POS'
-      ? 'BIZ_DASHBOARD'
-      : activeBizRoute;
-
-  // Active Business & Store resolution
-  const activeBusiness: Business | null =
-    businessState.businesses.find((b) => b.id === selectedBusinessId) ||
-    businessState.businesses[0] ||
-    null;
-
-  const activeBizBranches = activeBusiness
-    ? businessState.branches.filter((br) => br.businessId === activeBusiness.id)
-    : [];
-
-  const matchedStaffBizBranchId =
-    (user.branchId && activeBizBranches.some((b) => b.id === user.branchId)
-      ? user.branchId
-      : null) ||
-    user.assignedBranchIds?.find((id) =>
-      activeBizBranches.some((b) => b.id === id)
-    ) ||
-    activeBizBranches[0]?.id ||
-    'ALL';
-
-  const safeBizBranchId =
-    selectedBizBranchId !== 'ALL' &&
-    activeBizBranches.some((b) => b.id === selectedBizBranchId)
-      ? selectedBizBranchId
-      : user.role === 'CASHIER' || user.role === 'MANAGER'
-      ? matchedStaffBizBranchId
-      : 'ALL';
-
-  // Persist current module, route, and shop/branch selection on every change
-  // so browser reload / poor internet reconnect keeps the user on the exact same page.
-  useEffect(() => {
-    if (!user || isHydratingAuth || isWifiPortalRoute || isSpinLotteryRoute || showLoginView) {
-      return;
-    }
-    savePersistedNavState({
-      userId: user.id,
-      module: safeModule,
-      moneyRoute: safeMoneyRoute,
-      bizRoute: safeBizRoute,
-      selectedBranchId,
-      selectedBusinessId: activeBusiness?.id || selectedBusinessId,
-      selectedBizBranchId,
-      updatedAt: new Date().toISOString(),
-    });
-    if (typeof window !== 'undefined') {
-      try {
-        const expectedHash = buildNavHash({
-          module: safeModule,
-          moneyRoute: safeMoneyRoute,
-          bizRoute: safeBizRoute,
-          businessId: activeBusiness?.id || selectedBusinessId,
-        });
-        if (window.location.hash !== expectedHash) {
-          const baseHref = window.location.href.split('#')[0];
-          window.history.replaceState(
-            {
-              ...(window.history.state || {}),
-              avalonInternalNav: {
-                module: safeModule,
-                moneyRoute: safeMoneyRoute,
-                bizRoute: safeBizRoute,
-                businessId: activeBusiness?.id || selectedBusinessId,
-              },
-            },
-            '',
-            `${baseHref}${expectedHash}`
-          );
-        }
-      } catch {
-        // Ignore frame restrictions
-      }
-    }
-  }, [
-    user,
-    isHydratingAuth,
-    isWifiPortalRoute,
-    isSpinLotteryRoute,
-    showLoginView,
-    safeModule,
-    safeMoneyRoute,
-    safeBizRoute,
-    selectedBranchId,
-    selectedBusinessId,
-    activeBusiness?.id,
-    selectedBizBranchId,
-  ]);
 
   // Pending & Failed sync counters
   const pendingMoneyCount = combinedTransactions.filter(
