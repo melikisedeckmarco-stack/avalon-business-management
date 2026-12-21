@@ -1787,6 +1787,52 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied019 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('019_customer_order_payment_tracking');
+  if (!applied019) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      if (!hasColumn(db, 'biz_customer_orders', 'payment_status')) {
+        db.exec(`
+          ALTER TABLE biz_customer_orders ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'UNPAID';
+          ALTER TABLE biz_customer_orders ADD COLUMN payment_provider TEXT;
+          ALTER TABLE biz_customer_orders ADD COLUMN payment_ref TEXT;
+          ALTER TABLE biz_customer_orders ADD COLUMN payment_received_line TEXT;
+          ALTER TABLE biz_customer_orders ADD COLUMN paid_amount_tzs REAL DEFAULT 0;
+          ALTER TABLE biz_customer_orders ADD COLUMN paid_at TEXT;
+          ALTER TABLE biz_customer_orders ADD COLUMN payment_sms_raw TEXT;
+        `);
+      }
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS order_payment_events (
+          id TEXT PRIMARY KEY,
+          source TEXT NOT NULL,
+          provider TEXT NOT NULL,
+          tx_ref TEXT NOT NULL,
+          sender_phone TEXT,
+          sender_name TEXT,
+          received_line TEXT,
+          amount_tzs REAL NOT NULL,
+          raw_text TEXT NOT NULL,
+          matched_order_id TEXT,
+          status TEXT NOT NULL DEFAULT 'UNMATCHED',
+          created_at TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_order_payment_events_provider_ref
+          ON order_payment_events(provider, tx_ref);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('019_customer_order_payment_tracking', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -9275,14 +9321,24 @@ export function parseMobileMoneySms(rawText: string, hintProvider?: string): {
   provider: string;
   txRef: string;
   senderPhone: string;
+  senderName: string;
   amountTzs: number;
+  receivedLine: string;
+  isDebit: boolean;
+  explicitOrderCode: string;
 } {
   const text = String(rawText || '').trim();
   const upper = text.toUpperCase();
 
   let provider = (hintProvider || '').trim().toUpperCase();
   if (!provider) {
-    if (upper.includes('M-PESA') || upper.includes('MPESA') || upper.includes('VODACOM')) {
+    if (upper.includes('NMB') || upper.includes('30310076487')) {
+      provider = 'NMB';
+    } else if (upper.includes('CRDB') || upper.includes('SIMBANKING') || upper.includes('0152891261800')) {
+      provider = 'CRDB';
+    } else if (upper.includes('EQUITY') || upper.includes('EAZZY') || upper.includes('3017111380158')) {
+      provider = 'EQUITY';
+    } else if (upper.includes('M-PESA') || upper.includes('MPESA') || upper.includes('VODACOM')) {
       provider = 'M-PESA';
     } else if (
       upper.includes('MIXX') ||
@@ -9299,32 +9355,83 @@ export function parseMobileMoneySms(rawText: string, hintProvider?: string): {
     }
   }
 
-  // Extract amount after currency prefix (Tsh 1,000.00 / TZS 500)
+  // Default registered SIM line mapping
+  let receivedLine = '';
+  if (provider === 'NMB' || provider === 'CRDB' || provider === 'HALOPESA') {
+    receivedLine = '0613601119';
+  } else if (provider === 'EQUITY' || provider === 'M-PESA') {
+    receivedLine = '0747401119';
+  }
+
+  // Detect outgoing debit / withdrawal alerts so we never falsely mark an order PAID
+  const hasCreditCue =
+    /\b(CREDITED|RECEIVED|DEPOSIT(?:ED)?|IMEPOKEA|UMEINGIZIWA|UMEPOKEA|MALIPO\s+YAMEPOKELEWA|CR\b)/i.test(
+      text
+    );
+  const hasDebitCue =
+    /\b(DEBIT(?:ED)?|WITHDRAWN|WITHDRAWAL|UMETOA|UMETUMA|UMETOLEWA|IMEKATWA|DR\b)/i.test(
+      text
+    );
+  const isDebit = hasDebitCue && !hasCreditCue;
+
+  // Extract amount after OR before currency prefix (Tsh 1,000.00 / TZS 500 / 25,000.00 TZS)
   let amountTzs = 0;
-  const amountRegex =
+  const amountAfterRegex =
     /(?:TSH|TZS|SHS?)\.?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i;
-  const amountMatch = text.match(amountRegex);
+  const amountBeforeRegex =
+    /([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(?:TSH|TZS|SHS?)\b/i;
+  const amountMatch = text.match(amountAfterRegex) || text.match(amountBeforeRegex);
   if (amountMatch && amountMatch[1]) {
     amountTzs = Math.round(Number(amountMatch[1].replace(/,/g, '')));
   }
 
-  // Extract TZ sender mobile number
+  // Extract TZ sender mobile number (excluding merchant receiving SIMs when another exists)
   let senderPhone = '';
-  const phoneRegex = /(?:\+?255|0)[\s-]?([67]\d{2})[\s-]?(\d{3})[\s-]?(\d{3})/;
-  const phoneMatch = text.match(phoneRegex);
-  if (phoneMatch) {
-    senderPhone = `0${phoneMatch[1]}${phoneMatch[2]}${phoneMatch[3]}`;
+  const allPhoneMatches = Array.from(
+    text.matchAll(/(?:\+?255|0)[\s-]?([67]\d{2})[\s-]?(\d{3})[\s-]?(\d{3})/g)
+  );
+  for (const m of allPhoneMatches) {
+    const candidate = `0${m[1]}${m[2]}${m[3]}`;
+    if (candidate !== '0613601119' && candidate !== '0747401119') {
+      senderPhone = candidate;
+      break;
+    }
+  }
+  if (!senderPhone && allPhoneMatches.length > 0) {
+    const first = allPhoneMatches[0];
+    senderPhone = `0${first[1]}${first[2]}${first[3]}`;
+  }
+
+  // Extract optional sender name ("kutoka kwa JUMA MWINYI", "from JOHN DOE", "by JANE DOE")
+  let senderName = '';
+  const nameMatch = text.match(
+    /(?:KUTOKA(?:\s+KWA)?|FROM|BY)\s+([A-Z][A-Z\s]{2,36}?)(?=\s+(?:SIMU|ON|REF|MUAMALA|KUMBUKUMBU|DATE|TAREHE|AT|VIA|0[67]|\+?255|[.,;\n]|$))/i
+  );
+  if (nameMatch && nameMatch[1]) {
+    senderName = nameMatch[1].trim().replace(/\s+/g, ' ');
+  }
+
+  // Extract optional explicit customer order reference (#ord-xxxx or ord-xxxx)
+  let explicitOrderCode = '';
+  const ordMatch = upper.match(/\bORD-[A-Z0-9]{6,12}\b/);
+  if (ordMatch && ordMatch[0]) {
+    explicitOrderCode = ordMatch[0];
+  } else {
+    const hashRefMatch = upper.match(/(?:ORDER|ODA)\s*[:#-]?\s*([A-Z0-9]{6,12})\b/);
+    if (hashRefMatch && hashRefMatch[1]) {
+      explicitOrderCode = hashRefMatch[1];
+    }
   }
 
   // Extract transaction ID / reference
   let txRef = '';
   const refRegex =
-    /(?:TRANSACTION\s*ID|KUMBUKUMBU|MUAMALA|REF(?:ERENCE)?|TID)\s*[:#-]?\s*([A-Z0-9._-]{5,24})/i;
+    /(?:TRANSACTION\s*ID|KUMBUKUMBU|MUAMALA|REF(?:ERENCE)?|RECEIPT|TXN\s*ID|TID)\s*[:#-]?\s*([A-Z0-9._-]{5,24})/i;
   const refMatch = text.match(refRegex);
   if (refMatch && refMatch[1]) {
     txRef = refMatch[1].replace(/[.,]+$/, '').toUpperCase();
   } else {
-    const codeMatch = upper.match(/\b([A-Z]{2,4}[0-9]{5,12}[A-Z0-9]*)\b/);
+    const codeMatch = upper.match(/\b([A-Z]{2,4}[0-9]{5,14}[A-Z0-9]*)\b/);
     if (codeMatch && codeMatch[1]) {
       txRef = codeMatch[1];
     } else {
@@ -9337,7 +9444,16 @@ export function parseMobileMoneySms(rawText: string, hintProvider?: string): {
     }
   }
 
-  return { provider, txRef, senderPhone, amountTzs };
+  return {
+    provider,
+    txRef,
+    senderPhone,
+    senderName,
+    amountTzs,
+    receivedLine,
+    isDebit,
+    explicitOrderCode,
+  };
 }
 
 function mapSpinPaymentEventRow(r: {
@@ -9870,8 +9986,80 @@ export interface CustomerOrder {
   items: CustomerOrderItem[];
   totalAmountTzs: number;
   status: 'PENDING' | 'ACCEPTED' | 'PROCESSING' | 'PROCESSED' | 'CANCELLED';
+  paymentStatus: 'UNPAID' | 'PAID';
+  paymentProvider?: string | null;
+  paymentRef?: string | null;
+  paymentReceivedLine?: string | null;
+  paidAmountTzs?: number;
+  paidAt?: string | null;
+  paymentSmsRaw?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface OrderPaymentEvent {
+  id: string;
+  source: string;
+  provider: string;
+  txRef: string;
+  senderPhone: string;
+  senderName: string;
+  receivedLine: string;
+  amountTzs: number;
+  rawText: string;
+  matchedOrderId: string | null;
+  status: 'MATCHED' | 'UNMATCHED' | 'IGNORED_DEBIT';
+  createdAt: string;
+}
+
+function mapCustomerOrderRow(r: any): CustomerOrder {
+  let items: CustomerOrderItem[] = [];
+  try {
+    items = JSON.parse(r.items_json);
+  } catch {
+    items = [];
+  }
+  return {
+    id: r.id,
+    businessId: r.business_id,
+    branchId: r.branch_id,
+    customerName: r.customer_name,
+    customerPhone: r.customer_phone,
+    fulfillmentType: r.fulfillment_type as CustomerOrder['fulfillmentType'],
+    deliveryAddress: r.delivery_address,
+    deliveryDistanceKm: Number(r.delivery_distance_km || 0),
+    isFreeDelivery: r.is_free_delivery === 1,
+    deliveryFeeTzs: Number(r.delivery_fee_tzs || 0),
+    items,
+    totalAmountTzs: Number(r.total_amount_tzs || 0),
+    status: r.status as CustomerOrder['status'],
+    paymentStatus: r.payment_status === 'PAID' ? 'PAID' : 'UNPAID',
+    paymentProvider: r.payment_provider || null,
+    paymentRef: r.payment_ref || null,
+    paymentReceivedLine: r.payment_received_line || null,
+    paidAmountTzs: Number(r.paid_amount_tzs || 0),
+    paidAt: r.paid_at || null,
+    paymentSmsRaw: r.payment_sms_raw || null,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+function mapOrderPaymentEventRow(r: any): OrderPaymentEvent {
+  return {
+    id: r.id,
+    source: r.source,
+    provider: r.provider,
+    txRef: r.tx_ref,
+    senderPhone: r.sender_phone || '',
+    senderName: r.sender_name || '',
+    receivedLine: r.received_line || '',
+    amountTzs: Number(r.amount_tzs || 0),
+    rawText: r.raw_text || '',
+    matchedOrderId: r.matched_order_id || null,
+    status: (r.status || 'UNMATCHED') as OrderPaymentEvent['status'],
+    createdAt: r.created_at,
+  };
 }
 
 export function createCustomerOrder(params: {
@@ -9909,6 +10097,13 @@ export function createCustomerOrder(params: {
       items: params.items,
       totalAmountTzs: totalAmount,
       status: 'PENDING',
+      paymentStatus: 'UNPAID',
+      paymentProvider: null,
+      paymentRef: null,
+      paymentReceivedLine: null,
+      paidAmountTzs: 0,
+      paidAt: null,
+      paymentSmsRaw: null,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -9918,8 +10113,8 @@ export function createCustomerOrder(params: {
         id, business_id, branch_id, customer_name, customer_phone,
         fulfillment_type, delivery_address, delivery_distance_km,
         is_free_delivery, delivery_fee_tzs, items_json, total_amount_tzs,
-        status, created_at, updated_at, payload_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)
+        status, payment_status, created_at, updated_at, payload_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 'UNPAID', ?, ?, ?)
     `) as any).run(
       record.id,
       record.businessId,
@@ -9944,57 +10139,286 @@ export function createCustomerOrder(params: {
 
 export function listCustomerOrders(branchIds?: string[]): CustomerOrder[] {
   const db = ensureDb();
-  let rows: Array<{
-    id: string;
-    business_id: string;
-    branch_id: string;
-    customer_name: string;
-    customer_phone: string;
-    fulfillment_type: string;
-    delivery_address: string;
-    delivery_distance_km: number;
-    is_free_delivery: number;
-    delivery_fee_tzs: number;
-    items_json: string;
-    total_amount_tzs: number;
-    status: string;
-    created_at: string;
-    updated_at: string;
-    payload_json: string;
-  }>;
+  let rows: any[];
 
   if (branchIds && branchIds.length > 0) {
     const ph = branchIds.map(() => '?').join(',');
     const stmt = db.prepare(`SELECT * FROM biz_customer_orders WHERE branch_id IN (${ph}) ORDER BY created_at DESC`);
-    rows = (stmt.all as any)(...branchIds) as typeof rows;
+    rows = (stmt.all as any)(...branchIds) as any[];
   } else {
-    rows = db.prepare(`SELECT * FROM biz_customer_orders ORDER BY created_at DESC`).all() as typeof rows;
+    rows = db.prepare(`SELECT * FROM biz_customer_orders ORDER BY created_at DESC`).all() as any[];
   }
 
-  return rows.map((r) => {
-    let items: CustomerOrderItem[] = [];
-    try {
-      items = JSON.parse(r.items_json);
-    } catch {
-      items = [];
+  return rows.map(mapCustomerOrderRow);
+}
+
+export function listOrderPaymentEvents(limit = 40): OrderPaymentEvent[] {
+  const db = ensureDb();
+  const safeLimit = Math.max(1, Math.min(200, Math.round(limit)));
+  const rows = db
+    .prepare(`SELECT * FROM order_payment_events ORDER BY created_at DESC LIMIT ?`)
+    .all(safeLimit) as any[];
+  return rows.map(mapOrderPaymentEventRow);
+}
+
+export function matchIncomingPaymentToCustomerOrder(params: {
+  source: 'SMS_BRIDGE' | 'WEBHOOK' | 'MANUAL';
+  provider: string;
+  txRef: string;
+  senderPhone?: string;
+  senderName?: string;
+  receivedLine?: string;
+  amountTzs: number;
+  rawText: string;
+  isDebit?: boolean;
+  explicitOrderCode?: string;
+}): {
+  event: OrderPaymentEvent;
+  duplicate: boolean;
+  matchedOrder?: CustomerOrder;
+  reason?: string;
+} {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const providerClean = (params.provider || 'LIPA-NAMBA').trim().toUpperCase().slice(0, 32);
+    const txRefClean = (params.txRef || '').trim().toUpperCase().slice(0, 64);
+    const amount = Math.round(Number(params.amountTzs || 0));
+    const receivedLine = (params.receivedLine || '').trim();
+    const senderPhone = (params.senderPhone || '').trim();
+    const senderName = (params.senderName || '').trim();
+    const rawText = String(params.rawText || '').trim();
+    const nowIso = new Date().toISOString();
+
+    if (!txRefClean) {
+      throw new Error('Kumbukumbu ya malipo (txRef) haipo.');
     }
+
+    const existing = db
+      .prepare(`SELECT * FROM order_payment_events WHERE provider = ? AND tx_ref = ?`)
+      .get(providerClean, txRefClean) as any;
+    if (existing) {
+      return {
+        event: mapOrderPaymentEventRow(existing),
+        duplicate: true,
+        reason: 'Muamala huu ulishanakiliwa awali.',
+      };
+    }
+
+    let status: OrderPaymentEvent['status'] = params.isDebit ? 'IGNORED_DEBIT' : 'UNMATCHED';
+    let matchedOrder: CustomerOrder | undefined;
+    let reason = params.isDebit
+      ? 'SMS ya kutoa/kutuma pesa (debit) imepuuzwa ili kuepuka makosa.'
+      : '';
+
+    if (!params.isDebit && amount > 0) {
+      const openOrders = db
+        .prepare(
+          `SELECT * FROM biz_customer_orders
+           WHERE payment_status = 'UNPAID'
+             AND status IN ('PENDING', 'ACCEPTED', 'PROCESSING')
+           ORDER BY created_at DESC`
+        )
+        .all() as any[];
+
+      const upperRaw = rawText.toUpperCase();
+      const senderTail = normalizeTzPhoneTail(senderPhone);
+      const explicitUpper = (params.explicitOrderCode || '').trim().toUpperCase();
+
+      // Priority 1: Explicit order ID / suffix in SMS narration
+      let candidate = openOrders.find((o) => {
+        const orderIdUpper = String(o.id || '').toUpperCase();
+        const suffixUpper = orderIdUpper.slice(-6);
+        const codeMatches =
+          (explicitUpper && (orderIdUpper === explicitUpper || suffixUpper === explicitUpper)) ||
+          (orderIdUpper.length > 4 && upperRaw.includes(orderIdUpper)) ||
+          (suffixUpper.length === 6 && upperRaw.includes(`#${suffixUpper}`));
+        return codeMatches && Math.round(Number(o.total_amount_tzs || 0)) === amount;
+      });
+
+      // Priority 2: Sender phone matches customer_phone + exact amount match
+      if (!candidate && senderTail) {
+        candidate = openOrders.find(
+          (o) =>
+            normalizeTzPhoneTail(o.customer_phone) === senderTail &&
+            Math.round(Number(o.total_amount_tzs || 0)) === amount
+        );
+      }
+
+      // Priority 3: Exact amount match + customer name word present in SMS
+      if (!candidate) {
+        const exactAmountOrders = openOrders.filter(
+          (o) => Math.round(Number(o.total_amount_tzs || 0)) === amount
+        );
+        if (exactAmountOrders.length > 0) {
+          const nameMatched = exactAmountOrders.filter((o) => {
+            const words = String(o.customer_name || '')
+              .toUpperCase()
+              .split(/\s+/)
+              .filter((w) => w.length >= 3);
+            return words.some((w) => upperRaw.includes(w));
+          });
+          if (nameMatched.length === 1) {
+            candidate = nameMatched[0];
+          } else if (exactAmountOrders.length === 1) {
+            candidate = exactAmountOrders[0];
+          } else {
+            reason = `Zimepatikana oda ${exactAmountOrders.length} zenye kiasi sawa (${amount.toLocaleString('en-US')} TZS). Ziunganishe kwa mkono.`;
+          }
+        } else {
+          reason = `Hakuna oda ambayo haijalipiwa yenye kiasi cha ${amount.toLocaleString('en-US')} TZS.`;
+        }
+      }
+
+      if (candidate) {
+        status = 'MATCHED';
+        (db.prepare(
+          `UPDATE biz_customer_orders
+           SET payment_status = 'PAID',
+               payment_provider = ?,
+               payment_ref = ?,
+               payment_received_line = ?,
+               paid_amount_tzs = ?,
+               paid_at = ?,
+               payment_sms_raw = ?,
+               status = CASE WHEN status = 'PENDING' THEN 'ACCEPTED' ELSE status END,
+               updated_at = ?
+           WHERE id = ?`
+        ) as any).run(
+          providerClean,
+          txRefClean,
+          receivedLine,
+          amount,
+          nowIso,
+          rawText,
+          nowIso,
+          candidate.id
+        );
+
+        const refreshed = db
+          .prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`)
+          .get(candidate.id) as any;
+        matchedOrder = mapCustomerOrderRow(refreshed);
+
+        const smsBody = `Habari ${matchedOrder.customerName}, tumepokea malipo yako ya ${amount.toLocaleString('en-US')} TZS kupitia ${providerClean} (Ref: ${txRefClean}) kwa Order #${matchedOrder.id.slice(-6)}. Oda yako sasa imewekwa PAID na inaandaliwa! Asante.`;
+        try {
+          enqueueOutboxMessage({
+            channel: 'SMS',
+            recipient: matchedOrder.customerPhone,
+            body: smsBody,
+            messageKind: 'GENERAL',
+            relatedEntityType: 'CUSTOMER_ORDER',
+            relatedEntityId: matchedOrder.id,
+          });
+        } catch {
+          // ignore SMS queue error so payment capture never rolls back
+        }
+      }
+    }
+
+    const eventId = `opay-${crypto.randomUUID().slice(0, 10)}`;
+    (db.prepare(
+      `INSERT INTO order_payment_events (
+        id, source, provider, tx_ref, sender_phone, sender_name,
+        received_line, amount_tzs, raw_text, matched_order_id, status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ) as any).run(
+      eventId,
+      params.source,
+      providerClean,
+      txRefClean,
+      senderPhone,
+      senderName,
+      receivedLine,
+      amount,
+      rawText,
+      matchedOrder?.id || null,
+      status,
+      nowIso
+    );
+
+    const eventRow = db
+      .prepare(`SELECT * FROM order_payment_events WHERE id = ?`)
+      .get(eventId) as any;
+
     return {
-      id: r.id,
-      businessId: r.business_id,
-      branchId: r.branch_id,
-      customerName: r.customer_name,
-      customerPhone: r.customer_phone,
-      fulfillmentType: r.fulfillment_type as CustomerOrder['fulfillmentType'],
-      deliveryAddress: r.delivery_address,
-      deliveryDistanceKm: Number(r.delivery_distance_km || 0),
-      isFreeDelivery: r.is_free_delivery === 1,
-      deliveryFeeTzs: Number(r.delivery_fee_tzs || 0),
-      items,
-      totalAmountTzs: Number(r.total_amount_tzs || 0),
-      status: r.status as CustomerOrder['status'],
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
+      event: mapOrderPaymentEventRow(eventRow),
+      duplicate: false,
+      matchedOrder,
+      reason: matchedOrder ? undefined : reason,
     };
+  });
+}
+
+export function linkPaymentEventToOrder(
+  eventId: string,
+  orderId: string
+): { order: CustomerOrder; event: OrderPaymentEvent } {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const ev = db
+      .prepare(`SELECT * FROM order_payment_events WHERE id = ?`)
+      .get(eventId) as any;
+    if (!ev) throw new Error('Kumbukumbu ya malipo haijapatikana.');
+    if (ev.status === 'MATCHED' && ev.matched_order_id) {
+      throw new Error('Malipo haya tayari yameunganishwa na oda nyingine.');
+    }
+    const orderRow = db
+      .prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`)
+      .get(orderId) as any;
+    if (!orderRow) throw new Error('Oda haijapatikana.');
+
+    const nowIso = new Date().toISOString();
+    (db.prepare(
+      `UPDATE biz_customer_orders
+       SET payment_status = 'PAID',
+           payment_provider = ?,
+           payment_ref = ?,
+           payment_received_line = ?,
+           paid_amount_tzs = ?,
+           paid_at = ?,
+           payment_sms_raw = ?,
+           status = CASE WHEN status = 'PENDING' THEN 'ACCEPTED' ELSE status END,
+           updated_at = ?
+       WHERE id = ?`
+    ) as any).run(
+      ev.provider,
+      ev.tx_ref,
+      ev.received_line || '',
+      Number(ev.amount_tzs || 0),
+      nowIso,
+      ev.raw_text || '',
+      nowIso,
+      orderId
+    );
+
+    (db.prepare(
+      `UPDATE order_payment_events
+       SET status = 'MATCHED', matched_order_id = ?
+       WHERE id = ?`
+    ) as any).run(orderId, eventId);
+
+    const refreshedOrder = mapCustomerOrderRow(
+      db.prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`).get(orderId)
+    );
+    const refreshedEvent = mapOrderPaymentEventRow(
+      db.prepare(`SELECT * FROM order_payment_events WHERE id = ?`).get(eventId)
+    );
+
+    const smsBody = `Habari ${refreshedOrder.customerName}, tumepokea malipo yako ya ${Math.round(Number(ev.amount_tzs || 0)).toLocaleString('en-US')} TZS kupitia ${ev.provider} (Ref: ${ev.tx_ref}) kwa Order #${refreshedOrder.id.slice(-6)}. Oda yako sasa imewekwa PAID! Asante.`;
+    try {
+      enqueueOutboxMessage({
+        channel: 'SMS',
+        recipient: refreshedOrder.customerPhone,
+        body: smsBody,
+        messageKind: 'GENERAL',
+        relatedEntityType: 'CUSTOMER_ORDER',
+        relatedEntityId: refreshedOrder.id,
+      });
+    } catch {
+      // ignore
+    }
+
+    return { order: refreshedOrder, event: refreshedEvent };
   });
 }
 
@@ -10015,11 +10439,19 @@ export function updateCustomerOrderStatus(
     if (!row) return null;
     const nowIso = new Date().toISOString();
 
-    db.prepare(`
-      UPDATE biz_customer_orders
-      SET status = ?, updated_at = ?
-      WHERE id = ?
-    `).run(status, nowIso, orderId);
+    if (status === 'PROCESSED') {
+      db.prepare(`
+        UPDATE biz_customer_orders
+        SET status = ?, payment_status = 'PAID', updated_at = ?
+        WHERE id = ?
+      `).run(status, nowIso, orderId);
+    } else {
+      db.prepare(`
+        UPDATE biz_customer_orders
+        SET status = ?, updated_at = ?
+        WHERE id = ?
+      `).run(status, nowIso, orderId);
+    }
 
     if (status === 'ACCEPTED') {
       const freeText = row.is_free_delivery === 1 ? ' Umepewa offer ya FREE DELIVERY (ndani ya km 3)!' : '';
@@ -10054,30 +10486,7 @@ export function updateCustomerOrderStatus(
     }
 
     const updatedRow = db.prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`).get(orderId) as any;
-    let items: CustomerOrderItem[] = [];
-    try {
-      items = JSON.parse(updatedRow.items_json);
-    } catch {
-      items = [];
-    }
-
-    return {
-      id: updatedRow.id,
-      businessId: updatedRow.business_id,
-      branchId: updatedRow.branch_id,
-      customerName: updatedRow.customer_name,
-      customerPhone: updatedRow.customer_phone,
-      fulfillmentType: updatedRow.fulfillment_type,
-      deliveryAddress: updatedRow.delivery_address,
-      deliveryDistanceKm: Number(updatedRow.delivery_distance_km || 0),
-      isFreeDelivery: updatedRow.is_free_delivery === 1,
-      deliveryFeeTzs: Number(updatedRow.delivery_fee_tzs || 0),
-      items,
-      totalAmountTzs: Number(updatedRow.total_amount_tzs || 0),
-      status: updatedRow.status,
-      createdAt: updatedRow.created_at,
-      updatedAt: updatedRow.updated_at,
-    };
+    return mapCustomerOrderRow(updatedRow);
   });
 }
 

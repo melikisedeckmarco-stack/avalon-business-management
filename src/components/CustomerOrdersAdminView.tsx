@@ -3,7 +3,6 @@ import {
   ShoppingBag,
   Truck,
   CheckCircle2,
-  Clock,
   Trash2,
   Phone,
   User,
@@ -11,7 +10,13 @@ import {
   Sparkles,
   AlertCircle,
   RefreshCw,
-  Store,
+  Smartphone,
+  ShieldCheck,
+  Link2,
+  Copy,
+  Check,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { formatTzs } from '../utils/formatters';
 import { useLanguage } from '../i18n';
@@ -39,8 +44,30 @@ interface CustomerOrder {
   items: CustomerOrderItem[];
   totalAmountTzs: number;
   status: 'PENDING' | 'ACCEPTED' | 'PROCESSING' | 'PROCESSED' | 'CANCELLED';
+  paymentStatus: 'UNPAID' | 'PAID';
+  paymentProvider?: string | null;
+  paymentRef?: string | null;
+  paymentReceivedLine?: string | null;
+  paidAmountTzs?: number;
+  paidAt?: string | null;
+  paymentSmsRaw?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+interface OrderPaymentEvent {
+  id: string;
+  source: string;
+  provider: string;
+  txRef: string;
+  senderPhone: string;
+  senderName: string;
+  receivedLine: string;
+  amountTzs: number;
+  rawText: string;
+  matchedOrderId: string | null;
+  status: 'MATCHED' | 'UNMATCHED' | 'IGNORED_DEBIT';
+  createdAt: string;
 }
 
 interface CustomerOrdersAdminViewProps {
@@ -57,22 +84,55 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
 }) => {
   const { t } = useLanguage();
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
+  const [paymentEvents, setPaymentEvents] = useState<OrderPaymentEvent[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const isOwner = currentUser.role.toUpperCase() === 'OWNER';
+  const [showSmsPanel, setShowSmsPanel] = useState<boolean>(true);
+  const [smsInput, setSmsInput] = useState<string>('');
+  const [smsLine, setSmsLine] = useState<string>('0613601119');
+  const [matchingSms, setMatchingSms] = useState<boolean>(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [linkOrderChoice, setLinkOrderChoice] = useState<Record<string, string>>({});
 
-  const fetchOrders = async () => {
+  const isOwner = currentUser.role.toUpperCase() === 'OWNER';
+  const unpaidOrders = orders.filter(
+    (o) => o.paymentStatus !== 'PAID' && o.status !== 'CANCELLED'
+  );
+
+  const bridgeEndpoint =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/public/payments/sms-bridge`
+      : 'https://avalon-tz.duckdns.org/api/public/payments/sms-bridge';
+
+  const copySnippet = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey((p) => (p === key ? null : p)), 2500);
+    } catch {
+      // ignore
+    }
+  };
+
+  const fetchAll = async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await authFetch('/api/business/customer-orders');
-      if (!res.ok) throw new Error('Imeshindwa kupakia oda za wateja.');
-      const data = await res.json();
-      setOrders(data.orders || []);
+      const [ordRes, evRes] = await Promise.all([
+        authFetch('/api/business/customer-orders'),
+        authFetch('/api/business/customer-orders/payment-events'),
+      ]);
+      if (!ordRes.ok) throw new Error('Imeshindwa kupakia oda za wateja.');
+      const ordData = await ordRes.json();
+      setOrders(ordData.orders || []);
+      if (evRes.ok) {
+        const evData = await evRes.json();
+        setPaymentEvents(evData.events || []);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Hitilafu imetokea.');
     } finally {
@@ -81,7 +141,7 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
   };
 
   useEffect(() => {
-    void fetchOrders();
+    void fetchAll();
   }, [authFetch]);
 
   const handleUpdateStatus = async (orderId: string, nextStatus: CustomerOrder['status']) => {
@@ -102,8 +162,82 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
           `Oda #${orderId} imekubaliwa! SMS ya malipo (NMB, EQUITY, CRDB, M-Pesa, HaloPesa — MERKISEDECK) imewekwa kwenye foleni.`
         );
       } else if (nextStatus === 'PROCESSED') {
-        setSuccessMsg(`Oda #${orderId} imekamilika (PROCESSED) na SMS ya uthibitisho imewekwa kwenye foleni.`);
+        setSuccessMsg(`Oda #${orderId} imekamilika (PAID & PROCESSED) na SMS ya uthibitisho imewekwa kwenye foleni.`);
       }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Hitilafu imetokea.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleMatchSms = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!smsInput.trim()) {
+      setError('Tafadhali bandika SMS ya benki au simu kwanza.');
+      return;
+    }
+    setMatchingSms(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await authFetch('/api/business/customer-orders/match-sms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rawText: smsInput.trim(),
+          receivedLine: smsLine,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Imeshindwa kuchakata SMS.');
+
+      if (data.duplicate) {
+        setError('Muamala huu tayari ulishanaswa na kuwekwa kwenye mfumo.');
+      } else if (data.matchedOrder) {
+        setSuccessMsg(
+          `Imelingana! Oda #${data.matchedOrder.id} imewekwa PAID (${data.event.provider} · ${formatTzs(
+            data.event.amountTzs
+          )} · Ref: ${data.event.txRef}). SMS ya uthibitisho imetumwa kwa mteja.`
+        );
+        setSmsInput('');
+      } else {
+        setSuccessMsg(
+          `SMS imesomwa (${data.event.provider} · ${formatTzs(
+            data.event.amountTzs
+          )} · Ref: ${data.event.txRef}) lakini haijaunganishwa kiotomatiki: ${
+            data.reason || 'Iangalie chini uiunganishe na oda.'
+          }`
+        );
+        setSmsInput('');
+      }
+      await fetchAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Hitilafu imetokea.');
+    } finally {
+      setMatchingSms(false);
+    }
+  };
+
+  const handleLinkPayment = async (eventId: string) => {
+    const orderId = linkOrderChoice[eventId];
+    if (!orderId) {
+      setError('Chagua oda kwanza kabla ya kuunganisha malipo.');
+      return;
+    }
+    setBusyId(eventId);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await authFetch(`/api/business/customer-orders/${orderId}/link-payment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ eventId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Imeshindwa kuunganisha malipo.');
+      setSuccessMsg(`Oda #${orderId} imeunganishwa na malipo na kuwekwa PAID!`);
+      await fetchAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Hitilafu imetokea.');
     } finally {
@@ -149,19 +283,261 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
               {t('Oda za Wateja (Customer Orders)', 'Customer Orders Management')}
             </h2>
             <p className="text-xs text-slate-500">
-              {t('Pokea, kubali na ushughulikie oda za wateja kutoka duka la mtandaoni', 'Manage customer storefront orders & automated SMS')}
+              {t(
+                'Pokea oda, nasa SMS za NMB/CRDB/Equity/M-Pesa/HaloPesa kiotomatiki na uone PAID',
+                'Manage customer orders and auto-capture bank/SIM payment SMS as PAID'
+              )}
             </p>
           </div>
         </div>
         <button
           type="button"
-          onClick={fetchOrders}
+          onClick={fetchAll}
           disabled={loading}
           className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs inline-flex items-center gap-2 transition-colors cursor-pointer self-start sm:self-auto"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           <span>{t('Onyesha Upya', 'Refresh')}</span>
         </button>
+      </div>
+
+      {/* Automatic Bank & SIM SMS Bridge Panel */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowSmsPanel((v) => !v)}
+          className="w-full px-5 py-3.5 bg-[#071942] text-white flex items-center justify-between gap-3 cursor-pointer"
+        >
+          <div className="flex items-center gap-2.5 text-left">
+            <Smartphone className="w-5 h-5 text-amber-400 shrink-0" />
+            <div>
+              <p className="font-display font-bold text-sm text-amber-300">
+                {t(
+                  'Kituo cha Kunasa SMS za Malipo (Auto-PAID: 0613601119 & 0747401119)',
+                  'Auto-PAID Bank & Mobile SMS Bridge (0613601119 & 0747401119)'
+                )}
+              </p>
+              <p className="text-[11px] text-blue-200">
+                {t(
+                  '0613601119 (NMB, CRDB, HaloPesa) · 0747401119 (Equity, M-Pesa)',
+                  '0613601119 (NMB, CRDB, HaloPesa) · 0747401119 (Equity, M-Pesa)'
+                )}
+              </p>
+            </div>
+          </div>
+          {showSmsPanel ? (
+            <ChevronUp className="w-4 h-4 text-amber-300 shrink-0" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-amber-300 shrink-0" />
+          )}
+        </button>
+
+        {showSmsPanel && (
+          <div className="p-5 space-y-5">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Forwarding setup guide */}
+              <div className="space-y-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
+                <div className="flex items-center gap-2 text-xs font-extrabold text-[#071942]">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                  <span>{t('Jinsi ya Kuunganisha Simu Zako Mbili', 'Connect Your Two Alert Phones')}</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                  <div className="p-2.5 rounded-lg bg-white border border-slate-200">
+                    <p className="font-mono font-extrabold text-[#071942]">SIM 0613601119</p>
+                    <p className="text-slate-600 mt-0.5">
+                      SMS za <strong>NMB</strong> (30310076487), <strong>CRDB</strong> (0152891261800) &amp; <strong>HaloPesa</strong>
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-white border border-slate-200">
+                    <p className="font-mono font-extrabold text-[#a32638]">SIM 0747401119</p>
+                    <p className="text-slate-600 mt-0.5">
+                      SMS za <strong>Equity</strong> (3017111380158) &amp; <strong>M-Pesa</strong>
+                    </p>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  {t(
+                    'Kwenye MacroDroid (iliyopo kwenye simu zako), weka Trigger: SMS Received (Any/NMB/CRDB/EQUITY/M-Pesa/HaloPesa), kisha Action: HTTP Request (POST):',
+                    'In MacroDroid on your phones, set Trigger: SMS Received, then Action: HTTP Request (POST):'
+                  )}
+                </p>
+                <div className="bg-slate-900 text-amber-300 font-mono text-[11px] p-3 rounded-lg space-y-1.5 break-all">
+                  <div className="flex items-center justify-between gap-2">
+                    <span>URL: {bridgeEndpoint}</span>
+                    <button
+                      type="button"
+                      onClick={() => void copySnippet('url', bridgeEndpoint)}
+                      className="text-white hover:text-amber-300 shrink-0 cursor-pointer"
+                      title="Copy URL"
+                    >
+                      {copiedKey === 'url' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                  <div className="text-emerald-300">Header: x-avalon-bridge-token: &lt;TOKEN YAKO&gt;</div>
+                  <div className="text-sky-300">Content-Type: application/x-www-form-urlencoded</div>
+                  <div className="text-slate-200 flex items-center justify-between gap-2">
+                    <span>0613601119: rawText=[sms_message]&amp;receivedLine=0613601119</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void copySnippet(
+                          'body1',
+                          'rawText=[sms_message]&receivedLine=0613601119'
+                        )
+                      }
+                      className="text-white hover:text-amber-300 shrink-0 cursor-pointer"
+                      title="Copy 0613601119 Body"
+                    >
+                      {copiedKey === 'body1' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                  <div className="text-slate-200 flex items-center justify-between gap-2">
+                    <span>0747401119: rawText=[sms_message]&amp;receivedLine=0747401119</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void copySnippet(
+                          'body2',
+                          'rawText=[sms_message]&receivedLine=0747401119'
+                        )
+                      }
+                      className="text-white hover:text-amber-300 shrink-0 cursor-pointer"
+                      title="Copy 0747401119 Body"
+                    >
+                      {copiedKey === 'body2' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[10px] text-slate-500">
+                  {t(
+                    'Kutumia x-www-form-urlencoded kunazuia makosa pindi SMS ya benki inapokuwa na mistari mingi au alama za nukuu. Token ya Bridge inatengenezwa kwenye Ujumbe & Risiti.',
+                    'Using x-www-form-urlencoded prevents errors when bank SMS messages contain line breaks or quotes. Generate your Bridge Token in Messaging Center.'
+                  )}
+                </p>
+              </div>
+
+              {/* Manual SMS paste / test matcher */}
+              <form
+                onSubmit={handleMatchSms}
+                className="space-y-3 bg-slate-50 p-4 rounded-xl border border-slate-200"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-[#071942]">
+                    {t('Bandika / Jaribu SMS ya Malipo', 'Paste or Test Bank/SIM SMS')}
+                  </span>
+                  <select
+                    value={smsLine}
+                    onChange={(e) => setSmsLine(e.target.value)}
+                    className="px-2 py-1 rounded-lg border border-slate-300 text-[11px] font-bold bg-white"
+                  >
+                    <option value="0613601119">0613601119 (NMB/CRDB/Halo)</option>
+                    <option value="0747401119">0747401119 (Equity/M-Pesa)</option>
+                  </select>
+                </div>
+                <textarea
+                  rows={4}
+                  value={smsInput}
+                  onChange={(e) => setSmsInput(e.target.value)}
+                  placeholder="Mf. NMB: Account 30310076487 credited with TZS 25,000.00 from JUMA MWINYI Ref NMB12345678..."
+                  className="w-full p-2.5 rounded-xl border border-slate-300 font-mono text-[11px] bg-white focus:ring-2 focus:ring-[#071942] outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={matchingSms}
+                  className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer transition-colors"
+                >
+                  {matchingSms
+                    ? t('Inasoma na kulinganisha...', 'Parsing & matching...')
+                    : t('Soma SMS & Weka Oda PAID', 'Parse SMS & Mark Order PAID')}
+                </button>
+              </form>
+            </div>
+
+            {/* Recent Captured SMS Events */}
+            {paymentEvents.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
+                  {t('SMS za Malipo Zilizokamatwa Hivi Karibuni', 'Recent Captured Payment SMS')} ({paymentEvents.length})
+                </h3>
+                <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                  {paymentEvents.map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex flex-col md:flex-row md:items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`px-2 py-0.5 rounded font-extrabold text-[10px] ${
+                              ev.status === 'MATCHED'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : ev.status === 'IGNORED_DEBIT'
+                                ? 'bg-slate-200 text-slate-700'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {ev.status === 'MATCHED'
+                              ? 'PAID / MATCHED'
+                              : ev.status === 'IGNORED_DEBIT'
+                              ? 'DEBIT (PUUZWA)'
+                              : 'HAIJAUNGANISHWA'}
+                          </span>
+                          <strong className="text-[#071942]">{ev.provider}</strong>
+                          <span className="font-mono font-bold text-emerald-700">
+                            {formatTzs(ev.amountTzs)}
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-500">
+                            Ref: {ev.txRef}
+                          </span>
+                          {ev.receivedLine && (
+                            <span className="text-[10px] text-slate-500">
+                              SIM: {ev.receivedLine}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-600 truncate max-w-2xl">
+                          {ev.rawText}
+                        </p>
+                      </div>
+
+                      {ev.status === 'MATCHED' && ev.matchedOrderId ? (
+                        <span className="font-mono text-[11px] font-bold text-emerald-700 shrink-0">
+                          → #{ev.matchedOrderId}
+                        </span>
+                      ) : ev.status === 'UNMATCHED' && unpaidOrders.length > 0 ? (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <select
+                            value={linkOrderChoice[ev.id] || ''}
+                            onChange={(e) =>
+                              setLinkOrderChoice((prev) => ({ ...prev, [ev.id]: e.target.value }))
+                            }
+                            className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px]"
+                          >
+                            <option value="">Chagua oda...</option>
+                            {unpaidOrders.map((o) => (
+                              <option key={o.id} value={o.id}>
+                                #{o.id.slice(-6)} · {o.customerName} ({formatTzs(o.totalAmountTzs)})
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={busyId === ev.id || !linkOrderChoice[ev.id]}
+                            onClick={() => void handleLinkPayment(ev.id)}
+                            className="px-2.5 py-1 rounded-lg bg-[#071942] hover:bg-[#0d2763] disabled:opacity-40 text-amber-300 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Link2 className="w-3 h-3" />
+                            <span>Unganisha</span>
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-xs text-[#071942] font-medium">
@@ -195,15 +571,28 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
         <div className="grid grid-cols-1 gap-4">
           {orders.map((order) => {
             const isBusy = busyId === order.id;
+            const isPaid = order.paymentStatus === 'PAID';
             return (
               <div
                 key={order.id}
-                className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:border-slate-300 transition-all space-y-4"
+                className={`bg-white rounded-2xl border p-5 shadow-sm transition-all space-y-4 ${
+                  isPaid ? 'border-emerald-300' : 'border-slate-200 hover:border-slate-300'
+                }`}
               >
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     <span className="font-display font-extrabold text-sm text-[#071942] bg-blue-50 px-3 py-1 rounded-lg border border-blue-100">
                       #{order.id}
+                    </span>
+                    <span
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 ${
+                        isPaid
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-amber-100 text-amber-800 border border-amber-200'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>{isPaid ? 'PAID (IMELIPIWA)' : 'UNPAID'}</span>
                     </span>
                     <div className="flex items-center gap-2 text-xs font-bold text-slate-700">
                       <User className="w-3.5 h-3.5 text-slate-400" />
@@ -236,18 +625,49 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                   </div>
                 </div>
 
+                {/* Captured Payment Evidence Banner */}
+                {isPaid && order.paymentProvider && (
+                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <strong className="text-emerald-800">Malipo yamethibitishwa (SMS Auto):</strong>
+                      <span className="font-bold">{order.paymentProvider}</span>
+                      {order.paidAmountTzs ? (
+                        <span className="font-mono font-extrabold">{formatTzs(order.paidAmountTzs)}</span>
+                      ) : null}
+                      {order.paymentRef && (
+                        <span className="font-mono text-[11px]">Ref: {order.paymentRef}</span>
+                      )}
+                      {order.paymentReceivedLine && (
+                        <span className="text-[11px]">SIM: {order.paymentReceivedLine}</span>
+                      )}
+                    </div>
+                    {order.paidAt && (
+                      <span className="text-[11px] text-emerald-700">
+                        {new Date(order.paidAt).toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 {/* Fulfillment & Items */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                   <div className="space-y-1.5 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                     <p className="font-bold text-slate-900 flex items-center gap-1.5">
                       <Truck className="w-4 h-4 text-[#071942]" />
-                      <span>Aina: {order.fulfillmentType === 'DELIVERY' ? 'Kuletewa (Delivery)' : 'Kufuata Dukani (Pickup)'}</span>
+                      <span>
+                        Aina:{' '}
+                        {order.fulfillmentType === 'DELIVERY'
+                          ? 'Kuletewa (Delivery)'
+                          : 'Kufuata Dukani (Pickup)'}
+                      </span>
                     </p>
                     {order.fulfillmentType === 'DELIVERY' && (
                       <>
                         <p className="text-slate-600 flex items-center gap-1">
                           <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <span>Anwani: {order.deliveryAddress || 'Haijawekwa'} ({order.deliveryDistanceKm} km)</span>
+                          <span>
+                            Anwani: {order.deliveryAddress || 'Haijawekwa'} ({order.deliveryDistanceKm} km)
+                          </span>
                         </p>
                         {order.isFreeDelivery && (
                           <p className="text-amber-700 font-bold flex items-center gap-1 mt-1">
@@ -264,7 +684,9 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                     <ul className="space-y-1">
                       {order.items.map((it, idx) => (
                         <li key={idx} className="flex justify-between text-slate-700">
-                          <span>{it.productName} x {it.quantity}</span>
+                          <span>
+                            {it.productName} x {it.quantity}
+                          </span>
                           <span className="font-bold">{formatTzs(it.totalPriceTzs)}</span>
                         </li>
                       ))}

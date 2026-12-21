@@ -57,6 +57,9 @@ import {
   listCustomerOrders,
   updateCustomerOrderStatus,
   deleteCustomerOrder,
+  listOrderPaymentEvents,
+  matchIncomingPaymentToCustomerOrder,
+  linkPaymentEventToOrder,
   type CustomerOrderItem,
   type CustomerOrder,
 } from '../db/sqliteStore.ts';
@@ -839,59 +842,106 @@ export function registerCommunityAndSpinRoutes(
     const provider = (hintProvider || parsed.provider).toUpperCase();
     const txRef = asStr(body.txRef).trim().toUpperCase() || parsed.txRef;
     const senderPhone = normalizePhone(body.senderPhone || parsed.senderPhone);
+    const senderName = asStr(body.senderName).trim() || parsed.senderName;
+    const receivedLine =
+      asStr(body.receivedLine || body.simNumber || body.recipientPhone).trim() ||
+      parsed.receivedLine;
     const amountTzs = Math.round(Number(body.amountTzs || parsed.amountTzs || 0));
+    const isBankProvider = ['NMB', 'CRDB', 'EQUITY'].includes(provider);
 
     try {
-      const result = processIncomingSpinPayment({
-        source: 'SMS_BRIDGE',
-        provider,
-        txRef,
-        senderPhone,
-        amountTzs,
-        rawText: rawText || `${provider} ${txRef} ${senderPhone} TZS ${amountTzs}`,
-      });
+      let spinResult: ReturnType<typeof processIncomingSpinPayment> | null = null;
+      if (!isBankProvider && !parsed.isDebit) {
+        spinResult = processIncomingSpinPayment({
+          source: 'SMS_BRIDGE',
+          provider,
+          txRef,
+          senderPhone,
+          amountTzs,
+          rawText: rawText || `${provider} ${txRef} ${senderPhone} TZS ${amountTzs}`,
+        });
 
-      if (result.matchedSpinGroup) {
-        appendMoneyAuditDirect({
-          userId: 'system-lipa-namba',
-          userName: 'Lipa Namba SMS Auto',
-          userRole: 'MANAGER',
-          branchId: 'ALL',
-          deviceId: 'sms-bridge',
-          action: 'LIPA_NAMBA_AUTO_MATCHED',
-          summary: `Auto-matched ${provider} ${txRef} (${formatTzs(amountTzs)}) -> ${result.matchedSpinApplication?.customerName} added to ${result.matchedSpinGroup.groupLabel}`,
-          severity: 'INFO',
-        });
+        if (spinResult.matchedSpinGroup) {
+          appendMoneyAuditDirect({
+            userId: 'system-lipa-namba',
+            userName: 'Lipa Namba SMS Auto',
+            userRole: 'MANAGER',
+            branchId: 'ALL',
+            deviceId: 'sms-bridge',
+            action: 'LIPA_NAMBA_AUTO_MATCHED',
+            summary: `Auto-matched ${provider} ${txRef} (${formatTzs(amountTzs)}) -> ${spinResult.matchedSpinApplication?.customerName} added to ${spinResult.matchedSpinGroup.groupLabel}`,
+            severity: 'INFO',
+          });
+          broadcastLiveEvent({
+            type: 'spin:updated',
+            groupId: spinResult.matchedSpinGroup.id,
+            serverTime: new Date().toISOString(),
+          });
+        } else if (spinResult.matchedAnimalRound) {
+          appendMoneyAuditDirect({
+            userId: 'system-lipa-namba',
+            userName: 'Lipa Namba SMS Auto',
+            userRole: 'MANAGER',
+            branchId: 'ALL',
+            deviceId: 'sms-bridge',
+            action: 'LIPA_NAMBA_AUTO_MATCHED',
+            summary: `Auto-matched ${provider} ${txRef} (${formatTzs(amountTzs)}) -> Animal bet ${spinResult.matchedAnimalBet?.betCode} confirmed in ${spinResult.matchedAnimalRound.roundLabel}`,
+            severity: 'INFO',
+          });
+          broadcastLiveEvent({
+            type: 'animal:updated',
+            roundId: spinResult.matchedAnimalRound.id,
+            serverTime: new Date().toISOString(),
+          });
+        }
+
         broadcastLiveEvent({
-          type: 'spin:updated',
-          groupId: result.matchedSpinGroup.id,
-          serverTime: new Date().toISOString(),
-        });
-      } else if (result.matchedAnimalRound) {
-        appendMoneyAuditDirect({
-          userId: 'system-lipa-namba',
-          userName: 'Lipa Namba SMS Auto',
-          userRole: 'MANAGER',
-          branchId: 'ALL',
-          deviceId: 'sms-bridge',
-          action: 'LIPA_NAMBA_AUTO_MATCHED',
-          summary: `Auto-matched ${provider} ${txRef} (${formatTzs(amountTzs)}) -> Animal bet ${result.matchedAnimalBet?.betCode} confirmed in ${result.matchedAnimalRound.roundLabel}`,
-          severity: 'INFO',
-        });
-        broadcastLiveEvent({
-          type: 'animal:updated',
-          roundId: result.matchedAnimalRound.id,
+          type: 'spin:payment_event',
+          event: spinResult.event,
           serverTime: new Date().toISOString(),
         });
       }
 
-      broadcastLiveEvent({
-        type: 'spin:payment_event',
-        event: result.event,
-        serverTime: new Date().toISOString(),
-      });
+      // If not matched to a spin lottery entry, attempt automatic Customer Order matching
+      let orderMatch: ReturnType<typeof matchIncomingPaymentToCustomerOrder> | null = null;
+      if (!spinResult?.matchedSpinGroup && !spinResult?.matchedAnimalRound) {
+        orderMatch = matchIncomingPaymentToCustomerOrder({
+          source: 'SMS_BRIDGE',
+          provider,
+          txRef,
+          senderPhone,
+          senderName,
+          receivedLine,
+          amountTzs,
+          rawText: rawText || `${provider} ${txRef} ${senderPhone} TZS ${amountTzs}`,
+          isDebit: parsed.isDebit,
+          explicitOrderCode: parsed.explicitOrderCode,
+        });
 
-      res.json(result);
+        if (orderMatch.matchedOrder) {
+          appendMoneyAuditDirect({
+            userId: 'system-order-sms',
+            userName: 'Bank/SIM SMS Auto-Pay',
+            userRole: 'MANAGER',
+            branchId: orderMatch.matchedOrder.branchId || 'ALL',
+            deviceId: `sms-bridge-${receivedLine || 'sim'}`,
+            action: 'ORDER_PAYMENT_AUTO_MATCHED',
+            summary: `Auto-marked Order ${orderMatch.matchedOrder.id} PAID via ${provider} (${receivedLine || 'N/A'}) Ref ${txRef} — ${formatTzs(amountTzs)}`,
+            severity: 'INFO',
+          });
+          broadcastLiveEvent({
+            type: 'order:updated',
+            orderId: orderMatch.matchedOrder.id,
+            paymentStatus: 'PAID',
+            serverTime: new Date().toISOString(),
+          });
+        }
+      }
+
+      res.json({
+        ...(spinResult || { duplicate: orderMatch?.duplicate || false }),
+        orderMatch,
+      });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Failed to process payment SMS.',
@@ -2109,6 +2159,92 @@ export function registerCommunityAndSpinRoutes(
     }
     const orders = listCustomerOrders(targetBranchIds);
     res.json({ orders });
+  });
+
+  app.get('/api/business/customer-orders/payment-events', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!isManagerOrOwner(actor) && actor.role !== 'CASHIER' && actor.role !== 'AUDITOR') {
+      res.status(403).json({ error: 'Huna ruhusa ya kuona kumbukumbu za malipo.' });
+      return;
+    }
+    const events = listOrderPaymentEvents(50);
+    res.json({ events });
+  });
+
+  app.post('/api/business/customer-orders/match-sms', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!isManagerOrOwner(actor) && actor.role !== 'CASHIER') {
+      res.status(403).json({ error: 'Huna ruhusa ya kuchakata SMS za malipo.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawText = asStr(body.rawText).trim();
+    const receivedLineHint = asStr(body.receivedLine).trim();
+    if (!rawText) {
+      res.status(400).json({ error: 'Tafadhali bandika ujumbe wa SMS ya malipo.' });
+      return;
+    }
+
+    const parsed = parseMobileMoneySms(rawText);
+    if (parsed.amountTzs <= 0 && !parsed.isDebit) {
+      res.status(400).json({ error: 'Imeshindwa kusoma kiasi (TZS/Tsh) kwenye SMS hii.' });
+      return;
+    }
+
+    try {
+      const result = matchIncomingPaymentToCustomerOrder({
+        source: 'MANUAL',
+        provider: parsed.provider,
+        txRef: parsed.txRef,
+        senderPhone: parsed.senderPhone,
+        senderName: parsed.senderName,
+        receivedLine: receivedLineHint || parsed.receivedLine,
+        amountTzs: parsed.amountTzs,
+        rawText,
+        isDebit: parsed.isDebit,
+        explicitOrderCode: parsed.explicitOrderCode,
+      });
+
+      if (result.matchedOrder) {
+        broadcastLiveEvent({
+          type: 'order:updated',
+          orderId: result.matchedOrder.id,
+          paymentStatus: 'PAID',
+          serverTime: new Date().toISOString(),
+        });
+      }
+
+      res.json({ ...result, parsed });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Imeshindwa kuchakata SMS.' });
+    }
+  });
+
+  app.post('/api/business/customer-orders/:id/link-payment', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!isManagerOrOwner(actor) && actor.role !== 'CASHIER') {
+      res.status(403).json({ error: 'Huna ruhusa ya kuunganisha malipo.' });
+      return;
+    }
+    const orderId = req.params.id;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const eventId = asStr(body.eventId).trim();
+    if (!eventId) {
+      res.status(400).json({ error: 'eventId inahitajika.' });
+      return;
+    }
+    try {
+      const result = linkPaymentEventToOrder(eventId, orderId);
+      broadcastLiveEvent({
+        type: 'order:updated',
+        orderId,
+        paymentStatus: 'PAID',
+        serverTime: new Date().toISOString(),
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Imeshindwa kuunganisha malipo.' });
+    }
   });
 
   app.post('/api/business/customer-orders/:id/status', requireAuth, (req: AuthedRequest, res) => {
