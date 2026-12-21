@@ -636,9 +636,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col lg:grid lg:grid-cols-12">
-      {/* Royal Blue Executive Brand Panel */}
-      <aside className="lg:col-span-5 bg-royal-950 text-white px-6 py-8 sm:px-10 lg:px-12 lg:py-12 flex flex-col justify-between">
-        <div>
+      {/* Royal Blue & Gold Executive Brand Panel */}
+      <aside className="lg:col-span-5 bg-gradient-to-b from-[#051330] via-[#071942] to-[#040e24] border-r border-amber-400/20 text-white px-6 py-8 sm:px-10 lg:px-12 lg:py-12 flex flex-col justify-between shadow-2xl relative overflow-hidden">
+        {/* Subtle Gold Shimmer Top Line */}
+        <div className="absolute top-0 inset-x-0 h-[2px] bg-gradient-to-r from-transparent via-amber-400 to-transparent opacity-80" />
+
+        <div className="relative z-10">
           {/* Festive Christmas / X-mas Greeting Banner */}
           <div className="mb-4 rounded-xl bg-gradient-to-r from-red-600 via-rose-600 to-emerald-600 p-3 text-white text-xs font-bold shadow-lg flex items-center justify-between gap-2 animate-pulse">
             <div className="flex items-center gap-2">
@@ -1113,14 +1116,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 <button
                   type="submit"
                   disabled={isSubmitting || isGoogleAuthBusy}
-                  className="w-full min-h-[48px] bg-royal-900 hover:bg-royal-800 disabled:opacity-60 text-white font-semibold text-sm rounded-xl px-5 py-3 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  className="w-full min-h-[48px] bg-gradient-to-r from-royal-950 via-royal-900 to-royal-950 hover:from-royal-900 hover:to-royal-800 border border-amber-400/40 text-amber-300 font-extrabold text-sm rounded-xl px-5 py-3 flex items-center justify-center gap-2 shadow-md shadow-royal-950/20 transition-all cursor-pointer disabled:opacity-60 active:scale-98"
                 >
                   <span>
                     {isSubmitting
                       ? 'Verifying Credentials...'
                       : 'Sign In to Workspace'}
                   </span>
-                  <ArrowRight className="w-4 h-4" />
+                  <ArrowRight className="w-4 h-4 text-amber-400" />
                 </button>
 
                 {/* Firebase Google Cloud Owner Persistence & 1-Click Restore */}

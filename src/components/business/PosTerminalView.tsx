@@ -1014,16 +1014,16 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
   return (
     <div className="space-y-4">
       {/* POS Top Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-2xl p-3 sm:p-4 no-print">
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-amber-200/50 rounded-2xl p-3 sm:p-4 shadow-xs no-print">
         <div className="flex flex-wrap items-center gap-2">
           {(['REGISTER', 'TICKETS', 'HISTORY'] as const).map((t) => (
             <button
               key={t}
               type="button"
               onClick={() => setTab(t)}
-              className={`min-h-[40px] px-3.5 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap ${
+              className={`min-h-[40px] px-4 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                 tab === t
-                  ? 'bg-royal-900 text-white'
+                  ? 'bg-gradient-to-r from-royal-950 to-royal-900 text-amber-300 border border-amber-400/40 shadow-xs'
                   : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
               }`}
             >
@@ -1703,9 +1703,9 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                 type="button"
                 disabled={cart.length === 0 || submitting}
                 onClick={openCheckoutModal}
-                className="min-h-[46px] px-3 rounded-xl bg-royal-900 hover:bg-royal-800 disabled:opacity-45 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="min-h-[46px] px-3 rounded-xl bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 disabled:opacity-45 text-royal-950 text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shadow-md shadow-amber-400/25 transition-all active:scale-98"
               >
-                <CheckCircle2 className="w-4 h-4 text-amber-400" />
+                <CheckCircle2 className="w-4 h-4 text-royal-950" />
                 <span>Charge {formatTzs(cartTotals.totalTzs)}</span>
               </button>
             </div>

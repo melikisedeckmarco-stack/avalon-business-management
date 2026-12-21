@@ -168,27 +168,33 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Executive Royal Blue Summary Banner */}
-      <section className="rounded-2xl bg-royal-950 text-white p-5 sm:p-7 shadow-sm">
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+      {/* Executive Royal Gold Summary Banner */}
+      <section className="rounded-3xl bg-gradient-to-br from-[#06183e] via-[#092257] to-[#040e26] border border-amber-400/35 text-white p-6 sm:p-8 shadow-xl relative overflow-hidden">
+        {/* Subtle Gold Shimmer Top Line */}
+        <div className="absolute top-0 inset-x-0 h-[2px] bg-gradient-to-r from-transparent via-amber-400 to-transparent opacity-80" />
+
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-5 relative z-10">
           <div>
-            <p className="text-xs font-medium text-amber-300">
-              {user.role === 'OWNER'
-                ? 'Owner Executive Overview'
-                : user.role === 'AUDITOR'
-                ? 'Auditor Read-Only Oversight'
-                : user.role === 'MANAGER'
-                ? 'Branch Manager Overview'
-                : 'Cashier Teller Shift'}
-              {' · '}
-              {selectedBranchId === 'ALL' && isOwnerOrAuditor
-                ? `All ${branches.length} Tanzania Branches`
-                : scopedBranches[0]?.name}
-            </p>
-            <h1 className="mt-1.5 font-display text-2xl sm:text-3xl font-bold tracking-tight text-white tabular-nums">
+            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-amber-400/15 border border-amber-400/30 text-amber-300 text-[11px] font-bold tracking-wide uppercase">
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+              <span>
+                {user.role === 'OWNER'
+                  ? 'Owner Executive Overview'
+                  : user.role === 'AUDITOR'
+                  ? 'Auditor Read-Only Oversight'
+                  : user.role === 'MANAGER'
+                  ? 'Branch Manager Overview'
+                  : 'Cashier Teller Shift'}
+                {' · '}
+                {selectedBranchId === 'ALL' && isOwnerOrAuditor
+                  ? `All ${branches.length} Tanzania Branches`
+                  : scopedBranches[0]?.name}
+              </span>
+            </div>
+            <h1 className="mt-3 font-display text-3xl sm:text-4xl lg:text-5xl font-black tracking-tight text-white tabular-nums drop-shadow-sm">
               {formatTzs(totalCash + totalFloat)}
             </h1>
-            <p className="mt-1 text-xs sm:text-sm text-blue-100/80">
+            <p className="mt-1.5 text-xs sm:text-sm text-blue-100/85 max-w-2xl leading-relaxed">
               {t(
                 'Mtaji Wote Uliopo (Fedha Taslimu + Float ya Simu na Benki · Bila Kamisheni Kadiriwa)',
                 'Available Liquidity (Derived from Opening Balances + Confirmed Transactions · Excludes Estimated Commissions)'
@@ -201,7 +207,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate('RECORD')}
-                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 font-semibold text-sm flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                className="min-h-[46px] px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-royal-950 font-extrabold text-sm flex items-center gap-2 shadow-lg shadow-amber-400/25 transition-all cursor-pointer whitespace-nowrap active:scale-98"
               >
                 <PlusCircle className="w-4 h-4" />
                 <span>{t('Rekodi Muamala', 'Record Transaction')}</span>
@@ -210,10 +216,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('REPORTS')}
-              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-medium text-sm flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+              className="min-h-[46px] px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-white font-semibold text-sm flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap"
             >
               <span>{t('Ripoti & Hesabu', 'Reports & Recon')}</span>
-              <ArrowRight className="w-4 h-4" />
+              <ArrowRight className="w-4 h-4 text-amber-300" />
             </button>
             {(
               [
@@ -398,16 +404,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
 
             <div className="space-y-3">
-              <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50/70 flex items-center justify-between gap-3">
+              <div className="p-4 rounded-2xl border border-amber-300/80 bg-gradient-to-r from-amber-50/95 via-amber-100/50 to-amber-50/95 shadow-xs flex items-center justify-between gap-3 transition-all hover:border-amber-400">
                 <div>
-                  <span className="text-xs font-bold text-royal-950">
-                    {t('Fedha Taslimu Mkononi (Physical Cash)', 'Physical Cash on Hand')}
+                  <span className="text-xs font-bold text-royal-950 flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-amber-500" />
+                    <span>{t('Fedha Taslimu Mkononi (Physical Cash)', 'Physical Cash on Hand')}</span>
                   </span>
-                  <div className="text-[11px] text-slate-600">
+                  <div className="text-[11px] text-slate-600 mt-0.5">
                     {t('Droo ya fedha taslimu tawi husika', 'Branch physical cash drawer')}
                   </div>
                 </div>
-                <div className="font-mono text-base font-bold text-royal-950 tabular-nums">
+                <div className="font-mono text-lg font-extrabold text-royal-950 tabular-nums">
                   {formatTzs(totalCash)}
                 </div>
               </div>

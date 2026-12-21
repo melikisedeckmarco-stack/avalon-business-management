@@ -578,9 +578,9 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
-      {/* Desktop Sidebar (Royal Blue, grouped cleanly) */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-royal-950 text-white z-30 no-print">
-        <div className="px-5 py-4 border-b border-white/10 shrink-0">
+      {/* Desktop Sidebar (Luxury Royal Navy & Gold Accent) */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-gradient-to-b from-[#051330] via-[#071942] to-[#040e24] text-white z-30 no-print border-r border-amber-400/15 shadow-xl">
+        <div className="px-5 py-4 border-b border-amber-400/20 bg-black/10 shrink-0">
           <BrandMark
             variant="light"
             title={brandTitle}
@@ -602,10 +602,10 @@ export const AppShell: React.FC<AppShellProps> = ({
                   key={mod.id}
                   type="button"
                   onClick={() => onSelectModule(mod.id)}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-medium transition-all duration-200 cursor-pointer whitespace-nowrap ${
                     active
-                      ? 'bg-amber-400 text-royal-950 font-semibold'
-                      : 'text-blue-100/90 hover:bg-white/10 hover:text-white'
+                      ? 'bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 text-royal-950 font-bold shadow-md shadow-amber-500/20 ring-1 ring-amber-300'
+                      : 'text-blue-100/85 hover:bg-white/10 hover:text-white'
                   }`}
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
@@ -647,9 +647,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                       key={item.id}
                       type="button"
                       onClick={() => onNavigate(item.id)}
-                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                         active
-                          ? 'bg-white/15 text-amber-300 font-semibold'
+                          ? 'bg-amber-400/20 text-amber-300 font-bold border-l-2 border-amber-400 shadow-xs'
                           : 'text-blue-100/80 hover:bg-white/10 hover:text-white'
                       }`}
                     >
@@ -667,9 +667,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                       key={item.id}
                       type="button"
                       onClick={() => onNavigateBiz(item.id)}
-                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                         active
-                          ? 'bg-white/15 text-amber-300 font-semibold'
+                          ? 'bg-amber-400/20 text-amber-300 font-bold border-l-2 border-amber-400 shadow-xs'
                           : 'text-blue-100/80 hover:bg-white/10 hover:text-white'
                       }`}
                     >
@@ -694,10 +694,10 @@ export const AppShell: React.FC<AppShellProps> = ({
                   key={mod.id}
                   type="button"
                   onClick={() => onSelectModule(mod.id)}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-medium transition-all duration-200 cursor-pointer whitespace-nowrap ${
                     active
-                      ? 'bg-amber-400 text-royal-950 font-semibold'
-                      : 'text-blue-100/90 hover:bg-white/10 hover:text-white'
+                      ? 'bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 text-royal-950 font-bold shadow-md shadow-amber-500/20 ring-1 ring-amber-300'
+                      : 'text-blue-100/85 hover:bg-white/10 hover:text-white'
                   }`}
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
@@ -846,8 +846,8 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 lg:pl-64 flex flex-col min-h-screen">
-        {/* Clean Single-Row Sticky Top Bar */}
-        <header className="sticky top-0 z-20 pt-safe bg-white/95 backdrop-blur-md border-b border-slate-200 no-print">
+        {/* Clean Single-Row Sticky Top Bar with Subtle Gold Accent Border */}
+        <header className="sticky top-0 z-20 pt-safe bg-white/95 backdrop-blur-md border-b border-amber-200/50 shadow-xs no-print">
           <div className="h-[52px] lg:h-16 px-3 sm:px-4 lg:px-8 flex items-center justify-between gap-2.5">
             {/* Left Zone: Mobile Back/Menu + Brand OR Desktop Back + Title + Context Selectors */}
             <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
@@ -1024,7 +1024,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <button
                     type="button"
                     onClick={() => onNavigate('RECORD')}
-                    className="min-h-[38px] lg:min-h-[36px] px-3 sm:px-4 rounded-lg bg-royal-900 hover:bg-royal-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    className="min-h-[38px] lg:min-h-[36px] px-3 sm:px-4 rounded-xl bg-gradient-to-r from-royal-950 to-royal-900 hover:from-royal-900 hover:to-royal-800 text-white border border-amber-400/40 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 shadow-sm transition-all"
                   >
                     <PlusCircle className="w-4 h-4 text-amber-400 shrink-0" />
                     <span className="hidden sm:inline">{t('Muamala Mpya', 'Record Transaction')}</span>
@@ -1038,7 +1038,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <button
                     type="button"
                     onClick={() => onNavigateBiz('POS')}
-                    className="min-h-[38px] lg:min-h-[36px] px-3 sm:px-4 rounded-lg bg-royal-900 hover:bg-royal-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    className="min-h-[38px] lg:min-h-[36px] px-3 sm:px-4 rounded-xl bg-gradient-to-r from-royal-950 to-royal-900 hover:from-royal-900 hover:to-royal-800 text-white border border-amber-400/40 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 shadow-sm transition-all"
                   >
                     <ShoppingCart className="w-4 h-4 text-amber-400 shrink-0" />
                     <span className="hidden sm:inline">{t('Fungua POS', 'Open POS Register')}</span>
@@ -1153,7 +1153,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Fixed Mobile Bottom Tab Bar — Always present across ALL modules */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe no-print"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-gradient-to-t from-[#040e24] via-[#06183e] to-[#071942] backdrop-blur-md border-t border-amber-400/25 shadow-2xl pb-safe no-print"
       >
         <div
           className={`grid h-14 items-stretch ${
@@ -1175,12 +1175,12 @@ export const AppShell: React.FC<AppShellProps> = ({
                 onClick={tab.onClick}
                 className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 px-1 transition-colors cursor-pointer ${
                   tab.active
-                    ? 'text-royal-950 font-bold'
-                    : 'text-slate-500 active:text-royal-900'
+                    ? 'text-amber-400 font-bold'
+                    : 'text-slate-400 active:text-amber-300'
                 }`}
               >
                 {tab.active && (
-                  <span className="w-6 h-0.5 rounded-full bg-amber-500 mb-0.5" aria-hidden="true" />
+                  <span className="w-6 h-0.5 rounded-full bg-gradient-to-r from-amber-400 to-amber-300 mb-0.5 shadow-xs" aria-hidden="true" />
                 )}
                 <div className="relative flex items-center justify-center">
                   <Icon className="w-5 h-5" />
@@ -1202,12 +1202,12 @@ export const AppShell: React.FC<AppShellProps> = ({
             onClick={() => setMobileMenuOpen(true)}
             className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 px-1 transition-colors cursor-pointer ${
               mobileMenuOpen
-                ? 'text-royal-950 font-bold'
-                : 'text-slate-500 active:text-royal-900'
+                ? 'text-amber-400 font-bold'
+                : 'text-slate-400 active:text-amber-300'
             }`}
           >
             {mobileMenuOpen && (
-              <span className="w-6 h-0.5 rounded-full bg-amber-500 mb-0.5" aria-hidden="true" />
+              <span className="w-6 h-0.5 rounded-full bg-gradient-to-r from-amber-400 to-amber-300 mb-0.5 shadow-xs" aria-hidden="true" />
             )}
             <div className="relative flex items-center justify-center">
               <Menu className="w-5 h-5" />

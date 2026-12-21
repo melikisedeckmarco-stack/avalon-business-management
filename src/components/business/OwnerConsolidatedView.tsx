@@ -114,20 +114,23 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
       {/* Executive Header + Date Filter */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wider text-amber-700">
-            {t(
-              'AVALON INVESTMENT · Muhtasari Mkuu wa Kundi la Biashara',
-              'AVALON INVESTMENT · Group Consolidated Executive Overview'
-            )}
-            {demoModeAllowed ? t(' (MAJARIBIO)', ' (DEMO)') : ''}
-          </p>
-          <h1 className="font-display text-2xl font-bold text-royal-950 mt-1">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-800 text-xs font-bold uppercase tracking-wider">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+            <span>
+              {t(
+                'AVALON INVESTMENT · Muhtasari Mkuu wa Kundi la Biashara',
+                'AVALON INVESTMENT · Group Consolidated Executive Overview'
+              )}
+              {demoModeAllowed ? t(' (MAJARIBIO)', ' (DEMO)') : ''}
+            </span>
+          </div>
+          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-royal-950 mt-2 tracking-tight">
             {t(
               'Kituo Kikuu: Huduma za Fedha + Biashara Zote',
               'Money Services + Multi-Business Command Center'
             )}
           </h1>
-          <p className="text-sm text-slate-600 mt-1">
+          <p className="text-sm text-slate-600 mt-1 max-w-2xl leading-relaxed">
             {t(
               'Usimamizi wa pamoja wa mawakala wa fedha na kila biashara huru ya rejareja au huduma.',
               'Unified oversight across agency float operations and every independent retail/service business.'
@@ -136,15 +139,15 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start">
-          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-xs">
             {(['TODAY', '7D', '30D', 'ALL'] as const).map((p) => (
               <button
                 key={p}
                 type="button"
                 onClick={() => setDatePreset(p)}
-                className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`min-h-[38px] px-3.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                   datePreset === p
-                    ? 'bg-royal-900 text-white'
+                    ? 'bg-gradient-to-r from-royal-950 to-royal-900 text-amber-300 shadow-sm border border-amber-400/30'
                     : 'text-slate-600 hover:bg-slate-50'
                 }`}
               >
@@ -186,9 +189,9 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
                   setDigestSending(null);
                   setDigestNotice({ type: res.ok ? 'ok' : 'err', msg: res.notice });
                 }}
-                className={`min-h-[42px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60 ${btn.cls}`}
+                className={`min-h-[42px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60 shadow-xs ${btn.cls}`}
               >
-                <Icon className="w-4 h-4" />
+                <Icon className="w-4 h-4 text-amber-400" />
                 <span>{digestSending === btn.ch ? t('Inatuma...', 'Sending...') : btn.label}</span>
               </button>
             );
@@ -208,9 +211,10 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
         </div>
       )}
 
-      {/* Financial Isolation Notice */}
-      <div className="rounded-2xl bg-royal-950 text-white p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div className="flex items-start gap-3">
+      {/* Financial Isolation Notice (Luxury Royal Navy & Gold Card) */}
+      <div className="rounded-3xl bg-gradient-to-br from-[#06183e] via-[#092257] to-[#040e26] border border-amber-400/35 text-white p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 shadow-xl relative overflow-hidden">
+        <div className="absolute top-0 inset-x-0 h-[2px] bg-gradient-to-r from-transparent via-amber-400 to-transparent opacity-80" />
+        <div className="flex items-start gap-3 relative z-10">
           <ShieldCheck className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
           <div className="text-xs sm:text-sm text-blue-100 leading-relaxed">
             <strong className="text-white">{t('Mgawanyo Madhubuti wa Hesabu:', 'Strict Ledger Separation Enforced:')}</strong>{' '}
@@ -220,11 +224,11 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
             )}
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0 relative z-10">
           <button
             type="button"
             onClick={() => onSwitchToMoney('DASHBOARD')}
-            className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+            className="min-h-[40px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-white whitespace-nowrap cursor-pointer transition-all"
           >
             {t('Huduma za Fedha', 'Money Services')}
           </button>
@@ -234,7 +238,7 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
               onClick={() =>
                 onSwitchToBusiness(businessState.businesses[0].id, 'POS')
               }
-              className="min-h-[40px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-xs font-bold text-royal-950 whitespace-nowrap cursor-pointer"
+              className="min-h-[40px] px-3.5 rounded-xl bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-xs font-bold text-royal-950 whitespace-nowrap cursor-pointer shadow-md shadow-amber-500/20 transition-all"
             >
               {t('Biashara POS', 'Business POS')}
             </button>
@@ -242,14 +246,14 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
           <button
             type="button"
             onClick={() => onSetModule('HOTSPOT_WIFI')}
-            className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+            className="min-h-[40px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-white whitespace-nowrap cursor-pointer transition-all"
           >
             Wi-Fi Hotspot
           </button>
           <button
             type="button"
             onClick={() => onSetModule('MESSAGING_CENTER')}
-            className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+            className="min-h-[40px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-white whitespace-nowrap cursor-pointer transition-all"
           >
             {t('Ujumbe & Outbox', 'Messaging & Outbox')}
           </button>
