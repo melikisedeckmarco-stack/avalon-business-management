@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
   Store,
   ShoppingBag,
+  ShoppingCart,
   MapPin,
   Phone,
   User,
@@ -14,49 +15,177 @@ import {
   Trash2,
   Sparkles,
   CreditCard,
+  Search,
+  Calculator,
 } from 'lucide-react';
 import { formatTzs } from '../utils/formatters';
 import { useLanguage } from '../i18n';
 import { BankAndMobilePaymentHub } from './BankAndMobilePaymentHub';
 
+interface BusinessItem {
+  id: string;
+  name: string;
+  industry?: string;
+  allowNegativeStock: boolean;
+}
+
 interface BranchItem {
   id: string;
   name: string;
+  code?: string;
   region: string;
   address: string;
   businessId?: string;
-  type: 'money' | 'business';
+  businessName?: string;
+  type: 'business';
+}
+
+interface CategoryItem {
+  id: string;
+  businessId: string;
+  name: string;
+}
+
+interface ProductVariantItem {
+  id: string;
+  name: string;
+  sku: string;
+  priceTzs: number;
+}
+
+interface ProductModifierItem {
+  id: string;
+  name: string;
+  priceDeltaTzs: number;
+}
+
+interface InventoryItem {
+  businessId: string;
+  branchId: string;
+  productId: string;
+  variantId: string | null;
+  quantityOnHand: number;
 }
 
 interface ProductItem {
   id: string;
-  businessId?: string;
-  branchId?: string | null;
-  name: string;
+  businessId: string;
   categoryId?: string;
+  name: string;
   sku?: string;
+  imageUrl?: string;
   sellingPriceTzs: number;
-  stockQuantity: number;
+  unitOfMeasure: string;
+  minStockLevel: number;
+  taxable?: boolean;
+  taxRatePct?: number;
+  trackStock: boolean;
+  variants: ProductVariantItem[];
+  modifiers: ProductModifierItem[];
 }
 
 interface CartLineItem {
+  key: string;
   product: ProductItem;
+  variant: ProductVariantItem | null;
+  modifiers: ProductModifierItem[];
   quantity: number;
+  unitPriceTzs: number;
 }
 
 interface PublicStorefrontModalProps {
   onClose: () => void;
 }
 
+interface QtyInputProps {
+  value: number;
+  unit: string;
+  onCommit: (nextQty: number) => void;
+}
+
+const QtyInput: React.FC<QtyInputProps> = ({ value, unit, onCommit }) => {
+  const [draft, setDraft] = useState(String(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(String(value));
+    }
+  }, [value, focused]);
+
+  return (
+    <input
+      type="number"
+      step="any"
+      min={0.01}
+      aria-label={`Idadi (${unit})`}
+      value={focused ? draft : String(value)}
+      onFocus={() => {
+        setFocused(true);
+        setDraft(String(value));
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          onCommit(Number(parsed.toFixed(4)));
+        }
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const parsed = Number(draft);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          const rounded = Number(parsed.toFixed(4));
+          onCommit(rounded);
+          setDraft(String(rounded));
+        } else {
+          setDraft(String(value));
+        }
+      }}
+      className="w-16 h-8 px-1.5 rounded-lg border border-slate-300 text-center font-mono font-bold tabular-nums text-xs text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#071942]"
+    />
+  );
+};
+
+function makeLineKey(
+  productId: string,
+  variantId: string | null,
+  modifiers: ProductModifierItem[]
+): string {
+  const modKey = modifiers
+    .map((m) => m.id)
+    .sort()
+    .join(',');
+  return `${productId}::${variantId || 'BASE'}::${modKey}`;
+}
+
+function formatLineLabel(line: CartLineItem): string {
+  const parts: string[] = [line.product.name];
+  if (line.variant) parts.push(`(${line.variant.name})`);
+  if (line.modifiers.length > 0) {
+    parts.push(`[+${line.modifiers.map((m) => m.name).join(', ')}]`);
+  }
+  return parts.join(' ');
+}
+
 export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ onClose }) => {
   const { t } = useLanguage();
+  const [businesses, setBusinesses] = useState<BusinessItem[]>([]);
   const [branches, setBranches] = useState<BranchItem[]>([]);
+  const [categories, setCategories] = useState<CategoryItem[]>([]);
   const [products, setProducts] = useState<ProductItem[]>([]);
+  const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [selectedBranchId, setSelectedBranchId] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
+  const [search, setSearch] = useState<string>('');
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>('ALL');
+
   const [cart, setCart] = useState<CartLineItem[]>([]);
+  const [mobileCartOpen, setMobileCartOpen] = useState<boolean>(false);
+
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
   const [fulfillmentType, setFulfillmentType] = useState<'DELIVERY' | 'PICKUP'>('DELIVERY');
@@ -66,15 +195,36 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
   const [successOrder, setSuccessOrder] = useState<any | null>(null);
   const [showPaymentChannels, setShowPaymentChannels] = useState<boolean>(false);
 
+  // Variant / modifier picker modal (matching PosTerminalView)
+  const [pickerProduct, setPickerProduct] = useState<ProductItem | null>(null);
+  const [pickerVariantId, setPickerVariantId] = useState<string | null>(null);
+  const [pickerModifiers, setPickerModifiers] = useState<string[]>([]);
+
+  // Dose & Quick Quantity Calculator Modal (matching PosTerminalView)
+  const [doseModal, setDoseModal] = useState<{
+    product: ProductItem;
+    variant: ProductVariantItem | null;
+    modifiers: ProductModifierItem[];
+    lineKey?: string;
+    unitPrice: number;
+    initialQty: number;
+  } | null>(null);
+  const [doseMode, setDoseMode] = useState<'BY_QTY' | 'BY_AMOUNT'>('BY_QTY');
+  const [doseQtyInput, setDoseQtyInput] = useState<string>('10');
+  const [doseAmountInput, setDoseAmountInput] = useState<string>('1000');
+
   useEffect(() => {
     let active = true;
     void fetch('/api/public/storefront/data')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (active && data) {
-          setBranches(data.branches || []);
-          setProducts(data.products || []);
-          if (data.branches && data.branches.length > 0) {
+          setBusinesses(Array.isArray(data.businesses) ? data.businesses : []);
+          setBranches(Array.isArray(data.branches) ? data.branches : []);
+          setCategories(Array.isArray(data.categories) ? data.categories : []);
+          setProducts(Array.isArray(data.products) ? data.products : []);
+          setInventory(Array.isArray(data.inventory) ? data.inventory : []);
+          if (Array.isArray(data.branches) && data.branches.length > 0) {
             setSelectedBranchId(data.branches[0].id);
           }
         }
@@ -90,47 +240,188 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
     };
   }, []);
 
-  const selectedBranch = branches.find((b) => b.id === selectedBranchId);
-
-  const branchProducts = products.filter(
-    (p) => !selectedBranchId || !p.branchId || p.branchId === selectedBranchId
+  const selectedBranch = useMemo(
+    () => branches.find((b) => b.id === selectedBranchId) || null,
+    [branches, selectedBranchId]
   );
 
-  const addToCart = (product: ProductItem) => {
+  const selectedBusiness = useMemo(
+    () => businesses.find((biz) => biz.id === selectedBranch?.businessId) || null,
+    [businesses, selectedBranch]
+  );
+
+  const handleBranchChange = (nextBranchId: string) => {
+    if (nextBranchId === selectedBranchId) return;
+    setSelectedBranchId(nextBranchId);
+    setSelectedCategoryId('ALL');
+    setSearch('');
+    // Reset cart if switching to a different business store
+    const nextBranch = branches.find((b) => b.id === nextBranchId);
+    if (nextBranch?.businessId !== selectedBranch?.businessId) {
+      setCart([]);
+    }
+    setError(null);
+  };
+
+  const getBranchQty = (productId: string, variantId: string | null): number => {
+    if (!selectedBranchId) return 0;
+    const hit = inventory.find(
+      (inv) =>
+        inv.branchId === selectedBranchId &&
+        inv.productId === productId &&
+        (inv.variantId || null) === (variantId || null)
+    );
+    return hit ? Number(hit.quantityOnHand || 0) : 0;
+  };
+
+  const getOtherBranchesQty = (productId: string): number => {
+    if (!selectedBranch?.businessId) return 0;
+    return inventory
+      .filter(
+        (inv) =>
+          inv.businessId === selectedBranch.businessId &&
+          inv.branchId !== selectedBranchId &&
+          inv.productId === productId &&
+          inv.quantityOnHand > 0
+      )
+      .reduce((sum, inv) => sum + Number(inv.quantityOnHand || 0), 0);
+  };
+
+  const bizCategories = useMemo(() => {
+    if (!selectedBranch?.businessId) return categories;
+    return categories.filter((c) => c.businessId === selectedBranch.businessId);
+  }, [categories, selectedBranch]);
+
+  const bizProducts = useMemo(() => {
+    if (!selectedBranch?.businessId) return products;
+    return products.filter((p) => p.businessId === selectedBranch.businessId);
+  }, [products, selectedBranch]);
+
+  const filteredProducts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return bizProducts.filter((p) => {
+      if (selectedCategoryId !== 'ALL' && p.categoryId !== selectedCategoryId) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        (p.sku || '').toLowerCase().includes(q)
+      );
+    });
+  }, [bizProducts, selectedCategoryId, search]);
+
+  const addProductToCart = (
+    product: ProductItem,
+    variant: ProductVariantItem | null,
+    modifiers: ProductModifierItem[],
+    qtyToAdd = 1
+  ) => {
+    const basePrice = variant ? Number(variant.priceTzs) : Number(product.sellingPriceTzs);
+    const modTotal = modifiers.reduce((s, m) => s + Number(m.priceDeltaTzs || 0), 0);
+    const unitPriceTzs = basePrice + modTotal;
+    const key = makeLineKey(product.id, variant?.id || null, modifiers);
+    const roundedQty = Math.max(0.01, Number(qtyToAdd.toFixed(4)));
+
     setCart((prev) => {
-      const existing = prev.find((item) => item.product.id === product.id);
+      const existing = prev.find((item) => item.key === key);
       if (existing) {
         return prev.map((item) =>
-          item.product.id === product.id
-            ? { ...item, quantity: item.quantity + 1 }
+          item.key === key
+            ? { ...item, quantity: Number((item.quantity + roundedQty).toFixed(4)) }
             : item
         );
       }
-      return [...prev, { product, quantity: 1 }];
+      return [...prev, { key, product, variant, modifiers, quantity: roundedQty, unitPriceTzs }];
     });
   };
 
-  const updateQuantity = (productId: string, delta: number) => {
+  const setLineQuantity = (key: string, nextQty: number) => {
+    if (nextQty <= 0) {
+      setCart((prev) => prev.filter((item) => item.key !== key));
+      return;
+    }
+    const rounded = Number(nextQty.toFixed(4));
     setCart((prev) =>
-      prev
-        .map((item) => {
-          if (item.product.id === productId) {
-            const nextQty = item.quantity + delta;
-            return nextQty > 0 ? { ...item, quantity: nextQty } : null;
-          }
-          return item;
-        })
-        .filter(Boolean) as CartLineItem[]
+      prev.map((item) => (item.key === key ? { ...item, quantity: rounded } : item))
     );
   };
 
-  const removeFromCart = (productId: string) => {
-    setCart((prev) => prev.filter((item) => item.product.id !== productId));
+  const removeFromCart = (key: string) => {
+    setCart((prev) => prev.filter((item) => item.key !== key));
   };
 
+  const handleProductClick = (product: ProductItem) => {
+    if (product.variants.length > 0 || product.modifiers.length > 0) {
+      setPickerProduct(product);
+      setPickerVariantId(product.variants[0]?.id || null);
+      setPickerModifiers([]);
+      return;
+    }
+    addProductToCart(product, null, [], 1);
+  };
+
+  const openDoseModalForProduct = (product: ProductItem) => {
+    const defaultVariant = product.variants[0] || null;
+    const unitPrice = defaultVariant ? defaultVariant.priceTzs : product.sellingPriceTzs;
+    setDoseModal({
+      product,
+      variant: defaultVariant,
+      modifiers: [],
+      unitPrice,
+      initialQty: 1,
+    });
+    setDoseMode('BY_QTY');
+    setDoseQtyInput('1');
+    setDoseAmountInput(String(Math.round(unitPrice)));
+  };
+
+  const openDoseModalForCartLine = (line: CartLineItem) => {
+    setDoseModal({
+      product: line.product,
+      variant: line.variant,
+      modifiers: line.modifiers,
+      lineKey: line.key,
+      unitPrice: line.unitPriceTzs,
+      initialQty: line.quantity,
+    });
+    setDoseMode('BY_QTY');
+    setDoseQtyInput(String(line.quantity));
+    setDoseAmountInput(String(Math.round(line.quantity * line.unitPriceTzs)));
+  };
+
+  const commitDoseModal = () => {
+    if (!doseModal) return;
+    let finalQty = 1;
+    if (doseMode === 'BY_QTY') {
+      const q = Number(doseQtyInput);
+      finalQty = Number.isFinite(q) && q > 0 ? Number(q.toFixed(4)) : 1;
+    } else {
+      const a = Number(doseAmountInput);
+      if (Number.isFinite(a) && a > 0 && doseModal.unitPrice > 0) {
+        finalQty = Math.max(0.01, Number((a / doseModal.unitPrice).toFixed(4)));
+      }
+    }
+
+    if (doseModal.lineKey) {
+      setLineQuantity(doseModal.lineKey, finalQty);
+    } else {
+      addProductToCart(doseModal.product, doseModal.variant, doseModal.modifiers, finalQty);
+    }
+    setDoseModal(null);
+  };
+
+  const getProductQtyInCart = (productId: string): number =>
+    cart
+      .filter((item) => item.product.id === productId)
+      .reduce((sum, item) => sum + item.quantity, 0);
+
   const itemsTotalTzs = cart.reduce(
-    (sum, item) => sum + item.quantity * item.product.sellingPriceTzs,
+    (sum, item) => sum + Math.round(item.quantity * item.unitPriceTzs),
     0
+  );
+  const totalUnitsInCart = Number(
+    cart.reduce((sum, item) => sum + item.quantity, 0).toFixed(2)
   );
 
   const isDelivery = fulfillmentType === 'DELIVERY';
@@ -163,10 +454,10 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
         businessId: selectedBranch?.businessId || undefined,
         items: cart.map((item) => ({
           productId: item.product.id,
-          productName: item.product.name,
+          productName: formatLineLabel(item),
           quantity: item.quantity,
-          unitPriceTzs: item.product.sellingPriceTzs,
-          totalPriceTzs: item.quantity * item.product.sellingPriceTzs,
+          unitPriceTzs: item.unitPriceTzs,
+          totalPriceTzs: Math.round(item.quantity * item.unitPriceTzs),
         })),
       };
 
@@ -183,6 +474,7 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
 
       setSuccessOrder(data.order);
       setCart([]);
+      setMobileCartOpen(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Imeshindwa kutuma oda.');
     } finally {
@@ -190,37 +482,56 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
     }
   };
 
+  const allowNegativeStock = selectedBusiness?.allowNegativeStock ?? true;
+
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
-      <div className="bg-white rounded-2xl shadow-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden border border-slate-200">
+    <div className="fixed inset-0 z-50 bg-slate-900/80 backdrop-blur-sm flex items-center justify-center p-1.5 sm:p-4 overflow-hidden">
+      <div className="bg-slate-50 rounded-2xl shadow-2xl max-w-7xl w-full h-[96vh] sm:h-[94vh] flex flex-col overflow-hidden border border-slate-200">
         {/* Header */}
-        <div className="bg-[#071942] text-white px-5 py-4 flex items-center justify-between border-b border-amber-400/20 shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center text-amber-300">
+        <div className="bg-[#071942] text-white px-4 sm:px-5 py-3 flex items-center justify-between border-b border-amber-400/20 shrink-0 gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center text-amber-300 shrink-0">
               <Store className="w-5 h-5" />
             </div>
-            <div>
-              <h2 className="font-display font-bold text-base sm:text-lg text-amber-300">
-                {t('Duka la Mtandaoni (Storefront)', 'Online Storefront & Ordering')}
+            <div className="min-w-0">
+              <h2 className="font-display font-bold text-sm sm:text-lg text-amber-300 truncate">
+                {t('Duka la Mtandaoni — Chagua Duka & Bidhaa', 'Online Storefront — POS View')}
               </h2>
-              <p className="text-xs text-blue-200">
-                {t('Chagua duka, agiza bidhaa na uletewe au uchukue mwenyewe', 'Select store branch, browse products and order')}
+              <p className="text-[11px] sm:text-xs text-blue-200 truncate">
+                {t(
+                  'Chagua duka, bonyeza box ya bidhaa au "Dose / Idadi" kisha weka oda',
+                  'Select a store, tap product boxes or "Dose / Idadi", then place order'
+                )}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {!successOrder && !loading && (
+              <button
+                type="button"
+                onClick={() => setMobileCartOpen((prev) => !prev)}
+                className="lg:hidden h-9 px-3 rounded-xl bg-amber-400 text-[#071942] font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <ShoppingCart className="w-4 h-4" />
+                <span>{totalUnitsInCart}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Funga dirisha"
+              className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Content Body */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+        <div className="flex-1 overflow-y-auto p-3 sm:p-5">
           {successOrder ? (
-            <div className="py-4 sm:py-6 space-y-6">
+            <div className="py-4 sm:py-6 space-y-6 max-w-3xl mx-auto">
               <div className="text-center space-y-3 max-w-xl mx-auto">
                 <div className="w-14 h-14 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
                   <CheckCircle2 className="w-8 h-8" />
@@ -229,8 +540,11 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
                   Oda Yako Imepokewa Mafanikio!
                 </h3>
                 <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                  Namba ya Oda: <strong className="text-emerald-700 font-mono">#{successOrder.id}</strong>. Mhudumu wa duka ataikagua na kukutumia SMS kwenye namba{' '}
-                  <strong className="text-slate-900">{successOrder.customerPhone}</strong>. Unaweza kulipia sasa kupitia benki au simu hapa chini (jina: <strong>MERKISEDECK</strong>).
+                  Namba ya Oda:{' '}
+                  <strong className="text-emerald-700 font-mono">#{successOrder.id}</strong>. Mhudumu
+                  wa duka ataikagua na kukutumia SMS kwenye namba{' '}
+                  <strong className="text-slate-900">{successOrder.customerPhone}</strong>. Unaweza
+                  kulipia sasa kupitia benki au simu hapa chini (jina: <strong>MERKISEDECK</strong>).
                 </p>
                 {successOrder.isFreeDelivery && (
                   <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 font-bold flex items-center justify-center gap-2">
@@ -240,7 +554,7 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
                 )}
               </div>
 
-              <div className="bg-slate-50 p-4 sm:p-5 rounded-2xl border border-slate-200">
+              <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200">
                 <BankAndMobilePaymentHub
                   amountTzs={Number(successOrder.totalAmountTzs || 0)}
                   orderRef={String(successOrder.id || '').slice(-6)}
@@ -259,131 +573,387 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
               </div>
             </div>
           ) : loading ? (
-            <div className="py-16 text-center text-slate-500 font-medium">
+            <div className="py-20 text-center text-slate-500 font-medium text-sm">
               Inapakia maduka na bidhaa...
             </div>
+          ) : branches.length === 0 ? (
+            <div className="py-16 text-center max-w-md mx-auto space-y-2">
+              <Store className="w-10 h-10 text-slate-300 mx-auto" />
+              <h3 className="font-display font-bold text-base text-slate-800">
+                Hakuna Duka Lililosajiliwa Bado
+              </h3>
+              <p className="text-xs text-slate-500">
+                Ukurasa huu ni wa maduka na store pekee. Tafadhali rudi baadaye mara maduka
+                yatakaposajiliwa.
+              </p>
+            </div>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              {/* Left Column: Branch selector & Products */}
-              <div className="lg:col-span-7 space-y-5">
-                {error && (
-                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium flex items-center gap-2">
+            <div className="space-y-4">
+              {error && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
                     <AlertCircle className="w-4 h-4 shrink-0" />
                     <span>{error}</span>
                   </div>
-                )}
-
-                {/* Branch Selector */}
-                <div className="space-y-2">
-                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
-                    1. Chagua Duka / Tawi (Store Branch)
-                  </label>
-                  <select
-                    value={selectedBranchId}
-                    onChange={(e) => setSelectedBranchId(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-medium bg-white focus:ring-2 focus:ring-[#071942] outline-none"
+                  <button
+                    type="button"
+                    onClick={() => setError(null)}
+                    className="p-1 hover:opacity-70 cursor-pointer"
                   >
-                    {branches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name} ({b.region}) - {b.address}
-                      </option>
-                    ))}
-                  </select>
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
+              )}
 
-                {/* Products Grid */}
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-display font-bold text-sm text-slate-800">
-                      2. Bidhaa Zinazopatikana ({branchProducts.length})
-                    </h3>
+              {/* Step 1: POS-style Store / Branch Selector Header Bar */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-3 sm:p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    1. Chagua Duka / Tawi
                   </div>
-
-                  {branchProducts.length === 0 ? (
-                    <div className="p-8 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-200 text-slate-500 text-xs font-medium">
-                      Hakuna bidhaa zilizopatikana kwenye duka hili kwa sasa.
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[380px] overflow-y-auto pr-1">
-                      {branchProducts.map((p) => (
-                        <div
-                          key={p.id}
-                          className="bg-slate-50 hover:bg-white p-3.5 rounded-xl border border-slate-200 hover:border-[#071942]/40 transition-all flex flex-col justify-between gap-2 shadow-sm"
-                        >
-                          <div>
-                            <h4 className="font-bold text-slate-900 text-sm truncate">{p.name}</h4>
-                            <p className="text-xs text-emerald-700 font-extrabold mt-0.5">
-                              {formatTzs(p.sellingPriceTzs)}
-                            </p>
-                            <p className="text-[11px] text-slate-500 mt-1">
-                              Stoku: {p.stockQuantity} {p.sku ? `| SKU: ${p.sku}` : ''}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => addToCart(p)}
-                            className="w-full py-2 rounded-lg bg-[#071942] hover:bg-[#0b2459] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>Weka Kikosini</span>
-                          </button>
-                        </div>
-                      ))}
+                  <div className="font-display font-bold text-sm sm:text-base text-[#071942] truncate">
+                    {selectedBranch
+                      ? `${selectedBranch.businessName ? `${selectedBranch.businessName} — ` : ''}${selectedBranch.name}`
+                      : 'Hakuna duka lililochaguliwa'}
+                  </div>
+                  {selectedBranch && (
+                    <div className="text-[11px] text-slate-500 truncate">
+                      {selectedBranch.region} · {selectedBranch.address}
                     </div>
                   )}
                 </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Chagua Duka"
+                    value={selectedBranchId}
+                    onChange={(e) => handleBranchChange(e.target.value)}
+                    className="h-10 px-3 rounded-xl border border-slate-300 bg-slate-50 text-xs sm:text-sm font-semibold text-[#071942] focus:outline-none focus:ring-2 focus:ring-[#071942] max-w-full"
+                  >
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.businessName ? `${b.businessName} · ` : ''}
+                        {b.name}
+                        {b.region ? ` (${b.region})` : ''}
+                      </option>
+                    ))}
+                  </select>
+
+                  <span className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold whitespace-nowrap">
+                    {bizProducts.length} Bidhaa
+                  </span>
+                </div>
               </div>
 
-              {/* Right Column: Cart & Checkout Form */}
-              <div className="lg:col-span-5 bg-slate-50 p-4 sm:p-5 rounded-2xl border border-slate-200 flex flex-col justify-between space-y-4">
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-                    <h3 className="font-display font-bold text-sm text-slate-900 flex items-center gap-2">
-                      <ShoppingBag className="w-4 h-4 text-[#071942]" />
-                      <span>Kikapu Chako ({cart.reduce((s, i) => s + i.quantity, 0)})</span>
-                    </h3>
+              {/* POS Main Layout: Left Product Grid Boxes | Right Ticket / Cart & Checkout */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                {/* LEFT COLUMN: Search, Category Chips & POS Boxed Product Grid */}
+                <div className="lg:col-span-7 xl:col-span-8 space-y-3">
+                  {/* Search & Category Chips */}
+                  <div className="bg-white border border-slate-200 rounded-2xl p-3 space-y-2.5">
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                        placeholder="Tafuta jina la bidhaa au SKU..."
+                        className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#071942]"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCategoryId('ALL')}
+                        className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                          selectedCategoryId === 'ALL'
+                            ? 'bg-[#071942] text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        Zote ({bizProducts.length})
+                      </button>
+                      {bizCategories.map((cat) => (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => setSelectedCategoryId(cat.id)}
+                          className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                            selectedCategoryId === cat.id
+                              ? 'bg-[#071942] text-white'
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                          }`}
+                        >
+                          {cat.name}
+                        </button>
+                      ))}
+                    </div>
                   </div>
 
-                  {cart.length === 0 ? (
-                    <div className="py-8 text-center text-slate-400 text-xs italic">
-                      Kikapu chako hakina bidhaa bado. Bonyeza "Weka Kikosini" kwenye bidhaa hapo kushoto.
+                  {/* POS Product Grid Boxes */}
+                  {filteredProducts.length === 0 ? (
+                    <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-slate-500 text-xs sm:text-sm font-medium">
+                      Hakuna bidhaa zilizopatikana kwenye duka hili kwa kigezo ulichochagua.
                     </div>
                   ) : (
-                    <div className="space-y-2.5 max-h-[180px] overflow-y-auto pr-1">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3">
+                      {filteredProducts.map((prod) => {
+                        const hasInventoryRows = inventory.some(
+                          (inv) => inv.branchId === selectedBranchId && inv.productId === prod.id
+                        );
+                        const stockQty =
+                          prod.trackStock && hasInventoryRows
+                            ? prod.variants.length > 0
+                              ? prod.variants.reduce(
+                                  (sum, v) => sum + getBranchQty(prod.id, v.id),
+                                  0
+                                )
+                              : getBranchQty(prod.id, null)
+                            : null;
+                        const otherBranchQty =
+                          prod.trackStock && stockQty !== null && stockQty <= 0
+                            ? getOtherBranchesQty(prod.id)
+                            : 0;
+                        const isOut =
+                          prod.trackStock &&
+                          !allowNegativeStock &&
+                          stockQty !== null &&
+                          stockQty <= 0;
+                        const inCartQty = getProductQtyInCart(prod.id);
+
+                        return (
+                          <div
+                            key={prod.id}
+                            role="button"
+                            tabIndex={isOut ? -1 : 0}
+                            aria-disabled={isOut}
+                            onClick={() => {
+                              if (!isOut) handleProductClick(prod);
+                            }}
+                            onKeyDown={(e) => {
+                              if (!isOut && (e.key === 'Enter' || e.key === ' ')) {
+                                e.preventDefault();
+                                handleProductClick(prod);
+                              }
+                            }}
+                            className={`relative text-left bg-white border rounded-2xl p-3 flex flex-col justify-between gap-2.5 min-h-[126px] transition-all shadow-xs ${
+                              isOut
+                                ? 'border-slate-200 opacity-60 cursor-not-allowed'
+                                : inCartQty > 0
+                                ? 'border-[#071942] ring-1 ring-[#071942]/30 hover:shadow-md active:scale-[0.99] cursor-pointer'
+                                : 'border-slate-200 hover:border-[#071942] hover:shadow-md active:scale-[0.99] cursor-pointer'
+                            }`}
+                          >
+                            {inCartQty > 0 && (
+                              <span className="absolute -top-2 -right-2 px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-mono font-extrabold shadow">
+                                ×{Number(inCartQty.toFixed(2))}
+                              </span>
+                            )}
+
+                            <div>
+                              <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-slate-500">
+                                <span className="truncate">{prod.sku || 'BIDHAA'}</span>
+                                {prod.taxable && (
+                                  <span className="text-[#071942] font-semibold">
+                                    +{prod.taxRatePct}%
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-1 font-display font-bold text-xs sm:text-sm text-[#071942] line-clamp-2 leading-snug">
+                                {prod.name}
+                              </div>
+                              {(prod.variants.length > 0 || prod.modifiers.length > 0) && (
+                                <div className="mt-1 text-[10px] text-amber-700 font-semibold">
+                                  {prod.variants.length > 0
+                                    ? `${prod.variants.length} aina`
+                                    : ''}
+                                  {prod.variants.length > 0 && prod.modifiers.length > 0
+                                    ? ' · '
+                                    : ''}
+                                  {prod.modifiers.length > 0
+                                    ? `${prod.modifiers.length} nyongeza`
+                                    : ''}
+                                </div>
+                              )}
+                              {otherBranchQty > 0 && (
+                                <div className="mt-1 text-[10px] text-amber-700 font-semibold">
+                                  Stoki ({otherBranchQty}) ipo tawi jingine
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex items-end justify-between gap-1 pt-2 border-t border-slate-100">
+                              <div className="min-w-0">
+                                <div className="font-mono font-extrabold text-xs sm:text-sm text-[#071942] tabular-nums truncate">
+                                  {formatTzs(prod.sellingPriceTzs)}
+                                </div>
+                                <div className="text-[10px] text-slate-500 truncate">
+                                  / {prod.unitOfMeasure}
+                                  {stockQty !== null && (
+                                    <span
+                                      className={`ml-1.5 font-mono font-bold ${
+                                        stockQty <= 0
+                                          ? 'text-red-600'
+                                          : stockQty <= prod.minStockLevel
+                                          ? 'text-amber-700'
+                                          : 'text-emerald-700'
+                                      }`}
+                                    >
+                                      · {stockQty}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                disabled={isOut}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (!isOut) openDoseModalForProduct(prod);
+                                }}
+                                className="h-7 px-2 rounded-lg bg-amber-100 hover:bg-amber-200 disabled:opacity-50 text-[#071942] text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors shrink-0 shadow-xs"
+                                title="Chagua idadi au hesabu dose ya pesa"
+                              >
+                                <Calculator className="w-3 h-3 shrink-0" />
+                                <span>Dose / Idadi</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Mobile Backdrop for Cart Drawer */}
+                {mobileCartOpen && (
+                  <div
+                    className="lg:hidden fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-xs"
+                    onClick={() => setMobileCartOpen(false)}
+                  />
+                )}
+
+                {/* RIGHT COLUMN: Live Cart Ticket & Checkout Form */}
+                <aside
+                  className={`lg:col-span-5 xl:col-span-4 bg-white border border-slate-200 rounded-2xl p-4 space-y-4 ${
+                    mobileCartOpen
+                      ? 'fixed inset-x-3 bottom-3 top-16 z-50 shadow-2xl overflow-y-auto lg:static lg:inset-auto lg:z-auto lg:shadow-none'
+                      : 'hidden lg:block'
+                  }`}
+                >
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                    <div>
+                      <h3 className="font-display font-bold text-sm sm:text-base text-[#071942] flex items-center gap-2">
+                        <ShoppingBag className="w-4 h-4 text-[#071942]" />
+                        <span>Kikapu Chako</span>
+                      </h3>
+                      <p className="text-[11px] text-slate-500">
+                        {selectedBranch?.name || 'Duka'} · {totalUnitsInCart} bidhaa
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {cart.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setCart([])}
+                          className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                        >
+                          Futa Zote
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setMobileCartOpen(false)}
+                        className="lg:hidden p-1 rounded-lg bg-slate-100 text-slate-700 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Cart Lines */}
+                  {cart.length === 0 ? (
+                    <div className="py-6 text-center text-slate-400 text-xs italic bg-slate-50 rounded-xl border border-dashed border-slate-200 px-3">
+                      Kikapu hakina bidhaa bado. Bonyeza box ya bidhaa au kitufe cha{' '}
+                      <strong className="text-slate-600">Dose / Idadi</strong> kushoto.
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-[240px] overflow-y-auto pr-1">
                       {cart.map((item) => (
                         <div
-                          key={item.product.id}
-                          className="bg-white p-2.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2 text-xs"
+                          key={item.key}
+                          className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 space-y-2 text-xs"
                         >
-                          <div className="min-w-0 flex-1">
-                            <p className="font-bold text-slate-900 truncate">{item.product.name}</p>
-                            <p className="text-[11px] text-slate-500">
-                              {formatTzs(item.product.sellingPriceTzs)} x {item.quantity} = <strong className="text-emerald-700">{formatTzs(item.quantity * item.product.sellingPriceTzs)}</strong>
-                            </p>
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <p className="font-bold text-slate-900 leading-snug">
+                                {formatLineLabel(item)}
+                              </p>
+                              <p className="text-[11px] text-slate-500 font-mono">
+                                {formatTzs(item.unitPriceTzs)} / {item.product.unitOfMeasure}
+                              </p>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <p className="font-mono font-extrabold text-emerald-700">
+                                {formatTzs(Math.round(item.quantity * item.unitPriceTzs))}
+                              </p>
+                            </div>
                           </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => updateQuantity(item.product.id, -1)}
-                              className="w-6 h-6 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center font-bold cursor-pointer"
-                            >
-                              <Minus className="w-3 h-3" />
-                            </button>
-                            <span className="w-5 text-center font-bold text-slate-900">{item.quantity}</span>
-                            <button
-                              type="button"
-                              onClick={() => updateQuantity(item.product.id, 1)}
-                              className="w-6 h-6 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center font-bold cursor-pointer"
-                            >
-                              <Plus className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => removeFromCart(item.product.id)}
-                              className="w-6 h-6 rounded bg-rose-50 hover:bg-rose-100 text-rose-600 flex items-center justify-center ml-1 cursor-pointer"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLineQuantity(
+                                    item.key,
+                                    Number((item.quantity - 1).toFixed(4))
+                                  )
+                                }
+                                className="w-8 h-8 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 flex items-center justify-center cursor-pointer"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <QtyInput
+                                value={item.quantity}
+                                unit={item.product.unitOfMeasure}
+                                onCommit={(next) => setLineQuantity(item.key, next)}
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLineQuantity(
+                                    item.key,
+                                    Number((item.quantity + 1).toFixed(4))
+                                  )
+                                }
+                                className="w-8 h-8 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 flex items-center justify-center cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openDoseModalForCartLine(item)}
+                                className="h-8 px-2 rounded-lg bg-amber-100 hover:bg-amber-200 text-[#071942] font-bold text-[10px] inline-flex items-center gap-1 cursor-pointer"
+                                title="Badili idadi au dose ya pesa"
+                              >
+                                <Calculator className="w-3 h-3" />
+                                <span>Dose</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removeFromCart(item.key)}
+                                className="w-8 h-8 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 flex items-center justify-center cursor-pointer"
+                                aria-label="Ondoa bidhaa"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
                         </div>
                       ))}
@@ -391,43 +961,55 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
                   )}
 
                   {/* Customer Checkout Form */}
-                  <form onSubmit={handleSubmitOrder} id="storefront-checkout-form" className="space-y-3 pt-2">
-                    <h4 className="font-display font-bold text-xs uppercase tracking-wider text-slate-700">
-                      3. Taarifa za Mteja & Usafirishaji
+                  <form
+                    onSubmit={handleSubmitOrder}
+                    id="storefront-checkout-form"
+                    className="space-y-2.5 pt-2 border-t border-slate-100"
+                  >
+                    <h4 className="font-display font-bold text-[11px] uppercase tracking-wider text-slate-700">
+                      3. Taarifa za Mteja &amp; Usafirishaji
                     </h4>
 
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-600 mb-1">Jina Lako *</label>
-                      <div className="relative">
-                        <User className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3" />
-                        <input
-                          type="text"
-                          required
-                          placeholder="Mf. Juma Mwinyi"
-                          value={customerName}
-                          onChange={(e) => setCustomerName(e.target.value)}
-                          className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-xs bg-white focus:ring-2 focus:ring-[#071942] outline-none font-medium"
-                        />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Jina Lako *
+                        </label>
+                        <div className="relative">
+                          <User className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                          <input
+                            type="text"
+                            required
+                            placeholder="Mf. Juma Mwinyi"
+                            value={customerName}
+                            onChange={(e) => setCustomerName(e.target.value)}
+                            className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-xs bg-white focus:ring-2 focus:ring-[#071942] outline-none font-medium"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Namba ya Simu (SMS) *
+                        </label>
+                        <div className="relative">
+                          <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                          <input
+                            type="tel"
+                            required
+                            placeholder="Mf. 0712345678"
+                            value={customerPhone}
+                            onChange={(e) => setCustomerPhone(e.target.value)}
+                            className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-xs bg-white focus:ring-2 focus:ring-[#071942] outline-none font-medium"
+                          />
+                        </div>
                       </div>
                     </div>
 
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-600 mb-1">Namba ya Simu (SMS) *</label>
-                      <div className="relative">
-                        <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3" />
-                        <input
-                          type="tel"
-                          required
-                          placeholder="Mf. 0712345678"
-                          value={customerPhone}
-                          onChange={(e) => setCustomerPhone(e.target.value)}
-                          className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-xs bg-white focus:ring-2 focus:ring-[#071942] outline-none font-medium"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-600 mb-1">Aina ya Kupokea Bidhaa</label>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        Aina ya Kupokea Bidhaa
+                      </label>
                       <div className="grid grid-cols-2 gap-2">
                         <button
                           type="button"
@@ -449,17 +1031,19 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
                               : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
                           }`}
                         >
-                          Chukua Dukani (Pickup)
+                          Chukua Dukani
                         </button>
                       </div>
                     </div>
 
                     {fulfillmentType === 'DELIVERY' && (
-                      <div className="space-y-2.5 bg-white p-3 rounded-xl border border-slate-200">
+                      <div className="space-y-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
                         <div>
-                          <label className="block text-[11px] font-bold text-slate-600 mb-1">Anwani / Eneo la Kuletewa</label>
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                            Anwani / Eneo la Kuletewa
+                          </label>
                           <div className="relative">
-                            <MapPin className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3" />
+                            <MapPin className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
                             <input
                               type="text"
                               placeholder="Mf. Kariakoo, Msimbazi Street"
@@ -471,10 +1055,18 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
                         </div>
 
                         <div>
-                          <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 mb-1">
-                            <span>Umbali uliopo (Km): {deliveryDistanceKm} km</span>
-                            <span className={deliveryDistanceKm <= 3.0 ? 'text-emerald-600 font-extrabold' : 'text-slate-500'}>
-                              {deliveryDistanceKm <= 3.0 ? '🎉 Free Delivery (≤ 3km)' : 'Standard Delivery Fee (3,000 TZS)'}
+                          <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 mb-1 gap-2">
+                            <span>Umbali: {deliveryDistanceKm} km</span>
+                            <span
+                              className={
+                                deliveryDistanceKm <= 3.0
+                                  ? 'text-emerald-600 font-extrabold'
+                                  : 'text-slate-500'
+                              }
+                            >
+                              {deliveryDistanceKm <= 3.0
+                                ? 'Free Delivery (≤ 3km)'
+                                : '3,000 TZS'}
                             </span>
                           </div>
                           <input
@@ -490,56 +1082,68 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
                       </div>
                     )}
                   </form>
-                </div>
 
-                {/* Summary & Submit */}
-                <div className="border-t border-slate-200 pt-3 space-y-3">
-                  <div className="space-y-1 text-xs">
-                    <div className="flex justify-between text-slate-600">
-                      <span>Jumla ya Bidhaa:</span>
-                      <span className="font-bold">{formatTzs(itemsTotalTzs)}</span>
-                    </div>
-                    {fulfillmentType === 'DELIVERY' && (
+                  {/* Summary & Submit */}
+                  <div className="border-t border-slate-200 pt-3 space-y-2.5">
+                    <div className="space-y-1 text-xs">
                       <div className="flex justify-between text-slate-600">
-                        <span>Gharama ya Usafiri (Delivery):</span>
-                        <span className={isFreeDelivery ? 'text-emerald-600 font-extrabold' : 'font-bold'}>
-                          {isFreeDelivery ? 'BURE (Free ≤ 3km)' : formatTzs(deliveryFeeTzs)}
+                        <span>Jumla ya Bidhaa:</span>
+                        <span className="font-mono font-bold">{formatTzs(itemsTotalTzs)}</span>
+                      </div>
+                      {fulfillmentType === 'DELIVERY' && (
+                        <div className="flex justify-between text-slate-600">
+                          <span>Usafiri (Delivery):</span>
+                          <span
+                            className={
+                              isFreeDelivery
+                                ? 'text-emerald-600 font-extrabold'
+                                : 'font-mono font-bold'
+                            }
+                          >
+                            {isFreeDelivery ? 'BURE (≤ 3km)' : formatTzs(deliveryFeeTzs)}
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex justify-between text-sm font-extrabold text-slate-900 border-t border-slate-200 pt-1.5">
+                        <span>Jumla Kuu:</span>
+                        <span className="font-mono text-amber-700">
+                          {formatTzs(grandTotalTzs)}
                         </span>
                       </div>
-                    )}
-                    <div className="flex justify-between text-sm font-extrabold text-slate-900 border-t border-slate-200 pt-1.5">
-                      <span>Jumla Kuu (Grand Total):</span>
-                      <span className="text-amber-700">{formatTzs(grandTotalTzs)}</span>
                     </div>
+
+                    <button
+                      type="submit"
+                      form="storefront-checkout-form"
+                      disabled={submitting || cart.length === 0}
+                      className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold text-xs sm:text-sm shadow-md transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Truck className="w-4 h-4" />
+                      <span>
+                        {submitting
+                          ? 'Inatuma Oda...'
+                          : `Weka Oda Sasa (${formatTzs(grandTotalTzs)})`}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowPaymentChannels((prev) => !prev)}
+                      className="w-full py-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-300 text-[#071942] font-bold text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <CreditCard className="w-3.5 h-3.5 text-amber-600" />
+                      <span>
+                        {showPaymentChannels
+                          ? 'Ficha Akaunti za Malipo'
+                          : 'Tazama Akaunti za Malipo (NMB, Equity, CRDB, Simu)'}
+                      </span>
+                    </button>
                   </div>
-
-                  <button
-                    type="submit"
-                    form="storefront-checkout-form"
-                    disabled={submitting || cart.length === 0}
-                    className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold text-xs sm:text-sm shadow-md transition-colors flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <Truck className="w-4 h-4" />
-                    <span>{submitting ? 'Inatuma Oda...' : `Weka Oda Sasa (${formatTzs(grandTotalTzs)})`}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowPaymentChannels((prev) => !prev)}
-                    className="w-full py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-[#071942] font-bold text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <CreditCard className="w-3.5 h-3.5 text-amber-600" />
-                    <span>
-                      {showPaymentChannels
-                        ? t('Ficha Akaunti za Malipo', 'Hide Payment Accounts')
-                        : t('Tazama Akaunti za Malipo (NMB, Equity, CRDB, Simu)', 'View Payment Accounts (Banks & Mobile)')}
-                    </span>
-                  </button>
-                </div>
+                </aside>
               </div>
 
               {showPaymentChannels && (
-                <div className="lg:col-span-12 bg-slate-50 p-4 sm:p-5 rounded-2xl border border-slate-200">
+                <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200">
                   <BankAndMobilePaymentHub
                     amountTzs={grandTotalTzs > 0 ? grandTotalTzs : undefined}
                     compact
@@ -550,6 +1154,367 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
           )}
         </div>
       </div>
+
+      {/* MODAL: VARIANT / MODIFIER PICKER (matching PosTerminalView) */}
+      {pickerProduct && (
+        <div className="fixed inset-0 z-[60] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-bold text-base text-[#071942]">
+                {pickerProduct.name}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPickerProduct(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {pickerProduct.variants.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-slate-700">Chagua Aina / Size</div>
+                <div className="grid grid-cols-1 gap-2">
+                  {pickerProduct.variants.map((v) => {
+                    const qty = getBranchQty(pickerProduct.id, v.id);
+                    const hasInv = inventory.some(
+                      (inv) =>
+                        inv.branchId === selectedBranchId &&
+                        inv.productId === pickerProduct.id &&
+                        inv.variantId === v.id
+                    );
+                    return (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => setPickerVariantId(v.id)}
+                        className={`p-3 rounded-xl border text-left text-xs flex items-center justify-between cursor-pointer ${
+                          pickerVariantId === v.id
+                            ? 'border-[#071942] bg-blue-50/70'
+                            : 'border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div>
+                          <div className="font-bold text-[#071942]">{v.name}</div>
+                          <div className="text-slate-500 font-mono">
+                            {v.sku}
+                            {hasInv ? ` · Stoki: ${qty}` : ''}
+                          </div>
+                        </div>
+                        <div className="font-mono font-bold text-[#071942]">
+                          {formatTzs(v.priceTzs)}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {pickerProduct.modifiers.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-slate-700">Nyongeza (Hiari)</div>
+                <div className="space-y-1.5">
+                  {pickerProduct.modifiers.map((m) => {
+                    const checked = pickerModifiers.includes(m.id);
+                    return (
+                      <label
+                        key={m.id}
+                        className="flex items-center justify-between p-2.5 rounded-xl border border-slate-200 text-xs cursor-pointer hover:bg-slate-50"
+                      >
+                        <span className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              setPickerModifiers((prev) =>
+                                e.target.checked
+                                  ? [...prev, m.id]
+                                  : prev.filter((id) => id !== m.id)
+                              )
+                            }
+                          />
+                          <span className="font-medium text-slate-800">{m.name}</span>
+                        </span>
+                        <span className="font-mono text-[#071942]">
+                          +{formatTzs(m.priceDeltaTzs)}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const variant =
+                    pickerProduct.variants.find((v) => v.id === pickerVariantId) || null;
+                  const mods = pickerProduct.modifiers.filter((m) =>
+                    pickerModifiers.includes(m.id)
+                  );
+                  const unitPrice =
+                    (variant ? variant.priceTzs : pickerProduct.sellingPriceTzs) +
+                    mods.reduce((s, m) => s + m.priceDeltaTzs, 0);
+                  setPickerProduct(null);
+                  setDoseModal({
+                    product: pickerProduct,
+                    variant,
+                    modifiers: mods,
+                    unitPrice,
+                    initialQty: 1,
+                  });
+                  setDoseMode('BY_QTY');
+                  setDoseQtyInput('1');
+                  setDoseAmountInput(String(Math.round(unitPrice)));
+                }}
+                className="min-h-[42px] rounded-xl bg-amber-100 hover:bg-amber-200 text-[#071942] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Calculator className="w-4 h-4" />
+                <span>Dose / Idadi</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const variant =
+                    pickerProduct.variants.find((v) => v.id === pickerVariantId) || null;
+                  const mods = pickerProduct.modifiers.filter((m) =>
+                    pickerModifiers.includes(m.id)
+                  );
+                  addProductToCart(pickerProduct, variant, mods, 1);
+                  setPickerProduct(null);
+                }}
+                className="min-h-[42px] rounded-xl bg-[#071942] hover:bg-[#0b2459] text-white text-xs font-bold cursor-pointer"
+              >
+                Weka Kikosini
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: DOSE & QUANTITY CALCULATOR (matching PosTerminalView) */}
+      {doseModal && (
+        <div className="fixed inset-0 z-[60] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-5 sm:p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="font-display font-bold text-base sm:text-lg text-[#071942] flex items-center gap-2">
+                  <Calculator className="w-5 h-5 text-amber-600" />
+                  <span>Hesabu Idadi &amp; Dose ya Pesa</span>
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  <strong>{doseModal.product.name}</strong>
+                  {doseModal.variant ? ` (${doseModal.variant.name})` : ''} · Bei:{' '}
+                  <span className="font-mono font-bold text-[#071942]">
+                    {formatTzs(doseModal.unitPrice)}
+                  </span>{' '}
+                  / {doseModal.product.unitOfMeasure}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDoseModal(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Mode Switcher Tabs */}
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setDoseMode('BY_QTY')}
+                className={`min-h-[38px] rounded-lg transition-colors cursor-pointer ${
+                  doseMode === 'BY_QTY'
+                    ? 'bg-white text-[#071942] shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Weka Idadi ({doseModal.product.unitOfMeasure})
+              </button>
+              <button
+                type="button"
+                onClick={() => setDoseMode('BY_AMOUNT')}
+                className={`min-h-[38px] rounded-lg transition-colors cursor-pointer ${
+                  doseMode === 'BY_AMOUNT'
+                    ? 'bg-white text-[#071942] shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Pesa Yako (Dose TZS)
+              </button>
+            </div>
+
+            {/* TAB 1: KWA IDADI */}
+            {doseMode === 'BY_QTY' && (
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Idadi ya {doseModal.product.unitOfMeasure} unayotaka:
+                  </label>
+                  <input
+                    type="number"
+                    min={0.01}
+                    step="any"
+                    value={doseQtyInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDoseQtyInput(val);
+                      const q = Number(val || 0);
+                      setDoseAmountInput(String(Math.round(q * doseModal.unitPrice)));
+                    }}
+                    autoFocus
+                    placeholder="Mfano: 10 au 20"
+                    className="w-full h-12 px-4 rounded-xl border-2 border-[#071942] font-mono text-xl font-bold text-center text-[#071942] focus:outline-hidden focus:ring-2 focus:ring-[#071942]"
+                  />
+                </div>
+
+                <div>
+                  <span className="text-[11px] font-semibold text-slate-500 mb-1.5 block">
+                    Bonyeza Haraka Idadi:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[1, 2, 4, 5, 10, 15, 20, 25, 30, 50, 100].map((num) => (
+                      <button
+                        key={num}
+                        type="button"
+                        onClick={() => {
+                          setDoseQtyInput(String(num));
+                          setDoseAmountInput(String(Math.round(num * doseModal.unitPrice)));
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold border transition-colors cursor-pointer ${
+                          doseQtyInput === String(num)
+                            ? 'bg-[#071942] text-white border-[#071942]'
+                            : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-amber-100 hover:border-amber-300'
+                        }`}
+                      >
+                        {num}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 text-xs flex items-center justify-between gap-2">
+                  <span className="text-[#071942] font-medium">Hesabu ya Mfumo:</span>
+                  <span className="font-mono font-extrabold text-sm text-[#071942]">
+                    {doseQtyInput || 0} × {formatTzs(doseModal.unitPrice)} ={' '}
+                    {formatTzs(Math.round(Number(doseQtyInput || 0) * doseModal.unitPrice))}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 2: KWA PESA / DOSE */}
+            {doseMode === 'BY_AMOUNT' && (
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Una kiasi gani cha pesa (TZS)?
+                  </label>
+                  <input
+                    type="number"
+                    min={100}
+                    step={100}
+                    value={doseAmountInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDoseAmountInput(val);
+                      const a = Number(val || 0);
+                      const calculatedQty =
+                        doseModal.unitPrice > 0
+                          ? Number((a / doseModal.unitPrice).toFixed(2))
+                          : 0;
+                      setDoseQtyInput(String(calculatedQty));
+                    }}
+                    autoFocus
+                    placeholder="Mfano: 1000 au 3000"
+                    className="w-full h-12 px-4 rounded-xl border-2 border-emerald-600 font-mono text-xl font-bold text-center text-emerald-950 focus:outline-hidden focus:ring-2 focus:ring-emerald-800"
+                  />
+                </div>
+
+                <div>
+                  <span className="text-[11px] font-semibold text-slate-500 mb-1.5 block">
+                    Bonyeza Haraka Pesa ya Dose:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[200, 500, 1000, 1500, 2000, 3000, 4000, 5000, 10000].map((amt) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        onClick={() => {
+                          setDoseAmountInput(String(amt));
+                          const calculatedQty =
+                            doseModal.unitPrice > 0
+                              ? Number((amt / doseModal.unitPrice).toFixed(2))
+                              : 0;
+                          setDoseQtyInput(String(calculatedQty));
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold border transition-colors cursor-pointer ${
+                          doseAmountInput === String(amt)
+                            ? 'bg-emerald-700 text-white border-emerald-700'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-950 hover:bg-emerald-100'
+                        }`}
+                      >
+                        {formatTzs(amt, true)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs flex items-center justify-between gap-2">
+                  <span className="text-emerald-950 font-medium">Idadi Utakayopata:</span>
+                  <span className="font-mono font-extrabold text-sm text-emerald-900">
+                    {doseQtyInput} {doseModal.product.unitOfMeasure} (TZS{' '}
+                    {Number(doseAmountInput || 0).toLocaleString('en-US')})
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Total Highlight & Confirmation */}
+            <div className="p-3.5 rounded-xl bg-[#071942] text-white text-xs flex items-center justify-between">
+              <div>
+                <div className="text-[11px] text-amber-300 font-semibold uppercase">
+                  Jumla ya Bidhaa
+                </div>
+                <div className="font-bold">
+                  {doseMode === 'BY_QTY'
+                    ? `${doseQtyInput || 0} ${doseModal.product.unitOfMeasure}`
+                    : `Dose ya TZS ${Number(doseAmountInput || 0).toLocaleString('en-US')}`}
+                </div>
+              </div>
+              <div className="font-mono font-extrabold text-lg text-amber-400 tabular-nums">
+                {doseMode === 'BY_QTY'
+                  ? formatTzs(Math.round(Number(doseQtyInput || 0) * doseModal.unitPrice))
+                  : formatTzs(Math.round(Number(doseAmountInput || 0)))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setDoseModal(null)}
+                className="min-h-[42px] rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-bold cursor-pointer"
+              >
+                Ghairi
+              </button>
+              <button
+                type="button"
+                onClick={commitDoseModal}
+                className="min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer"
+              >
+                {doseModal.lineKey ? 'Sasisha Kikapu' : 'Weka Kikosini'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

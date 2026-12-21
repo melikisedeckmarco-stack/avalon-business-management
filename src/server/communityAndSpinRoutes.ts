@@ -51,7 +51,6 @@ import {
   togglePinCommunityPost,
   updateSpinSettings,
   verifyDeviceBridgeToken,
-  getMoneyState,
   getBusinessState,
   createCustomerOrder,
   listCustomerOrders,
@@ -2073,28 +2072,63 @@ export function registerCommunityAndSpinRoutes(
     }
   });
 
-  // Public Storefront Data (Branches & Products)
+  // Public Storefront Data (Stores/Branches, Categories, Products & Branch Inventory)
   app.get('/api/public/storefront/data', (_req, res) => {
-    const moneyState = getMoneyState();
     const bizState = getBusinessState();
-    const branches = [
-      ...moneyState.branches.map((b) => ({ id: b.id, name: b.name, region: b.region, address: b.address, type: 'money' })),
-      ...bizState.branches.map((b) => ({ id: b.id, name: b.name, region: b.region, address: b.address, businessId: b.businessId, type: 'business' })),
-    ];
+    const bizById = new Map(bizState.businesses.map((biz) => [biz.id, biz]));
+
+    const businesses = bizState.businesses.map((biz) => ({
+      id: biz.id,
+      name: biz.name,
+      industry: biz.industry,
+      allowNegativeStock: Boolean(biz.allowNegativeStock),
+    }));
+
+    const branches = bizState.branches.map((b) => ({
+      id: b.id,
+      name: b.name,
+      code: b.code,
+      region: b.region,
+      address: b.address,
+      businessId: b.businessId,
+      businessName: bizById.get(b.businessId)?.name || '',
+      type: 'business' as const,
+    }));
+
+    const categories = bizState.categories.map((c) => ({
+      id: c.id,
+      businessId: c.businessId,
+      name: c.name,
+    }));
+
+    const inventory = bizState.inventory.map((inv) => ({
+      businessId: inv.businessId,
+      branchId: inv.branchId,
+      productId: inv.productId,
+      variantId: inv.variantId || null,
+      quantityOnHand: inv.quantityOnHand,
+    }));
+
     const products = bizState.products
       .filter((p) => !p.archived)
       .map((p) => ({
         id: p.id,
         businessId: p.businessId,
-        branchId: null,
-        name: p.name,
         categoryId: p.categoryId,
+        name: p.name,
         sku: p.sku,
+        imageUrl: p.imageUrl || undefined,
         sellingPriceTzs: p.sellingPriceTzs,
-        stockQuantity: p.trackStock ? 10 : 99,
+        unitOfMeasure: p.unitOfMeasure || 'pcs',
+        minStockLevel: p.minStockLevel ?? 0,
+        taxable: Boolean(p.taxable),
+        taxRatePct: Number(p.taxRatePct || 0),
+        trackStock: Boolean(p.trackStock),
+        variants: Array.isArray(p.variants) ? p.variants : [],
+        modifiers: Array.isArray(p.modifiers) ? p.modifiers : [],
       }));
 
-    res.json({ branches, products });
+    res.json({ businesses, branches, categories, products, inventory });
   });
 
   // Public Place Customer Order
@@ -2118,13 +2152,18 @@ export function registerCommunityAndSpinRoutes(
       return;
     }
 
-    const items: CustomerOrderItem[] = rawItems.map((it: any) => ({
-      productId: asStr(it.productId),
-      productName: asStr(it.productName || it.name),
-      quantity: Math.max(1, Number(it.quantity || 1)),
-      unitPriceTzs: Number(it.unitPriceTzs || it.price || 0),
-      totalPriceTzs: Math.max(1, Number(it.quantity || 1)) * Number(it.unitPriceTzs || it.price || 0),
-    }));
+    const items: CustomerOrderItem[] = rawItems.map((it: any) => {
+      const parsedQty = Number(it.quantity || 1);
+      const quantity = Math.max(0.01, Number((Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 1).toFixed(4)));
+      const unitPriceTzs = Math.max(0, Number(it.unitPriceTzs || it.price || 0));
+      return {
+        productId: asStr(it.productId),
+        productName: asStr(it.productName || it.name),
+        quantity,
+        unitPriceTzs,
+        totalPriceTzs: Math.round(quantity * unitPriceTzs),
+      };
+    });
 
     try {
       const order = createCustomerOrder({
