@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   X,
   Search,
@@ -9,9 +9,19 @@ import {
   AlertCircle,
   Sparkles,
   PackageCheck,
+  History,
+  Trash2,
 } from 'lucide-react';
 import { formatTzs } from '../utils/formatters';
 import { BankAndMobilePaymentHub } from './BankAndMobilePaymentHub';
+import { QrCodeBox } from './QrCodeBox';
+import {
+  buildOrderTrackUrl,
+  loadRecentCustomerOrders,
+  removeRecentCustomerOrder,
+  saveRecentCustomerOrder,
+  type SavedCustomerOrder,
+} from '../utils/customerOrdersStorage';
 
 interface TrackedOrder {
   trackingCode: string;
@@ -53,14 +63,17 @@ export const PublicOrderTrackerModal: React.FC<PublicOrderTrackerModalProps> = (
   const [order, setOrder] = useState<TrackedOrder | null>(null);
   const [searched, setSearched] = useState(false);
   const [showPay, setShowPay] = useState(false);
+  const [savedOrders, setSavedOrders] = useState<SavedCustomerOrder[]>(() =>
+    loadRecentCustomerOrders()
+  );
 
-  const handleTrack = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = codeInput.trim().toUpperCase();
+  const trackByCode = useCallback(async (rawCode: string) => {
+    const cleaned = rawCode.trim().toUpperCase();
     if (!cleaned) {
       setError('Tafadhali weka code yako ya kufuatilia oda (mf. AV-834921).');
       return;
     }
+    setCodeInput(cleaned);
     setLoading(true);
     setError(null);
     setOrder(null);
@@ -72,18 +85,43 @@ export const PublicOrderTrackerModal: React.FC<PublicOrderTrackerModalProps> = (
       );
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 404) {
+          setSavedOrders(removeRecentCustomerOrder(cleaned));
+        }
         setError(
           data.error ||
-            'Oda haijapatikana. Huenda code si sahihi au oda ilipita masaa 72 bila kulipiwa ikafutwa kiotomatiki.'
+            'Oda haijapatikana. Huenda code si sahihi au oda ilishapita masaa 72 ikafutwa kiotomatiki.'
         );
         return;
       }
-      setOrder(data.order);
+      const found = data.order as TrackedOrder;
+      setOrder(found);
+      setSavedOrders(
+        saveRecentCustomerOrder({
+          trackingCode: found.trackingCode,
+          totalAmountTzs: found.totalAmountTzs,
+          status: found.status,
+          paymentStatus: found.paymentStatus,
+          createdAt: found.createdAt,
+          expiresAt: found.expiresAt,
+        })
+      );
     } catch {
       setError('Imeshindwa kuwasiliana na server. Tafadhali jaribu tena.');
     } finally {
       setLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    if (initialCode && initialCode.trim().length >= 4) {
+      void trackByCode(initialCode);
+    }
+  }, [initialCode, trackByCode]);
+
+  const handleTrack = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await trackByCode(codeInput);
   };
 
   const statusBadge = (o: TrackedOrder) => {
@@ -154,9 +192,63 @@ export const PublicOrderTrackerModal: React.FC<PublicOrderTrackerModalProps> = (
           </form>
 
           <p className="text-[11px] text-slate-500 leading-relaxed">
-            Kumbuka: Oda iliyokubaliwa (<strong>ACCEPTED</strong>) ambayo haijalipiwa ndani ya{' '}
-            <strong>masaa 72</strong> hufutwa kiotomatiki kwenye mfumo.
+            Kumbuka: Oda iliyokubaliwa (<strong>ACCEPTED</strong>) bila kulipiwa, pamoja na oda
+            iliyokwisha lipwa na kukamilika (<strong>PROCESSED</strong>), hufutwa kiotomatiki baada
+            ya <strong>masaa 72</strong>.
           </p>
+
+          {savedOrders.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-[#071942] uppercase tracking-wide">
+                <History className="w-3.5 h-3.5 text-amber-600" />
+                <span>Oda Zangu za Hivi Karibuni (Saa 72)</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {savedOrders.map((sv) => {
+                  const isActiveItem = order?.trackingCode === sv.trackingCode;
+                  return (
+                    <div
+                      key={sv.trackingCode}
+                      className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border transition-colors ${
+                        isActiveItem
+                          ? 'bg-blue-50 border-[#071942]'
+                          : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void trackByCode(sv.trackingCode)}
+                        className="flex-1 text-left min-w-0 cursor-pointer"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono font-extrabold text-xs text-[#071942]">
+                            {sv.trackingCode}
+                          </span>
+                          {sv.paymentStatus === 'PAID' && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-extrabold">
+                              PAID
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-600 truncate">
+                          {formatTzs(sv.totalAmountTzs)}
+                          {sv.storeName ? ` · ${sv.storeName}` : ''}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Ondoa ${sv.trackingCode}`}
+                        onClick={() => setSavedOrders(removeRecentCustomerOrder(sv.trackingCode))}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-white cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {error && (
             <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 font-medium flex items-start gap-2.5">
@@ -167,11 +259,14 @@ export const PublicOrderTrackerModal: React.FC<PublicOrderTrackerModalProps> = (
 
           {order && (
             <div className="space-y-4 border border-slate-200 rounded-2xl p-4 sm:p-5 bg-slate-50">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
-                <div>
-                  <div className="text-[11px] font-bold text-slate-500 uppercase">Code ya Oda</div>
-                  <div className="font-mono font-extrabold text-lg text-[#071942]">
-                    {order.trackingCode}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                <div className="flex items-center gap-3">
+                  <QrCodeBox value={buildOrderTrackUrl(order.trackingCode)} size={68} />
+                  <div>
+                    <div className="text-[11px] font-bold text-slate-500 uppercase">Code ya Oda</div>
+                    <div className="font-mono font-extrabold text-lg text-[#071942]">
+                      {order.trackingCode}
+                    </div>
                   </div>
                 </div>
                 <span className={`px-3 py-1.5 rounded-full text-[11px] font-extrabold ${statusBadge(order).cls}`}>
@@ -196,11 +291,30 @@ export const PublicOrderTrackerModal: React.FC<PublicOrderTrackerModalProps> = (
                 </div>
               )}
 
-              {order.paymentStatus === 'PAID' && (
-                <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2 font-bold">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>Malipo yako yamethibitishwa (PAID). Asante kwa kuchagua Avalon!</span>
+              {order.status === 'PROCESSED' ? (
+                <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 text-xs text-emerald-950 flex items-start gap-2.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-extrabold text-emerald-900">
+                      Oda yako ishalipiwa (PAID) na ipo PROCESSED kikamilifu!
+                    </p>
+                    <p className="text-[11px] text-emerald-800 flex items-center gap-1.5 flex-wrap">
+                      <Clock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      <span>
+                        {order.remainingHours !== null
+                          ? `Inasubiri masaa ${order.remainingHours} (kati ya 72) kujifuta yenyewe kiotomatiki.`
+                          : 'Inasubiri masaa 72 kujifuta yenyewe kiotomatiki.'}
+                      </span>
+                    </p>
+                  </div>
                 </div>
+              ) : (
+                order.paymentStatus === 'PAID' && (
+                  <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2 font-bold">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>Malipo yako yamethibitishwa (PAID). Asante kwa kuchagua Avalon!</span>
+                  </div>
+                )
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">

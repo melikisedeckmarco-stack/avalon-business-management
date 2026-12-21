@@ -87,6 +87,36 @@ export function playAlarmPulse(ctx: AudioContext, highTone: boolean): void {
   }
 }
 
+export function playNewOrderChime(): void {
+  try {
+    const ctx = getOrCreateSharedAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {
+        // Autoplay restriction
+      });
+    }
+    const now = ctx.currentTime;
+    const notes = [880, 1174.66];
+    notes.forEach((freq, i) => {
+      const start = now + i * 0.14;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.16, start + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.28);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.3);
+    });
+  } catch {
+    // Ignore transient audio errors
+  }
+}
+
 function buildPresenceWsUrl(): string | null {
   if (typeof window === 'undefined') return null;
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';

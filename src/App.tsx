@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BellRing, X } from 'lucide-react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { AccountAndAdminModal } from './components/AccountAndAdminModal';
 import { AppShell } from './components/AppShell';
@@ -8,7 +9,8 @@ import { DeviceAlarmOverlay } from './components/DeviceAlarmOverlay';
 import { FloatManagementView } from './components/FloatManagementView';
 import { GpsCommandCenterView } from './components/GpsCommandCenterView';
 import { GpsLocationPromptBar } from './components/GpsLocationPromptBar';
-import { useDevicePresence } from './hooks/useDevicePresence';
+import { playNewOrderChime, useDevicePresence } from './hooks/useDevicePresence';
+import { usePublicLiveSocket } from './hooks/usePublicLiveSocket';
 import { HotspotView } from './components/HotspotView';
 import { LedgerView } from './components/LedgerView';
 import { LoginScreen } from './components/LoginScreen';
@@ -187,6 +189,15 @@ export default function App() {
   const [outboxPendingCount, setOutboxPendingCount] = useState<number>(() =>
     loadLocalOfflineOutbox().length
   );
+  const [pendingCustomerOrdersCount, setPendingCustomerOrdersCount] = useState<number>(0);
+  const [newOrderToast, setNewOrderToast] = useState<{
+    id: string;
+    trackingCode?: string;
+    customerName?: string;
+    totalAmountTzs?: number;
+  } | null>(null);
+  const prevPendingOrdersRef = useRef<number | null>(null);
+  const newOrderToastTimerRef = useRef<number | null>(null);
   const [showLoginView, setShowLoginView] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return (
@@ -584,12 +595,73 @@ export default function App() {
     }
   }, [userId, isOffline, authFetch]);
 
+  const refreshPendingOrdersCount = useCallback(async () => {
+    if (!userId || isOffline) {
+      setPendingCustomerOrdersCount(0);
+      return;
+    }
+    try {
+      const res = await authFetch('/api/business/customer-orders');
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        orders?: Array<{ id: string; status: string; trackingCode?: string; customerName?: string; totalAmountTzs?: number }>;
+      };
+      const pendingList = (data.orders || []).filter((o) => o.status === 'PENDING');
+      const nextCount = pendingList.length;
+      const prevCount = prevPendingOrdersRef.current;
+      prevPendingOrdersRef.current = nextCount;
+      setPendingCustomerOrdersCount(nextCount);
+      if (prevCount !== null && nextCount > prevCount && pendingList[0]) {
+        playNewOrderChime();
+        setNewOrderToast({
+          id: pendingList[0].id,
+          trackingCode: pendingList[0].trackingCode,
+          customerName: pendingList[0].customerName,
+          totalAmountTzs: pendingList[0].totalAmountTzs,
+        });
+        if (newOrderToastTimerRef.current) window.clearTimeout(newOrderToastTimerRef.current);
+        newOrderToastTimerRef.current = window.setTimeout(() => setNewOrderToast(null), 10000);
+      }
+    } catch {
+      // Ignore transient poll errors
+    }
+  }, [userId, isOffline, authFetch]);
+
+  usePublicLiveSocket(
+    (ev) => {
+      if (!userId || isOffline) return;
+      if (ev.type === 'order:created') {
+        playNewOrderChime();
+        setNewOrderToast({
+          id: String(ev.orderId || Date.now()),
+          trackingCode: typeof ev.trackingCode === 'string' ? ev.trackingCode : undefined,
+          customerName: typeof ev.customerName === 'string' ? ev.customerName : undefined,
+          totalAmountTzs: typeof ev.totalAmountTzs === 'number' ? ev.totalAmountTzs : undefined,
+        });
+        if (newOrderToastTimerRef.current) window.clearTimeout(newOrderToastTimerRef.current);
+        newOrderToastTimerRef.current = window.setTimeout(() => setNewOrderToast(null), 10000);
+        void refreshPendingOrdersCount();
+      } else if (
+        ev.type === 'order:updated' ||
+        ev.type === 'order:deleted' ||
+        ev.type === 'order:expired_cleanup'
+      ) {
+        void refreshPendingOrdersCount();
+        if (ev.type === 'order:updated' && ev.status === 'PROCESSED' && hasBizAccess) {
+          void refreshBusinessState();
+        }
+      }
+    },
+    Boolean(userId && !isOffline)
+  );
+
   useEffect(() => {
     if (userId && !isOffline) {
       if (hasMoneyAccess) void refreshServerState();
       if (hasBizAccess) void refreshBusinessState();
       void refreshStaffAccounts();
       void refreshOutboxCount();
+      void refreshPendingOrdersCount();
     }
   }, [
     userId,
@@ -604,6 +676,7 @@ export default function App() {
     refreshBusinessState,
     refreshStaffAccounts,
     refreshOutboxCount,
+    refreshPendingOrdersCount,
   ]);
 
   // Multi-branch live sync pulse polling
@@ -2233,6 +2306,7 @@ export default function App() {
       onLogout={() => void handleLogout()}
       demoModeAllowed={demoModeAllowed}
       outboxPendingCount={outboxPendingCount}
+      pendingCustomerOrdersCount={pendingCustomerOrdersCount}
     >
       {/* EXECUTIVE CONSOLIDATED OVERVIEW */}
       {safeModule === 'OWNER_CONSOLIDATED' && (
@@ -2307,7 +2381,14 @@ export default function App() {
       )}
 
       {safeModule === 'CUSTOMER_ORDERS' && (
-        <CustomerOrdersAdminView currentUser={user} authFetch={authFetch} />
+        <CustomerOrdersAdminView
+          currentUser={user}
+          authFetch={authFetch}
+          onOrdersChanged={() => {
+            void refreshPendingOrdersCount();
+            if (hasBizAccess) void refreshBusinessState();
+          }}
+        />
       )}
 
       {/* MODULE 1: MONEY SERVICES (Unchanged behavior) */}
@@ -2779,6 +2860,43 @@ export default function App() {
         alarms={devicePresence.activeAlarms}
         onAcknowledge={devicePresence.ackAlarm}
       />
+      {newOrderToast && safeModule !== 'CUSTOMER_ORDERS' && (
+        <div className="fixed top-16 right-3 sm:right-6 z-40 max-w-xs sm:max-w-sm bg-[#071942] text-white border border-amber-400/50 rounded-2xl shadow-2xl p-3.5 flex items-start gap-3 animate-bounce no-print">
+          <div className="w-9 h-9 rounded-xl bg-amber-400 text-[#071942] flex items-center justify-center shrink-0">
+            <BellRing className="w-5 h-5" />
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveModule('CUSTOMER_ORDERS');
+              setNewOrderToast(null);
+            }}
+            className="flex-1 text-left cursor-pointer min-w-0"
+          >
+            <div className="font-display font-bold text-xs text-amber-300">
+              Oda Mpya Imeingia!
+            </div>
+            <div className="text-[11px] text-blue-100 truncate">
+              {newOrderToast.trackingCode ? `${newOrderToast.trackingCode} · ` : ''}
+              {newOrderToast.customerName || 'Mteja Mtandaoni'}
+              {newOrderToast.totalAmountTzs
+                ? ` · ${Math.round(newOrderToast.totalAmountTzs).toLocaleString('en-US')} TZS`
+                : ''}
+            </div>
+            <div className="text-[10px] font-bold text-amber-200 underline mt-0.5">
+              Bonyeza hapa kuikagua sasa
+            </div>
+          </button>
+          <button
+            type="button"
+            aria-label="Funga taarifa"
+            onClick={() => setNewOrderToast(null)}
+            className="p-1 rounded-lg hover:bg-white/10 text-blue-200 cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       <PWAOfflineBanner isOffline={isOffline} />
     </AppShell>
   );

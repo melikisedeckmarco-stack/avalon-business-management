@@ -24,6 +24,7 @@ import { PublicCommunityFeed } from './PublicCommunityFeed';
 import { PublicStorefrontModal } from './PublicStorefrontModal';
 import { PublicOrderTrackerModal } from './PublicOrderTrackerModal';
 import { BankAndMobilePaymentHub } from './BankAndMobilePaymentHub';
+import { loadRecentCustomerOrders } from '../utils/customerOrdersStorage';
 
 interface PublicProfileData {
   agencyBranches: Array<{ name: string; region: string; address: string }>;
@@ -55,8 +56,22 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
   const { lang, setLang, t } = useLanguage();
   const [liveProfile, setLiveProfile] = useState<PublicProfileData | null>(null);
   const [showStorefrontModal, setShowStorefrontModal] = useState<boolean>(false);
-  const [showOrderTrackerModal, setShowOrderTrackerModal] = useState<boolean>(false);
+  const [initialTrackCode, setInitialTrackCode] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    return new URLSearchParams(window.location.search).get('track')?.trim().toUpperCase() || '';
+  });
+  const [showOrderTrackerModal, setShowOrderTrackerModal] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return Boolean(new URLSearchParams(window.location.search).get('track')?.trim());
+  });
+  const [recentOrdersCount, setRecentOrdersCount] = useState<number>(
+    () => loadRecentCustomerOrders().length
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+
+  const syncRecentOrdersCount = () => {
+    setRecentOrdersCount(loadRecentCustomerOrders().length);
+  };
 
   useEffect(() => {
     let active = true;
@@ -356,8 +371,13 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
           <button
             type="button"
             onClick={() => setShowOrderTrackerModal(true)}
-            className="bg-white hover:bg-amber-50/60 active:scale-[0.98] rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-sm text-left flex flex-col gap-2.5 transition-all cursor-pointer"
+            className="relative bg-white hover:bg-amber-50/60 active:scale-[0.98] rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-sm text-left flex flex-col gap-2.5 transition-all cursor-pointer"
           >
+            {recentOrdersCount > 0 && (
+              <span className="absolute top-3 right-3 px-2 py-0.5 rounded-full bg-amber-400 text-[#071942] font-mono font-extrabold text-[10px]">
+                {recentOrdersCount} {t('zako', 'saved')}
+              </span>
+            )}
             <div className="w-10 h-10 rounded-xl bg-[#071942] text-amber-300 flex items-center justify-center shrink-0">
               <PackageCheck className="w-5 h-5" />
             </div>
@@ -366,7 +386,9 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                 {t('Fuatilia Oda', 'Track Order')}
               </div>
               <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 leading-snug">
-                {t('Kodi ya AV-XXXXXX (saa 72)', 'Code AV-XXXXXX (72h active)')}
+                {recentOrdersCount > 0
+                  ? t(`Oda ${recentOrdersCount} zimehifadhiwa hapa`, `${recentOrdersCount} saved orders`)
+                  : t('Kodi ya AV-XXXXXX (saa 72)', 'Code AV-XXXXXX (72h active)')}
               </p>
             </div>
           </button>
@@ -714,9 +736,16 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
           <button
             type="button"
             onClick={() => setShowOrderTrackerModal(true)}
-            className="min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-slate-600 active:text-[#071942] font-medium cursor-pointer"
+            className="relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-slate-600 active:text-[#071942] font-medium cursor-pointer"
           >
-            <PackageCheck className="w-5 h-5" />
+            <div className="relative flex items-center justify-center">
+              <PackageCheck className="w-5 h-5" />
+              {recentOrdersCount > 0 && (
+                <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-amber-400 text-[#071942] font-mono font-bold text-[10px] leading-4 text-center tabular-nums">
+                  {recentOrdersCount}
+                </span>
+              )}
+            </div>
             <span className="text-[10px] leading-none">{t('Fuatilia', 'Track')}</span>
           </button>
 
@@ -908,10 +937,27 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
       )}
 
       {showStorefrontModal && (
-        <PublicStorefrontModal onClose={() => setShowStorefrontModal(false)} />
+        <PublicStorefrontModal
+          onClose={() => {
+            setShowStorefrontModal(false);
+            syncRecentOrdersCount();
+          }}
+        />
       )}
       {showOrderTrackerModal && (
-        <PublicOrderTrackerModal onClose={() => setShowOrderTrackerModal(false)} />
+        <PublicOrderTrackerModal
+          initialCode={initialTrackCode}
+          onClose={() => {
+            setShowOrderTrackerModal(false);
+            setInitialTrackCode('');
+            syncRecentOrdersCount();
+            if (typeof window !== 'undefined' && window.location.search.includes('track=')) {
+              const url = new URL(window.location.href);
+              url.searchParams.delete('track');
+              window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+            }
+          }}
+        />
       )}
     </div>
   );

@@ -12,7 +12,9 @@ import type {
   BusinessExpense,
   Customer,
   EmployeeAttendance,
+  PaymentMethodPos,
   PosSale,
+  PosSaleLineItem,
   PosShift,
   PosTerminal,
   Product,
@@ -1932,6 +1934,61 @@ function runMigrations(db: DatabaseSync): void {
       db.prepare(
         `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
       ).run('022_customer_order_tracking_72h', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied023 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('023_customer_order_processed_72h');
+  if (!applied023) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      const processedRows = db
+        .prepare(
+          `SELECT id, paid_at, updated_at FROM biz_customer_orders
+           WHERE status = 'PROCESSED' AND expires_at IS NULL`
+        )
+        .all() as Array<{ id: string; paid_at?: string | null; updated_at?: string | null }>;
+      const setExp = db.prepare(`UPDATE biz_customer_orders SET expires_at = ? WHERE id = ?`);
+      for (const pr of processedRows) {
+        const baseIso = pr.paid_at || pr.updated_at || nowIso;
+        const baseMs = Date.parse(baseIso);
+        const expIso = new Date(
+          (Number.isFinite(baseMs) ? baseMs : Date.now()) + 72 * 60 * 60 * 1000
+        ).toISOString();
+        setExp.run(expIso, pr.id);
+      }
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('023_customer_order_processed_72h', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied024 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('024_customer_order_pos_sync');
+  if (!applied024) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      if (!hasColumn(db, 'biz_customer_orders', 'pos_sale_id')) {
+        db.exec(`
+          ALTER TABLE biz_customer_orders ADD COLUMN pos_sale_id TEXT;
+          ALTER TABLE biz_customer_orders ADD COLUMN pos_receipt_number TEXT;
+        `);
+      }
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('024_customer_order_pos_sync', nowIso);
       db.exec('COMMIT;');
     } catch (err) {
       db.exec('ROLLBACK;');
@@ -10086,6 +10143,7 @@ export function getAdminSpinState(): AdminSpinStatePayload {
 
 export interface CustomerOrderItem {
   productId: string;
+  variantId?: string;
   productName: string;
   quantity: number;
   unitPriceTzs: number;
@@ -10117,6 +10175,8 @@ export interface CustomerOrder {
   paymentSmsRaw?: string | null;
   acceptedAt?: string | null;
   expiresAt?: string | null;
+  posSaleId?: string | null;
+  posReceiptNumber?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -10180,6 +10240,8 @@ function mapCustomerOrderRow(r: any): CustomerOrder {
     paymentSmsRaw: r.payment_sms_raw || null,
     acceptedAt: r.accepted_at || null,
     expiresAt: r.expires_at || null,
+    posSaleId: r.pos_sale_id || null,
+    posReceiptNumber: r.pos_receipt_number || null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -10293,10 +10355,12 @@ export function purgeExpiredAcceptedCustomerOrders(): { deletedCount: number; de
   const expiredRows = db
     .prepare(
       `SELECT id FROM biz_customer_orders
-       WHERE status = 'ACCEPTED'
-         AND payment_status != 'PAID'
-         AND expires_at IS NOT NULL
-         AND expires_at <= ?`
+       WHERE expires_at IS NOT NULL
+         AND expires_at <= ?
+         AND (
+           (status = 'ACCEPTED' AND payment_status != 'PAID')
+           OR status = 'PROCESSED'
+         )`
     )
     .all(nowIso) as Array<{ id: string }>;
 
@@ -10354,7 +10418,11 @@ export function trackCustomerOrderByCode(rawCode: string): {
       : '***';
 
   let remainingHours: number | null = null;
-  if (order.status === 'ACCEPTED' && order.paymentStatus !== 'PAID' && order.expiresAt) {
+  if (
+    order.expiresAt &&
+    ((order.status === 'ACCEPTED' && order.paymentStatus !== 'PAID') ||
+      order.status === 'PROCESSED')
+  ) {
     const diffMs = new Date(order.expiresAt).getTime() - Date.now();
     remainingHours = Math.max(0, Math.ceil(diffMs / (60 * 60 * 1000)));
   }
@@ -10666,9 +10734,308 @@ export function linkPaymentEventToOrder(
   });
 }
 
+function syncProcessedOrderToPosAndInventory(
+  db: ReturnType<typeof ensureDb>,
+  order: CustomerOrder,
+  actor?: { id: string; name: string; role: string; deviceId?: string }
+): { saleId: string; receiptNumber: string } | null {
+  if (order.posSaleId) {
+    return {
+      saleId: order.posSaleId,
+      receiptNumber: order.posReceiptNumber || `ORD-${order.trackingCode}`,
+    };
+  }
+
+  const expectedSaleId = `sale-${order.id}`;
+  const expectedIdemKey = `ord-pos-${order.id}`;
+  const state = getBusinessState();
+  const alreadyRecorded = state.sales.find(
+    (s) => s.id === expectedSaleId || s.idempotencyKey === expectedIdemKey
+  );
+  if (alreadyRecorded) {
+    db.prepare(
+      `UPDATE biz_customer_orders SET pos_sale_id = ?, pos_receipt_number = ? WHERE id = ?`
+    ).run(alreadyRecorded.id, alreadyRecorded.receiptNumber, order.id);
+    return {
+      saleId: alreadyRecorded.id,
+      receiptNumber: alreadyRecorded.receiptNumber,
+    };
+  }
+
+  let branch = order.branchId
+    ? state.branches.find((b) => b.id === order.branchId)
+    : undefined;
+  let business =
+    (order.businessId
+      ? state.businesses.find((biz) => biz.id === order.businessId)
+      : undefined) ||
+    (branch ? state.businesses.find((biz) => biz.id === branch!.businessId) : undefined);
+
+  if (!business && order.items.length > 0) {
+    const firstProd = state.products.find((p) => p.id === order.items[0].productId);
+    if (firstProd) {
+      business = state.businesses.find((biz) => biz.id === firstProd.businessId);
+    }
+  }
+  if (!business) {
+    business = state.businesses[0];
+  }
+  if (!branch && business) {
+    branch = state.branches.find((b) => b.businessId === business!.id);
+  }
+  if (!business || !branch) {
+    return null;
+  }
+
+  const nowIso = new Date().toISOString();
+  const trackingCode =
+    (order.trackingCode || '').trim() ||
+    `AV-${order.id.replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase()}`;
+
+  let candidateReceipt = `ORD-${trackingCode}`;
+  let suffixIdx = 2;
+  while (state.sales.some((s) => s.receiptNumber === candidateReceipt)) {
+    candidateReceipt = `ORD-${trackingCode}-${suffixIdx}`;
+    suffixIdx += 1;
+  }
+
+  const lineItems: PosSaleLineItem[] = [];
+  let subtotalTzs = 0;
+  let taxTotalTzs = 0;
+  let totalCostTzs = 0;
+
+  const actorId = actor?.id || 'system-orders';
+  const actorName = actor?.name || 'Online Orders';
+  const actorRole = actor?.role || 'CASHIER';
+
+  for (let idx = 0; idx < order.items.length; idx += 1) {
+    const item = order.items[idx];
+    const qty = Math.max(0.01, Number(item.quantity || 1));
+    const product = state.products.find((p) => p.id === item.productId);
+    const variantId = item.variantId || null;
+    const variant =
+      variantId && product
+        ? product.variants.find((v) => v.id === variantId)
+        : undefined;
+
+    const unitCostTzs = variant
+      ? Number(variant.costTzs || 0)
+      : product
+      ? Number(product.purchaseCostTzs || 0)
+      : 0;
+    const lineTotal = Math.round(Number(item.totalPriceTzs || qty * item.unitPriceTzs));
+    const taxRate =
+      product && product.taxable
+        ? Number(product.taxRatePct ?? business.defaultTaxRatePct ?? 0)
+        : 0;
+    const taxAmt =
+      taxRate > 0 ? Math.round((lineTotal * taxRate) / (100 + taxRate)) : 0;
+    const netSub = Math.max(0, lineTotal - taxAmt);
+
+    subtotalTzs += netSub;
+    taxTotalTzs += taxAmt;
+    totalCostTzs += Math.round(unitCostTzs * qty);
+
+    lineItems.push({
+      id: `oli-${order.id.slice(-6)}-${idx + 1}`,
+      productId: item.productId,
+      variantId,
+      productName: item.productName,
+      sku: variant?.sku || product?.sku || `ORD-${idx + 1}`,
+      unitOfMeasure: product?.unitOfMeasure || 'pcs',
+      quantity: qty,
+      unitPriceTzs: Number(item.unitPriceTzs || 0),
+      unitCostTzs,
+      modifiers: [],
+      discountType: 'NONE',
+      discountValue: 0,
+      discountAmountTzs: 0,
+      taxRatePct: taxRate,
+      taxAmountTzs: taxAmt,
+      lineSubtotalTzs: netSub,
+      lineTotalTzs: lineTotal,
+      refundedQty: 0,
+    });
+
+    if (product && product.trackStock) {
+      let invRecord = state.inventory.find(
+        (inv) =>
+          inv.businessId === business!.id &&
+          inv.branchId === branch!.id &&
+          inv.productId === product.id &&
+          (inv.variantId || null) === (variantId || null)
+      );
+      if (!invRecord) {
+        invRecord = {
+          id: `inv-${branch.id}-${product.id}${variantId ? `-${variantId}` : ''}`,
+          businessId: business.id,
+          branchId: branch.id,
+          productId: product.id,
+          variantId,
+          quantityOnHand: 0,
+          updatedAt: nowIso,
+        };
+        state.inventory.push(invRecord);
+      }
+      const nextBalance = Number((Number(invRecord.quantityOnHand || 0) - qty).toFixed(4));
+      invRecord.quantityOnHand = nextBalance;
+      invRecord.updatedAt = nowIso;
+
+      const movement: StockMovement = {
+        id: `mov-ord-${order.id.slice(-8)}-${idx + 1}`,
+        businessId: business.id,
+        branchId: branch.id,
+        productId: product.id,
+        variantId,
+        productName: item.productName,
+        sku: variant?.sku || product.sku,
+        type: 'SALE_DEDUCTION',
+        quantityDelta: -qty,
+        balanceAfter: nextBalance,
+        unitCostTzs,
+        referenceId: expectedSaleId,
+        referenceCode: candidateReceipt,
+        reason: `Oda ya Mtandaoni ${trackingCode} (${order.customerName})`,
+        performedByUserId: actorId,
+        performedByName: actorName,
+        createdAt: nowIso,
+      };
+      state.stockMovements.unshift(movement);
+    }
+  }
+
+  if (order.deliveryFeeTzs > 0) {
+    const fee = Math.round(order.deliveryFeeTzs);
+    subtotalTzs += fee;
+    lineItems.push({
+      id: `oli-${order.id.slice(-6)}-deliv`,
+      productId: 'delivery-fee',
+      variantId: null,
+      productName: 'Gharama ya Delivery',
+      sku: 'DELIVERY',
+      unitOfMeasure: 'trip',
+      quantity: 1,
+      unitPriceTzs: fee,
+      unitCostTzs: 0,
+      modifiers: [],
+      discountType: 'NONE',
+      discountValue: 0,
+      discountAmountTzs: 0,
+      taxRatePct: 0,
+      taxAmountTzs: 0,
+      lineSubtotalTzs: fee,
+      lineTotalTzs: fee,
+      refundedQty: 0,
+    });
+  }
+
+  const totalTzs = Math.round(Number(order.totalAmountTzs || subtotalTzs + taxTotalTzs));
+  const grossProfitTzs = Math.max(0, totalTzs - taxTotalTzs) - totalCostTzs;
+
+  const provUpper = String(order.paymentProvider || '').toUpperCase();
+  const posMethod: PaymentMethodPos =
+    provUpper.includes('NMB') ||
+    provUpper.includes('CRDB') ||
+    provUpper.includes('EQUITY') ||
+    provUpper.includes('BANK')
+      ? 'BANK'
+      : order.paymentMethod === 'PAY_AT_STORE' || provUpper.includes('DUKANI')
+      ? 'CASH'
+      : 'MOBILE_MONEY';
+
+  const activeShift = state.shifts.find(
+    (s) => s.branchId === branch!.id && s.status === 'OPEN'
+  );
+  if (activeShift) {
+    if (posMethod === 'CASH') {
+      activeShift.cashSalesTzs += totalTzs;
+    } else {
+      activeShift.otherPaymentsTotalTzs += totalTzs;
+    }
+    activeShift.expectedCashTzs =
+      activeShift.openingCashTzs +
+      activeShift.cashInTotalTzs -
+      activeShift.cashOutTotalTzs +
+      activeShift.cashSalesTzs -
+      activeShift.cashRefundsTzs;
+  }
+
+  const completedSale: PosSale = {
+    id: expectedSaleId,
+    idempotencyKey: expectedIdemKey,
+    receiptNumber: candidateReceipt,
+    businessId: business.id,
+    branchId: branch.id,
+    terminalId: activeShift?.terminalId || null,
+    terminalName: activeShift?.terminalName,
+    shiftId: activeShift?.id || null,
+    cashierUserId: actorId,
+    cashierName: actorName,
+    customerId: null,
+    customerName: `${order.customerName} (${order.customerPhone})`,
+    ticketName: `Oda ${trackingCode}`,
+    status: 'COMPLETED',
+    items: lineItems,
+    subtotalTzs,
+    itemDiscountsTzs: 0,
+    receiptDiscountType: 'NONE',
+    receiptDiscountValue: 0,
+    receiptDiscountTzs: 0,
+    taxTotalTzs,
+    totalTzs,
+    totalCostTzs,
+    grossProfitTzs,
+    payments: [
+      {
+        method: posMethod,
+        amountTzs: totalTzs,
+        reference: order.paymentRef || trackingCode,
+      },
+    ],
+    amountTenderedTzs: totalTzs,
+    changeDueTzs: 0,
+    loyaltyPointsEarned: 0,
+    loyaltyPointsRedeemed: 0,
+    refunds: [],
+    notes: `Oda ya Mtandaoni ${trackingCode} · ${
+      order.fulfillmentType === 'DELIVERY' ? 'Delivery' : 'Pickup'
+    }${order.paymentProvider ? ` · ${order.paymentProvider}` : ''}`,
+    createdAt: order.createdAt || nowIso,
+    completedAt: nowIso,
+    syncStatus: 'SYNCED',
+  };
+
+  state.sales.unshift(completedSale);
+  state.auditLogs.unshift({
+    id: `baud-${crypto.randomUUID().slice(0, 12)}`,
+    timestamp: nowIso,
+    businessId: business.id,
+    branchId: branch.id,
+    userId: actorId,
+    userName: actorName,
+    userRole: actorRole as UserAccount['role'],
+    deviceId: actor?.deviceId || 'WEB-STAFF',
+    action: 'POS_SALE_COMPLETED',
+    summary: `Auto-synced Customer Order ${trackingCode} to POS Receipt ${candidateReceipt} (${totalTzs.toLocaleString('en-US')} TZS)`,
+    severity: 'INFO',
+  });
+
+  saveBusinessState(state);
+
+  db.prepare(
+    `UPDATE biz_customer_orders SET pos_sale_id = ?, pos_receipt_number = ? WHERE id = ?`
+  ).run(completedSale.id, completedSale.receiptNumber, order.id);
+
+  return {
+    saleId: completedSale.id,
+    receiptNumber: completedSale.receiptNumber,
+  };
+}
+
 export function updateCustomerOrderStatus(
   orderId: string,
-  status: CustomerOrder['status']
+  status: CustomerOrder['status'],
+  actor?: { id: string; name: string; role: string; deviceId?: string }
 ): CustomerOrder | null {
   return withDbTransaction(() => {
     const db = ensureDb();
@@ -10680,6 +11047,7 @@ export function updateCustomerOrderStatus(
       total_amount_tzs: number;
       payment_method?: string;
       payment_provider?: string | null;
+      pos_sale_id?: string | null;
       payload_json: string;
     } | undefined;
 
@@ -10693,6 +11061,7 @@ export function updateCustomerOrderStatus(
     if (status === 'PROCESSED') {
       const nextProvider =
         row.payment_provider || (isPayAtStore ? 'DUKANI (CASH/POS)' : null);
+      const processedExpiresAtIso = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
       db.prepare(`
         UPDATE biz_customer_orders
         SET status = ?,
@@ -10700,10 +11069,17 @@ export function updateCustomerOrderStatus(
             payment_provider = COALESCE(payment_provider, ?),
             paid_amount_tzs = CASE WHEN COALESCE(paid_amount_tzs, 0) > 0 THEN paid_amount_tzs ELSE total_amount_tzs END,
             paid_at = COALESCE(paid_at, ?),
-            expires_at = NULL,
+            expires_at = ?,
             updated_at = ?
         WHERE id = ?
-      `).run(status, nextProvider, nowIso, nowIso, orderId);
+      `).run(status, nextProvider, nowIso, processedExpiresAtIso, nowIso, orderId);
+
+      if (!row.pos_sale_id) {
+        const currentOrder = mapCustomerOrderRow(
+          db.prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`).get(orderId)
+        );
+        syncProcessedOrderToPosAndInventory(db, currentOrder, actor);
+      }
     } else if (status === 'ACCEPTED') {
       const expiresAtIso = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
       db.prepare(`
@@ -10742,7 +11118,7 @@ export function updateCustomerOrderStatus(
         // ignore
       }
     } else if (status === 'PROCESSED') {
-      const smsBody = `Habari ${row.customer_name}, Order yako (${trackingCode}) imeshalipiwa${isPayAtStore ? ' dukani' : ''} na imeshakuwa processed kikamilifu! Asante sana kwa kufanya biashara na Avalon.`;
+      const smsBody = `Habari ${row.customer_name}, Order yako (${trackingCode}) imeshalipiwa${isPayAtStore ? ' dukani' : ''} na imeshakuwa processed kikamilifu! Kumbukumbu yake itabaki kwenye mfumo kwa masaa 72 kisha itajifuta yenyewe kiotomatiki. Asante kwa kuchagua Avalon.`;
       try {
         enqueueOutboxMessage({
           channel: 'SMS',

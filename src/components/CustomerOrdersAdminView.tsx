@@ -17,10 +17,19 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Printer,
+  MessageCircle,
+  QrCode,
 } from 'lucide-react';
+import QRCode from 'qrcode';
 import { formatTzs } from '../utils/formatters';
 import { useLanguage } from '../i18n';
 import { formatPaymentAccountsForSms } from '../constants/paymentChannels';
+import {
+  buildOrderTrackUrl,
+  normalizeWhatsappTzPhone,
+} from '../utils/customerOrdersStorage';
+import { QrCodeBox } from './QrCodeBox';
 
 interface CustomerOrderItem {
   productId: string;
@@ -55,6 +64,8 @@ interface CustomerOrder {
   paymentSmsRaw?: string | null;
   acceptedAt?: string | null;
   expiresAt?: string | null;
+  posSaleId?: string | null;
+  posReceiptNumber?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -80,11 +91,13 @@ interface CustomerOrdersAdminViewProps {
     branchNames?: string[];
   };
   authFetch: (url: string, options?: RequestInit) => Promise<Response>;
+  onOrdersChanged?: () => void;
 }
 
 export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = ({
   currentUser,
   authFetch,
+  onOrdersChanged,
 }) => {
   const { t } = useLanguage();
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
@@ -104,6 +117,9 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
   const [matchingSms, setMatchingSms] = useState<boolean>(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [linkOrderChoice, setLinkOrderChoice] = useState<Record<string, string>>({});
+  const [printOrder, setPrintOrder] = useState<CustomerOrder | null>(null);
+  const [printQrUrl, setPrintQrUrl] = useState<string>('');
+  const [qrPreviewOrder, setQrPreviewOrder] = useState<CustomerOrder | null>(null);
 
   const isOwner = currentUser.role.toUpperCase() === 'OWNER';
   const unpaidOrders = orders.filter(
@@ -175,13 +191,69 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
           `Oda #${orderId} imekubaliwa! SMS ya malipo (NMB, EQUITY, CRDB, M-Pesa, HaloPesa — MERKISEDECK) imewekwa kwenye foleni.`
         );
       } else if (nextStatus === 'PROCESSED') {
-        setSuccessMsg(`Oda #${orderId} imekamilika (PAID & PROCESSED) na SMS ya uthibitisho imewekwa kwenye foleni.`);
+        const recNo = data.order?.posReceiptNumber;
+        setSuccessMsg(
+          `Oda #${orderId} imekamilika (PAID & PROCESSED)${
+            recNo ? `, imeingizwa POS (${recNo}) & stoo imepunguzwa` : ''
+          } na SMS ya uthibitisho imewekwa kwenye foleni.`
+        );
       }
+      onOrdersChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Hitilafu imetokea.');
     } finally {
       setBusyId(null);
     }
+  };
+
+  const handlePrintReceipt = async (order: CustomerOrder) => {
+    const code = order.trackingCode || `AV-${order.id.slice(-6).toUpperCase()}`;
+    const trackUrl = buildOrderTrackUrl(code);
+    try {
+      const qr = await QRCode.toDataURL(trackUrl, {
+        width: 160,
+        margin: 1,
+        color: { dark: '#000000', light: '#ffffff' },
+      });
+      setPrintQrUrl(qr);
+    } catch {
+      setPrintQrUrl('');
+    }
+    setPrintOrder(order);
+    window.setTimeout(() => {
+      window.print();
+    }, 90);
+  };
+
+  const buildWhatsappHref = (order: CustomerOrder): string | null => {
+    const waPhone = normalizeWhatsappTzPhone(order.customerPhone);
+    if (!waPhone) return null;
+    const code = order.trackingCode || `AV-${order.id.slice(-6).toUpperCase()}`;
+    const trackUrl = buildOrderTrackUrl(code);
+    const itemsSummary = order.items
+      .map((it) => `• ${it.productName} x${it.quantity} = ${formatTzs(it.totalPriceTzs)}`)
+      .join('\n');
+    const statusLine =
+      order.status === 'PROCESSED'
+        ? 'IMELIPWA & IMEKAMILIKA (PROCESSED)'
+        : order.paymentStatus === 'PAID'
+        ? 'IMELIPWA (PAID) — Inaandaliwa'
+        : order.status === 'ACCEPTED'
+        ? 'IMEKUBALIWA (Inasubiri Malipo ndani ya masaa 72)'
+        : 'IMEPOKEWA';
+    const msg =
+      `Habari ${order.customerName},\n` +
+      `Oda yako ya AVALON: *${code}*\n` +
+      `Hali: *${statusLine}*\n\n` +
+      `Bidhaa:\n${itemsSummary}\n` +
+      (order.deliveryFeeTzs > 0
+        ? `Delivery: ${formatTzs(order.deliveryFeeTzs)}\n`
+        : order.isFreeDelivery
+        ? `Delivery: BURE (Free Delivery ≤ 3km)\n`
+        : '') +
+      `*Jumla Kuu: ${formatTzs(order.totalAmountTzs)}*\n\n` +
+      `Fuatilia oda yako hapa: ${trackUrl}`;
+    return `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`;
   };
 
   const handleMatchSms = async (e: React.FormEvent) => {
@@ -225,6 +297,7 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
         setSmsInput('');
       }
       await fetchAll();
+      onOrdersChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Hitilafu imetokea.');
     } finally {
@@ -251,6 +324,7 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
       if (!res.ok) throw new Error(data.error || 'Imeshindwa kuunganisha malipo.');
       setSuccessMsg(`Oda #${orderId} imeunganishwa na malipo na kuwekwa PAID!`);
       await fetchAll();
+      onOrdersChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Hitilafu imetokea.');
     } finally {
@@ -276,6 +350,7 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
       setOrders((prev) => prev.filter((o) => o.id !== orderId));
       setConfirmDeleteId(null);
       setSuccessMsg(`Oda #${orderId} imefutwa kikamilifu.`);
+      onOrdersChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Hitilafu imetokea.');
     } finally {
@@ -642,18 +717,30 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                         LIPA DUKANI
                       </span>
                     )}
-                    {order.status === 'ACCEPTED' && !isPaid && order.expiresAt && (
-                      <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
-                        Inafutika baada ya masaa{' '}
-                        {Math.max(
-                          0,
-                          Math.ceil(
-                            (new Date(order.expiresAt).getTime() - Date.now()) /
-                              (60 * 60 * 1000)
-                          )
-                        )}
+                    {order.posReceiptNumber && (
+                      <span className="px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                        POS &amp; Stoo: {order.posReceiptNumber}
                       </span>
                     )}
+                    {((order.status === 'ACCEPTED' && !isPaid) || order.status === 'PROCESSED') &&
+                      order.expiresAt && (
+                        <span
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+                            order.status === 'PROCESSED'
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-amber-50 text-amber-800 border-amber-200'
+                          }`}
+                        >
+                          Inajifuta baada ya masaa{' '}
+                          {Math.max(
+                            0,
+                            Math.ceil(
+                              (new Date(order.expiresAt).getTime() - Date.now()) /
+                                (60 * 60 * 1000)
+                            )
+                          )}
+                        </span>
+                      )}
                     <div className="flex items-center gap-2 text-xs font-bold text-slate-700">
                       <User className="w-3.5 h-3.5 text-slate-400" />
                       <span>{order.customerName}</span>
@@ -794,42 +881,176 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                     </button>
                   </div>
 
-                  {/* Delete button (Owner only for PROCESSED, or owner can delete any) */}
-                  {(isOwner || order.status !== 'PROCESSED') &&
-                    (confirmDeleteId === order.id ? (
-                      <div className="inline-flex items-center gap-2">
-                        <span className="text-xs font-bold text-rose-700">Futa oda?</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handlePrintReceipt(order)}
+                      className="px-3 py-1.5 rounded-lg bg-[#071942] hover:bg-[#0d2763] text-amber-300 font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Chapa Risiti</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQrPreviewOrder(order)}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs inline-flex items-center gap-1 transition-colors cursor-pointer"
+                    >
+                      <QrCode className="w-3.5 h-3.5" />
+                      <span>QR</span>
+                    </button>
+                    {(() => {
+                      const waHref = buildWhatsappHref(order);
+                      if (!waHref) return null;
+                      return (
+                        <a
+                          href={waHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 font-bold text-xs inline-flex items-center gap-1.5 transition-colors"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>WhatsApp</span>
+                        </a>
+                      );
+                    })()}
+
+                    {/* Delete button (Owner only for PROCESSED, or owner can delete any) */}
+                    {(isOwner || order.status !== 'PROCESSED') &&
+                      (confirmDeleteId === order.id ? (
+                        <div className="inline-flex items-center gap-2">
+                          <span className="text-xs font-bold text-rose-700">Futa oda?</span>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleDeleteOrder(order.id, order.status)}
+                            className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs cursor-pointer"
+                          >
+                            Ndio, Futa
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-2.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold text-xs cursor-pointer"
+                          >
+                            Ghairi
+                          </button>
+                        </div>
+                      ) : (
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => handleDeleteOrder(order.id, order.status)}
-                          className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs cursor-pointer"
+                          onClick={() => setConfirmDeleteId(order.id)}
+                          className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                         >
-                          Ndio, Futa
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Futa Oda</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="px-2.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold text-xs cursor-pointer"
-                        >
-                          Ghairi
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => setConfirmDeleteId(order.id)}
-                        className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Futa Oda</span>
-                      </button>
-                    ))}
+                      ))}
+                  </div>
                 </div>
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* QR Code Quick Modal */}
+      {qrPreviewOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 no-print"
+          onClick={() => setQrPreviewOrder(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 max-w-xs w-full text-center space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="font-display font-extrabold text-sm text-[#071942]">
+              QR Code ya Oda {qrPreviewOrder.trackingCode || `#${qrPreviewOrder.id.slice(-6)}`}
+            </div>
+            <p className="text-xs text-slate-500">
+              Mteja anaweza kuscan QR hii kufuatilia oda yake moja kwa moja
+            </p>
+            <div className="flex justify-center">
+              <QrCodeBox
+                value={buildOrderTrackUrl(
+                  qrPreviewOrder.trackingCode || `AV-${qrPreviewOrder.id.slice(-6).toUpperCase()}`
+                )}
+                size={160}
+                caption={qrPreviewOrder.trackingCode || qrPreviewOrder.id}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setQrPreviewOrder(null)}
+              className="w-full py-2 rounded-xl bg-[#071942] text-amber-300 font-bold text-xs cursor-pointer"
+            >
+              Funga
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 80mm Thermal / PDF Print Receipt with Scannable Tracking QR */}
+      {printOrder && (
+        <div className="hidden print:block thermal-receipt-print font-mono text-[11px] leading-snug text-black p-2 max-w-[300px] mx-auto">
+          <div className="text-center border-b border-dashed border-black pb-2 mb-2">
+            <div className="font-bold text-sm">AVALON INVESTMENT</div>
+            <div>0613 601 119 / 0747 401 119</div>
+            <div className="text-[10px]">RISITI YA ODA YA MTEJA</div>
+          </div>
+          <div className="space-y-0.5 mb-2">
+            <div>
+              Kodi: <strong>{printOrder.trackingCode || `#${printOrder.id.slice(-6)}`}</strong>
+            </div>
+            {printOrder.posReceiptNumber && (
+              <div>POS Ref: {printOrder.posReceiptNumber}</div>
+            )}
+            <div>Tarehe: {new Date(printOrder.createdAt).toLocaleString()}</div>
+            <div>Mteja: {printOrder.customerName}</div>
+            <div>Simu: {printOrder.customerPhone}</div>
+            <div>
+              Upokeaji:{' '}
+              {printOrder.fulfillmentType === 'DELIVERY' ? 'Delivery' : 'Kuchukua Dukani'}
+            </div>
+            {printOrder.deliveryAddress && <div>Anwani: {printOrder.deliveryAddress}</div>}
+          </div>
+          <div className="border-t border-b border-dashed border-black py-1.5 my-1.5 space-y-1">
+            {printOrder.items.map((it, i) => (
+              <div key={i} className="flex justify-between gap-2">
+                <span>
+                  {it.productName} x{it.quantity}
+                </span>
+                <span>{formatTzs(it.totalPriceTzs)}</span>
+              </div>
+            ))}
+            {printOrder.deliveryFeeTzs > 0 && (
+              <div className="flex justify-between gap-2">
+                <span>Delivery</span>
+                <span>{formatTzs(printOrder.deliveryFeeTzs)}</span>
+              </div>
+            )}
+          </div>
+          <div className="flex justify-between font-bold text-xs mb-1">
+            <span>JUMLA KUU:</span>
+            <span>{formatTzs(printOrder.totalAmountTzs)}</span>
+          </div>
+          <div className="text-[10px] mb-2">
+            Malipo:{' '}
+            <strong>
+              {printOrder.paymentStatus === 'PAID'
+                ? `PAID (${printOrder.paymentProvider || 'DUKANI'})`
+                : 'HAIJALIPWA (UNPAID)'}
+            </strong>
+          </div>
+          {printQrUrl && (
+            <div className="flex flex-col items-center border-t border-dashed border-black pt-2 mt-2">
+              <img src={printQrUrl} alt="Order QR" width={110} height={110} />
+              <div className="text-[9px] mt-1">Scan kufuatilia oda (Saa 72)</div>
+            </div>
+          )}
+          <div className="text-center border-t border-dashed border-black pt-2 mt-2 text-[10px]">
+            Asante kwa biashara na AVALON!
+          </div>
         </div>
       )}
     </div>

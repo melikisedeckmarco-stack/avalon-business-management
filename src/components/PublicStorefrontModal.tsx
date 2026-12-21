@@ -21,6 +21,8 @@ import {
 import { formatTzs } from '../utils/formatters';
 import { useLanguage } from '../i18n';
 import { BankAndMobilePaymentHub } from './BankAndMobilePaymentHub';
+import { QrCodeBox } from './QrCodeBox';
+import { buildOrderTrackUrl, saveRecentCustomerOrder } from '../utils/customerOrdersStorage';
 
 interface BusinessItem {
   id: string;
@@ -456,6 +458,7 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
         businessId: selectedBranch?.businessId || undefined,
         items: cart.map((item) => ({
           productId: item.product.id,
+          variantId: item.variant?.id || undefined,
           productName: formatLineLabel(item),
           quantity: item.quantity,
           unitPriceTzs: item.unitPriceTzs,
@@ -472,6 +475,19 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Imeshindwa kuweka oda.');
+      }
+
+      if (data.order?.trackingCode) {
+        saveRecentCustomerOrder({
+          trackingCode: data.order.trackingCode,
+          orderId: data.order.id,
+          totalAmountTzs: Number(data.order.totalAmountTzs || 0),
+          status: data.order.status,
+          paymentStatus: data.order.paymentStatus,
+          storeName: selectedBranch?.name || selectedBusiness?.name || 'AVALON',
+          createdAt: data.order.createdAt || new Date().toISOString(),
+          expiresAt: data.order.expiresAt || null,
+        });
       }
 
       setSuccessOrder(data.order);
@@ -552,16 +568,22 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
                 </p>
 
                 {successOrder.trackingCode && (
-                  <div className="p-3.5 rounded-2xl bg-[#071942] text-white space-y-1">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
-                      Code ya Kufuatilia Oda Yako (Hifadhi Code Hii)
+                  <div className="p-4 rounded-2xl bg-[#071942] text-white flex flex-col sm:flex-row items-center justify-between gap-4 text-left">
+                    <div className="space-y-1 flex-1 min-w-0 text-center sm:text-left">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                        Code ya Kufuatilia Oda Yako (Imehifadhiwa kwenye Simu Hii)
+                      </div>
+                      <div className="font-mono font-extrabold text-xl sm:text-2xl tracking-widest text-amber-400">
+                        {successOrder.trackingCode}
+                      </div>
+                      <div className="text-[11px] text-blue-200 leading-relaxed">
+                        Scan QR hii au tumia &ldquo;Fuatilia Oda&rdquo; ukurasa wa mwanzo. Oda isiyolipiwa au iliyokamilika hufutwa baada ya masaa 72.
+                      </div>
                     </div>
-                    <div className="font-mono font-extrabold text-xl sm:text-2xl tracking-widest text-amber-400">
-                      {successOrder.trackingCode}
-                    </div>
-                    <div className="text-[11px] text-blue-200">
-                      Ikishakubaliwa (ACCEPTED), tumia code hii kwenye kitufe cha &ldquo;Fuatilia Oda&rdquo; ukurasa wa mwanzo. Oda isiyolipiwa hufutwa baada ya masaa 72.
-                    </div>
+                    <QrCodeBox
+                      value={buildOrderTrackUrl(successOrder.trackingCode)}
+                      size={88}
+                    />
                   </div>
                 )}
 

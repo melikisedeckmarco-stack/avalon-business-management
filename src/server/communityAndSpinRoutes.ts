@@ -2174,8 +2174,10 @@ export function registerCommunityAndSpinRoutes(
       const parsedQty = Number(it.quantity || 1);
       const quantity = Math.max(0.01, Number((Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 1).toFixed(4)));
       const unitPriceTzs = Math.max(0, Number(it.unitPriceTzs || it.price || 0));
+      const variantId = asStr(it.variantId).trim() || undefined;
       return {
         productId: asStr(it.productId),
+        ...(variantId ? { variantId } : {}),
         productName: asStr(it.productName || it.name),
         quantity,
         unitPriceTzs,
@@ -2199,6 +2201,10 @@ export function registerCommunityAndSpinRoutes(
       broadcastLiveEvent({
         type: 'order:created',
         orderId: order.id,
+        trackingCode: order.trackingCode,
+        customerName: order.customerName,
+        totalAmountTzs: order.totalAmountTzs,
+        branchId: order.branchId || '',
         serverTime: new Date().toISOString(),
       });
 
@@ -2219,7 +2225,7 @@ export function registerCommunityAndSpinRoutes(
     if (!order) {
       res.status(404).json({
         error:
-          'Oda yenye code hii haijapatikana. Huenda code si sahihi au oda ilipita masaa 72 bila kulipiwa ikafutwa kiotomatiki.',
+          'Oda yenye code hii haijapatikana. Huenda code si sahihi au oda ilishapita masaa 72 ikafutwa kiotomatiki.',
       });
       return;
     }
@@ -2338,7 +2344,12 @@ export function registerCommunityAndSpinRoutes(
       return;
     }
 
-    const updated = updateCustomerOrderStatus(orderId, status);
+    const updated = updateCustomerOrderStatus(orderId, status, {
+      id: actor.id,
+      name: actor.name,
+      role: actor.role,
+      deviceId: actor.deviceId,
+    });
     if (!updated) {
       res.status(404).json({ error: 'Oda haijapatikana.' });
       return;

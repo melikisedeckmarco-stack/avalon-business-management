@@ -70,6 +70,7 @@ interface AppShellProps {
   onLogout: () => void;
   demoModeAllowed?: boolean;
   outboxPendingCount?: number;
+  pendingCustomerOrdersCount?: number;
   children: React.ReactNode;
 }
 
@@ -268,6 +269,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onLogout,
   demoModeAllowed = true,
   outboxPendingCount = 0,
+  pendingCustomerOrdersCount = 0,
   children,
 }) => {
   const { lang, t } = useLanguage();
@@ -352,6 +354,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       shortEn: 'Orders',
       icon: ShoppingBag,
       group: 'CORE',
+      badge: pendingCustomerOrdersCount > 0 ? pendingCustomerOrdersCount : undefined,
     },
   ];
 
@@ -521,7 +524,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       }));
     }
     if (activeModule === 'BUSINESS_MANAGEMENT') {
-      const bizCore = allowedBizNav.slice(0, 3).map((item) => ({
+      const bizCore: BottomTab[] = allowedBizNav.slice(0, 3).map((item) => ({
         key: `b-${item.id}`,
         label: item.mobileLabel,
         icon: item.icon,
@@ -534,6 +537,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         icon: ShoppingBag,
         active: false,
         onClick: () => onSelectModule('CUSTOMER_ORDERS'),
+        badge: pendingCustomerOrdersCount > 0 ? pendingCustomerOrdersCount : undefined,
       });
       return bizCore;
     }
@@ -601,6 +605,19 @@ export const AppShell: React.FC<AppShellProps> = ({
                     <Icon className="w-4 h-4 shrink-0" />
                     <span className="truncate">{lang === 'sw' ? mod.swLabel : mod.enLabel}</span>
                   </span>
+                  {mod.badge && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded font-mono text-[10px] tabular-nums shrink-0 ${
+                        active
+                          ? 'bg-royal-950 text-amber-300'
+                          : mod.id === 'CUSTOMER_ORDERS'
+                          ? 'bg-rose-500 text-white'
+                          : 'bg-amber-400 text-royal-950'
+                      }`}
+                    >
+                      {mod.badge}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -1161,7 +1178,14 @@ export const AppShell: React.FC<AppShellProps> = ({
             {mobileMenuOpen && (
               <span className="w-6 h-0.5 rounded-full bg-amber-500 mb-0.5" aria-hidden="true" />
             )}
-            <Menu className="w-5 h-5" />
+            <div className="relative flex items-center justify-center">
+              <Menu className="w-5 h-5" />
+              {pendingCustomerOrdersCount > 0 && (
+                <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white font-mono font-bold text-[10px] leading-4 text-center tabular-nums">
+                  {pendingCustomerOrdersCount}
+                </span>
+              )}
+            </div>
             <span className="text-[10px] tracking-tight leading-none whitespace-nowrap">
               {t('Menyu', 'Menu')}
             </span>
