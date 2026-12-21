@@ -92,7 +92,10 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const [showSmsPanel, setShowSmsPanel] = useState<boolean>(true);
+  const [showSmsPanel, setShowSmsPanel] = useState<boolean>(false);
+  const [statusFilter, setStatusFilter] = useState<
+    'ALL' | 'PENDING' | 'ACCEPTED' | 'PROCESSING' | 'PROCESSED'
+  >('ALL');
   const [smsInput, setSmsInput] = useState<string>('');
   const [smsLine, setSmsLine] = useState<string>('0613601119');
   const [matchingSms, setMatchingSms] = useState<boolean>(false);
@@ -103,6 +106,12 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
   const unpaidOrders = orders.filter(
     (o) => o.paymentStatus !== 'PAID' && o.status !== 'CANCELLED'
   );
+  const filteredOrders =
+    statusFilter === 'ALL'
+      ? orders
+      : orders.filter((o) => o.status === statusFilter);
+  const countByStatus = (st: CustomerOrder['status']) =>
+    orders.filter((o) => o.status === st).length;
 
   const bridgeEndpoint =
     typeof window !== 'undefined'
@@ -559,18 +568,48 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
         </div>
       )}
 
+      {/* Order Status Filter Tabs (easy workflow: Accept first, Process later) */}
+      <div className="flex flex-wrap items-center gap-2">
+        {(
+          [
+            { id: 'ALL', label: `Zote (${orders.length})` },
+            { id: 'PENDING', label: `Oda Mpya / Pending (${countByStatus('PENDING')})` },
+            { id: 'ACCEPTED', label: `Zilizokubaliwa (${countByStatus('ACCEPTED')})` },
+            { id: 'PROCESSING', label: `Inashughulikiwa (${countByStatus('PROCESSING')})` },
+            { id: 'PROCESSED', label: `Zilizokamilika (${countByStatus('PROCESSED')})` },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setStatusFilter(tab.id)}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+              statusFilter === tab.id
+                ? 'bg-[#071942] text-amber-300 border-[#071942]'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
       {/* Orders List */}
       {loading && orders.length === 0 ? (
         <div className="py-16 text-center text-slate-500 font-medium">Inapakia oda za wateja...</div>
-      ) : orders.length === 0 ? (
+      ) : filteredOrders.length === 0 ? (
         <div className="bg-white p-12 text-center rounded-2xl border border-slate-200 shadow-sm space-y-3">
           <ShoppingBag className="w-12 h-12 text-slate-300 mx-auto" />
-          <p className="font-bold text-slate-700 text-sm">Hakuna oda zilizowekwa bado.</p>
+          <p className="font-bold text-slate-700 text-sm">
+            {orders.length === 0
+              ? 'Hakuna oda zilizowekwa bado.'
+              : 'Hakuna oda kwenye kichujio hiki kwa sasa.'}
+          </p>
           <p className="text-xs text-slate-500">Wateja wakiweka oda kupitia duka la mtandaoni utaziona hapa.</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4">
-          {orders.map((order) => {
+          {filteredOrders.map((order) => {
             const isBusy = busyId === order.id;
             const isPaid = order.paymentStatus === 'PAID';
             return (

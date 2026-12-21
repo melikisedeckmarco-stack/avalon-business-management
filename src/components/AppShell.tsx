@@ -303,6 +303,8 @@ export const AppShell: React.FC<AppShellProps> = ({
       ? 'AVALON GPS & GIS'
       : activeModule === 'SPIN_COMMUNITY'
       ? 'AVALON SPIN & JAMII'
+      : activeModule === 'CUSTOMER_ORDERS'
+      ? 'AVALON ODA ZA WATEJA'
       : 'AVALON SYSTEM';
   const brandSubtitle =
     activeModule === 'MONEY_SERVICES'
@@ -315,6 +317,8 @@ export const AppShell: React.FC<AppShellProps> = ({
       ? t('Ramani, Routers & Geofencing', 'Live Map, Routers & Geofencing')
       : activeModule === 'SPIN_COMMUNITY'
       ? t('Bahati Nasibu (5x40s) & Ukumbi', 'Spin Lottery (5x40s) & Chat')
+      : activeModule === 'CUSTOMER_ORDERS'
+      ? t('Kubali & Shughulikia Oda za Duka', 'Accept & Process Store Orders')
       : activeBusiness && activeModule === 'BUSINESS_MANAGEMENT'
       ? activeBusiness.name
       : 'Money Services & Multi-Business';
@@ -330,6 +334,8 @@ export const AppShell: React.FC<AppShellProps> = ({
       ? t('Kituo cha GPS & Ramani (GIS)', 'Live GPS & GIS Center')
       : activeModule === 'SPIN_COMMUNITY'
       ? t('Bahati Nasibu (Spin) & Ukumbi wa Wateja', 'Spin Lottery & Customer Community')
+      : activeModule === 'CUSTOMER_ORDERS'
+      ? t('Oda za Wateja (Placed Orders)', 'Customer Orders (Placed Orders)')
       : activeModule === 'MONEY_SERVICES'
       ? allowedMoneyNav.find((n) => n.id === activeRoute)?.label || 'Money Services'
       : allowedBizNav.find((n) => n.id === activeBizRoute)?.label ||
@@ -609,6 +615,17 @@ export const AppShell: React.FC<AppShellProps> = ({
                 {t(
                   'Pokea malipo ya token (500 / 1,000 / 2,000 TZS), unganisha wachezaji 5, zungusha sekunde 40, kata 10% na dhibiti ukumbi wa wateja.',
                   'Verify token payments (500 / 1,000 / 2,000 TZS), fill 5-player groups, run 40s spins, deduct 10% commission, and moderate public chat.'
+                )}
+              </p>
+            </div>
+          )}
+
+          {activeModule === 'CUSTOMER_ORDERS' && (
+            <div className="px-2 space-y-2 text-[11px] text-blue-200/85 leading-relaxed">
+              <p>
+                {t(
+                  'Ona oda mpya zilizowekwa na wateja (Pending), zikubali (Accept & SMS), kisha thibitisha malipo (Lipa Dukani au Benki/Simu) na ukamilishe oda.',
+                  'View newly placed customer orders (Pending), accept them with SMS, then confirm payment (Pay at Store or Bank/Mobile) and process.'
                 )}
               </p>
             </div>
@@ -1028,6 +1045,17 @@ export const AppShell: React.FC<AppShellProps> = ({
                 }`}
               >
                 Spin
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectModule('CUSTOMER_ORDERS')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap ${
+                  activeModule === 'CUSTOMER_ORDERS'
+                    ? 'bg-amber-400 text-royal-950'
+                    : 'bg-white/10 text-white'
+                }`}
+              >
+                Oda za Wateja
               </button>
               {activeModule === 'MONEY_SERVICES' &&
                 overflowMoneyNav.map((item) => (

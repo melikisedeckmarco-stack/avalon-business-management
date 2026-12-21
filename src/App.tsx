@@ -2128,7 +2128,8 @@ export default function App() {
     activeModule === 'HOTSPOT_WIFI' ||
     activeModule === 'MESSAGING_CENTER' ||
     activeModule === 'GPS_CENTER' ||
-    activeModule === 'SPIN_COMMUNITY'
+    activeModule === 'SPIN_COMMUNITY' ||
+    activeModule === 'CUSTOMER_ORDERS'
       ? activeModule
       : activeModule === 'OWNER_CONSOLIDATED' &&
         user.role !== 'OWNER' &&
