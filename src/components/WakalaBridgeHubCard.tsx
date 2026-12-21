@@ -104,6 +104,9 @@ export const WakalaBridgeHubCard: React.FC<WakalaBridgeHubCardProps> = ({
   );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [showTechGuide, setShowTechGuide] = useState(true);
+  const [guideTab, setGuideTab] = useState<
+    'SETUP' | 'PARSING' | 'ACCURACY'
+  >('SETUP');
 
   const canManage = user.role === 'OWNER' || user.role === 'MANAGER';
 
@@ -715,125 +718,321 @@ export const WakalaBridgeHubCard: React.FC<WakalaBridgeHubCardProps> = ({
               </div>
 
               {showTechGuide && (
-                <div className="mt-3 space-y-2.5 text-[11px] text-slate-700 bg-white rounded-xl border border-blue-200 p-3.5">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 space-y-1">
-                      <div className="font-bold text-royal-950 flex items-center gap-1.5">
-                        <Smartphone className="w-3.5 h-3.5 text-royal-800 shrink-0" />
-                        <span>
-                          {t(
-                            '1. Tenga Simu za Kazi + Washa Bank SMS Alerts',
-                            '1. Isolate Work Phones + Enable Bank SMS Alerts'
-                          )}
-                        </span>
-                      </div>
-                      <p className="leading-relaxed text-slate-600">
-                        {t(
-                          'Tumia Android 10+ (Dual-SIM inatosha kushika laini 2 kwa pamoja). Kwenye app za NMB Wakala & CRDB Wakala hakikisha SMS Transaction Alerts zimewashwa kwenda namba ya SIM iliyoko kwenye simu hiyo, kisha isajili kila namba hapa kushoto na tawi lake.',
-                          'Use Android 10+ (Dual-SIM handles 2 lines cleanly). Inside NMB & CRDB Wakala apps, ensure SMS Transaction Alerts go to the SIM inside that phone, then register each SIM on the left.'
-                        )}
-                      </p>
-                    </div>
-
-                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 space-y-1">
-                      <div className="font-bold text-royal-950 flex items-center gap-1.5">
-                        <ShieldAlert className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                        <span>
-                          {t(
-                            '2. Chuja Watumaji (Sender Whitelist) & Zero-PIN',
-                            '2. Strict Sender ID Whitelist & Zero-PIN Filter'
-                          )}
-                        </span>
-                      </div>
-                      <p className="leading-relaxed text-slate-600">
-                        {t(
-                          'Kwenye MacroDroid usichague "All SMS"! Chagua Trigger -> SMS Received -> From Specific Senders (weka majina rasmi pekee yaliyo hapa chini). Pia weka Constraint kuzuia SMS zenye neno OTP, PIN au kifurushi — na server yetu inazizuia mara ya pili.',
-                          'Never select "All SMS" in MacroDroid! Trigger only on official Sender IDs listed below, and exclude SMS containing OTP, PIN, or promo bundles — our server also enforces a second Zero-PIN block.'
-                        )}
-                      </p>
-                    </div>
-
-                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 space-y-1">
-                      <div className="font-bold text-royal-950 flex items-center gap-1.5">
-                        <Lock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                        <span>
-                          {t(
-                            '3. Usalama wa HTTPS, Token & Dual-SIM Tagging',
-                            '3. HTTPS Header Auth & Dual-SIM Tagging'
-                          )}
-                        </span>
-                      </div>
-                      <p className="leading-relaxed text-slate-600">
-                        {t(
-                          'Tumia kiungo cha HTTPS pekee na weka x-avalon-bridge-token ndani ya HTTP Headers (siyo kwenye URL). Kama simu ina laini 2, tengeneza Macro 2 tofauti (moja kwa kila mtandao) na uandike receivedLine halisi ya kila SIM ili tawi lisichanganyike. Badili Token mara moja simu ikipotea.',
-                          'Always use HTTPS and put x-avalon-bridge-token inside HTTP Headers. On Dual-SIM phones, create 2 separate Macros filtered by network Sender ID and hardcode each SIM number in receivedLine. Rotate token immediately if a phone is lost.'
-                        )}
-                      </p>
-                    </div>
-
-                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 space-y-1">
-                      <div className="font-bold text-royal-950 flex items-center gap-1.5">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-blue-700 shrink-0" />
-                        <span>
-                          {t(
-                            '4. Always-On Android & Itifaki ya REVIEW -> AUTO-POST',
-                            '4. Always-On Android & REVIEW -> AUTO-POST Rollout'
-                          )}
-                        </span>
-                      </div>
-                      <p className="leading-relaxed text-slate-600">
-                        {t(
-                          'Zima Battery Optimization kwa MacroDroid (Unrestricted) na uilock kwenye Recent Apps ili isizimwe na Android. Anza na REVIEW mode kwa siku 2–3 kashia akibonyeza "Kubali & Rekodi" (usahihi 100%). Washa AUTO-POST baada ya kujihakikishia SMS zote za kuweka, kutoa na float zinasomwa sawa.',
-                          'Set MacroDroid Battery usage to Unrestricted and lock it in Recent Apps. Run REVIEW mode for 2-3 days (cashier taps Approve & Post for 100% ledger certainty) before toggling AUTO-POST per SIM.'
-                        )}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Official 6-Channel Sender IDs */}
-                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-royal-950">
-                        {t(
-                          'Orodha ya Majina Rasmi ya Kuweka Kwenye MacroDroid (Sender Whitelist):',
-                          'Official MacroDroid Sender ID Whitelist (6 Channels):'
-                        )}
-                      </span>
+                <div className="mt-3 space-y-3 text-[11px] text-slate-700 bg-white rounded-xl border border-blue-200 p-3.5">
+                  {/* 3 Deep-Dive Technical Tabs */}
+                  <div className="flex flex-wrap gap-1.5 pb-2 border-b border-slate-100">
+                    {(
+                      [
+                        {
+                          id: 'SETUP',
+                          label: t(
+                            '1. Usomaji: CRDB, NMB & Mitandao (SMS + Push)',
+                            '1. Reading CRDB, NMB & Telcos (SMS + Push)'
+                          ),
+                        },
+                        {
+                          id: 'PARSING',
+                          label: t(
+                            '2. Uchambuzi wa Ujumbe (6-Channel Anatomy)',
+                            '2. 6-Channel Parsing Anatomy'
+                          ),
+                        },
+                        {
+                          id: 'ACCURACY',
+                          label: t(
+                            '3. Itifaki 5 za Usahihi wa 100%',
+                            '3. 5 Gates for 100% Accuracy'
+                          ),
+                        },
+                      ] as const
+                    ).map((tab) => (
                       <button
+                        key={tab.id}
                         type="button"
-                        onClick={() =>
-                          void copyText(
-                            'senderIds',
-                            'M-PESA, VODACOM, HaloPesa, HALOTEL, Mixx by Yas, TigoPesa, YAS, AirtelMoney, AIRTEL, NMB, NMB WAKALA, CRDB, CRDB WAKALA, FahariHuduma'
-                          )
-                        }
-                        className="px-2 py-0.5 rounded bg-royal-900 text-white text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        onClick={() => setGuideTab(tab.id)}
+                        className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                          guideTab === tab.id
+                            ? 'bg-royal-900 text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
                       >
-                        {copiedKey === 'senderIds' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                        <span>{t('Nakili Zote', 'Copy All')}</span>
+                        {tab.label}
                       </button>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 font-mono text-[10px]">
-                      <div className="bg-white px-2 py-1 rounded border border-slate-200">
-                        <strong className="font-sans text-red-700">M-Pesa:</strong> M-PESA, VODACOM
-                      </div>
-                      <div className="bg-white px-2 py-1 rounded border border-slate-200">
-                        <strong className="font-sans text-orange-700">HaloPesa:</strong> HaloPesa, HALOTEL
-                      </div>
-                      <div className="bg-white px-2 py-1 rounded border border-slate-200">
-                        <strong className="font-sans text-blue-700">Tigo/Mixx:</strong> Mixx by Yas, TigoPesa, YAS
-                      </div>
-                      <div className="bg-white px-2 py-1 rounded border border-slate-200">
-                        <strong className="font-sans text-red-600">Airtel:</strong> AirtelMoney, AIRTEL
-                      </div>
-                      <div className="bg-white px-2 py-1 rounded border border-slate-200">
-                        <strong className="font-sans text-amber-800">NMB:</strong> NMB, NMB WAKALA, NMB Mkononi
-                      </div>
-                      <div className="bg-white px-2 py-1 rounded border border-slate-200">
-                        <strong className="font-sans text-emerald-700">CRDB:</strong> CRDB, CRDB WAKALA, FahariHuduma
-                      </div>
-                    </div>
+                    ))}
                   </div>
+
+                  {guideTab === 'SETUP' && (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="rounded-lg bg-emerald-50/70 border border-emerald-200 p-2.5 space-y-1">
+                          <div className="font-bold text-royal-950">
+                            {t(
+                              'A. Benki za Uwakala: CRDB (FahariHuduma) & NMB Wakala',
+                              'A. Bank Agency: CRDB (FahariHuduma) & NMB Wakala'
+                            )}
+                          </div>
+                          <ul className="list-disc list-inside space-y-1 text-slate-700 leading-relaxed">
+                            <li>
+                              {t(
+                                'Kwenye simu yenye app ya NMB Wakala / CRDB Wakala, hakikisha SMS Transaction Alerts zimewashwa kwenda laini iliyo ndani ya simu hiyo.',
+                                'Ensure NMB/CRDB Wakala SMS Transaction Alerts point to a SIM inside that Android phone.'
+                              )}
+                            </li>
+                            <li>
+                              {t(
+                                'Njia ya Ziada (Push Notification Backup): Ikiwa muamala wa app ya benki umetoa arifa ya App pekee bila SMS, weka Macro ya pili kwenye MacroDroid yenye Trigger -> Notification Received -> Select App (NMB Wakala / CRDB Wakala).',
+                                'Backup Trigger (App Push Notification): If a bank app fires a notification without SMS, add a 2nd MacroDroid rule: Trigger -> Notification Received -> App (NMB / CRDB Wakala).'
+                              )}
+                            </li>
+                            <li>
+                              {t(
+                                'Usiogope kuwasha zote mbili (SMS + Push): Seva inazuia marudio kwa (Provider + Ref/FT/RRN), hivyo ikifika mara mbili inarekodiwa mara MOJA tu.',
+                                'Safe to enable both SMS + Push: server deduplicates on (Provider + Ref/FT/RRN) so identical alerts are recorded only ONCE.'
+                              )}
+                            </li>
+                          </ul>
+                        </div>
+
+                        <div className="rounded-lg bg-blue-50/70 border border-blue-200 p-2.5 space-y-1">
+                          <div className="font-bold text-royal-950">
+                            {t(
+                              'B. Mitandao 4 ya Simu (M-Pesa, HaloPesa, Mixx/Tigo, Airtel)',
+                              'B. 4 Mobile Networks (Dual-SIM MacroDroid Setup)'
+                            )}
+                          </div>
+                          <ul className="list-disc list-inside space-y-1 text-slate-700 leading-relaxed">
+                            <li>
+                              {t(
+                                'Usichague "All SMS"! Chagua Trigger -> SMS Received -> From Specific Senders na uweke majina rasmi ya mtandao pekee.',
+                                'Never trigger on "All SMS"! Use Trigger -> SMS Received -> From Specific Senders with official Sender IDs only.'
+                              )}
+                            </li>
+                            <li>
+                              {t(
+                                'Kama simu ina laini 2 (Dual-SIM), tengeneza Macro 2 tofauti (mfano Macro 1 ya M-Pesa -> receivedLine = "0754...", Macro 2 ya HaloPesa -> receivedLine = "062...") ili mfumo utofautishe salio na tawi kwa uhakika.',
+                                'On Dual-SIM phones, create 2 separate Macros (1 per network) and hardcode each SIM number in receivedLine so branches never mix.'
+                              )}
+                            </li>
+                            <li>
+                              {t(
+                                'Zima Battery Optimization kwa MacroDroid (Unrestricted), ilock kwenye Recent Apps, na uweke Constraint ya kuzuia SMS zenye OTP, PIN, au kifurushi.',
+                                'Set MacroDroid battery to Unrestricted, lock in Recent Apps, and add a phone-level Constraint excluding OTP, PIN, and bundle SMS.'
+                              )}
+                            </li>
+                          </ul>
+                        </div>
+                      </div>
+
+                      {/* Bank App Push Notification JSON Template */}
+                      <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-royal-950">
+                            {t(
+                              'Kiolezo cha Body kwa Backup ya Push Notification (NMB / CRDB App):',
+                              'JSON Body Template for Bank App Push Notification Backup (NMB / CRDB):'
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void copyText(
+                                'bankPushBody',
+                                JSON.stringify(
+                                  {
+                                    rawText: '[not_title]\n[notification]',
+                                    senderLabel: '[not_app_name]',
+                                    receivedLine: '07XXXXXXXX',
+                                    channelRole: 'WAKALA',
+                                  },
+                                  null,
+                                  2
+                                )
+                              )
+                            }
+                            className="px-2 py-0.5 rounded bg-royal-900 text-white text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedKey === 'bankPushBody' ? (
+                              <Check className="w-3 h-3" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            <span>JSON</span>
+                          </button>
+                        </div>
+                        <pre className="text-[10px] text-slate-600 font-mono overflow-x-auto">
+                          {`{\n  "rawText": "[not_title]\\n[notification]",\n  "senderLabel": "[not_app_name]",\n  "receivedLine": "07XXXXXXXX",\n  "channelRole": "WAKALA"\n}`}
+                        </pre>
+                      </div>
+
+                      {/* Official 6-Channel Sender IDs */}
+                      <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-royal-950">
+                            {t(
+                              'Orodha ya Majina Rasmi ya Kuweka Kwenye MacroDroid (Sender Whitelist):',
+                              'Official MacroDroid Sender ID Whitelist (6 Channels):'
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void copyText(
+                                'senderIds',
+                                'M-PESA, VODACOM, HaloPesa, HALOTEL, Mixx by Yas, TigoPesa, YAS, AirtelMoney, AIRTEL, NMB, NMB WAKALA, CRDB, CRDB WAKALA, FahariHuduma'
+                              )
+                            }
+                            className="px-2 py-0.5 rounded bg-royal-900 text-white text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedKey === 'senderIds' ? (
+                              <Check className="w-3 h-3" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            <span>{t('Nakili Zote', 'Copy All')}</span>
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 font-mono text-[10px]">
+                          <div className="bg-white px-2 py-1 rounded border border-slate-200">
+                            <strong className="font-sans text-red-700">M-Pesa:</strong> M-PESA, VODACOM
+                          </div>
+                          <div className="bg-white px-2 py-1 rounded border border-slate-200">
+                            <strong className="font-sans text-orange-700">HaloPesa:</strong> HaloPesa, HALOTEL
+                          </div>
+                          <div className="bg-white px-2 py-1 rounded border border-slate-200">
+                            <strong className="font-sans text-blue-700">Tigo/Mixx:</strong> Mixx by Yas, TigoPesa, YAS
+                          </div>
+                          <div className="bg-white px-2 py-1 rounded border border-slate-200">
+                            <strong className="font-sans text-red-600">Airtel:</strong> AirtelMoney, AIRTEL
+                          </div>
+                          <div className="bg-white px-2 py-1 rounded border border-slate-200">
+                            <strong className="font-sans text-amber-800">NMB:</strong> NMB, NMB WAKALA, NMB Mkononi
+                          </div>
+                          <div className="bg-white px-2 py-1 rounded border border-slate-200">
+                            <strong className="font-sans text-emerald-700">CRDB:</strong> CRDB, CRDB WAKALA, FahariHuduma
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {guideTab === 'PARSING' && (
+                    <div className="space-y-2.5">
+                      <p className="text-slate-600 leading-relaxed">
+                        {t(
+                          'Seva inatenganisha kwanza kipande cha kiasi halisi (kabla ya "Salio / Balance / Ada / Kamisheni"), inachomoa namba ya kipekee ya risiti (Ref / FT / RRN / TID), kisha inatambua kama mteja aliweka (Deposit/Cash In -> Cash +, Float -) au alitoa (Withdraw/Cash Out -> Cash -, Float +):',
+                          'The parser isolates principal amount (ignoring trailing Balance/Fee/Commission), extracts unique reference IDs (Ref/FT/RRN/TID), and maps Wakala cash/float direction per network:'
+                        )}
+                      </p>
+                      <div className="overflow-x-auto rounded-lg border border-slate-200">
+                        <table className="w-full text-left text-[10px]">
+                          <thead className="bg-slate-100 text-royal-950 font-bold">
+                            <tr>
+                              <th className="p-2">{t('Njia', 'Channel')}</th>
+                              <th className="p-2">{t('Alama ya Risiti (Ref)', 'Reference Pattern')}</th>
+                              <th className="p-2">{t('Maneno ya Kuweka / Kutoa', 'Deposit vs Withdraw Cues')}</th>
+                              <th className="p-2">{t('Kamisheni & Salio', 'Commission & Balance')}</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 bg-white">
+                            <tr>
+                              <td className="p-2 font-bold text-emerald-700">CRDB Wakala</td>
+                              <td className="p-2 font-mono">FT26... / RRN / STAN / Ref</td>
+                              <td className="p-2">Deposit / Kuweka → BANK_DEPOSIT; Withdrawal / Kutoa → BANK_WITHDRAWAL</td>
+                              <td className="p-2">Huchukua Commission; hupuuza Float/Available Balance</td>
+                            </tr>
+                            <tr>
+                              <td className="p-2 font-bold text-amber-800">NMB Wakala</td>
+                              <td className="p-2 font-mono">FT26... / Ref / STAN / RRN</td>
+                              <td className="p-2">Cash Deposit / Ameweka → BANK_DEPOSIT; Withdraw / Ametoa → BANK_WITHDRAWAL</td>
+                              <td className="p-2">Huchukua Commission/Kamisheni; hupuuza Balance</td>
+                            </tr>
+                            <tr>
+                              <td className="p-2 font-bold text-red-700">M-Pesa Wakala</td>
+                              <td className="p-2 font-mono">MP... / BL... (kabla ya Imethibitishwa)</td>
+                              <td className="p-2">Umemwekea / Cash In → CASH_IN; Umepokea kutoka mteja / Ametoa → CASH_OUT</td>
+                              <td className="p-2">Kamisheni yako ni Tsh...; hupuuza Salio jipya la wakala</td>
+                            </tr>
+                            <tr>
+                              <td className="p-2 font-bold text-orange-700">HaloPesa</td>
+                              <td className="p-2 font-mono">Ref / Kumbukumbu / Namba 10-18</td>
+                              <td className="p-2">Ameweka / Umemwekea → CASH_IN; Ametoa / Umemtolea → CASH_OUT</td>
+                              <td className="p-2">Kamisheni / Makisio ya ushuru; hupuuza Salio lako</td>
+                            </tr>
+                            <tr>
+                              <td className="p-2 font-bold text-blue-700">Mixx / Tigo Pesa</td>
+                              <td className="p-2 font-mono">Kumbukumbu Na (tarakimu 10-18)</td>
+                              <td className="p-2">Umemwekea / Kuweka → CASH_IN; Ametoa / Umepokea kwa mteja → CASH_OUT</td>
+                              <td className="p-2">Kamisheni yako; hupuuza Salio jipya</td>
+                            </tr>
+                            <tr>
+                              <td className="p-2 font-bold text-red-600">Airtel Money</td>
+                              <td className="p-2 font-mono">CO261221.1420.H... (Dotted TID)</td>
+                              <td className="p-2">Umemwekea / Cash In → CASH_IN; Umemtolea / Withdrew → CASH_OUT</td>
+                              <td className="p-2">Commission / Kamisheni; hupuuza Available balance</td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {guideTab === 'ACCURACY' && (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 space-y-1">
+                          <div className="font-bold text-royal-950 flex items-center gap-1.5">
+                            <ShieldAlert className="w-3.5 h-3.5 text-amber-600" />
+                            <span>{t('Lango 1 & 2: Zero-PIN & Mtumaji Rasmi', 'Gates 1 & 2: Zero-PIN & Official Sender')}</span>
+                          </div>
+                          <p className="text-slate-600 leading-relaxed">
+                            {t(
+                              'SMS yenye OTP, PIN, Password, au tangazo la kifurushi huzuiwa kabla ya kuhifadhiwa. SMS kutoka namba binafsi (07/06) hupigwa alama LOW na hairuhusiwi kabisa kwenye Auto-Post.',
+                              'Any OTP, PIN, password, or bundle promo is dropped immediately. Personal 07/06 senders are downgraded to LOW confidence and blocked from Auto-Post.'
+                            )}
+                          </p>
+                        </div>
+
+                        <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 space-y-1">
+                          <div className="font-bold text-royal-950 flex items-center gap-1.5">
+                            <Lock className="w-3.5 h-3.5 text-emerald-700" />
+                            <span>{t('Lango 3: Kuzuia Marudio (SHA-256 + Ref)', 'Gate 3: Multi-Layer Idempotency')}</span>
+                          </div>
+                          <p className="text-slate-600 leading-relaxed">
+                            {t(
+                              'Kila SMS inapimwa kwa SHA-256 Hash na pia kwa (Provider + Reference) ndani ya Inbox na Ledger ya pesa — hivyo hata MacroDroid ikituma mara mbili au SMS + Push zikifika pamoja, haiwezi kuingiza muamala mara mbili.',
+                              'Checked via SHA-256 hash plus (Provider + Reference) across both Inbox and Money Ledger — retries or dual SMS+Push triggers never double-post.'
+                            )}
+                          </p>
+                        </div>
+
+                        <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 space-y-1">
+                          <div className="font-bold text-royal-950 flex items-center gap-1.5">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-blue-700" />
+                            <span>{t('Lango 4: Uhakika wa HIGH + Ukaguzi wa Salio', 'Gate 4: HIGH Confidence + Balance Guard')}</span>
+                          </div>
+                          <p className="text-slate-600 leading-relaxed">
+                            {t(
+                              'Auto-Post hupita TU kama Mtandao + Ref >= 5 + Kiasi > 0 + Aina (Cash In/Out) vina uhakika wa HIGH NA tawi lina Cash/Float ya kutosha. Vinginevyo, huhamia Inbox (PENDING_REVIEW) ili isiharibu mahesabu.',
+                              'Auto-Post fires ONLY when Provider, Ref (>=5 chars), Amount (>0), and Direction are HIGH confidence AND branch Cash/Float is sufficient; otherwise it safely parks in PENDING_REVIEW.'
+                            )}
+                          </p>
+                        </div>
+
+                        <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-2.5 space-y-1">
+                          <div className="font-bold text-emerald-950 flex items-center gap-1.5">
+                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+                            <span>{t('Lango 5: Mpango wa Siku 3 (REVIEW -> AUTO-POST)', 'Gate 5: 3-Day Calibration Rollout')}</span>
+                          </div>
+                          <p className="text-emerald-900 leading-relaxed">
+                            {t(
+                              'Anza na REVIEW siku 1–3 ukiangalia SMS halisi za Kuweka, Kutoa, na Kununua Float kwa kila laini. Ukiona zote 6 zinajaza fomu sahihi kwa 100%, ndipo uwashe AUTO-POST kwa kila laini hapa kushoto.',
+                              'Run REVIEW for 1-3 days across Deposit, Withdraw, and Float Topup SMS on each SIM. Once all 6 channels match 100%, toggle AUTO-POST per SIM on the left.'
+                            )}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
