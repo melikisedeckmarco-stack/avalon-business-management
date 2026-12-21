@@ -2070,6 +2070,45 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied026 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('026_web_push_vapid_and_subscriptions');
+  if (!applied026) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS web_push_config (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          public_key TEXT NOT NULL,
+          private_key TEXT NOT NULL,
+          subject TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS web_push_subscriptions (
+          endpoint TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          sid TEXT,
+          subscription_json TEXT NOT NULL,
+          user_agent TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_web_push_subs_user
+          ON web_push_subscriptions(user_id, updated_at DESC);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('026_web_push_vapid_and_subscriptions', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -11898,6 +11937,125 @@ export function dismissWakalaSms(inboxId: string, reason?: string): WakalaSmsInb
   return updated ? mapWakalaSmsInboxRow(updated) : null;
 }
 
+export interface WebPushVapidConfig {
+  publicKey: string;
+  privateKey: string;
+  subject: string;
+}
 
+export interface WebPushSubscriptionRecord {
+  endpoint: string;
+  userId: string;
+  sid: string | null;
+  subscriptionJson: string;
+  userAgent: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
+export function getOrCreateWebPushVapidConfig(
+  generateKeys: () => { publicKey: string; privateKey: string }
+): WebPushVapidConfig {
+  const db = ensureDb();
+  const existing = db
+    .prepare(`SELECT public_key, private_key, subject FROM web_push_config WHERE id = 1`)
+    .get() as { public_key: string; private_key: string; subject: string } | undefined;
+  if (existing && existing.public_key && existing.private_key) {
+    return {
+      publicKey: existing.public_key,
+      privateKey: existing.private_key,
+      subject: existing.subject || 'mailto:avalonpossystem@gmail.com',
+    };
+  }
+  const keys = generateKeys();
+  const subject = 'mailto:avalonpossystem@gmail.com';
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT OR REPLACE INTO web_push_config (id, public_key, private_key, subject, created_at)
+     VALUES (1, ?, ?, ?, ?)`
+  ).run(keys.publicKey, keys.privateKey, subject, nowIso);
+  return {
+    publicKey: keys.publicKey,
+    privateKey: keys.privateKey,
+    subject,
+  };
+}
 
+export function upsertWebPushSubscription(params: {
+  endpoint: string;
+  userId: string;
+  sid: string | null;
+  subscriptionJson: string;
+  userAgent?: string;
+}): void {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO web_push_subscriptions (
+      endpoint, user_id, sid, subscription_json, user_agent, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(endpoint) DO UPDATE SET
+      user_id = excluded.user_id,
+      sid = excluded.sid,
+      subscription_json = excluded.subscription_json,
+      user_agent = excluded.user_agent,
+      updated_at = excluded.updated_at
+  `).run(
+    params.endpoint,
+    params.userId,
+    params.sid,
+    params.subscriptionJson,
+    (params.userAgent || '').slice(0, 240),
+    nowIso,
+    nowIso
+  );
+}
+
+export function deleteWebPushSubscription(endpoint: string, userId?: string): void {
+  const db = ensureDb();
+  if (userId) {
+    db.prepare(`DELETE FROM web_push_subscriptions WHERE endpoint = ? AND user_id = ?`).run(
+      endpoint,
+      userId
+    );
+  } else {
+    db.prepare(`DELETE FROM web_push_subscriptions WHERE endpoint = ?`).run(endpoint);
+  }
+}
+
+export function listWebPushSubscriptionsForUser(
+  userId: string,
+  targetSid?: string | null
+): WebPushSubscriptionRecord[] {
+  const db = ensureDb();
+  const rows = (
+    targetSid
+      ? db
+          .prepare(
+            `SELECT * FROM web_push_subscriptions WHERE user_id = ? AND (sid = ? OR sid IS NULL) ORDER BY updated_at DESC`
+          )
+          .all(userId, targetSid)
+      : db
+          .prepare(
+            `SELECT * FROM web_push_subscriptions WHERE user_id = ? ORDER BY updated_at DESC`
+          )
+          .all(userId)
+  ) as Array<{
+    endpoint: string;
+    user_id: string;
+    sid: string | null;
+    subscription_json: string;
+    user_agent: string;
+    created_at: string;
+    updated_at: string;
+  }>;
+  return rows.map((r) => ({
+    endpoint: r.endpoint,
+    userId: r.user_id,
+    sid: r.sid,
+    subscriptionJson: r.subscription_json,
+    userAgent: r.user_agent,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+}

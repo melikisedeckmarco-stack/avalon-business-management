@@ -40,6 +40,7 @@ import type {
 import type {
   GpsCoordsSnapshot,
   GpsPermissionStatus,
+  PushAlarmStatus,
 } from '../hooks/useDevicePresence.ts';
 import { formatDateTime } from '../utils/formatters.ts';
 import { useLanguage } from '../i18n.tsx';
@@ -184,6 +185,8 @@ interface AccountAndAdminModalProps {
   lastPresenceEventAt?: number;
   onRequestGps?: () => Promise<{ ok: boolean; error?: string }>;
   onTestAlarmSound?: () => void;
+  pushStatus?: PushAlarmStatus;
+  onEnableBackgroundAlarms?: () => Promise<{ ok: boolean; status: PushAlarmStatus }>;
   onOpenGpsCenter?: () => void;
 }
 
@@ -216,6 +219,8 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   lastPresenceEventAt = 0,
   onRequestGps,
   onTestAlarmSound,
+  pushStatus = 'UNSUPPORTED',
+  onEnableBackgroundAlarms,
   onOpenGpsCenter,
 }) => {
   const { t } = useLanguage();
@@ -245,6 +250,8 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   // Live Presence, Location & Remote Alarms (Owner fleet view)
   const [presenceSnap, setPresenceSnap] = useState<AdminPresenceSnapshot | null>(null);
   const [requestingGps, setRequestingGps] = useState(false);
+  const [enablingPush, setEnablingPush] = useState(false);
+  const [showMacroGuide, setShowMacroGuide] = useState(false);
   const [alarmTarget, setAlarmTarget] = useState<{
     userId: string;
     userName: string;
@@ -252,6 +259,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     deviceLabel?: string | null;
   } | null>(null);
   const [alarmMessage, setAlarmMessage] = useState('');
+  const [alarmSendSms, setAlarmSendSms] = useState(true);
   const [sendingAlarm, setSendingAlarm] = useState(false);
   const [cancellingAlarmId, setCancellingAlarmId] = useState<string | null>(null);
 
@@ -444,6 +452,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
         body: JSON.stringify({
           targetUserId: alarmTarget.userId,
           targetSid: alarmTarget.sid || null,
+          alsoSendSms: alarmSendSms,
           message:
             alarmMessage.trim() ||
             t('Owner anakuhitaji mara moja.', 'Owner needs you urgently.'),
@@ -452,6 +461,9 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
       const data = (await res.json()) as {
         error?: string;
         deliveredOnlineCount?: number;
+        pushSentCount?: number;
+        smsQueued?: boolean;
+        targetPhoneLast4?: string | null;
       };
       if (!res.ok) {
         setFeedback({
@@ -461,14 +473,27 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
         return;
       }
       const delivered = Number(data.deliveredOnlineCount || 0);
+      const pushCount = Number(data.pushSentCount || 0);
+      const channels: string[] = [];
+      if (delivered > 0) {
+        channels.push(t(`App wazi: vifaa ${delivered}`, `Live app: ${delivered} device(s)`));
+      }
+      if (pushCount > 0) {
+        channels.push(t(`Background Push: ${pushCount}`, `Background Push: ${pushCount}`));
+      }
+      if (data.smsQueued) {
+        channels.push(
+          t(
+            `SMS ya dharura imewekwa foleni (***${data.targetPhoneLast4 || '****'})`,
+            `Urgent SMS queued (***${data.targetPhoneLast4 || '****'})`
+          )
+        );
+      }
       setFeedback({
         type: 'ok',
         text:
-          delivered > 0
-            ? t(
-                `Alarm imepigwa kwa ${alarmTarget.userName} (vifaa ${delivered} vimepokea papo hapo).`,
-                `Alarm ringing on ${alarmTarget.userName}'s device (${delivered} delivered live).`
-              )
+          channels.length > 0
+            ? `${t(`Alarm imetumwa kwa ${alarmTarget.userName}`, `Alarm dispatched to ${alarmTarget.userName}`)} (${channels.join(' · ')})`
             : t(
                 `Alarm imehifadhiwa kwa ${alarmTarget.userName}. Itapiga mara tu kifaa chake kitakapofunguka online.`,
                 `Alarm queued for ${alarmTarget.userName}. It will ring as soon as their device comes online.`
@@ -528,6 +553,40 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
       }
     } finally {
       setRequestingGps(false);
+    }
+  };
+
+  const handleEnableBackgroundAlarmsClick = async () => {
+    if (!onEnableBackgroundAlarms) return;
+    setEnablingPush(true);
+    setFeedback(null);
+    try {
+      const res = await onEnableBackgroundAlarms();
+      if (res.ok) {
+        setFeedback({
+          type: 'ok',
+          text: t(
+            'Alarm za background (app ikiwa imefungwa) zimewashwa kikamilifu kwenye kifaa hiki.',
+            'Background alarms (when app is closed) are now active on this device.'
+          ),
+        });
+      } else {
+        setFeedback({
+          type: 'err',
+          text:
+            res.status === 'DENIED'
+              ? t(
+                  'Arifa zimezuiwa kwenye kivinjari. Fungua Site Settings → Notifications → chagua Allow, au weka MacroDroid rule.',
+                  'Notifications are blocked in browser. Open Site Settings → Notifications → Allow, or configure MacroDroid rule.'
+                )
+              : t(
+                  'Background Web Push inapatikana kwenye PWA iliyochapishwa (production). Tumia SMS ya dharura au MacroDroid rule kwa simu za kazi.',
+                  'Background Web Push requires the published PWA build. Urgent SMS + MacroDroid rule works right away.'
+                ),
+        });
+      }
+    } finally {
+      setEnablingPush(false);
     }
   };
 
@@ -1618,8 +1677,77 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                         <span>{t('Jaribu Sauti ya Alarm', 'Test Alarm Sound')}</span>
                       </button>
                     )}
+                    {onEnableBackgroundAlarms && (
+                      <button
+                        type="button"
+                        disabled={enablingPush}
+                        onClick={() => void handleEnableBackgroundAlarmsClick()}
+                        className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+                          pushStatus === 'SUBSCRIBED'
+                            ? 'border border-emerald-300 bg-emerald-50 text-emerald-800'
+                            : 'bg-red-600 hover:bg-red-700 text-white'
+                        }`}
+                      >
+                        <BellRing className="w-3.5 h-3.5" />
+                        <span>
+                          {enablingPush
+                            ? t('Inawasha...', 'Enabling...')
+                            : pushStatus === 'SUBSCRIBED'
+                            ? t('Background Push: Imewashwa', 'Background Push: Active')
+                            : pushStatus === 'DENIED'
+                            ? t('Arifa Zimezuiwa', 'Notifications Blocked')
+                            : t('Washa Alarm (App Ikifungwa)', 'Enable Background Alarms')}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </div>
+                <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                  <span>
+                    {t(
+                      'App ikiwa imefungwa kabisa: Web Push + SMS ya [AVALON ALARM] vinamfikia muhudumu.',
+                      'When app is closed: Background Web Push + [AVALON ALARM] SMS reach staff devices.'
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowMacroGuide((prev) => !prev)}
+                    className="font-bold text-royal-900 underline cursor-pointer"
+                  >
+                    {showMacroGuide
+                      ? t('Ficha Mwongozo wa MacroDroid', 'Hide MacroDroid Guide')
+                      : t('Sauti Kubwa Simu Imefungwa (MacroDroid 1-Min)', 'Loud Siren When Locked (MacroDroid 1-Min)')}
+                  </button>
+                </div>
+                {showMacroGuide && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-950 space-y-1.5">
+                    <div className="font-bold">
+                      {t(
+                        'Weka Rule Hii Moja kwenye Simu ya Muhudumu (MacroDroid) ili Alarm Ipige Bila Kufungua App:',
+                        'Add This 1 Rule on Staff Android Phone (MacroDroid) for Full Siren Even When Locked:'
+                      )}
+                    </div>
+                    <ol className="list-decimal pl-4 space-y-1 leading-relaxed">
+                      <li>
+                        <strong>{t('Trigger (Kichocheo):', 'Trigger:')}</strong>{' '}
+                        {t(
+                          'Chagua SMS Received au Notification Received (Any app) yenye neno:',
+                          'Choose SMS Received or Notification Received (Any app) containing:'
+                        )}{' '}
+                        <code className="px-1.5 py-0.5 rounded bg-white border border-amber-300 font-mono font-bold">
+                          AVALON ALARM
+                        </code>
+                      </li>
+                      <li>
+                        <strong>{t('Actions (Vitendo):', 'Actions:')}</strong>{' '}
+                        {t(
+                          '1) Volume Change → Alarm 100%, 2) Play Sound (chagua Alarm Sound ya kuendelea), 3) Vibrate, 4) Launch Application → AVALON.',
+                          '1) Volume Change → Alarm 100%, 2) Play Sound (Alarm stream), 3) Vibrate, 4) Launch Application → AVALON.'
+                        )}
+                      </li>
+                    </ol>
+                  </div>
+                )}
               </section>
 
               <section className="border border-slate-200 rounded-2xl p-4 space-y-3">
@@ -2246,6 +2374,20 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                       </span>
                     </button>
                   </div>
+                  <label className="flex items-center gap-2 text-[11px] text-red-900 font-medium cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={alarmSendSms}
+                      onChange={(e) => setAlarmSendSms(e.target.checked)}
+                      className="rounded border-red-400 accent-red-600"
+                    />
+                    <span>
+                      {t(
+                        'Tuma pia SMS ya dharura ([AVALON ALARM]) kupitia simu ya SMS Bridge ili imfikie hata app ikiwa imefungwa',
+                        'Also dispatch urgent SMS ([AVALON ALARM]) via SMS Bridge to wake phone even if app is closed'
+                      )}
+                    </span>
+                  </label>
                 </form>
               )}
 
@@ -2503,6 +2645,20 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                       <span>{sendingAlarm ? t('Inapiga...', 'Ringing...') : t('Pigisha Sasa', 'Send Alarm')}</span>
                     </button>
                   </div>
+                  <label className="flex items-center gap-2 text-[11px] text-red-900 font-medium cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={alarmSendSms}
+                      onChange={(e) => setAlarmSendSms(e.target.checked)}
+                      className="rounded border-red-400 accent-red-600"
+                    />
+                    <span>
+                      {t(
+                        'Tuma pia SMS ya dharura ([AVALON ALARM]) ikipigwa app ikiwa imefungwa',
+                        'Also send urgent SMS ([AVALON ALARM]) to wake phone if app is closed'
+                      )}
+                    </span>
+                  </label>
                 </form>
               )}
 

@@ -9,6 +9,19 @@ export type GpsPermissionStatus =
   | 'DENIED'
   | 'UNAVAILABLE';
 
+export type PushAlarmStatus = 'UNSUPPORTED' | 'PROMPT' | 'SUBSCRIBED' | 'DENIED';
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; i += 1) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
 export interface GpsCoordsSnapshot {
   lat: number;
   lng: number;
@@ -140,6 +153,13 @@ export function useDevicePresence({
   const [lastCoords, setLastCoords] = useState<GpsCoordsSnapshot | null>(null);
   const [lastLocationError, setLastLocationError] = useState<string | null>(null);
   const [lastPresenceEventAt, setLastPresenceEventAt] = useState<number>(0);
+  const [pushStatus, setPushStatus] = useState<PushAlarmStatus>(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      return 'UNSUPPORTED';
+    }
+    if (Notification.permission === 'denied') return 'DENIED';
+    return 'PROMPT';
+  });
 
   const wsRef = useRef<WebSocket | null>(null);
   const appRouteRef = useRef(appRoute);
@@ -188,31 +208,62 @@ export function useDevicePresence({
     });
   }, []);
 
-  const addSingleAlarm = useCallback((alarm: DeviceAlarmRecord) => {
-    if (alarm.status !== 'RINGING' || alarm.expiresAt <= Date.now()) return;
-    if (ackedIdsRef.current.has(alarm.id)) return;
-    setActiveAlarms((prev) => {
-      if (prev.some((x) => x.id === alarm.id)) return prev;
-      return [alarm, ...prev];
-    });
-
-    if (
-      typeof document !== 'undefined' &&
-      document.hidden &&
-      typeof Notification !== 'undefined' &&
-      Notification.permission === 'granted'
-    ) {
-      try {
-        new Notification(`AVALON ALARM — ${alarm.senderName}`, {
-          body: alarm.message,
-          tag: `avalon-alarm-${alarm.id}`,
-          requireInteraction: true,
+  const showOsAlarmNotification = useCallback((alarm: DeviceAlarmRecord) => {
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
+      return;
+    }
+    const title = `🚨 AVALON ALARM — ${alarm.senderName}`;
+    const options: NotificationOptions & { vibrate?: number[]; renotify?: boolean } = {
+      body: `[AVALON ALARM] ${alarm.message}`,
+      icon: '/pwa-192x192.png',
+      badge: '/pwa-192x192.png',
+      tag: `avalon-alarm-${alarm.id}`,
+      requireInteraction: true,
+      renotify: true,
+      vibrate: [600, 200, 600, 200, 800],
+      data: { alarmId: alarm.id, url: '/' },
+    };
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker
+        .getRegistration()
+        .then((reg) => {
+          if (reg) {
+            return reg.showNotification(title, options);
+          }
+          new Notification(title, options);
+          return undefined;
+        })
+        .catch(() => {
+          try {
+            new Notification(title, options);
+          } catch {
+            // Ignore notification restriction
+          }
         });
-      } catch {
-        // Ignore notification errors
-      }
+      return;
+    }
+    try {
+      new Notification(title, options);
+    } catch {
+      // Ignore notification errors
     }
   }, []);
+
+  const addSingleAlarm = useCallback(
+    (alarm: DeviceAlarmRecord) => {
+      if (alarm.status !== 'RINGING' || alarm.expiresAt <= Date.now()) return;
+      if (ackedIdsRef.current.has(alarm.id)) return;
+      setActiveAlarms((prev) => {
+        if (prev.some((x) => x.id === alarm.id)) return prev;
+        return [alarm, ...prev];
+      });
+
+      if (typeof document !== 'undefined' && document.hidden) {
+        showOsAlarmNotification(alarm);
+      }
+    },
+    [showOsAlarmNotification]
+  );
 
   const removeAlarmById = useCallback((alarmId: string) => {
     setActiveAlarms((prev) => prev.filter((a) => a.id !== alarmId));
@@ -690,6 +741,106 @@ export function useDevicePresence({
     [authFetch, removeAlarmById]
   );
 
+  const syncWebPushSubscription = useCallback(
+    async (interactive: boolean): Promise<{ ok: boolean; status: PushAlarmStatus }> => {
+      if (typeof window === 'undefined' || !('Notification' in window)) {
+        setPushStatus('UNSUPPORTED');
+        return { ok: false, status: 'UNSUPPORTED' };
+      }
+
+      let perm = Notification.permission;
+      if (perm === 'default' && interactive) {
+        try {
+          perm = await Notification.requestPermission();
+        } catch {
+          perm = Notification.permission;
+        }
+      }
+
+      if (perm === 'denied') {
+        setPushStatus('DENIED');
+        return { ok: false, status: 'DENIED' };
+      }
+      if (perm !== 'granted') {
+        setPushStatus('PROMPT');
+        return { ok: false, status: 'PROMPT' };
+      }
+
+      if (!user || isOffline) {
+        return { ok: true, status: 'SUBSCRIBED' };
+      }
+
+      // Subscribe PushManager when an active Service Worker registration exists (PWA / production)
+      if ('serviceWorker' in navigator && 'PushManager' in window) {
+        try {
+          const reg = await navigator.serviceWorker.getRegistration();
+          if (reg && reg.pushManager) {
+            let sub = await reg.pushManager.getSubscription();
+            if (!sub) {
+              const keyRes = await authFetch('/api/push/vapid-public-key');
+              if (keyRes.ok) {
+                const { publicKey } = (await keyRes.json()) as { publicKey?: string };
+                if (publicKey) {
+                  sub = await reg.pushManager.subscribe({
+                    userVisibleOnly: true,
+                    applicationServerKey: urlBase64ToUint8Array(publicKey) as unknown as BufferSource,
+                  });
+                }
+              }
+            }
+            if (sub) {
+              await authFetch('/api/push/subscribe', {
+                method: 'POST',
+                body: JSON.stringify({ subscription: sub.toJSON() }),
+              });
+              setPushStatus('SUBSCRIBED');
+              return { ok: true, status: 'SUBSCRIBED' };
+            }
+          }
+        } catch {
+          // Even if PushManager isn't active (e.g. dev mode without SW), browser Notification permission is granted
+        }
+      }
+
+      setPushStatus('SUBSCRIBED');
+      return { ok: true, status: 'SUBSCRIBED' };
+    },
+    [user, isOffline, authFetch]
+  );
+
+  // Sync existing granted push subscription on login + listen for SW notification clicks
+  useEffect(() => {
+    if (!user || isOffline) return;
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      void syncWebPushSubscription(false);
+    }
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      const onSwMsg = (ev: MessageEvent) => {
+        const msg = ev.data as { type?: string } | null;
+        if (msg?.type === 'AVALON_ALARM_NOTIFICATION_CLICK') {
+          void authFetch('/api/alarms/active')
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d: { alarms?: DeviceAlarmRecord[] } | null) => {
+              if (d && Array.isArray(d.alarms)) {
+                mergeActiveAlarms(d.alarms);
+              }
+            })
+            .catch(() => {});
+        }
+      };
+      navigator.serviceWorker.addEventListener('message', onSwMsg);
+      return () => {
+        navigator.serviceWorker.removeEventListener('message', onSwMsg);
+      };
+    }
+    return undefined;
+  }, [user, isOffline, syncWebPushSubscription, authFetch, mergeActiveAlarms]);
+
+  const enableBackgroundAlarms = useCallback(async () => {
+    unlockSharedAudioContext();
+    return syncWebPushSubscription(true);
+  }, [syncWebPushSubscription]);
+
   const testAlarmSound = useCallback(() => {
     unlockSharedAudioContext();
     const ctx = getOrCreateSharedAudioContext();
@@ -711,10 +862,12 @@ export function useDevicePresence({
     isRealtimeConnected,
     activeAlarms,
     gpsStatus,
+    pushStatus,
     lastCoords,
     lastLocationError,
     lastPresenceEventAt,
     requestLocationShare,
+    enableBackgroundAlarms,
     captureHighPrecisionSample,
     ackAlarm,
     testAlarmSound,

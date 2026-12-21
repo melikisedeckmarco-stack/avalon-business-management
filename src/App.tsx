@@ -3250,6 +3250,8 @@ export default function App() {
         lastPresenceEventAt={devicePresence.lastPresenceEventAt}
         onRequestGps={devicePresence.requestLocationShare}
         onTestAlarmSound={devicePresence.testAlarmSound}
+        pushStatus={devicePresence.pushStatus}
+        onEnableBackgroundAlarms={devicePresence.enableBackgroundAlarms}
         onOpenGpsCenter={() => {
           setAdminModalState((prev) => ({ ...prev, open: false }));
           handleSelectModule('GPS_CENTER');
@@ -3259,6 +3261,8 @@ export default function App() {
         <GpsLocationPromptBar
           gpsStatus={devicePresence.gpsStatus}
           onRequestGps={devicePresence.requestLocationShare}
+          pushStatus={devicePresence.pushStatus}
+          onEnableBackgroundAlarms={devicePresence.enableBackgroundAlarms}
         />
       )}
       <DeviceAlarmOverlay

@@ -211,6 +211,7 @@ export const GpsCommandCenterView: React.FC<GpsCommandCenterViewProps> = ({
   // Quick alarm state (Owner)
   const [alarmTarget, setAlarmTarget] = useState<GpsStaffLiveItem | null>(null);
   const [alarmMessage, setAlarmMessage] = useState('');
+  const [alarmSendSms, setAlarmSendSms] = useState(true);
   const [sendingAlarm, setSendingAlarm] = useState(false);
 
   // Leaflet refs
@@ -678,24 +679,41 @@ export const GpsCommandCenterView: React.FC<GpsCommandCenterViewProps> = ({
         method: 'POST',
         body: JSON.stringify({
           targetUserId: alarmTarget.userId,
+          alsoSendSms: alarmSendSms,
           message:
             alarmMessage.trim() ||
             t('Owner anakuhitaji mara moja.', 'Owner needs you urgently.'),
         }),
       });
-      const data = (await res.json()) as { deliveredOnlineCount?: number; error?: string };
+      const data = (await res.json()) as {
+        deliveredOnlineCount?: number;
+        pushSentCount?: number;
+        smsQueued?: boolean;
+        targetPhoneLast4?: string | null;
+        error?: string;
+      };
       if (!res.ok) {
         setNotice({ type: 'err', text: data.error || t('Imeshindwa kupiga alarm.', 'Failed to ring alarm.') });
         return;
       }
+      const liveCount = Number(data.deliveredOnlineCount || 0);
+      const pushCount = Number(data.pushSentCount || 0);
+      const parts: string[] = [];
+      if (liveCount > 0) parts.push(t(`App wazi: ${liveCount}`, `Live app: ${liveCount}`));
+      if (pushCount > 0) parts.push(t(`Push (background): ${pushCount}`, `Background push: ${pushCount}`));
+      if (data.smsQueued) {
+        parts.push(
+          t(
+            `SMS imewekwa foleni (***${data.targetPhoneLast4 || '****'})`,
+            `Urgent SMS queued (***${data.targetPhoneLast4 || '****'})`
+          )
+        );
+      }
       setNotice({
         type: 'ok',
         text:
-          (data.deliveredOnlineCount || 0) > 0
-            ? t(
-                `Alarm inapiga kwenye kifaa cha ${alarmTarget.name}!`,
-                `Alarm ringing live on ${alarmTarget.name}'s device!`
-              )
+          parts.length > 0
+            ? `${t(`Alarm imetumwa kwa ${alarmTarget.name}`, `Alarm sent to ${alarmTarget.name}`)} · ${parts.join(' · ')}`
             : t(
                 `Alarm imepangwa kwa ${alarmTarget.name}. Itapiga mara tu atakapoonekana online.`,
                 `Alarm queued for ${alarmTarget.name}. It will ring when they come online.`
@@ -922,6 +940,20 @@ export const GpsCommandCenterView: React.FC<GpsCommandCenterViewProps> = ({
                 placeholder={t('Owner anakuhitaji mara moja...', 'Owner needs you urgently...')}
                 className="w-full h-10 px-3 rounded-xl border border-red-300 bg-white"
               />
+              <label className="flex items-center gap-2 text-[11px] text-red-900 font-medium cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={alarmSendSms}
+                  onChange={(e) => setAlarmSendSms(e.target.checked)}
+                  className="rounded border-red-400 accent-red-600"
+                />
+                <span>
+                  {t(
+                    'Tuma pia SMS ya dharura ([AVALON ALARM]) ikipigwa app ikiwa imefungwa',
+                    'Also send urgent SMS ([AVALON ALARM]) to wake phone when app is closed'
+                  )}
+                </span>
+              </label>
               <button
                 type="submit"
                 disabled={sendingAlarm}

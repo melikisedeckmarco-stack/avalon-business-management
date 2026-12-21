@@ -1,6 +1,7 @@
 import type http from 'node:http';
 import { isIP } from 'node:net';
 import type express from 'express';
+import webpush from 'web-push';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   ackDeviceAlarm,
@@ -8,11 +9,14 @@ import {
   createDeviceAlarm,
   deleteGpsAnchor,
   deleteGpsWaypoints,
+  deleteWebPushSubscription,
+  enqueueOutboxMessage,
   findAuthSessionBySid,
   findDeviceAlarmById,
   findStoredUserById,
   getBranchAndBusinessNamesLight,
   getLatestGpsWaypointForUser,
+  getOrCreateWebPushVapidConfig,
   getStoredUsers,
   listActiveAlarmsForUser,
   listAllDevicePresence,
@@ -21,6 +25,7 @@ import {
   listHotspotRouters,
   listRecentAlarmsForFleet,
   listUserAuthSessions,
+  listWebPushSubscriptionsForUser,
   purgeOldDeviceAlarms,
   purgeOldGpsWaypoints,
   recordGpsWaypoint,
@@ -28,6 +33,7 @@ import {
   updateDevicePresenceLabel,
   upsertDevicePresence,
   upsertGpsAnchor,
+  upsertWebPushSubscription,
   type StoredDevicePresence,
 } from '../db/sqliteStore.ts';
 import type {
@@ -1006,8 +1012,124 @@ export function registerPresenceAndAlarmRoutes(
     res.json(buildAdminPresenceSnapshot(req.authSessionId));
   });
 
+  const ensureVapidConfigured = () => {
+    const cfg = getOrCreateWebPushVapidConfig(() => webpush.generateVAPIDKeys());
+    webpush.setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
+    return cfg;
+  };
+
+  const sendAlarmWebPushToUser = async (
+    targetUserId: string,
+    targetSid: string | null,
+    alarm: DeviceAlarmRecord
+  ): Promise<{ pushSentCount: number; pushFailedCount: number }> => {
+    const subs = listWebPushSubscriptionsForUser(targetUserId, targetSid);
+    if (subs.length === 0) {
+      return { pushSentCount: 0, pushFailedCount: 0 };
+    }
+    try {
+      ensureVapidConfigured();
+    } catch {
+      return { pushSentCount: 0, pushFailedCount: subs.length };
+    }
+    const payload = JSON.stringify({
+      type: 'AVALON_ALARM',
+      alarmId: alarm.id,
+      senderName: alarm.senderName,
+      message: alarm.message,
+      createdAt: alarm.createdAt,
+      url: '/',
+    });
+    let pushSentCount = 0;
+    let pushFailedCount = 0;
+    await Promise.all(
+      subs.map(async (subRec) => {
+        try {
+          const parsedSub = JSON.parse(subRec.subscriptionJson) as webpush.PushSubscription;
+          await webpush.sendNotification(parsedSub, payload, {
+            TTL: 180,
+            urgency: 'high',
+          });
+          pushSentCount += 1;
+        } catch (err: unknown) {
+          pushFailedCount += 1;
+          const statusCode =
+            err && typeof err === 'object' && 'statusCode' in err
+              ? Number((err as { statusCode?: number }).statusCode)
+              : 0;
+          if (statusCode === 404 || statusCode === 410) {
+            deleteWebPushSubscription(subRec.endpoint);
+          }
+        }
+      })
+    );
+    return { pushSentCount, pushFailedCount };
+  };
+
+  // Web Push: public VAPID key + device subscription management
+  app.get('/api/push/vapid-public-key', requireAuth, (_req, res) => {
+    try {
+      const cfg = ensureVapidConfigured();
+      res.json({ publicKey: cfg.publicKey });
+    } catch {
+      res.status(500).json({ error: 'Failed to load Web Push public key.' });
+    }
+  });
+
+  app.post('/api/push/subscribe', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    const body =
+      req.body && typeof req.body === 'object'
+        ? (req.body as Record<string, unknown>)
+        : {};
+    const sub =
+      body.subscription && typeof body.subscription === 'object'
+        ? (body.subscription as Record<string, unknown>)
+        : body;
+    const endpoint = typeof sub.endpoint === 'string' ? sub.endpoint.trim() : '';
+    const keys =
+      sub.keys && typeof sub.keys === 'object'
+        ? (sub.keys as Record<string, unknown>)
+        : null;
+    if (
+      !endpoint ||
+      !endpoint.startsWith('https://') ||
+      !keys ||
+      typeof keys.p256dh !== 'string' ||
+      typeof keys.auth !== 'string'
+    ) {
+      res.status(400).json({ error: 'Invalid Web Push subscription payload.' });
+      return;
+    }
+    upsertWebPushSubscription({
+      endpoint,
+      userId: actor.id,
+      sid: req.authSessionId || null,
+      subscriptionJson: JSON.stringify({
+        endpoint,
+        expirationTime: sub.expirationTime ?? null,
+        keys: { p256dh: keys.p256dh, auth: keys.auth },
+      }),
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : '',
+    });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/push/unsubscribe', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    const body =
+      req.body && typeof req.body === 'object'
+        ? (req.body as Record<string, unknown>)
+        : {};
+    const endpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
+    if (endpoint) {
+      deleteWebPushSubscription(endpoint, actor.id);
+    }
+    res.json({ ok: true });
+  });
+
   // REST: Owner-only trigger remote alarm on staff device(s)
-  app.post('/api/admin/alarms', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/admin/alarms', requireAuth, async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     if (actor.role !== 'OWNER') {
       res.status(403).json({ error: 'Only Owner can ring staff device alarms.' });
@@ -1022,6 +1144,7 @@ export function registerPresenceAndAlarmRoutes(
     const targetSid = targetSidRaw || null;
     const message =
       asTrimmedString(body.message, 240) || 'Owner anakuhitaji mara moja.';
+    const smsMode = body.alsoSendSms;
 
     if (!targetUserId) {
       res.status(400).json({ error: 'Target staff user ID is required.' });
@@ -1057,13 +1180,54 @@ export function registerPresenceAndAlarmRoutes(
       { type: 'alarm:ring', alarm },
       targetSid
     );
+
+    const { pushSentCount } = await sendAlarmWebPushToUser(
+      targetUserId,
+      targetSid,
+      alarm
+    );
+
+    const targetPhone = (targetUser.profile.phone || '').trim();
+    const shouldQueueSms =
+      Boolean(targetPhone && targetPhone.replace(/\D/g, '').length >= 9) &&
+      (smsMode === true || (smsMode !== false && deliveredOnlineCount === 0));
+
+    let smsQueued = false;
+    if (shouldQueueSms && targetPhone) {
+      try {
+        enqueueOutboxMessage({
+          channel: 'SMS',
+          recipient: targetPhone,
+          subject: 'AVALON ALARM',
+          body: `[AVALON ALARM] ${actor.name}: ${message}. Tafadhali fungua app ya AVALON na ubonyeze NIMEONA kuzima alarm.`,
+          relatedEntityType: 'DEVICE_ALARM',
+          relatedEntityId: alarm.id,
+          messageKind: 'GENERAL',
+          branchId: targetUser.profile.branchId || null,
+          createdByUserId: actor.id,
+          createdByName: actor.name,
+        });
+        smsQueued = true;
+      } catch {
+        // Non-fatal if outbox enqueue fails
+      }
+    }
+
     broadcastToOwners({
       type: 'alarm:updated',
       alarm,
       deliveredOnlineCount,
+      pushSentCount,
+      smsQueued,
     });
 
-    res.status(201).json({ alarm, deliveredOnlineCount });
+    res.status(201).json({
+      alarm,
+      deliveredOnlineCount,
+      pushSentCount,
+      smsQueued,
+      targetPhoneLast4: targetPhone ? targetPhone.slice(-4) : null,
+    });
   });
 
   // REST: Fetch active ringing alarms for current authenticated device/user
