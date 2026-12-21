@@ -513,9 +513,9 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
               <button
                 type="button"
                 onClick={() => setMobileCartOpen((prev) => !prev)}
-                className="lg:hidden h-9 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+                className="lg:hidden min-h-[38px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-sm whitespace-nowrap shrink-0"
               >
-                <ShoppingCart className="w-4 h-4" />
+                <ShoppingCart className="w-4 h-4 shrink-0" />
                 <span>{cart.length > 0 ? `Weka Order (${totalUnitsInCart})` : 'Kikapu (0)'}</span>
               </button>
             )}
@@ -1273,7 +1273,7 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
 
         {/* Sticky Bottom "Weka Order Sasa / Place Order" Action Bar when items are selected */}
         {!successOrder && !loading && cart.length > 0 && !mobileCartOpen && (
-          <div className="shrink-0 bg-[#071942] border-t-2 border-amber-400 px-3 sm:px-5 py-2.5 flex items-center justify-between gap-3 shadow-2xl">
+          <div className="shrink-0 bg-[#071942] border-t-2 border-amber-400 px-3 sm:px-5 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom,0px))] flex items-center justify-between gap-3 shadow-2xl">
             <div className="min-w-0 text-white">
               <div className="text-[11px] text-amber-300 font-bold truncate">
                 Umechagua bidhaa {totalUnitsInCart} ·{' '}
@@ -1298,7 +1298,7 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
                   }
                 }
               }}
-              className="px-4 sm:px-6 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-white font-extrabold text-xs sm:text-sm inline-flex items-center gap-2 shadow-lg cursor-pointer shrink-0 transition-colors"
+              className="min-h-[44px] px-4 sm:px-6 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-white font-extrabold text-xs sm:text-sm inline-flex items-center gap-2 shadow-lg cursor-pointer shrink-0 transition-colors whitespace-nowrap"
             >
               <ShoppingBag className="w-4 h-4 shrink-0" />
               <span>Weka Order Sasa</span>

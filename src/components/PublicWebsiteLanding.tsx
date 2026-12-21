@@ -2,17 +2,20 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Building2,
+  Home,
+  LogIn,
   MapPin,
+  Menu,
   MessageCircle,
   PackageCheck,
   Phone,
   ShieldCheck,
   Smartphone,
-  Sparkles,
   Store,
   Trophy,
   Users,
   Wifi,
+  X,
 } from 'lucide-react';
 import avalonEagleLogo from '../assets/avalon-eagle.png';
 import { useLanguage } from '../i18n';
@@ -53,6 +56,7 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
   const [liveProfile, setLiveProfile] = useState<PublicProfileData | null>(null);
   const [showStorefrontModal, setShowStorefrontModal] = useState<boolean>(false);
   const [showOrderTrackerModal, setShowOrderTrackerModal] = useState<boolean>(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
 
   useEffect(() => {
     let active = true;
@@ -69,107 +73,122 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileMenuOpen]);
+
+  const scrollToTop = () => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col">
-      {/* Top Navbar */}
-      <nav className="sticky top-0 z-30 bg-[#071942] text-white border-b border-amber-400/20 px-4 sm:px-[5%] py-3.5">
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
+      {/* Clean 3-Zone Top Navbar (zero horizontal overflow on Android & iPhone) */}
+      <nav className="sticky top-0 z-30 pt-safe bg-[#071942]/95 backdrop-blur-md text-white border-b border-amber-400/20">
+        <div className="max-w-6xl mx-auto h-[52px] sm:h-16 px-4 sm:px-6 flex items-center justify-between gap-4 sm:gap-8">
+          {/* Zone 1: Single-line Brand Wordmark */}
+          <a
+            href="#top"
+            onClick={(e) => {
+              e.preventDefault();
+              scrollToTop();
+            }}
+            className="flex items-center gap-2.5 shrink-0 whitespace-nowrap"
+          >
             <img
               src={avalonEagleLogo}
-              alt="AVALON Eagle Emblem"
-              className="w-9 h-9 rounded-xl border border-amber-400/60 object-cover shrink-0"
+              alt="AVALON"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl border border-amber-400/60 object-cover shrink-0"
             />
-            <span className="font-display font-extrabold text-amber-400 text-sm sm:text-base tracking-wide truncate">
-              AVALON SYSTEM
+            <span className="font-display font-extrabold text-amber-400 text-sm sm:text-base tracking-wide">
+              AVALON
             </span>
-          </div>
+          </a>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <a
-              href="#jamii"
-              className="hidden md:inline-flex min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold items-center gap-1.5 transition-colors whitespace-nowrap"
+          {/* Zone 2: Clean Desktop Navigation Links (typography + hover underline) */}
+          <div className="hidden md:flex items-center gap-6 text-sm font-medium text-blue-100">
+            <button
+              type="button"
+              onClick={() => setShowStorefrontModal(true)}
+              className="hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer underline-offset-4 hover:underline"
             >
-              <Users className="w-3.5 h-3.5 text-amber-300" />
-              <span>{t('Maoni ya Wateja', 'Community Chat')}</span>
-            </a>
-
+              {t('Agiza Bidhaa', 'Storefront')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowOrderTrackerModal(true)}
+              className="hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer underline-offset-4 hover:underline"
+            >
+              {t('Fuatilia Oda', 'Track Order')}
+            </button>
             {onOpenSpinLottery && (
               <button
                 type="button"
                 onClick={onOpenSpinLottery}
-                className="min-h-[38px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                className="hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer underline-offset-4 hover:underline"
               >
-                <Trophy className="w-3.5 h-3.5 text-amber-300" />
-                <span>{t('Cheza Spin', 'Play Spin')}</span>
+                {t('Cheza Spin', 'Spin Game')}
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={() => setShowStorefrontModal(true)}
-              className="min-h-[38px] px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+            <a
+              href="#community-chat"
+              className="hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 underline-offset-4 hover:underline"
             >
-              <Store className="w-3.5 h-3.5 text-amber-300" />
-              <span>{t('Agiza Bidhaa', 'Storefront')}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowOrderTrackerModal(true)}
-              className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/20 border border-amber-400/40 text-amber-300 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+              {t('Ukumbi', 'Community')}
+            </a>
+            <a
+              href="#malipo"
+              className="hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 underline-offset-4 hover:underline"
             >
-              <PackageCheck className="w-3.5 h-3.5" />
-              <span>{t('Fuatilia Oda', 'Track Order')}</span>
-            </button>
+              {t('Malipo', 'Payments')}
+            </a>
+          </div>
 
-            <div className="inline-flex rounded-lg bg-white/10 border border-white/15 p-0.5 text-[11px] font-bold">
-              <button
-                type="button"
-                onClick={() => setLang('sw')}
-                className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
-                  lang === 'sw'
-                    ? 'bg-amber-400 text-[#071942]'
-                    : 'text-blue-100 hover:text-white'
-                }`}
-              >
-                SW
-              </button>
-              <button
-                type="button"
-                onClick={() => setLang('en')}
-                className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
-                  lang === 'en'
-                    ? 'bg-amber-400 text-[#071942]'
-                    : 'text-blue-100 hover:text-white'
-                }`}
-              >
-                EN
-              </button>
-            </div>
-
+          {/* Zone 3: Single Primary Action (+ mobile menu trigger) */}
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onOpenLogin}
-              className="min-h-[38px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+              className="min-h-[38px] px-3.5 sm:px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
             >
               <span>{t('Ingia App', 'Open App')}</span>
-              <ArrowRight className="w-4 h-4" />
+              <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label={t('Fungua menyu', 'Open menu')}
+              className="md:hidden min-h-[40px] min-w-[40px] -mr-1 rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <Menu className="w-5 h-5" />
             </button>
           </div>
         </div>
       </nav>
 
       {/* Hero Section */}
-      <section className="bg-gradient-to-br from-[#071942] via-[#0b2459] to-[#081b44] text-white px-4 sm:px-[5%] py-14 sm:py-20">
+      <section
+        id="top"
+        className="bg-gradient-to-br from-[#071942] via-[#0b2459] to-[#081b44] text-white px-4 sm:px-6 pt-10 pb-12 sm:pt-16 sm:pb-20"
+      >
         <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
           <div className="lg:col-span-7 space-y-5">
-            <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-[0.14em] text-amber-400">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>{t('TANZANIA PLATFORM (TZS)', 'TANZANIA PLATFORM (TZS)')}</span>
-            </div>
+            <p className="text-xs font-bold tracking-[0.14em] text-amber-400">
+              {t('Tanzania · TZS', 'Tanzania · TZS')}
+            </p>
 
-            <h1 className="font-display text-3xl sm:text-5xl font-extrabold leading-[1.12] tracking-tight">
+            <h1 className="font-display text-3xl sm:text-5xl font-extrabold leading-[1.12] tracking-tight text-balance">
               {t(
                 'Mfumo Mmoja wa Uwakala & Biashara',
                 'One Platform for Agency Banking & Business'
@@ -183,44 +202,28 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
               )}
             </p>
 
+            {/* Primary CTA Pair (focused, uncluttered) */}
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="button"
-                onClick={onOpenLogin}
-                className="min-h-[46px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer transition-colors shadow-lg shadow-amber-500/20"
+                onClick={() => setShowStorefrontModal(true)}
+                className="min-h-[48px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-lg shadow-amber-500/20 flex-1 sm:flex-none whitespace-nowrap"
               >
-                <span>{t('Fungua App (Chrome / App)', 'Open App (Chrome / App)')}</span>
-                <ArrowRight className="w-4 h-4" />
+                <Store className="w-4 h-4 shrink-0" />
+                <span>{t('Agiza Bidhaa Sasa', 'Order Products')}</span>
               </button>
-              {onOpenSpinLottery && (
-                <button
-                  type="button"
-                  onClick={onOpenSpinLottery}
-                  className="min-h-[46px] px-5 rounded-xl bg-white/15 hover:bg-white/25 border border-amber-300/60 text-amber-300 text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer transition-colors"
-                >
-                  <Trophy className="w-4 h-4" />
-                  <span>{t('Bahati Nasibu (Spin)', 'Spin Lottery')}</span>
-                </button>
-              )}
-              <a
-                href="#community-chat"
-                className="min-h-[46px] px-5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-white text-sm font-bold inline-flex items-center gap-2 transition-colors"
+
+              <button
+                type="button"
+                onClick={() => setShowOrderTrackerModal(true)}
+                className="min-h-[48px] px-5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors flex-1 sm:flex-none whitespace-nowrap"
               >
-                <MessageCircle className="w-4 h-4 text-amber-300" />
-                <span>{t('Ukumbi wa Wateja', 'Customer Chat')}</span>
-              </a>
-              <a
-                href="https://wa.me/255613601119"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[46px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold inline-flex items-center gap-2 transition-colors"
-              >
-                <MessageCircle className="w-4 h-4" />
-                <span>{t('Wasiliana WhatsApp', 'Chat on WhatsApp')}</span>
-              </a>
+                <PackageCheck className="w-4 h-4 text-amber-300 shrink-0" />
+                <span>{t('Fuatilia Oda', 'Track Order')}</span>
+              </button>
             </div>
 
-            <div className="pt-3 text-xs sm:text-sm space-y-1">
+            <div className="pt-2 text-xs sm:text-sm space-y-1.5">
               <div className="text-amber-300 font-bold">
                 {t('Mmiliki:', 'Owner:')} MERKISEDECK MARCO BANDIHAI
               </div>
@@ -230,14 +233,23 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                   className="inline-flex items-center gap-1.5 hover:text-amber-300 transition-colors"
                 >
                   <Phone className="w-3.5 h-3.5 text-amber-400" />
-                  <span className="font-mono">0613 601 119</span>
+                  <span className="font-mono tabular-nums">0613 601 119</span>
                 </a>
                 <a
                   href="tel:+255747401119"
                   className="inline-flex items-center gap-1.5 hover:text-amber-300 transition-colors"
                 >
                   <Phone className="w-3.5 h-3.5 text-amber-400" />
-                  <span className="font-mono">0747 401 119</span>
+                  <span className="font-mono tabular-nums">0747 401 119</span>
+                </a>
+                <a
+                  href="https://wa.me/255613601119"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-emerald-300 hover:text-emerald-200 font-semibold transition-colors"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>WhatsApp</span>
                 </a>
               </div>
             </div>
@@ -273,15 +285,38 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                 <ArrowRight className="w-4 h-4 text-amber-400" />
               </button>
 
-              <a
-                href="#install"
-                className="block text-center text-xs font-semibold text-[#071942] hover:underline pt-1"
-              >
-                {t(
-                  'Maelekezo ya Kuweka Kwenye Simu / PC ↓',
-                  'How to Install on Phone / PC ↓'
-                )}
-              </a>
+              <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                <a
+                  href="#install"
+                  className="font-semibold text-[#071942] hover:underline"
+                >
+                  {t('Weka kwenye Simu / PC ↓', 'Install on Phone / PC ↓')}
+                </a>
+                <div className="inline-flex rounded-lg bg-slate-100 border border-slate-200 p-0.5 text-[11px] font-bold shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setLang('sw')}
+                    className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
+                      lang === 'sw'
+                        ? 'bg-[#071942] text-amber-300'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    SW
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLang('en')}
+                    className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
+                      lang === 'en'
+                        ? 'bg-[#071942] text-amber-300'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    EN
+                  </button>
+                </div>
+              </div>
 
               <div className="pt-3 border-t border-slate-100 flex items-center gap-2 text-[11px] text-slate-500">
                 <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -297,77 +332,196 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
         </div>
       </section>
 
-      {/* Sectors & Install Guide */}
-      <main id="install" className="flex-1 px-4 sm:px-[5%] py-10 sm:py-12">
+      {/* Organized Quick Services Grid (Thumb-friendly 2x2 on phones, 4-col on PC) */}
+      <section className="px-4 sm:px-6 -mt-6 relative z-10">
+        <div className="max-w-6xl mx-auto grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <button
+            type="button"
+            onClick={() => setShowStorefrontModal(true)}
+            className="bg-white hover:bg-blue-50/60 active:scale-[0.98] rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-sm text-left flex flex-col gap-2.5 transition-all cursor-pointer"
+          >
+            <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+              <Store className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="font-display font-bold text-sm sm:text-base text-[#071942]">
+                {t('Agiza Bidhaa', 'Order Products')}
+              </div>
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 leading-snug">
+                {t('Chagua duka & bidhaa au dose', 'Pick store, items or dose')}
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowOrderTrackerModal(true)}
+            className="bg-white hover:bg-amber-50/60 active:scale-[0.98] rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-sm text-left flex flex-col gap-2.5 transition-all cursor-pointer"
+          >
+            <div className="w-10 h-10 rounded-xl bg-[#071942] text-amber-300 flex items-center justify-center shrink-0">
+              <PackageCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="font-display font-bold text-sm sm:text-base text-[#071942]">
+                {t('Fuatilia Oda', 'Track Order')}
+              </div>
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 leading-snug">
+                {t('Kodi ya AV-XXXXXX (saa 72)', 'Code AV-XXXXXX (72h active)')}
+              </p>
+            </div>
+          </button>
+
+          {onOpenSpinLottery ? (
+            <button
+              type="button"
+              onClick={onOpenSpinLottery}
+              className="bg-white hover:bg-emerald-50/60 active:scale-[0.98] rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-sm text-left flex flex-col gap-2.5 transition-all cursor-pointer"
+            >
+              <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                <Trophy className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="font-display font-bold text-sm sm:text-base text-[#071942]">
+                  {t('Cheza Spin', 'Play Spin')}
+                </div>
+                <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 leading-snug">
+                  {t('Watu 5 · sekunde 40 · ushindi', '5 players · 40s · instant win')}
+                </p>
+              </div>
+            </button>
+          ) : (
+            <a
+              href="#community-chat"
+              className="bg-white hover:bg-emerald-50/60 active:scale-[0.98] rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-sm text-left flex flex-col gap-2.5 transition-all"
+            >
+              <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                <Users className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="font-display font-bold text-sm sm:text-base text-[#071942]">
+                  {t('Ukumbi wa Wateja', 'Community Chat')}
+                </div>
+                <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 leading-snug">
+                  {t('Maoni & maswali ya moja kwa moja', 'Live feedback & Q&A')}
+                </p>
+              </div>
+            </a>
+          )}
+
+          {onOpenWifiPortal ? (
+            <button
+              type="button"
+              onClick={onOpenWifiPortal}
+              className="bg-white hover:bg-amber-50/60 active:scale-[0.98] rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-sm text-left flex flex-col gap-2.5 transition-all cursor-pointer"
+            >
+              <div className="w-10 h-10 rounded-xl bg-amber-400 text-[#071942] flex items-center justify-center shrink-0">
+                <Wifi className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="font-display font-bold text-sm sm:text-base text-[#071942]">
+                  {t('Wi-Fi Hotspot', 'Wi-Fi Hotspot')}
+                </div>
+                <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 leading-snug">
+                  {t('Nunua vocha ya intaneti haraka', 'Buy fast Wi-Fi vouchers')}
+                </p>
+              </div>
+            </button>
+          ) : (
+            <a
+              href="https://wa.me/255613601119"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="bg-white hover:bg-emerald-50/60 active:scale-[0.98] rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-sm text-left flex flex-col gap-2.5 transition-all"
+            >
+              <div className="w-10 h-10 rounded-xl bg-amber-400 text-[#071942] flex items-center justify-center shrink-0">
+                <MessageCircle className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="font-display font-bold text-sm sm:text-base text-[#071942]">
+                  {t('WhatsApp Msaada', 'WhatsApp Support')}
+                </div>
+                <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 leading-snug">
+                  {t('Wasiliana nasi moja kwa moja', 'Chat with us directly')}
+                </p>
+              </div>
+            </a>
+          )}
+        </div>
+      </section>
+
+      {/* Main Content Sections */}
+      <main id="install" className="flex-1 px-4 sm:px-6 py-10 sm:py-12">
         <div className="max-w-6xl mx-auto space-y-10">
-          {/* Public Customer Community Chatting (Prominent Above Sectors) */}
+          {/* Public Customer Community Chatting */}
           <div id="community-chat" className="scroll-mt-20">
             <PublicCommunityFeed />
           </div>
 
-          <div>
-            <h2 className="font-display text-2xl font-extrabold text-[#071942]">
-              {t('Sekta & Jinsi ya Kuweka App', 'Sectors & How to Install')}
-            </h2>
-            <p className="text-sm text-slate-600 mt-1">
-              {t(
-                'Kila biashara na tawi lako vinaunganishwa kwenye akaunti moja ya AVALON.',
-                'All your businesses and branches run inside one AVALON workspace.'
-              )}
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white rounded-2xl p-5 border border-slate-200 border-t-4 border-t-[#071942] shadow-xs space-y-2">
-              <Building2 className="w-5 h-5 text-[#071942]" />
-              <h3 className="font-display font-bold text-base text-[#071942]">
-                {t('Uwakala & Benki', 'Agency & Banking')}
-              </h3>
-              <p className="text-xs text-slate-600 leading-relaxed">
+          <div className="space-y-4">
+            <div>
+              <h2 className="font-display text-2xl font-extrabold text-[#071942]">
+                {t('Sekta & Jinsi ya Kuweka App', 'Sectors & How to Install')}
+              </h2>
+              <p className="text-sm text-slate-600 mt-1">
                 {t(
-                  'M-Pesa, Airtel Money, Yas, HaloPesa, CRDB na NMB — pamoja na kusoma SMS kiotomatiki.',
-                  'M-Pesa, Airtel Money, Yas, HaloPesa, CRDB and NMB — with smart SMS auto-fill.'
+                  'Kila biashara na tawi lako vinaunganishwa kwenye akaunti moja ya AVALON.',
+                  'All your businesses and branches run inside one AVALON workspace.'
                 )}
               </p>
             </div>
 
-            <div className="bg-white rounded-2xl p-5 border border-slate-200 border-t-4 border-t-[#071942] shadow-xs space-y-2">
-              <Store className="w-5 h-5 text-[#071942]" />
-              <h3 className="font-display font-bold text-base text-[#071942]">
-                {t('Duka la Dawa & Hardware', 'Pharmacy & Hardware')}
-              </h3>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                {t(
-                  'Fuatilia stoo, tarehe za mwisho wa dawa, faida, madeni na mauzo ya kila siku.',
-                  'Track inventory, medicine expiry dates, profits, debts, and daily sales.'
-                )}
-              </p>
-            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white rounded-2xl p-5 border border-slate-200 space-y-2">
+                <Building2 className="w-5 h-5 text-[#071942]" />
+                <h3 className="font-display font-bold text-base text-[#071942]">
+                  {t('Uwakala & Benki', 'Agency & Banking')}
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {t(
+                    'M-Pesa, Airtel Money, Yas, HaloPesa, CRDB na NMB — pamoja na kusoma SMS kiotomatiki.',
+                    'M-Pesa, Airtel Money, Yas, HaloPesa, CRDB and NMB — with smart SMS auto-fill.'
+                  )}
+                </p>
+              </div>
 
-            <div className="bg-white rounded-2xl p-5 border border-slate-200 border-t-4 border-t-[#071942] shadow-xs space-y-2">
-              <Wifi className="w-5 h-5 text-[#071942]" />
-              <h3 className="font-display font-bold text-base text-[#071942]">
-                {t('Saluni, Stationery & Wi-Fi', 'Salon, Stationery & Wi-Fi')}
-              </h3>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                {t(
-                  'Rekodi huduma, kamisheni, hotspot vouchers na risiti za WhatsApp, SMS au Email.',
-                  'Record services, commissions, hotspot vouchers, and WhatsApp, SMS, or Email receipts.'
-                )}
-              </p>
-            </div>
+              <div className="bg-white rounded-2xl p-5 border border-slate-200 space-y-2">
+                <Store className="w-5 h-5 text-[#071942]" />
+                <h3 className="font-display font-bold text-base text-[#071942]">
+                  {t('Duka la Dawa & Hardware', 'Pharmacy & Hardware')}
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {t(
+                    'Fuatilia stoo, tarehe za mwisho wa dawa, faida, madeni na mauzo ya kila siku.',
+                    'Track inventory, medicine expiry dates, profits, debts, and daily sales.'
+                  )}
+                </p>
+              </div>
 
-            <div className="bg-white rounded-2xl p-5 border border-slate-200 border-t-4 border-t-amber-400 shadow-xs space-y-2">
-              <Smartphone className="w-5 h-5 text-amber-600" />
-              <h3 className="font-display font-bold text-base text-[#071942]">
-                {t('Weka Kwenye Simu / PC', 'Install on Phone / PC')}
-              </h3>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                {t(
-                  'Fungua app kwenye Chrome, bonyeza menyu (⋮), kisha chagua Install app au Add to Home screen.',
-                  'Open in Chrome, tap the menu (⋮), then select Install app or Add to Home screen.'
-                )}
-              </p>
+              <div className="bg-white rounded-2xl p-5 border border-slate-200 space-y-2">
+                <Wifi className="w-5 h-5 text-[#071942]" />
+                <h3 className="font-display font-bold text-base text-[#071942]">
+                  {t('Saluni, Stationery & Wi-Fi', 'Salon, Stationery & Wi-Fi')}
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {t(
+                    'Rekodi huduma, kamisheni, hotspot vouchers na risiti za WhatsApp, SMS au Email.',
+                    'Record services, commissions, hotspot vouchers, and WhatsApp, SMS, or Email receipts.'
+                  )}
+                </p>
+              </div>
+
+              <div className="bg-white rounded-2xl p-5 border border-slate-200 space-y-2">
+                <Smartphone className="w-5 h-5 text-amber-600" />
+                <h3 className="font-display font-bold text-base text-[#071942]">
+                  {t('Weka Kwenye Simu / PC', 'Install on Phone / PC')}
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {t(
+                    'Android (Chrome): bonyeza ⋮ kisha Install app. iPhone (Safari): bonyeza Share kisha Add to Home Screen.',
+                    'Android (Chrome): tap ⋮ then Install app. iPhone (Safari): tap Share then Add to Home Screen.'
+                  )}
+                </p>
+              </div>
             </div>
           </div>
 
@@ -377,7 +531,7 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
               liveProfile.hotspotPlans.length > 0) && (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 pt-2">
                 {(liveProfile.agencyBranches.length > 0 || liveProfile.businesses.length > 0) && (
-                  <div className="bg-white rounded-2xl p-6 border border-slate-200 space-y-4">
+                  <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 space-y-4">
                     <div className="flex items-center gap-2">
                       <MapPin className="w-5 h-5 text-[#071942]" />
                       <h3 className="font-display text-lg font-extrabold text-[#071942]">
@@ -412,7 +566,7 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                 )}
 
                 {liveProfile.hotspotPlans.length > 0 && (
-                  <div className="bg-white rounded-2xl p-6 border border-slate-200 space-y-4">
+                  <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 space-y-4">
                     <div className="flex items-center gap-2">
                       <Wifi className="w-5 h-5 text-[#071942]" />
                       <h3 className="font-display text-lg font-extrabold text-[#071942]">
@@ -441,7 +595,7 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                       <button
                         type="button"
                         onClick={onOpenWifiPortal}
-                        className="w-full min-h-[42px] rounded-xl bg-[#071942] hover:bg-[#0d2763] text-amber-400 text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                        className="w-full min-h-[44px] rounded-xl bg-[#071942] hover:bg-[#0d2763] text-amber-400 text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
                       >
                         <Wifi className="w-4 h-4" />
                         <span>{t('Nunua Vocha ya Wi-Fi Sasa', 'Buy Wi-Fi Voucher Now')}</span>
@@ -452,15 +606,14 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
               </div>
             )}
 
-          {/* Bahati Nasibu (Spinning Wheel Lottery) Promo Card */}
+          {/* Bahati Nasibu Promo Card */}
           {onOpenSpinLottery && (
-            <div className="rounded-2xl bg-gradient-to-r from-[#071942] via-[#0d2763] to-[#071942] text-white p-6 sm:p-8 border border-amber-400/30 flex flex-col md:flex-row md:items-center justify-between gap-6">
+            <div className="rounded-2xl bg-gradient-to-r from-[#071942] via-[#0d2763] to-[#071942] text-white p-5 sm:p-8 border border-amber-400/30 flex flex-col md:flex-row md:items-center justify-between gap-5">
               <div className="space-y-2 max-w-2xl">
-                <div className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-amber-300">
-                  <Trophy className="w-4 h-4" />
-                  <span>{t('BAHATI NASIBU YA SPIN · WATU 5 · SEKUNDE 40', 'AVALON SPIN LOTTERY · 5 PLAYERS · 40 SECONDS')}</span>
+                <div className="text-xs font-bold text-amber-300">
+                  {t('Bahati Nasibu ya Spin · Watu 5 · Sekunde 40', 'Avalon Spin Lottery · 5 Players · 40 Seconds')}
                 </div>
-                <h3 className="font-display text-xl sm:text-2xl font-extrabold">
+                <h3 className="font-display text-xl sm:text-2xl font-extrabold text-balance">
                   {t(
                     'Chagua Kundi 1A–3B (TZS 500 hadi 20,000) — Zungusha Gurudumu Ushinde!',
                     'Choose Group 1A–3B (TZS 500 to 20,000) — Spin the Wheel & Win!'
@@ -508,7 +661,7 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
             <button
               type="button"
               onClick={onOpenLogin}
-              className="min-h-[44px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0 transition-colors"
+              className="min-h-[46px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0 transition-colors"
             >
               <span>{t('Ingia Sasa', 'Sign In Now')}</span>
               <ArrowRight className="w-4 h-4" />
@@ -517,12 +670,12 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
         </div>
       </main>
 
-      {/* Footer */}
-      <footer className="bg-[#050f26] text-slate-300 px-4 sm:px-[5%] py-8 text-center text-xs sm:text-sm space-y-2">
+      {/* Footer (extra bottom space on mobile so fixed quick bar never overlaps phone numbers) */}
+      <footer className="bg-[#050f26] text-slate-300 px-4 sm:px-6 pt-8 pb-[calc(5rem+env(safe-area-inset-bottom,0px))] md:pb-8 text-center text-xs sm:text-sm space-y-2">
         <p>
           <strong className="text-amber-400">AVALON INVESTMENT</strong> &middot; MERKISEDECK MARCO BANDIHAI
         </p>
-        <p className="font-mono text-slate-200">
+        <p className="font-mono text-slate-200 tabular-nums">
           {t('Simu:', 'Phone:')}{' '}
           <a href="tel:+255613601119" className="hover:underline">
             0613 601 119
@@ -533,6 +686,227 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
           </a>
         </p>
       </footer>
+
+      {/* Mobile Fixed Bottom Thumb Bar (Android & iPhone native-app feel) */}
+      <nav
+        aria-label={t('Urambazaji wa simu', 'Mobile quick navigation')}
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe"
+      >
+        <div className={`grid h-14 items-stretch ${onOpenSpinLottery ? 'grid-cols-5' : 'grid-cols-4'}`}>
+          <button
+            type="button"
+            onClick={scrollToTop}
+            className="min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[#071942] font-semibold cursor-pointer"
+          >
+            <Home className="w-5 h-5" />
+            <span className="text-[10px] leading-none">{t('Mwanzo', 'Home')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowStorefrontModal(true)}
+            className="min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-slate-600 active:text-[#071942] font-medium cursor-pointer"
+          >
+            <Store className="w-5 h-5" />
+            <span className="text-[10px] leading-none">{t('Agiza', 'Shop')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowOrderTrackerModal(true)}
+            className="min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-slate-600 active:text-[#071942] font-medium cursor-pointer"
+          >
+            <PackageCheck className="w-5 h-5" />
+            <span className="text-[10px] leading-none">{t('Fuatilia', 'Track')}</span>
+          </button>
+
+          {onOpenSpinLottery && (
+            <button
+              type="button"
+              onClick={onOpenSpinLottery}
+              className="min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-slate-600 active:text-[#071942] font-medium cursor-pointer"
+            >
+              <Trophy className="w-5 h-5" />
+              <span className="text-[10px] leading-none">Spin</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onOpenLogin}
+            className="min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[#071942] font-bold cursor-pointer"
+          >
+            <LogIn className="w-5 h-5" />
+            <span className="text-[10px] leading-none">{t('Ingia', 'Sign In')}</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* Mobile Full Menu Bottom Sheet */}
+      {mobileMenuOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-50 flex flex-col justify-end"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Menyu ya AVALON', 'AVALON Menu')}
+        >
+          <div
+            className="absolute inset-0 bg-slate-950/60 backdrop-blur-xs"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <div className="relative bg-white rounded-t-3xl shadow-2xl overflow-hidden pb-safe">
+            <div className="pt-2.5 pb-1 flex justify-center">
+              <div className="w-10 h-1.5 rounded-full bg-slate-300" />
+            </div>
+
+            <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <img
+                  src={avalonEagleLogo}
+                  alt="AVALON"
+                  className="w-9 h-9 rounded-xl border border-amber-400/60 object-cover"
+                />
+                <div>
+                  <div className="font-display font-extrabold text-sm text-[#071942]">
+                    AVALON INVESTMENT
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    {t('Chagua huduma unayotaka', 'Select a service')}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label={t('Funga menyu', 'Close menu')}
+                className="min-h-[40px] min-w-[40px] rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-4">
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setShowStorefrontModal(true);
+                  }}
+                  className="min-h-[52px] px-3 rounded-2xl bg-blue-50 border border-blue-200 text-[#071942] text-xs font-bold flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Store className="w-5 h-5 text-blue-600 shrink-0" />
+                  <span>{t('Agiza Bidhaa', 'Order Products')}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setShowOrderTrackerModal(true);
+                  }}
+                  className="min-h-[52px] px-3 rounded-2xl bg-amber-50 border border-amber-200 text-[#071942] text-xs font-bold flex items-center gap-2.5 cursor-pointer"
+                >
+                  <PackageCheck className="w-5 h-5 text-amber-600 shrink-0" />
+                  <span>{t('Fuatilia Oda', 'Track Order')}</span>
+                </button>
+
+                {onOpenSpinLottery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onOpenSpinLottery();
+                    }}
+                    className="min-h-[52px] px-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-[#071942] text-xs font-bold flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Trophy className="w-5 h-5 text-emerald-600 shrink-0" />
+                    <span>{t('Cheza Spin', 'Play Spin')}</span>
+                  </button>
+                )}
+
+                {onOpenWifiPortal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onOpenWifiPortal();
+                    }}
+                    className="min-h-[52px] px-3 rounded-2xl bg-slate-50 border border-slate-200 text-[#071942] text-xs font-bold flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Wifi className="w-5 h-5 text-[#071942] shrink-0" />
+                    <span>{t('Wi-Fi Hotspot', 'Wi-Fi Hotspot')}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-col gap-1 border-t border-slate-100 pt-3">
+                <a
+                  href="#community-chat"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="min-h-[44px] px-3 rounded-xl hover:bg-slate-50 flex items-center gap-3 text-sm font-semibold text-slate-800"
+                >
+                  <Users className="w-4 h-4 text-[#071942]" />
+                  <span>{t('Ukumbi wa Wateja', 'Community Chat')}</span>
+                </a>
+                <a
+                  href="#malipo"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="min-h-[44px] px-3 rounded-xl hover:bg-slate-50 flex items-center gap-3 text-sm font-semibold text-slate-800"
+                >
+                  <Building2 className="w-4 h-4 text-[#071942]" />
+                  <span>{t('Njia za Malipo (Benki & Simu)', 'Payment Channels')}</span>
+                </a>
+                <a
+                  href="https://wa.me/255613601119"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[44px] px-3 rounded-xl hover:bg-emerald-50 flex items-center gap-3 text-sm font-semibold text-emerald-700"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>{t('Wasiliana WhatsApp', 'Chat on WhatsApp')}</span>
+                </a>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 pt-3 border-t border-slate-100">
+                <div className="inline-flex rounded-lg bg-slate-100 border border-slate-200 p-0.5 text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setLang('sw')}
+                    className={`px-3 py-1.5 rounded-md cursor-pointer ${
+                      lang === 'sw' ? 'bg-[#071942] text-amber-300' : 'text-slate-600'
+                    }`}
+                  >
+                    SW
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLang('en')}
+                    className={`px-3 py-1.5 rounded-md cursor-pointer ${
+                      lang === 'en' ? 'bg-[#071942] text-amber-300' : 'text-slate-600'
+                    }`}
+                  >
+                    EN
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenLogin();
+                  }}
+                  className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#071942] text-amber-300 text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <span>{t('Ingia App (Staff)', 'Open Staff App')}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showStorefrontModal && (
         <PublicStorefrontModal onClose={() => setShowStorefrontModal(false)} />
       )}

@@ -358,7 +358,7 @@ export const PublicWifiPortal: React.FC<PublicWifiPortalProps> = ({ onBackHome }
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col">
       {/* Hardened Public Customer Header (ZERO employee login links or admin menus) */}
-      <header className="bg-[#071942] text-white border-b border-amber-400/30 px-4 py-3.5 sticky top-0 z-30 shadow-md">
+      <header className="pt-safe bg-[#071942] text-white border-b border-amber-400/30 px-4 py-3 sticky top-0 z-30 shadow-md">
         <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             {onBackHome && (

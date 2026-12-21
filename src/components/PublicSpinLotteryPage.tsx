@@ -444,13 +444,13 @@ export const PublicSpinLotteryPage: React.FC<PublicSpinLotteryPageProps> = ({
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col">
       {/* Top Navbar */}
-      <nav className="sticky top-0 z-30 bg-[#071942] text-white border-b border-amber-400/20 px-4 sm:px-[5%] py-3.5">
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+      <nav className="sticky top-0 z-30 pt-safe bg-[#071942] text-white border-b border-amber-400/20 px-3 sm:px-[5%] py-2.5 sm:py-3.5">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={onBackHome}
-              className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+              className="min-h-[40px] px-2.5 sm:px-3 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors whitespace-nowrap"
             >
               <ArrowLeft className="w-4 h-4" />
               <span className="hidden sm:inline">{t('Rudi Mwanzo', 'Back Home')}</span>
@@ -461,8 +461,8 @@ export const PublicSpinLotteryPage: React.FC<PublicSpinLotteryPageProps> = ({
                 alt="AVALON"
                 className="w-8 h-8 rounded-lg border border-amber-400/60 object-cover shrink-0"
               />
-              <span className="font-display font-extrabold text-amber-400 text-sm sm:text-base tracking-wide truncate">
-                {t('AVALON BAHATI NASIBU (SPIN)', 'AVALON SPIN LOTTERY')}
+              <span className="font-display font-extrabold text-amber-400 text-xs sm:text-base tracking-wide truncate">
+                {t('AVALON SPIN', 'AVALON SPIN LOTTERY')}
               </span>
             </div>
           </div>
@@ -472,9 +472,10 @@ export const PublicSpinLotteryPage: React.FC<PublicSpinLotteryPageProps> = ({
             <button
               type="button"
               onClick={onOpenLogin}
-              className="min-h-[38px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="min-h-[38px] px-3 sm:px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
             >
-              <span>{t('Ingia Staff', 'Staff Sign In')}</span>
+              <span className="hidden sm:inline">{t('Ingia Staff', 'Staff Sign In')}</span>
+              <span className="sm:hidden">{t('Ingia', 'Sign In')}</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -486,7 +487,7 @@ export const PublicSpinLotteryPage: React.FC<PublicSpinLotteryPageProps> = ({
         <div className="max-w-6xl mx-auto space-y-6">
           {/* Game Switcher Tabs */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/15 pb-4">
-            <div className="inline-flex rounded-xl bg-white/10 p-1 gap-1">
+            <div className="inline-flex max-w-full overflow-x-auto no-scrollbar rounded-xl bg-white/10 p-1 gap-1">
               <button
                 type="button"
                 onClick={() => setGameMode('FIVE_PLAYER')}

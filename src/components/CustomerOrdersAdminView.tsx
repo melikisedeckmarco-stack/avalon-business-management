@@ -572,11 +572,11 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
       )}
 
       {/* Order Status Filter Tabs (easy workflow: Accept first, Process later) */}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 sm:flex-wrap">
         {(
           [
             { id: 'ALL', label: `Zote (${orders.length})` },
-            { id: 'PENDING', label: `Oda Mpya / Pending (${countByStatus('PENDING')})` },
+            { id: 'PENDING', label: `Oda Mpya (${countByStatus('PENDING')})` },
             { id: 'ACCEPTED', label: `Zilizokubaliwa (${countByStatus('ACCEPTED')})` },
             { id: 'PROCESSING', label: `Inashughulikiwa (${countByStatus('PROCESSING')})` },
             { id: 'PROCESSED', label: `Zilizokamilika (${countByStatus('PROCESSED')})` },
@@ -586,7 +586,7 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
             key={tab.id}
             type="button"
             onClick={() => setStatusFilter(tab.id)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+            className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               statusFilter === tab.id
                 ? 'bg-[#071942] text-amber-300 border-[#071942]'
                 : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
