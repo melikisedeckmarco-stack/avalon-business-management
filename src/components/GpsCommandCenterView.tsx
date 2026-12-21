@@ -4,19 +4,28 @@ import 'leaflet/dist/leaflet.css';
 import {
   BellRing,
   Building2,
+  Check,
+  Compass,
   Crosshair,
   ExternalLink,
+  Eye,
+  EyeOff,
+  Globe,
   Layers,
+  Loader2,
   MapPin,
   Navigation,
   Plus,
   Radio,
   RefreshCw,
   Route,
+  Search,
   Trash2,
   Users,
   Wifi,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type { GpsCoordsSnapshot, GpsPermissionStatus } from '../hooks/useDevicePresence.ts';
 import { useLanguage } from '../i18n.tsx';
@@ -31,7 +40,7 @@ import type { UserAccount } from '../types.ts';
 import { formatDateTime } from '../utils/formatters.ts';
 import { loadUiSubState, saveUiSubState } from '../utils/storage.ts';
 
-type MapLayerMode = 'STREET' | 'SATELLITE' | 'DARK';
+export type MapLayerMode = 'HYBRID' | 'STREET' | 'TERRAIN' | 'DARK' | 'SATELLITE_RAW';
 type SideTab = 'STAFF' | 'ROUTERS' | 'BRANCHES' | 'ZONES';
 
 interface GpsCommandCenterViewProps {
@@ -51,24 +60,140 @@ const DEFAULT_CENTER: [number, number] = [-6.7924, 39.2083]; // Dar es Salaam de
 
 const TILE_LAYERS: Record<
   MapLayerMode,
-  { url: string; attribution: string; maxZoom: number }
+  {
+    name: string;
+    description: string;
+    url: string;
+    attribution: string;
+    maxZoom: number;
+    subdomains?: string[] | string;
+  }
 > = {
-  STREET: {
-    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-    attribution: '&copy; OpenStreetMap contributors',
+  HYBRID: {
+    name: 'Setilaiti + Majina',
+    description: 'Picha za setilaiti zenye majina ya mitaa, miji, mipaka ya nchi na mabara',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: 'Tiles &copy; Esri &mdash; Maxar, Earthstar Geographics',
     maxZoom: 19,
   },
-  SATELLITE: {
-    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-    attribution: 'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics',
-    maxZoom: 19,
+  STREET: {
+    name: 'Mtaa Kamili (Voyager)',
+    description: 'Ramani nadhifu yenye maandishi wazi ya mitaa, vitongoji, miji na barabara kuu',
+    url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+    attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+    maxZoom: 20,
+    subdomains: 'abcd',
+  },
+  TERRAIN: {
+    name: 'Topografia & Miinuko',
+    description: 'Mandhari ya milima, mabonde, miji na mipaka ya nchi',
+    url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap contributors &copy; OpenTopoMap',
+    maxZoom: 17,
+    subdomains: 'abc',
   },
   DARK: {
+    name: 'Njia ya Giza',
+    description: 'Njia ya giza yenye barabara na miji inayong’aa',
     url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
+    attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+    maxZoom: 19,
+    subdomains: 'abcd',
+  },
+  SATELLITE_RAW: {
+    name: 'Setilaiti Pekee',
+    description: 'Picha tupu ya angani bila majina au mistari',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: 'Tiles &copy; Esri',
     maxZoom: 19,
   },
 };
+
+// Overlay layers for place names, street names, borders, and continents:
+const REFERENCE_LABELS_URL =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}';
+const REFERENCE_ROADS_URL =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}';
+
+export interface PlaceSearchResult {
+  place_id: number;
+  lat: string;
+  lon: string;
+  display_name: string;
+  type: string;
+  class?: string;
+  boundingbox?: [string, string, string, string];
+}
+
+function getPlaceBadge(item: PlaceSearchResult): { icon: string; label: string; bg: string } {
+  const t = (item.type || '').toLowerCase();
+  const c = (item.class || '').toLowerCase();
+  const name = item.display_name.toLowerCase();
+
+  if (
+    t === 'continent' ||
+    name.includes('africa') ||
+    name.includes('asia') ||
+    name.includes('europe') ||
+    name.includes('america')
+  ) {
+    return { icon: '🌍', label: 'Bara (Continent)', bg: 'bg-purple-100 text-purple-900 border-purple-200' };
+  }
+  if (t === 'country' || (c === 'boundary' && t === 'administrative' && !item.display_name.includes(','))) {
+    return { icon: '🇹🇿', label: 'Nchi (Country)', bg: 'bg-amber-100 text-amber-900 border-amber-200' };
+  }
+  if (t === 'city' || t === 'town' || t === 'municipality') {
+    return { icon: '🏙️', label: 'Mji / Jiji (City)', bg: 'bg-blue-100 text-blue-900 border-blue-200' };
+  }
+  if (t === 'suburb' || t === 'neighbourhood' || t === 'ward' || t === 'quarter' || t === 'residential') {
+    return { icon: '🏘️', label: 'Mtaa / Kata (Ward)', bg: 'bg-emerald-100 text-emerald-900 border-emerald-200' };
+  }
+  if (t === 'road' || t === 'highway' || t === 'street' || c === 'highway') {
+    return { icon: '🛣️', label: 'Barabara (Street)', bg: 'bg-indigo-100 text-indigo-900 border-indigo-200' };
+  }
+  return { icon: '📍', label: 'Eneo (Place)', bg: 'bg-slate-100 text-slate-800 border-slate-200' };
+}
+
+function getZoomScaleLabel(zoom: number): { title: string; badge: string; desc: string; color: string } {
+  if (zoom >= 16) {
+    return {
+      title: 'Kiwango cha Mtaa & Barabara',
+      badge: '📍 MTAA (1:1)',
+      desc: 'Majina ya mitaa, barabara na majengo yapo wazi kabisa',
+      color: 'bg-emerald-600 text-white',
+    };
+  }
+  if (zoom >= 11) {
+    return {
+      title: 'Kiwango cha Mji & Wilaya',
+      badge: '🏙️ MJI / JIJI',
+      desc: 'Miji na wilaya zote zinaonekana wazi',
+      color: 'bg-blue-600 text-white',
+    };
+  }
+  if (zoom >= 6) {
+    return {
+      title: 'Kiwango cha Nchi & Mikoa',
+      badge: '🇹🇿 NCHI',
+      desc: 'Mipaka ya nchi na mikoa yote inaonekana wazi',
+      color: 'bg-amber-600 text-white',
+    };
+  }
+  if (zoom >= 3) {
+    return {
+      title: 'Kiwango cha Bara (Afrika)',
+      badge: '🌍 BARA',
+      desc: 'Majina ya nchi za bara (mf. Afrika) na mipaka',
+      color: 'bg-purple-600 text-white',
+    };
+  }
+  return {
+    title: 'Kiwango cha Dunia Nzima',
+    badge: '🌐 DUNIA',
+    desc: 'Mabara yote duniani na bahari kuu',
+    color: 'bg-indigo-600 text-white',
+  };
+}
 
 function formatDistance(meters: number | null): string {
   if (meters === null || !Number.isFinite(meters)) return '—';
@@ -169,10 +294,21 @@ export const GpsCommandCenterView: React.FC<GpsCommandCenterViewProps> = ({
   const [overview, setOverview] = useState<GpsOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [layerMode, setLayerMode] = useState<MapLayerMode>(() => {
-    const saved = loadUiSubState<{ layerMode?: MapLayerMode }>(gpsUiKey, {});
-    return saved.layerMode === 'STREET' || saved.layerMode === 'DARK'
-      ? saved.layerMode
-      : 'SATELLITE';
+    const saved = loadUiSubState<{ layerMode?: string }>(gpsUiKey, {});
+    if (
+      saved.layerMode === 'HYBRID' ||
+      saved.layerMode === 'STREET' ||
+      saved.layerMode === 'TERRAIN' ||
+      saved.layerMode === 'DARK' ||
+      saved.layerMode === 'SATELLITE_RAW'
+    ) {
+      return saved.layerMode as MapLayerMode;
+    }
+    return 'HYBRID'; // Default to HYBRID so street, city, country, continent labels are visible immediately!
+  });
+  const [showLabels, setShowLabels] = useState<boolean>(() => {
+    const saved = loadUiSubState<{ showLabels?: boolean }>(gpsUiKey, {});
+    return saved.showLabels !== false;
   });
   const [sideTab, setSideTab] = useState<SideTab>(() => {
     const saved = loadUiSubState<{ sideTab?: SideTab }>(gpsUiKey, {});
@@ -183,9 +319,23 @@ export const GpsCommandCenterView: React.FC<GpsCommandCenterViewProps> = ({
       : 'STAFF';
   });
   useEffect(() => {
-    saveUiSubState(gpsUiKey, { layerMode, sideTab });
-  }, [gpsUiKey, layerMode, sideTab]);
+    saveUiSubState(gpsUiKey, { layerMode, sideTab, showLabels });
+  }, [gpsUiKey, layerMode, sideTab, showLabels]);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Map viewport HUD state
+  const [currentZoom, setCurrentZoom] = useState<number>(lastCoords ? 16 : 12);
+  const [currentCenter, setCurrentCenter] = useState<[number, number]>(
+    lastCoords ? [lastCoords.lat, lastCoords.lng] : DEFAULT_CENTER
+  );
+
+  // Search state (OpenStreetMap Nominatim Geocoding)
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<PlaceSearchResult[]>([]);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [showSearchDropdown, setShowSearchDropdown] = useState(false);
+  const searchWrapRef = useRef<HTMLDivElement | null>(null);
+  const searchMarkerRef = useRef<L.Marker | null>(null);
 
   // Trail state
   const [trailUserId, setTrailUserId] = useState<string | null>(null);
@@ -218,6 +368,8 @@ export const GpsCommandCenterView: React.FC<GpsCommandCenterViewProps> = ({
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const labelLayerRef = useRef<L.TileLayer | null>(null);
+  const roadsLayerRef = useRef<L.TileLayer | null>(null);
   const overlaysRef = useRef<L.LayerGroup | null>(null);
   const trailLayerRef = useRef<L.LayerGroup | null>(null);
   const draftMarkerRef = useRef<L.Marker | null>(null);
@@ -257,6 +409,145 @@ export const GpsCommandCenterView: React.FC<GpsCommandCenterViewProps> = ({
     return () => window.clearInterval(timer);
   }, [loadOverview]);
 
+  // Place search debounce
+  const performSearch = useCallback(async (query: string) => {
+    const q = query.trim();
+    if (q.length < 2) {
+      setSearchResults([]);
+      setShowSearchDropdown(false);
+      return;
+    }
+    setSearchLoading(true);
+    try {
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
+          q
+        )}&limit=6&addressdetails=1`,
+        {
+          headers: {
+            'Accept-Language': 'sw,en',
+          },
+        }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as PlaceSearchResult[];
+        setSearchResults(data);
+        setShowSearchDropdown(data.length > 0);
+      }
+    } catch {
+      // Transient network error
+    } finally {
+      setSearchLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!searchQuery.trim() || searchQuery.trim().length < 2) {
+      setSearchResults([]);
+      setShowSearchDropdown(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void performSearch(searchQuery);
+    }, 380);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, performSearch]);
+
+  // Click outside to dismiss search dropdown
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) {
+        setShowSearchDropdown(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const handleSelectPlace = useCallback(
+    (place: PlaceSearchResult) => {
+      setShowSearchDropdown(false);
+      const shortTitle = place.display_name.split(',')[0] || place.display_name;
+      setSearchQuery(shortTitle);
+
+      const map = mapRef.current;
+      if (!map) return;
+
+      const lat = parseFloat(place.lat);
+      const lng = parseFloat(place.lon);
+
+      if (searchMarkerRef.current) {
+        map.removeLayer(searchMarkerRef.current);
+        searchMarkerRef.current = null;
+      }
+
+      const popupWrap = document.createElement('div');
+      popupWrap.className = 'text-xs p-1 min-w-[200px] max-w-[260px] leading-snug';
+
+      const titleEl = document.createElement('div');
+      titleEl.className = 'font-bold text-slate-900 mb-1 flex items-center gap-1';
+      titleEl.textContent = `📍 ${shortTitle}`;
+      popupWrap.appendChild(titleEl);
+
+      const descEl = document.createElement('div');
+      descEl.className = 'text-slate-600 text-[11px] mb-2';
+      descEl.textContent = place.display_name;
+      popupWrap.appendChild(descEl);
+
+      const coordsEl = document.createElement('div');
+      coordsEl.className = 'text-[10px] text-slate-400 font-mono mb-2';
+      coordsEl.textContent = `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+      popupWrap.appendChild(coordsEl);
+
+      if (isOwner) {
+        const btn = document.createElement('button');
+        btn.className =
+          'w-full py-1.5 px-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] cursor-pointer shadow-sm';
+        btn.textContent = '+ Weka Tawi / Eneo Hapa';
+        btn.onclick = () => {
+          setAnchorForm({
+            entityType: 'ZONE',
+            name: shortTitle || 'Eneo Jipya',
+            lat: String(Number(lat.toFixed(6))),
+            lng: String(Number(lng.toFixed(6))),
+            geofenceRadiusM: '150',
+            coverageRadiusM: '150',
+            notes: place.display_name,
+          });
+        };
+        popupWrap.appendChild(btn);
+      }
+
+      const marker = L.marker([lat, lng], {
+        icon: createPinIcon({
+          bg: '#b45309',
+          ring: '#f59e0b',
+          text: '🔍',
+          pulse: true,
+          shape: 'rounded',
+        }),
+      }).addTo(map);
+
+      marker.bindPopup(popupWrap).openPopup();
+      searchMarkerRef.current = marker;
+
+      // Handle boundingbox for cities, countries, continents
+      if (place.boundingbox && place.boundingbox.length === 4) {
+        const [south, north, west, east] = place.boundingbox.map(Number);
+        map.flyToBounds(
+          [
+            [south, west],
+            [north, east],
+          ],
+          { duration: 1.4, maxZoom: place.type === 'country' ? 7 : place.type === 'continent' ? 4 : 17 }
+        );
+      } else {
+        map.flyTo([lat, lng], 16, { duration: 1.4 });
+      }
+    },
+    [isOwner]
+  );
+
   // Initialize Leaflet map once
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
@@ -269,13 +560,17 @@ export const GpsCommandCenterView: React.FC<GpsCommandCenterViewProps> = ({
       center: initialCenter,
       zoom: lastCoords ? 16 : 12,
       zoomControl: true,
+      minZoom: 2,
+      maxZoom: 20,
     });
 
-    const cfg = TILE_LAYERS.SATELLITE;
-    tileLayerRef.current = L.tileLayer(cfg.url, {
-      attribution: cfg.attribution,
-      maxZoom: cfg.maxZoom,
-    }).addTo(map);
+    const onMove = () => {
+      const c = map.getCenter();
+      setCurrentCenter([Number(c.lat.toFixed(4)), Number(c.lng.toFixed(4))]);
+      setCurrentZoom(map.getZoom());
+    };
+    map.on('moveend', onMove);
+    map.on('zoomend', onMove);
 
     overlaysRef.current = L.layerGroup().addTo(map);
     trailLayerRef.current = L.layerGroup().addTo(map);
@@ -305,30 +600,74 @@ export const GpsCommandCenterView: React.FC<GpsCommandCenterViewProps> = ({
     const resizeTimer = window.setTimeout(() => map.invalidateSize(), 250);
     return () => {
       window.clearTimeout(resizeTimer);
+      map.off('moveend', onMove);
+      map.off('zoomend', onMove);
       map.remove();
       mapRef.current = null;
       tileLayerRef.current = null;
+      labelLayerRef.current = null;
+      roadsLayerRef.current = null;
       overlaysRef.current = null;
       trailLayerRef.current = null;
       draftMarkerRef.current = null;
+      if (searchMarkerRef.current) {
+        searchMarkerRef.current = null;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Switch tile layer when layerMode changes
+  // Switch tile layer & reference label overlays when layerMode or showLabels changes
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+
+    // 1. Remove previous base layer
     if (tileLayerRef.current) {
       map.removeLayer(tileLayerRef.current);
+      tileLayerRef.current = null;
     }
-    const cfg = TILE_LAYERS[layerMode];
+
+    // 2. Add current base layer
+    const cfg = TILE_LAYERS[layerMode] || TILE_LAYERS.HYBRID;
     tileLayerRef.current = L.tileLayer(cfg.url, {
       attribution: cfg.attribution,
       maxZoom: cfg.maxZoom,
+      subdomains: cfg.subdomains || 'abc',
     }).addTo(map);
     tileLayerRef.current.bringToBack();
-  }, [layerMode]);
+
+    // 3. Clear existing overlays
+    if (roadsLayerRef.current) {
+      map.removeLayer(roadsLayerRef.current);
+      roadsLayerRef.current = null;
+    }
+    if (labelLayerRef.current) {
+      map.removeLayer(labelLayerRef.current);
+      labelLayerRef.current = null;
+    }
+
+    // 4. Determine if we should show labels
+    // In HYBRID, labels are shown unless explicitly toggled off
+    // If showLabels is true and not SATELLITE_RAW, add Esri reference labels
+    const wantsLabels = layerMode !== 'SATELLITE_RAW' && (showLabels || layerMode === 'HYBRID');
+
+    if (wantsLabels) {
+      if (layerMode === 'HYBRID') {
+        roadsLayerRef.current = L.tileLayer(REFERENCE_ROADS_URL, {
+          maxZoom: 19,
+          zIndex: 8,
+          opacity: 0.85,
+        }).addTo(map);
+      }
+
+      labelLayerRef.current = L.tileLayer(REFERENCE_LABELS_URL, {
+        maxZoom: 19,
+        zIndex: 9,
+        opacity: 0.95,
+      }).addTo(map);
+    }
+  }, [layerMode, showLabels]);
 
   // Draw staff, routers, branches, and geofence zones
   useEffect(() => {
@@ -830,23 +1169,188 @@ export const GpsCommandCenterView: React.FC<GpsCommandCenterViewProps> = ({
       {/* Main GIS Grid */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
         {/* Interactive Map Column */}
-        <div className="xl:col-span-8 bg-white border border-slate-200 rounded-3xl overflow-hidden shadow-sm">
-          {/* Map Toolbar */}
-          <div className="px-4 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
+        <div className="xl:col-span-8 bg-white border border-slate-200/90 rounded-3xl overflow-hidden shadow-sm flex flex-col">
+          {/* Top Search & Preset Navigation Bar */}
+          <div className="p-3 bg-gradient-to-r from-royal-950 via-royal-900 to-royal-950 text-white border-b border-amber-400/20 space-y-2.5">
+            {/* Search Input Bar */}
+            <div ref={searchWrapRef} className="relative">
+              <div className="relative flex items-center">
+                <Search className="w-4 h-4 text-amber-400 absolute left-3.5 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onFocus={() => {
+                    if (searchResults.length > 0) setShowSearchDropdown(true);
+                  }}
+                  placeholder={t(
+                    'Tafuta Mtaa, Eneo, Mji, Nchi au Bara... (mf. Kariakoo, Dodoma, Tanzania, Afrika)',
+                    'Search Street, Area, City, Country, or Continent... (e.g. Kariakoo, Dodoma, Africa)'
+                  )}
+                  className="w-full h-10 pl-10 pr-9 rounded-2xl bg-royal-900/80 border border-amber-400/30 text-white text-xs placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400 focus:border-transparent transition-all"
+                />
+                {searchLoading ? (
+                  <Loader2 className="w-4 h-4 text-amber-400 animate-spin absolute right-3 pointer-events-none" />
+                ) : searchQuery ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSearchResults([]);
+                      setShowSearchDropdown(false);
+                    }}
+                    className="absolute right-2.5 p-1 text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                ) : null}
+              </div>
+
+              {/* Autocomplete Search Dropdown */}
+              {showSearchDropdown && searchResults.length > 0 && (
+                <div className="absolute top-full left-0 right-0 mt-1.5 bg-white text-slate-900 border border-slate-200 rounded-2xl shadow-xl overflow-hidden z-[1000] max-h-72 overflow-y-auto divide-y divide-slate-100">
+                  <div className="px-3 py-1.5 bg-slate-50 text-[10px] font-bold tracking-wider uppercase text-slate-500 flex items-center justify-between">
+                    <span>{t('Matokeo ya Utafutaji', 'Search Results')}</span>
+                    <span>{searchResults.length} {t('maeneo', 'locations')}</span>
+                  </div>
+                  {searchResults.map((item) => {
+                    const badge = getPlaceBadge(item);
+                    const shortName = item.display_name.split(',')[0] || item.display_name;
+                    return (
+                      <button
+                        key={item.place_id}
+                        type="button"
+                        onClick={() => handleSelectPlace(item)}
+                        className="w-full px-3 py-2 text-left hover:bg-amber-50/70 transition-colors flex items-start gap-2.5 cursor-pointer text-xs"
+                      >
+                        <span className="text-base shrink-0 mt-0.5">{badge.icon}</span>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold text-slate-900 truncate">{shortName}</span>
+                            <span
+                              className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${badge.bg}`}
+                            >
+                              {badge.label}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 truncate mt-0.5">{item.display_name}</p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Quick Zoom Presets Strip */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-thin text-xs">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300/80 shrink-0 mr-1 flex items-center gap-1">
+                <Compass className="w-3 h-3 text-amber-400" />
+                <span>{t('Nenda Haraka:', 'Jump To:')}</span>
+              </span>
+
+              {[
+                {
+                  id: 'ME',
+                  label: t('Kifaa Changu', 'My Device'),
+                  icon: '🎯',
+                  onClick: () => {
+                    if (lastCoords && mapRef.current) {
+                      mapRef.current.flyTo([lastCoords.lat, lastCoords.lng], 17, { duration: 1.2 });
+                    } else {
+                      void onRequestGps();
+                    }
+                  },
+                },
+                {
+                  id: 'ALL',
+                  label: t('Matawi Yote', 'All Branches'),
+                  icon: '🏢',
+                  onClick: () => {
+                    if (overview && mapRef.current) {
+                      const pts: Array<[number, number]> = [];
+                      overview.anchors.forEach((a) => pts.push([a.lat, a.lng]));
+                      overview.staffLocations.forEach((s) => {
+                        if (s.latestLocation.lat !== null && s.latestLocation.lng !== null) {
+                          pts.push([s.latestLocation.lat, s.latestLocation.lng]);
+                        }
+                      });
+                      if (pts.length > 0) {
+                        mapRef.current.fitBounds(L.latLngBounds(pts), { padding: [40, 40], maxZoom: 16 });
+                      }
+                    }
+                  },
+                },
+                {
+                  id: 'STREET',
+                  label: t('Mtaa (Kariakoo)', 'Street Level'),
+                  icon: '📍',
+                  onClick: () => mapRef.current?.flyTo([-6.8188, 39.2778], 17, { duration: 1.2 }),
+                },
+                {
+                  id: 'CITY_DAR',
+                  label: 'Dar es Salaam',
+                  icon: '🏙️',
+                  onClick: () => mapRef.current?.flyTo([-6.7924, 39.2083], 12, { duration: 1.2 }),
+                },
+                {
+                  id: 'CITY_DODOMA',
+                  label: 'Dodoma',
+                  icon: '🏛️',
+                  onClick: () => mapRef.current?.flyTo([-6.1630, 35.7516], 12, { duration: 1.2 }),
+                },
+                {
+                  id: 'COUNTRY_TZ',
+                  label: t('Tanzania (Nchi)', 'Tanzania (Country)'),
+                  icon: '🇹🇿',
+                  onClick: () => mapRef.current?.flyTo([-6.3690, 34.8888], 6, { duration: 1.5 }),
+                },
+                {
+                  id: 'CONTINENT_AFRICA',
+                  label: t('Afrika (Bara)', 'Africa (Continent)'),
+                  icon: '🌍',
+                  onClick: () => mapRef.current?.flyTo([1.6508, 17.5707], 3, { duration: 1.5 }),
+                },
+                {
+                  id: 'WORLD',
+                  label: t('Dunia (Global)', 'World'),
+                  icon: '🌐',
+                  onClick: () => mapRef.current?.flyTo([15.0, 15.0], 2, { duration: 1.5 }),
+                },
+              ].map((jump) => (
+                <button
+                  key={jump.id}
+                  type="button"
+                  onClick={jump.onClick}
+                  className="px-2.5 py-1 rounded-xl bg-royal-800/80 hover:bg-royal-700/90 text-white font-medium shrink-0 flex items-center gap-1 border border-white/10 hover:border-amber-400/40 transition-all cursor-pointer text-[11px]"
+                >
+                  <span>{jump.icon}</span>
+                  <span>{jump.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Map Layer Mode & Labels Toggle Toolbar */}
+          <div className="px-4 py-2 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
+            {/* Layers Selector */}
             <div className="inline-flex items-center gap-1 bg-white border border-slate-200 rounded-xl p-1 text-xs">
               <Layers className="w-3.5 h-3.5 text-slate-400 ml-1.5 mr-0.5" />
               {([
-                { id: 'SATELLITE', label: t('Setilaiti', 'Satellite') },
-                { id: 'STREET', label: t('Mtaa', 'Street') },
-                { id: 'DARK', label: t('Giza', 'Dark') },
+                { id: 'HYBRID', label: t('🛰️ Setilaiti + Majina', '🛰️ Satellite + Labels') },
+                { id: 'STREET', label: t('🗺️ Mtaa Kamili', '🗺️ Street (Voyager)') },
+                { id: 'TERRAIN', label: t('🏔️ Topografia', '🏔️ Terrain') },
+                { id: 'DARK', label: t('🌙 Giza', '🌙 Dark') },
+                { id: 'SATELLITE_RAW', label: t('📷 Setilaiti Pekee', '📷 Raw Satellite') },
               ] as const).map((item) => (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => setLayerMode(item.id)}
-                  className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer ${
+                  title={TILE_LAYERS[item.id].description}
+                  className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer transition-all ${
                     layerMode === item.id
-                      ? 'bg-royal-900 text-white'
+                      ? 'bg-royal-950 text-amber-400 shadow-sm border border-amber-400/30'
                       : 'text-slate-600 hover:bg-slate-100'
                   }`}
                 >
@@ -855,12 +1359,40 @@ export const GpsCommandCenterView: React.FC<GpsCommandCenterViewProps> = ({
               ))}
             </div>
 
+            {/* Labels Visibility Toggle & State Indicators */}
             <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => setShowLabels((prev) => !prev)}
+                title={t(
+                  'Washa au zima majina ya mitaa, miji, mipaka ya nchi na mabara juu ya ramani',
+                  'Toggle street, city, country, and continental boundary labels'
+                )}
+                className={`px-2.5 py-1 rounded-xl border font-bold flex items-center gap-1.5 cursor-pointer transition-all ${
+                  showLabels
+                    ? 'bg-amber-50 border-amber-300 text-amber-900 shadow-xs'
+                    : 'bg-white border-slate-300 text-slate-500 hover:bg-slate-100'
+                }`}
+              >
+                {showLabels ? (
+                  <>
+                    <Eye className="w-3.5 h-3.5 text-amber-600" />
+                    <span>{t('Majina ya Mitaa: IMEWASHWA', 'Street Labels: ON')}</span>
+                  </>
+                ) : (
+                  <>
+                    <EyeOff className="w-3.5 h-3.5 text-slate-400" />
+                    <span>{t('Majina ya Mitaa: IMEZIMWA', 'Street Labels: OFF')}</span>
+                  </>
+                )}
+              </button>
+
               {pickOnMapMode && (
                 <span className="px-2.5 py-1 rounded-lg bg-red-600 text-white animate-pulse">
                   {t('Bofya mahali kwenye ramani kuweka pin...', 'Click anywhere on the map to drop pin...')}
                 </span>
               )}
+
               {trailUserId && (
                 <button
                   type="button"
@@ -880,13 +1412,75 @@ export const GpsCommandCenterView: React.FC<GpsCommandCenterViewProps> = ({
             </div>
           </div>
 
-          {/* Explicit height so Leaflet never collapses */}
-          <div
-            ref={mapContainerRef}
-            className={`w-full h-[430px] sm:h-[520px] lg:h-[600px] z-0 ${
-              pickOnMapMode ? 'cursor-crosshair' : ''
-            }`}
-          />
+          {/* Interactive Map Canvas Wrapper with Viewport HUD */}
+          <div className="relative w-full">
+            <div
+              ref={mapContainerRef}
+              className={`w-full h-[460px] sm:h-[540px] lg:h-[620px] z-0 ${
+                pickOnMapMode ? 'cursor-crosshair' : ''
+              }`}
+            />
+
+            {/* Bottom Floating Map Scale & Viewport HUD */}
+            <div className="absolute bottom-3 left-3 z-[400] flex flex-wrap items-center gap-2 pointer-events-none">
+              {(() => {
+                const info = getZoomScaleLabel(currentZoom);
+                return (
+                  <div className="bg-royal-950/90 text-white border border-amber-400/40 backdrop-blur-md px-3 py-1.5 rounded-2xl shadow-lg flex items-center gap-2 text-[11px] pointer-events-auto">
+                    <span className={`px-2 py-0.5 rounded-full font-extrabold text-[10px] ${info.color}`}>
+                      {info.badge}
+                    </span>
+                    <span className="font-semibold text-amber-300">{info.title}</span>
+                    <span className="text-slate-400 hidden sm:inline">· {info.desc}</span>
+                    <span className="text-slate-400 font-mono text-[10px]">
+                      (Zoom {currentZoom})
+                    </span>
+                  </div>
+                );
+              })()}
+
+              <div className="bg-white/90 text-slate-700 border border-slate-200 backdrop-blur-md px-2.5 py-1.5 rounded-2xl shadow-sm text-[10px] font-mono pointer-events-auto hidden md:flex items-center gap-1">
+                <Globe className="w-3 h-3 text-amber-600" />
+                <span>
+                  {currentCenter[0].toFixed(4)}, {currentCenter[1].toFixed(4)}
+                </span>
+              </div>
+            </div>
+
+            {/* Bottom-Right Quick Navigation Floating Actions */}
+            <div className="absolute bottom-3 right-3 z-[400] flex flex-col gap-1.5 pointer-events-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  if (lastCoords && mapRef.current) {
+                    mapRef.current.flyTo([lastCoords.lat, lastCoords.lng], 17, { duration: 1.2 });
+                  } else {
+                    void onRequestGps();
+                  }
+                }}
+                title={t('Elekeza kwenye kifaa changu', 'Center on my device')}
+                className="w-9 h-9 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200 text-royal-950 shadow-md flex items-center justify-center cursor-pointer transition-all"
+              >
+                <Crosshair className="w-4 h-4 text-emerald-600" />
+              </button>
+              <button
+                type="button"
+                onClick={() => mapRef.current?.zoomIn()}
+                title={t('Kuza (Zoom In)', 'Zoom In')}
+                className="w-9 h-9 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200 text-royal-950 shadow-md flex items-center justify-center cursor-pointer transition-all font-bold text-sm"
+              >
+                <ZoomIn className="w-4 h-4 text-slate-700" />
+              </button>
+              <button
+                type="button"
+                onClick={() => mapRef.current?.zoomOut()}
+                title={t('Punguza (Zoom Out)', 'Zoom Out')}
+                className="w-9 h-9 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200 text-royal-950 shadow-md flex items-center justify-center cursor-pointer transition-all font-bold text-sm"
+              >
+                <ZoomOut className="w-4 h-4 text-slate-700" />
+              </button>
+            </div>
+          </div>
 
           {/* Compact Legend */}
           <div className="px-4 py-2 border-t border-slate-100 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600 bg-white">
