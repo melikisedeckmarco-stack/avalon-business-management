@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  BookOpen,
   Building2,
   Fingerprint,
   LogIn,
@@ -93,6 +94,7 @@ interface PublicSearchModalProps {
   onOpenSpinLottery?: () => void;
   onOpenLogin: () => void;
   onOpenQr: () => void;
+  onOpenPlaybook?: () => void;
   onScrollToSection: (sectionId: string) => void;
 }
 
@@ -106,6 +108,7 @@ export const PublicSearchModal: React.FC<PublicSearchModalProps> = ({
   onOpenSpinLottery,
   onOpenLogin,
   onOpenQr,
+  onOpenPlaybook,
   onScrollToSection,
 }) => {
   const { lang, t } = useLanguage();
@@ -386,10 +389,22 @@ export const PublicSearchModal: React.FC<PublicSearchModalProps> = ({
             window.location.href = 'https://wa.me/255613601119';
           },
         },
+        {
+          id: 'srv-playbook',
+          kind: 'SERVICE',
+          title: t('Mwongozo & Siri 10 za Biashara (TZS 20M PDF)', '20M Business Playbook & Secret Laws (PDF)'),
+          subtitle: t('Hatua 7 za mkopo 20m, mtumishi wa serikali & pakua PDF', '7-step roadmap, capital split & downloadable PDF'),
+          icon: BookOpen,
+          onSelect: () => {
+            onClose();
+            if (onOpenPlaybook) onOpenPlaybook();
+            else onScrollToSection('mwongozo-biashara');
+          },
+        },
       ];
 
       for (const s of services) {
-        if (matches(s.title, s.subtitle, 'huduma service')) {
+        if (matches(s.title, s.subtitle, 'huduma service mwongozo loan mkopo 20m pdf siri sheria')) {
           items.push(s);
         }
       }
@@ -451,6 +466,7 @@ export const PublicSearchModal: React.FC<PublicSearchModalProps> = ({
     onOpenSpinLottery,
     onOpenLogin,
     onOpenQr,
+    onOpenPlaybook,
     onScrollToSection,
   ]);
 

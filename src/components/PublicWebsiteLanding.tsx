@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
+  BookOpen,
   Building2,
+  Download,
   Fingerprint,
   Home,
   LogIn,
@@ -31,6 +33,8 @@ import { QrCodeBox } from './QrCodeBox';
 import { AvalonQrShareModal } from './AvalonQrShareModal';
 import { AvalonAnthemControl } from './AvalonAnthemControl';
 import { PublicSearchModal } from './PublicSearchModal';
+import { AvalonBusinessPlaybookModal } from './AvalonBusinessPlaybookModal';
+import { downloadAvalonPlaybookPdf } from '../utils/avalonPlaybookPdf';
 import { loadRecentCustomerOrders } from '../utils/customerOrdersStorage';
 import { signInWithFingerprintPasskey } from '../utils/webauthnClient';
 import type { UserAccount } from '../types';
@@ -75,6 +79,7 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
   const [storefrontInitialBranchId, setStorefrontInitialBranchId] = useState<string>('');
   const [showPublicSearchModal, setShowPublicSearchModal] = useState<boolean>(false);
   const [showAvalonQrModal, setShowAvalonQrModal] = useState<boolean>(false);
+  const [showPlaybookModal, setShowPlaybookModal] = useState<boolean>(false);
   const [isBiometricBusy, setIsBiometricBusy] = useState<boolean>(false);
   const [biometricError, setBiometricError] = useState<string | null>(null);
   const directAvalonUrl =
@@ -156,7 +161,7 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col">
-      <div className={showAvalonQrModal ? 'print:hidden flex flex-col flex-1' : 'flex flex-col flex-1'}>
+      <div className={showAvalonQrModal || showPlaybookModal ? 'print:hidden flex flex-col flex-1' : 'flex flex-col flex-1'}>
       {/* Clean 3-Zone Top Navbar (zero horizontal overflow on Android & iPhone) */}
       <nav className="sticky top-0 z-30 pt-safe bg-[#071942]/95 backdrop-blur-md text-white border-b border-amber-400/20">
         <div className="max-w-6xl mx-auto h-[52px] sm:h-16 px-4 sm:px-6 flex items-center justify-between gap-4 sm:gap-8">
@@ -624,6 +629,51 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
             <PublicCommunityFeed />
           </div>
 
+          {/* AVALON Academy: 20M Business Startup Blueprint & Secret Laws PDF */}
+          <section
+            id="mwongozo-biashara"
+            className="scroll-mt-20 rounded-2xl bg-gradient-to-br from-[#071942] via-[#0c2761] to-[#071942] text-white p-5 sm:p-7 border border-amber-400/35 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-5"
+          >
+            <div className="space-y-2 max-w-2xl">
+              <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-300">
+                <BookOpen className="w-4 h-4" />
+                <span>{t('AVALON ACADEMY · MWONGOZO WA MTAJI (TZS 20M)', 'AVALON ACADEMY · 20M STARTUP BLUEPRINT')}</span>
+              </div>
+              <h3 className="font-display text-lg sm:text-2xl font-extrabold text-balance leading-snug">
+                {t(
+                  'Sheria, Hatua 7 & Siri 10 za Kuanzisha Biashara Kutoka Sifuri Hadi Ikajitegemea',
+                  '7-Step Roadmap & 10 Unspoken Business Laws From Scratch to Scale'
+                )}
+              </h3>
+              <p className="text-xs sm:text-sm text-blue-100 leading-relaxed">
+                {t(
+                  'Ushauri halisi kwa vijana na watumishi wanaoanza na mkopo au mtaji wa TZS 20,000,000: mgawanyo wa pesa (25% akiba ya miezi 6, 50% stoki inayozunguka haraka), hatua za ujenzi na PDF kamili ya kuhifadhi kwenye simu.',
+                  'Practical playbook for employees and young founders starting with TZS 20,000,000: safe capital split, 7 execution steps, and a downloadable PDF guide.'
+                )}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowPlaybookModal(true)}
+                className="min-h-[46px] px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              >
+                <BookOpen className="w-4 h-4 shrink-0" />
+                <span>{t('Soma Mwongozo & Kokotoa', 'Read Playbook & Split')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => downloadAvalonPlaybookPdf(20_000_000, lang)}
+                className="min-h-[46px] px-4 rounded-xl bg-white/10 hover:bg-white/20 border border-amber-300/40 text-amber-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              >
+                <Download className="w-4 h-4 shrink-0" />
+                <span>{t('Pakua PDF (20M)', 'Download PDF')}</span>
+              </button>
+            </div>
+          </section>
+
           <div className="space-y-4">
             <div>
               <h2 className="font-display text-2xl font-extrabold text-[#071942]">
@@ -1037,6 +1087,20 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                   <QrCode className="w-5 h-5 text-amber-700 shrink-0" />
                   <span>{t('QR Code ya AVALON (Scan / Pakua Bango)', 'AVALON QR Code (Scan / Poster)')}</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setShowPlaybookModal(true);
+                  }}
+                  className="min-h-[52px] px-3 rounded-2xl bg-slate-50 border border-slate-200 text-[#071942] text-xs font-bold flex items-center justify-between gap-2.5 cursor-pointer col-span-2"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <BookOpen className="w-5 h-5 text-[#071942] shrink-0" />
+                    <span>{t('Mwongozo & Siri za Biashara (20M PDF)', 'Business Playbook & Secrets (PDF)')}</span>
+                  </span>
+                  <Download className="w-4 h-4 text-amber-700 shrink-0" />
+                </button>
               </div>
 
               <div className="flex flex-col gap-1 border-t border-slate-100 pt-3">
@@ -1159,6 +1223,7 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
           onOpenSpinLottery={onOpenSpinLottery}
           onOpenLogin={onOpenLogin}
           onOpenQr={() => setShowAvalonQrModal(true)}
+          onOpenPlaybook={() => setShowPlaybookModal(true)}
           onScrollToSection={(sectionId) => {
             document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
           }}
@@ -1168,6 +1233,10 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
       {showAvalonQrModal && (
         <AvalonQrShareModal onClose={() => setShowAvalonQrModal(false)} />
       )}
+      <AvalonBusinessPlaybookModal
+        isOpen={showPlaybookModal}
+        onClose={() => setShowPlaybookModal(false)}
+      />
       <AvalonAnthemControl variant="corner" hasMobileBottomBar />
     </div>
   );

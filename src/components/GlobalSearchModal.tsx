@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BarChart3,
+  BookOpen,
   Boxes,
   Building2,
   ClipboardList,
@@ -70,6 +71,7 @@ interface GlobalSearchModalProps {
   onNavigateBiz: (route: BusinessRoute) => void;
   onOpenAdmin: (tab: 'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS') => void;
   onOpenQr?: () => void;
+  onOpenPlaybook?: () => void;
 }
 
 export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
@@ -88,6 +90,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   onNavigateBiz,
   onOpenAdmin,
   onOpenQr,
+  onOpenPlaybook,
 }) => {
   const { lang, t } = useLanguage();
   const [query, setQuery] = useState('');
@@ -450,6 +453,20 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       });
     }
 
+    if (onOpenPlaybook) {
+      items.push({
+        id: 'page-playbook-20m-loan-siri-sheria-pdf',
+        category: 'PAGES',
+        title: t('Mwongozo & Siri 10 za Biashara (TZS 20M PDF)', '20M Business Playbook & Secret Laws (PDF)'),
+        subtitle: t('Hatua 7 za kuanzisha biashara (mkopo 20m, mtumishi) & pakua PDF', '7-step roadmap, capital split & downloadable PDF'),
+        icon: BookOpen,
+        onSelect: () => {
+          onClose();
+          onOpenPlaybook();
+        },
+      });
+    }
+
     if (user.role === 'OWNER') {
       items.push(
         {
@@ -489,6 +506,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     onNavigateBiz,
     onOpenAdmin,
     onOpenQr,
+    onOpenPlaybook,
     onClose,
   ]);
 

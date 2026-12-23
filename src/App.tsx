@@ -144,6 +144,7 @@ export default function App() {
   }>({ open: false, tab: 'DEVICES' });
   const [searchModalOpen, setSearchModalOpen] = useState<boolean>(false);
   const [qrModalOpen, setQrModalOpen] = useState<boolean>(false);
+  const [playbookModalOpen, setPlaybookModalOpen] = useState<boolean>(false);
   const syncVersionsRef = useRef<{ moneyVersion: number; businessVersion: number } | null>(null);
   const moneyStateReadyRef = useRef<boolean>(false);
   const bizStateReadyRef = useRef<boolean>(false);
@@ -2699,6 +2700,9 @@ export default function App() {
       qrModalOpen={qrModalOpen}
       onOpenQrModal={() => setQrModalOpen(true)}
       onCloseQrModal={() => setQrModalOpen(false)}
+      playbookModalOpen={playbookModalOpen}
+      onOpenPlaybookModal={() => setPlaybookModalOpen(true)}
+      onClosePlaybookModal={() => setPlaybookModalOpen(false)}
     >
       {/* EXECUTIVE CONSOLIDATED OVERVIEW */}
       {safeModule === 'OWNER_CONSOLIDATED' && (
@@ -3333,6 +3337,7 @@ export default function App() {
         onNavigateBiz={handleNavigateBiz}
         onOpenAdmin={(tab) => setAdminModalState({ open: true, tab })}
         onOpenQr={() => setQrModalOpen(true)}
+        onOpenPlaybook={() => setPlaybookModalOpen(true)}
       />
       <PWAOfflineBanner isOffline={isOffline} />
     </AppShell>
