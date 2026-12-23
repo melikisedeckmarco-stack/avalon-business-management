@@ -45,6 +45,7 @@ import type {
 } from '../hooks/useDevicePresence.ts';
 import { formatDateTime } from '../utils/formatters.ts';
 import { useLanguage } from '../i18n.tsx';
+import { AvalonAnthemControl } from './AvalonAnthemControl.tsx';
 import {
   isPlatformBiometricAvailable,
   isWebAuthnSupported,
@@ -1825,6 +1826,9 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                   </div>
                 )}
               </section>
+
+              {/* AVALON ANTHEM Instrumental Settings */}
+              <AvalonAnthemControl variant="card" />
 
               {/* Biometric Fingerprint / Face ID Registration */}
               <section className="border-2 border-amber-300/80 bg-gradient-to-br from-amber-50/60 via-white to-blue-50/40 rounded-2xl p-4 space-y-3 text-xs">

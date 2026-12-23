@@ -28,6 +28,7 @@ import { PublicOrderTrackerModal } from './PublicOrderTrackerModal';
 import { BankAndMobilePaymentHub } from './BankAndMobilePaymentHub';
 import { QrCodeBox } from './QrCodeBox';
 import { AvalonQrShareModal } from './AvalonQrShareModal';
+import { AvalonAnthemControl } from './AvalonAnthemControl';
 import { loadRecentCustomerOrders } from '../utils/customerOrdersStorage';
 import { signInWithFingerprintPasskey } from '../utils/webauthnClient';
 import type { UserAccount } from '../types';
@@ -1095,6 +1096,7 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
       {showAvalonQrModal && (
         <AvalonQrShareModal onClose={() => setShowAvalonQrModal(false)} />
       )}
+      <AvalonAnthemControl variant="corner" hasMobileBottomBar />
     </div>
   );
 };

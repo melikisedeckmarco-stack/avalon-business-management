@@ -43,6 +43,7 @@ import { LanguageToggle, useLanguage } from '../i18n';
 import { BrandMark } from './BrandMark';
 import { PWAInstallButton } from './PWAControls';
 import { AvalonQrShareModal } from './AvalonQrShareModal';
+import { AvalonAnthemControl } from './AvalonAnthemControl';
 
 interface AppShellProps {
   user: UserAccount;
@@ -1000,6 +1001,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <PWAInstallButton compact />
               </div>
 
+              <AvalonAnthemControl variant="header" />
+
               <button
                 type="button"
                 onClick={() => setShowAvalonQrModal(true)}
@@ -1413,6 +1416,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <LanguageToggle />
                   <PWAInstallButton compact />
                 </div>
+
+                <AvalonAnthemControl variant="card" />
 
                 <button
                   type="button"

@@ -19,6 +19,7 @@ import {
 import avalonEagleLogo from '../assets/avalon-eagle.png';
 import { useLanguage } from '../i18n';
 import { formatTzs } from '../utils/formatters';
+import { AvalonAnthemControl } from './AvalonAnthemControl';
 
 interface PublicPlan {
   id: string;
@@ -974,6 +975,7 @@ export const PublicWifiPortal: React.FC<PublicWifiPortalProps> = ({ onBackHome }
           </div>
         </div>
       </main>
+      <AvalonAnthemControl variant="corner" />
     </div>
   );
 };

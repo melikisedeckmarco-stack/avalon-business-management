@@ -37,6 +37,7 @@ import { formatTzs } from '../utils/formatters';
 import { AnimalSpinWheelCanvas } from './AnimalSpinWheelCanvas';
 import { PublicCommunityFeed } from './PublicCommunityFeed';
 import { SpinWheelCanvas } from './SpinWheelCanvas';
+import { AvalonAnthemControl } from './AvalonAnthemControl';
 
 interface PublicSpinLotteryPageProps {
   onBackHome: () => void;
@@ -1732,6 +1733,7 @@ export const PublicSpinLotteryPage: React.FC<PublicSpinLotteryPageProps> = ({
           </div>
         </div>
       </main>
+      <AvalonAnthemControl variant="corner" />
     </div>
   );
 };

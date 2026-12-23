@@ -34,6 +34,7 @@ import {
 } from './PublicCompanyShowcase';
 import { PublicCommunityFeed } from './PublicCommunityFeed';
 import { PWAInstallButton } from './PWAControls';
+import { AvalonAnthemControl } from './AvalonAnthemControl';
 import {
   type CompanyRecoveryPack,
   getOrCreateClientDeviceId,
@@ -1326,6 +1327,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           <PublicCommunityFeed />
         </div>
       </section>
+      <AvalonAnthemControl variant="corner" />
     </div>
   );
 };
