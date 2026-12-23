@@ -2892,6 +2892,7 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
           staffAuthFetch={authFetch}
           canModerate={!isReadOnly}
           defaultAuthorName={user.name}
+          embedded
         />
       )}
     </div>

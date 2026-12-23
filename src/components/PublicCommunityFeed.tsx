@@ -31,6 +31,8 @@ interface PublicCommunityFeedProps {
   staffAuthFetch?: (url: string, options?: RequestInit) => Promise<Response>;
   canModerate?: boolean;
   defaultAuthorName?: string;
+  /** When true (e.g. inside Admin tab), renders inline directly instead of a launcher box */
+  embedded?: boolean;
 }
 
 type FeedFilter = 'ALL' | 'PINNED' | 'POPULAR';
@@ -113,11 +115,13 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
   staffAuthFetch,
   canModerate = false,
   defaultAuthorName = '',
+  embedded = false,
 }) => {
   const { lang, t } = useLanguage();
   const isSw = lang === 'sw';
   const visitorId = useMemo(() => getOrCreatePublicVisitorId(), []);
 
+  const [modalOpen, setModalOpen] = useState(false);
   const [posts, setPosts] = useState<CommunityPost[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -148,6 +152,20 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
   const postTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const burstSeqRef = useRef(0);
   const timersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    if (!modalOpen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [modalOpen]);
 
   useEffect(() => {
     return () => {
@@ -521,19 +539,23 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
     : filteredPosts.slice(0, DEFAULT_VISIBLE);
   const hiddenCount = Math.max(0, filteredPosts.length - visiblePosts.length);
 
-  return (
+  const fullWallContent = (
     <section
-      id="jamii"
-      className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden"
+      id={embedded ? 'jamii' : undefined}
+      className={`bg-white flex flex-col overflow-hidden ${
+        embedded
+          ? 'rounded-2xl border border-slate-200 shadow-xs'
+          : 'rounded-2xl border border-slate-200 shadow-2xl max-h-[88vh] w-full max-w-5xl'
+      }`}
     >
       {/* Unified Executive Header */}
-      <div className="bg-[#071942] text-white px-5 py-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-amber-400/20">
-        <div className="flex items-start sm:items-center gap-3 min-w-0">
+      <div className="bg-[#071942] text-white px-5 py-4 sm:px-6 flex items-center justify-between gap-3 border-b border-amber-400/20 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
           <div className="w-10 h-10 rounded-xl bg-amber-400 text-[#071942] flex items-center justify-center shrink-0">
             <Users className="w-5 h-5" />
           </div>
           <div className="min-w-0">
-            <h2 className="font-display text-lg sm:text-xl font-extrabold text-white leading-tight">
+            <h2 className="font-display text-lg sm:text-xl font-extrabold text-white leading-tight truncate">
               {t('Ukumbi wa Wateja & Maoni', 'Customer Community Wall')}
             </h2>
             <div className="text-xs text-blue-200 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
@@ -548,25 +570,38 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setMobileComposerOpen((prev) => !prev);
-            window.setTimeout(() => postTextareaRef.current?.focus(), 60);
-          }}
-          className="lg:hidden min-h-[42px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
-        >
-          {mobileComposerOpen ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-          <span>
-            {mobileComposerOpen
-              ? t('Funga Sanduku', 'Close Form')
-              : t('Andika Ujumbe / Maoni', 'Write a Message')}
-          </span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setMobileComposerOpen((prev) => !prev);
+              window.setTimeout(() => postTextareaRef.current?.focus(), 60);
+            }}
+            className="lg:hidden min-h-[40px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+          >
+            {mobileComposerOpen ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+            <span>
+              {mobileComposerOpen
+                ? t('Funga', 'Close')
+                : t('Andika', 'Write')}
+            </span>
+          </button>
+
+          {!embedded && (
+            <button
+              type="button"
+              onClick={() => setModalOpen(false)}
+              aria-label={t('Funga ukumbi', 'Close community wall')}
+              className="min-h-[40px] min-w-[40px] rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Main Split Workspace: Composer Rail (left on desktop) + Organized Feed (right) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12">
+      <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden">
         {/* Composer Column */}
         <aside
           className={`${
@@ -1155,5 +1190,80 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
         </div>
       </div>
     </section>
+  );
+
+  if (embedded) {
+    return fullWallContent;
+  }
+
+  return (
+    <>
+      {/* Clean Single Community Box ("Sanduku Tu" — Zero message clutter on main page) */}
+      <section
+        id="jamii"
+        className="rounded-2xl bg-white p-5 sm:p-6 border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+      >
+        <div className="flex items-start sm:items-center gap-4 min-w-0">
+          <div className="w-12 h-12 rounded-2xl bg-[#071942] text-amber-400 flex items-center justify-center shrink-0">
+            <Users className="w-6 h-6" />
+          </div>
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
+              <span className="font-bold text-amber-700">
+                {t('Ukumbi wa Wateja', 'Customer Community')}
+              </span>
+              <span aria-hidden="true">&middot;</span>
+              <span>
+                {posts.length} {t('mijadala', 'posts')}
+              </span>
+              <span aria-hidden="true">&middot;</span>
+              <span>
+                {totalCommentsCount} {t('maoni', 'replies')}
+              </span>
+            </div>
+            <h3 className="font-display text-lg sm:text-xl font-extrabold text-[#071942] leading-snug">
+              {t('Mazungumzo & Maoni ya Wateja (Live Chat)', 'Customer Chat & Feedback Box')}
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              {t(
+                'Bonyeza hapa kufungua sanduku la mazungumzo — soma maoni, uliza swali au toa mrejesho moja kwa moja.',
+                'Tap to open the live community wall — read feedback, ask questions, or leave a review.'
+              )}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setMobileComposerOpen(false);
+              setModalOpen(true);
+            }}
+            className="w-full sm:w-auto min-h-[46px] px-5 rounded-xl bg-[#071942] hover:bg-[#0e2861] text-amber-300 text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors whitespace-nowrap shadow-sm"
+          >
+            <MessageSquare className="w-4 h-4 shrink-0" />
+            <span>{t('Fungua Ukumbi wa Chat', 'Open Community Chat')}</span>
+          </button>
+        </div>
+      </section>
+
+      {modalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-5"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Ukumbi wa Wateja', 'Customer Community Wall')}
+        >
+          <div
+            className="fixed inset-0 bg-slate-950/65 backdrop-blur-xs"
+            onClick={() => setModalOpen(false)}
+          />
+          <div className="relative z-10 w-full flex justify-center">
+            {fullWallContent}
+          </div>
+        </div>
+      )}
+    </>
   );
 };
