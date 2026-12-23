@@ -497,12 +497,76 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
     });
   }, [bizProducts, selectedCategoryId, search]);
 
+  const cartQtyMaps = useMemo(() => {
+    const byProduct: Record<string, number> = {};
+    const byVariant: Record<string, number> = {};
+    for (const line of cart) {
+      byProduct[line.product.id] = Number(
+        ((byProduct[line.product.id] || 0) + line.quantity).toFixed(4)
+      );
+      if (line.variant) {
+        const vk = `${line.product.id}__${line.variant.id}`;
+        byVariant[vk] = Number(((byVariant[vk] || 0) + line.quantity).toFixed(4));
+      }
+    }
+    return { byProduct, byVariant };
+  }, [cart]);
+
+  const getProductOnHandQty = (product: Product): number | null => {
+    if (!product.trackStock) return null;
+    if (product.variants.length > 0) {
+      return Number(
+        product.variants
+          .reduce((sum, v) => sum + getBranchQty(product.id, v.id), 0)
+          .toFixed(4)
+      );
+    }
+    return Number(getBranchQty(product.id, null).toFixed(4));
+  };
+
+  const getAvailableAfterCart = (product: Product, variant: ProductVariant | null): number | null => {
+    if (!product.trackStock) return null;
+    const onHand = variant
+      ? getBranchQty(product.id, variant.id)
+      : product.variants.length > 0
+      ? product.variants.reduce((sum, v) => sum + getBranchQty(product.id, v.id), 0)
+      : getBranchQty(product.id, null);
+    const inCart = variant
+      ? cartQtyMaps.byVariant[`${product.id}__${variant.id}`] || 0
+      : cartQtyMaps.byProduct[product.id] || 0;
+    return Number((onHand - inCart).toFixed(4));
+  };
+
   const addProductToCart = (
     product: Product,
     variant: ProductVariant | null,
     modifiers: PosSaleLineModifier[],
     quantityToAdd: number = 1
-  ) => {
+  ): boolean => {
+    if (product.trackStock && !business.allowNegativeStock) {
+      const available = getAvailableAfterCart(product, variant) ?? 0;
+      if (available <= 0) {
+        setFeedback({
+          type: 'err',
+          text: t(
+            `Stoki ya ${product.name} imeisha kwenye tawi hili (zote ziko kwenye tiketi au stoo ni 0).`,
+            `No remaining stock for ${product.name} in this branch.`
+          ),
+        });
+        return false;
+      }
+      if (quantityToAdd > available + 1e-6) {
+        setFeedback({
+          type: 'err',
+          text: t(
+            `Stoki iliyobaki ya ${product.name} ni ${available} ${product.unitOfMeasure} pekee.`,
+            `Only ${available} ${product.unitOfMeasure} remaining in stock for ${product.name}.`
+          ),
+        });
+        return false;
+      }
+    }
+
     const modKey = modifiers
       .map((m) => m.id)
       .sort()
@@ -531,6 +595,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
       ];
     });
     setFeedback(null);
+    return true;
   };
 
   const openDoseModalForProduct = (product: Product) => {
@@ -539,7 +604,12 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
     const existing = cart.find(
       (c) => c.product.id === product.id && (c.variant?.id || null) === (variant?.id || null)
     );
-    const initQty = existing ? existing.quantity : 10;
+    const availableLeft = getAvailableAfterCart(product, variant);
+    const defaultSuggested =
+      !business.allowNegativeStock && availableLeft !== null && availableLeft > 0 && availableLeft < 10
+        ? availableLeft
+        : 10;
+    const initQty = existing ? existing.quantity : defaultSuggested;
     setDoseModal({
       product,
       variant,
@@ -586,6 +656,32 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
       }
     }
 
+    if (doseModal.product.trackStock && !business.allowNegativeStock) {
+      const onHand = doseModal.variant
+        ? getBranchQty(doseModal.product.id, doseModal.variant.id)
+        : getBranchQty(doseModal.product.id, null);
+      const otherInCart = cart
+        .filter(
+          (c) =>
+            c.key !== doseModal.lineKey &&
+            c.product.id === doseModal.product.id &&
+            (c.variant?.id || null) === (doseModal.variant?.id || null)
+        )
+        .reduce((s, c) => s + c.quantity, 0);
+      const maxAllowed = Math.max(0, Number((onHand - otherInCart).toFixed(4)));
+      if (finalQty > maxAllowed + 1e-6) {
+        setFeedback({
+          type: 'err',
+          text: t(
+            `Huwezi kuuza ${finalQty} ${doseModal.product.unitOfMeasure} — stoki iliyobaki ni ${maxAllowed} pekee.`,
+            `Cannot sell ${finalQty} ${doseModal.product.unitOfMeasure} — only ${maxAllowed} remaining in stock.`
+          ),
+        });
+        setDoseModal(null);
+        return;
+      }
+    }
+
     if (doseModal.lineKey) {
       setCart((prev) =>
         prev.map((c) =>
@@ -593,7 +689,16 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
         )
       );
     } else {
-      addProductToCart(doseModal.product, doseModal.variant, doseModal.modifiers, finalQty);
+      const ok = addProductToCart(
+        doseModal.product,
+        doseModal.variant,
+        doseModal.modifiers,
+        finalQty
+      );
+      if (!ok) {
+        setDoseModal(null);
+        return;
+      }
     }
     setFeedback({
       type: 'ok',
@@ -604,8 +709,16 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
 
   const handleProductClick = (product: Product) => {
     if (product.variants.length > 0 || product.modifiers.length > 0) {
+      const firstAvailableVar =
+        product.variants.find((v) => {
+          if (!product.trackStock || business.allowNegativeStock) return true;
+          const rem = getAvailableAfterCart(product, v);
+          return (rem ?? 0) > 0;
+        }) ||
+        product.variants[0] ||
+        null;
       setPickerProduct(product);
-      setPickerVariantId(product.variants[0]?.id || null);
+      setPickerVariantId(firstAvailableVar?.id || null);
       setPickerModifiers([]);
     } else {
       addProductToCart(product, null, []);
@@ -617,21 +730,25 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
     if (!clean) return;
     for (const p of bizProducts) {
       if (p.barcode.toLowerCase() === clean || p.sku.toLowerCase() === clean) {
-        addProductToCart(p, p.variants[0] || null, []);
+        const added = addProductToCart(p, p.variants[0] || null, []);
         setBarcodeInput('');
-        setFeedback({ type: 'ok', text: `Scanned & added ${p.name}` });
+        if (added) {
+          setFeedback({ type: 'ok', text: `Scanned & added ${p.name}` });
+        }
         return;
       }
       const matchedVariant = p.variants.find(
         (v) => v.barcode.toLowerCase() === clean || v.sku.toLowerCase() === clean
       );
       if (matchedVariant) {
-        addProductToCart(p, matchedVariant, []);
+        const added = addProductToCart(p, matchedVariant, []);
         setBarcodeInput('');
-        setFeedback({
-          type: 'ok',
-          text: `Scanned & added ${p.name} · ${matchedVariant.name}`,
-        });
+        if (added) {
+          setFeedback({
+            type: 'ok',
+            text: `Scanned & added ${p.name} · ${matchedVariant.name}`,
+          });
+        }
         return;
       }
     }
@@ -1234,21 +1351,32 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
             {/* Product Grid */}
             <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3">
               {filteredProducts.map((prod) => {
-                const defaultVarId = prod.variants[0]?.id || null;
-                const stockQty = prod.trackStock
-                  ? prod.variants.length > 0
-                    ? prod.variants.reduce(
-                        (sum, v) => sum + getBranchQty(prod.id, v.id),
-                        0
-                      )
-                    : getBranchQty(prod.id, defaultVarId)
-                  : null;
+                const onHandQty = getProductOnHandQty(prod);
+                const inCartQty = cartQtyMaps.byProduct[prod.id] || 0;
+                const remainingQty =
+                  onHandQty !== null
+                    ? Number((onHandQty - inCartQty).toFixed(4))
+                    : null;
                 const otherBranchQty =
-                  prod.trackStock && (stockQty ?? 0) <= 0
+                  prod.trackStock && (onHandQty ?? 0) <= 0
                     ? getOtherBranchesQty(prod.id)
                     : 0;
                 const isOut =
-                  prod.trackStock && !business.allowNegativeStock && (stockQty ?? 0) <= 0;
+                  prod.trackStock &&
+                  !business.allowNegativeStock &&
+                  (remainingQty ?? 0) <= 0;
+                const isLow =
+                  remainingQty !== null &&
+                  remainingQty > 0 &&
+                  remainingQty <= prod.minStockLevel;
+                const stockBaseline =
+                  onHandQty !== null
+                    ? Math.max(onHandQty, prod.minStockLevel * 2, 10)
+                    : 100;
+                const stockPercent =
+                  remainingQty !== null
+                    ? Math.max(0, Math.min(100, (remainingQty / stockBaseline) * 100))
+                    : 100;
 
                 return (
                   <div
@@ -1265,20 +1393,26 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                         handleProductClick(prod);
                       }
                     }}
-                    className={`text-left bg-white border rounded-2xl p-3.5 flex flex-col justify-between gap-2.5 min-h-[120px] transition-colors ${
+                    className={`text-left bg-white border rounded-2xl p-3.5 flex flex-col justify-between gap-2.5 min-h-[144px] transition-all ${
                       isOut
-                        ? 'border-slate-200 opacity-60 cursor-not-allowed'
+                        ? 'border-red-200/80 bg-slate-50/70 opacity-70 cursor-not-allowed'
+                        : inCartQty > 0
+                        ? 'border-royal-800 ring-1 ring-royal-700/20 hover:border-royal-900 active:scale-[0.99] cursor-pointer shadow-xs'
                         : 'border-slate-200 hover:border-royal-700 active:scale-[0.99] cursor-pointer'
                     }`}
                   >
                     <div>
                       <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-slate-500">
                         <span className="truncate">{prod.sku}</span>
-                        {prod.taxable && (
+                        {inCartQty > 0 ? (
+                          <span className="font-bold text-royal-900 tabular-nums">
+                            {t('Unauza:', 'Selling:')} {inCartQty}
+                          </span>
+                        ) : prod.taxable ? (
                           <span className="text-royal-800 font-semibold">
                             +{prod.taxRatePct}%
                           </span>
-                        )}
+                        ) : null}
                       </div>
                       <div className="mt-1 font-display font-bold text-sm text-royal-950 line-clamp-2">
                         {prod.name}
@@ -1306,45 +1440,73 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                       )}
                     </div>
 
-                    <div className="flex items-center justify-between gap-1 pt-1.5 border-t border-slate-100">
-                      <div>
-                        <div className="font-mono font-bold text-sm text-royal-900 tabular-nums">
-                          {formatTzs(prod.sellingPriceTzs)}
+                    <div className="space-y-2 pt-2 border-t border-slate-100">
+                      {/* Live Stock Meter Inside Product Box */}
+                      {prod.trackStock && remainingQty !== null ? (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-1 text-[11px] leading-none">
+                            <span className="text-slate-500 font-medium">
+                              {t('Stoki:', 'Stock:')}
+                            </span>
+                            <span
+                              className={`font-mono font-extrabold tabular-nums ${
+                                remainingQty <= 0
+                                  ? 'text-red-600'
+                                  : isLow
+                                  ? 'text-amber-700'
+                                  : 'text-emerald-700'
+                              }`}
+                            >
+                              {remainingQty <= 0
+                                ? inCartQty > 0 && (onHandQty ?? 0) > 0
+                                  ? t('0 (Zote tiketi)', '0 (All in cart)')
+                                  : t('0 (Imeisha)', '0 (Out)')
+                                : `${remainingQty} ${prod.unitOfMeasure}`}
+                            </span>
+                          </div>
+                          <div className="w-full h-1.5 rounded-sm bg-slate-100 overflow-hidden">
+                            <div
+                              className={`h-full transition-all duration-150 ${
+                                remainingQty <= 0
+                                  ? 'bg-red-500'
+                                  : isLow
+                                  ? 'bg-amber-500'
+                                  : 'bg-emerald-600'
+                              }`}
+                              style={{ width: `${stockPercent}%` }}
+                            />
+                          </div>
                         </div>
-                        <div className="text-[10px] text-slate-500">
-                          / {prod.unitOfMeasure}
+                      ) : (
+                        <div className="flex items-center justify-between text-[11px] text-slate-400">
+                          <span>{t('Stoki:', 'Stock:')}</span>
+                          <span>{t('Haipimwi', 'Untracked')}</span>
                         </div>
-                      </div>
+                      )}
 
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center justify-between gap-1 pt-0.5">
+                        <div className="min-w-0">
+                          <div className="font-mono font-bold text-sm text-royal-900 tabular-nums truncate">
+                            {formatTzs(prod.sellingPriceTzs)}
+                          </div>
+                          <div className="text-[10px] text-slate-500 truncate">
+                            / {prod.unitOfMeasure}
+                          </div>
+                        </div>
+
                         <button
                           type="button"
+                          disabled={isOut}
                           onClick={(e) => {
                             e.stopPropagation();
-                            openDoseModalForProduct(prod);
+                            if (!isOut) openDoseModalForProduct(prod);
                           }}
-                          className="h-7 px-2 rounded-lg bg-amber-100 hover:bg-amber-200 text-royal-950 text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-xs"
+                          className="h-7 px-2 rounded-lg bg-amber-100 hover:bg-amber-200 disabled:opacity-45 disabled:cursor-not-allowed text-royal-950 text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-xs shrink-0"
                           title="Hesabu vidonge au kiasi cha pesa (Dose)"
                         >
                           <Calculator className="w-3 h-3 text-royal-900 shrink-0" />
                           <span>Dose / Idadi</span>
                         </button>
-
-                        {stockQty !== null ? (
-                          <span
-                            className={`text-[10px] font-mono font-semibold tabular-nums hidden sm:inline ${
-                              stockQty <= 0
-                                ? 'text-red-600'
-                                : stockQty <= prod.minStockLevel
-                                ? 'text-amber-700'
-                                : 'text-emerald-700'
-                            }`}
-                          >
-                            {stockQty <= 0
-                              ? t('0', '0')
-                              : `${stockQty}`}
-                          </span>
-                        ) : null}
                       </div>
                     </div>
                   </div>
@@ -1517,17 +1679,58 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                           <QtyInput
                             value={line.quantity}
                             unit={line.product.unitOfMeasure}
-                            onCommit={(nextQty) =>
+                            onCommit={(nextQty) => {
+                              let boundedQty = nextQty;
+                              if (line.product.trackStock && !business.allowNegativeStock) {
+                                const onHand = line.variant
+                                  ? getBranchQty(line.product.id, line.variant.id)
+                                  : getBranchQty(line.product.id, null);
+                                const otherSame = cart
+                                  .filter(
+                                    (c) =>
+                                      c.key !== line.key &&
+                                      c.product.id === line.product.id &&
+                                      (c.variant?.id || null) === (line.variant?.id || null)
+                                  )
+                                  .reduce((s, c) => s + c.quantity, 0);
+                                const maxAllowed = Math.max(0, Number((onHand - otherSame).toFixed(4)));
+                                if (boundedQty > maxAllowed) {
+                                  boundedQty = maxAllowed > 0 ? maxAllowed : line.quantity;
+                                  setFeedback({
+                                    type: 'err',
+                                    text: t(
+                                      `Stoki ya ${line.product.name} iliyobaki ni ${maxAllowed} ${line.product.unitOfMeasure} tu.`,
+                                      `Maximum available stock for ${line.product.name} is ${maxAllowed} ${line.product.unitOfMeasure}.`
+                                    ),
+                                  });
+                                }
+                              }
                               setCart((prev) =>
                                 prev.map((c) =>
-                                  c.key === line.key ? { ...c, quantity: nextQty } : c
+                                  c.key === line.key ? { ...c, quantity: boundedQty } : c
                                 )
-                              )
-                            }
+                              );
+                            }}
                           />
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              if (line.product.trackStock && !business.allowNegativeStock) {
+                                const available = getAvailableAfterCart(
+                                  line.product,
+                                  line.variant
+                                );
+                                if (available !== null && available < 1) {
+                                  setFeedback({
+                                    type: 'err',
+                                    text: t(
+                                      `Stoki ya ${line.product.name} imefika mwisho (${available} iliyobaki).`,
+                                      `No more stock left for ${line.product.name} (${available} remaining).`
+                                    ),
+                                  });
+                                  return;
+                                }
+                              }
                               setCart((prev) =>
                                 prev.map((c) =>
                                   c.key === line.key
@@ -1537,8 +1740,8 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                                       }
                                     : c
                                 )
-                              )
-                            }
+                              );
+                            }}
                             className="w-10 h-10 rounded-xl border border-slate-200 flex items-center justify-center hover:bg-slate-50 cursor-pointer text-slate-700"
                             aria-label="Increase quantity"
                           >
@@ -1897,25 +2100,51 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                 <div className="text-xs font-semibold text-slate-700">Select Variant</div>
                 <div className="grid grid-cols-1 gap-2">
                   {pickerProduct.variants.map((v) => {
-                    const qty = getBranchQty(pickerProduct.id, v.id);
+                    const onHand = getBranchQty(pickerProduct.id, v.id);
+                    const inCartVar =
+                      cartQtyMaps.byVariant[`${pickerProduct.id}__${v.id}`] || 0;
+                    const remainingVar = Number((onHand - inCartVar).toFixed(4));
+                    const varOut =
+                      pickerProduct.trackStock &&
+                      !business.allowNegativeStock &&
+                      remainingVar <= 0;
                     return (
                       <button
                         key={v.id}
                         type="button"
+                        disabled={varOut}
                         onClick={() => setPickerVariantId(v.id)}
-                        className={`p-3 rounded-xl border text-left text-xs flex items-center justify-between cursor-pointer ${
-                          pickerVariantId === v.id
-                            ? 'border-royal-800 bg-blue-50/70'
-                            : 'border-slate-200'
+                        className={`p-3 rounded-xl border text-left text-xs flex items-center justify-between transition-colors ${
+                          varOut
+                            ? 'border-slate-200 bg-slate-50 opacity-55 cursor-not-allowed'
+                            : pickerVariantId === v.id
+                            ? 'border-royal-800 bg-blue-50/70 cursor-pointer'
+                            : 'border-slate-200 hover:border-slate-300 cursor-pointer'
                         }`}
                       >
                         <div>
                           <div className="font-bold text-royal-950">{v.name}</div>
-                          <div className="text-slate-500 font-mono">
-                            {v.sku} · Stock: {qty}
+                          <div className="text-slate-500 font-mono tabular-nums">
+                            {v.sku} ·{' '}
+                            {pickerProduct.trackStock ? (
+                              <span
+                                className={`font-semibold ${
+                                  remainingVar <= 0
+                                    ? 'text-red-600'
+                                    : remainingVar <= pickerProduct.minStockLevel
+                                    ? 'text-amber-700'
+                                    : 'text-emerald-700'
+                                }`}
+                              >
+                                {t('Stoki iliyobaki:', 'Stock left:')} {remainingVar}
+                                {inCartVar > 0 ? ` (${inCartVar} tiketi)` : ''}
+                              </span>
+                            ) : (
+                              t('Haipimwi', 'Untracked')
+                            )}
                           </div>
                         </div>
-                        <div className="font-mono font-bold text-royal-900">
+                        <div className="font-mono font-bold text-royal-900 tabular-nums">
                           {formatTzs(v.priceTzs)}
                         </div>
                       </button>
@@ -1996,6 +2225,15 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                   </span>{' '}
                   kwa kila {doseModal.product.unitOfMeasure}
                 </p>
+                {doseModal.product.trackStock && (
+                  <p className="text-[11px] font-mono font-semibold text-emerald-700 mt-1 tabular-nums">
+                    {t('Stoki iliyopo rafuni:', 'Shelf stock available:')}{' '}
+                    {doseModal.variant
+                      ? getBranchQty(doseModal.product.id, doseModal.variant.id)
+                      : getBranchQty(doseModal.product.id, null)}{' '}
+                    {doseModal.product.unitOfMeasure}
+                  </p>
+                )}
               </div>
               <button
                 type="button"

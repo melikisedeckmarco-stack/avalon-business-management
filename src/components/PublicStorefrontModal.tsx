@@ -790,7 +790,7 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
                         const hasInventoryRows = inventory.some(
                           (inv) => inv.branchId === selectedBranchId && inv.productId === prod.id
                         );
-                        const stockQty =
+                        const onHandQty =
                           prod.trackStock && hasInventoryRows
                             ? prod.variants.length > 0
                               ? prod.variants.reduce(
@@ -799,16 +799,32 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
                                 )
                               : getBranchQty(prod.id, null)
                             : null;
+                        const inCartQty = getProductQtyInCart(prod.id);
+                        const remainingQty =
+                          onHandQty !== null
+                            ? Number((onHandQty - inCartQty).toFixed(4))
+                            : null;
                         const otherBranchQty =
-                          prod.trackStock && stockQty !== null && stockQty <= 0
+                          prod.trackStock && onHandQty !== null && onHandQty <= 0
                             ? getOtherBranchesQty(prod.id)
                             : 0;
                         const isOut =
                           prod.trackStock &&
                           !allowNegativeStock &&
-                          stockQty !== null &&
-                          stockQty <= 0;
-                        const inCartQty = getProductQtyInCart(prod.id);
+                          remainingQty !== null &&
+                          remainingQty <= 0;
+                        const isLow =
+                          remainingQty !== null &&
+                          remainingQty > 0 &&
+                          remainingQty <= prod.minStockLevel;
+                        const stockBaseline =
+                          onHandQty !== null
+                            ? Math.max(onHandQty, prod.minStockLevel * 2, 10)
+                            : 100;
+                        const stockPercent =
+                          remainingQty !== null
+                            ? Math.max(0, Math.min(100, (remainingQty / stockBaseline) * 100))
+                            : 100;
 
                         return (
                           <div
@@ -825,28 +841,26 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
                                 handleProductClick(prod);
                               }
                             }}
-                            className={`relative text-left bg-white border rounded-2xl p-3 flex flex-col justify-between gap-2.5 min-h-[126px] transition-all shadow-xs ${
+                            className={`relative text-left bg-white border rounded-2xl p-3 flex flex-col justify-between gap-2.5 min-h-[144px] transition-all shadow-xs ${
                               isOut
-                                ? 'border-slate-200 opacity-60 cursor-not-allowed'
+                                ? 'border-red-200/80 bg-slate-50/70 opacity-70 cursor-not-allowed'
                                 : inCartQty > 0
                                 ? 'border-[#071942] ring-1 ring-[#071942]/30 hover:shadow-md active:scale-[0.99] cursor-pointer'
                                 : 'border-slate-200 hover:border-[#071942] hover:shadow-md active:scale-[0.99] cursor-pointer'
                             }`}
                           >
-                            {inCartQty > 0 && (
-                              <span className="absolute -top-2 -right-2 px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-mono font-extrabold shadow">
-                                ×{Number(inCartQty.toFixed(2))}
-                              </span>
-                            )}
-
                             <div>
                               <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-slate-500">
                                 <span className="truncate">{prod.sku || 'BIDHAA'}</span>
-                                {prod.taxable && (
+                                {inCartQty > 0 ? (
+                                  <span className="font-bold text-emerald-700 tabular-nums">
+                                    Kikapu: ×{Number(inCartQty.toFixed(2))}
+                                  </span>
+                                ) : prod.taxable ? (
                                   <span className="text-[#071942] font-semibold">
                                     +{prod.taxRatePct}%
                                   </span>
-                                )}
+                                ) : null}
                               </div>
                               <div className="mt-1 font-display font-bold text-xs sm:text-sm text-[#071942] line-clamp-2 leading-snug">
                                 {prod.name}
@@ -871,42 +885,71 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
                               )}
                             </div>
 
-                            <div className="flex items-end justify-between gap-1 pt-2 border-t border-slate-100">
-                              <div className="min-w-0">
-                                <div className="font-mono font-extrabold text-xs sm:text-sm text-[#071942] tabular-nums truncate">
-                                  {formatTzs(prod.sellingPriceTzs)}
-                                </div>
-                                <div className="text-[10px] text-slate-500 truncate">
-                                  / {prod.unitOfMeasure}
-                                  {stockQty !== null && (
+                            <div className="space-y-2 pt-2 border-t border-slate-100">
+                              {remainingQty !== null ? (
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between gap-1 text-[11px] leading-none">
+                                    <span className="text-slate-500 font-medium">Stoki:</span>
                                     <span
-                                      className={`ml-1.5 font-mono font-bold ${
-                                        stockQty <= 0
+                                      className={`font-mono font-extrabold tabular-nums ${
+                                        remainingQty <= 0
                                           ? 'text-red-600'
-                                          : stockQty <= prod.minStockLevel
+                                          : isLow
                                           ? 'text-amber-700'
                                           : 'text-emerald-700'
                                       }`}
                                     >
-                                      · {stockQty}
+                                      {remainingQty <= 0
+                                        ? inCartQty > 0 && (onHandQty ?? 0) > 0
+                                          ? '0 (Zote kikapuni)'
+                                          : '0 (Imeisha)'
+                                        : `${remainingQty} ${prod.unitOfMeasure}`}
                                     </span>
-                                  )}
+                                  </div>
+                                  <div className="w-full h-1.5 rounded-sm bg-slate-100 overflow-hidden">
+                                    <div
+                                      className={`h-full transition-all duration-150 ${
+                                        remainingQty <= 0
+                                          ? 'bg-red-500'
+                                          : isLow
+                                          ? 'bg-amber-500'
+                                          : 'bg-emerald-600'
+                                      }`}
+                                      style={{ width: `${stockPercent}%` }}
+                                    />
+                                  </div>
                                 </div>
-                              </div>
+                              ) : (
+                                <div className="flex items-center justify-between text-[11px] text-slate-400">
+                                  <span>Stoki:</span>
+                                  <span>Inapatikana</span>
+                                </div>
+                              )}
 
-                              <button
-                                type="button"
-                                disabled={isOut}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  if (!isOut) openDoseModalForProduct(prod);
-                                }}
-                                className="h-7 px-2 rounded-lg bg-amber-100 hover:bg-amber-200 disabled:opacity-50 text-[#071942] text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors shrink-0 shadow-xs"
-                                title="Chagua idadi au hesabu dose ya pesa"
-                              >
-                                <Calculator className="w-3 h-3 shrink-0" />
-                                <span>Dose / Idadi</span>
-                              </button>
+                              <div className="flex items-end justify-between gap-1 pt-0.5">
+                                <div className="min-w-0">
+                                  <div className="font-mono font-extrabold text-xs sm:text-sm text-[#071942] tabular-nums truncate">
+                                    {formatTzs(prod.sellingPriceTzs)}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500 truncate">
+                                    / {prod.unitOfMeasure}
+                                  </div>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  disabled={isOut}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (!isOut) openDoseModalForProduct(prod);
+                                  }}
+                                  className="h-7 px-2 rounded-lg bg-amber-100 hover:bg-amber-200 disabled:opacity-50 text-[#071942] text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors shrink-0 shadow-xs"
+                                  title="Chagua idadi au hesabu dose ya pesa"
+                                >
+                                  <Calculator className="w-3 h-3 shrink-0" />
+                                  <span>Dose / Idadi</span>
+                                </button>
+                              </div>
                             </div>
                           </div>
                         );
