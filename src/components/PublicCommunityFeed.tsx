@@ -4,12 +4,15 @@ import {
   ChevronUp,
   MessageSquare,
   Pin,
+  Plus,
+  Search,
   Send,
   Smile,
   ThumbsDown,
   ThumbsUp,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
 import type {
   CommunityPost,
@@ -30,17 +33,19 @@ interface PublicCommunityFeedProps {
   defaultAuthorName?: string;
 }
 
+type FeedFilter = 'ALL' | 'PINNED' | 'POPULAR';
+
 function formatRelativeTime(iso: string, isSw: boolean): string {
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return '';
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
   if (diffSec < 60) return isSw ? 'Sasa hivi' : 'Just now';
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return isSw ? `Dakika ${diffMin} zilizopita` : `${diffMin}m ago`;
+  if (diffMin < 60) return isSw ? `Dakika ${diffMin}` : `${diffMin}m ago`;
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return isSw ? `Saa ${diffHr} zilizopita` : `${diffHr}h ago`;
+  if (diffHr < 24) return isSw ? `Saa ${diffHr}` : `${diffHr}h ago`;
   const diffDay = Math.floor(diffHr / 24);
-  if (diffDay < 7) return isSw ? `Siku ${diffDay} zilizopita` : `${diffDay}d ago`;
+  if (diffDay < 7) return isSw ? `Siku ${diffDay}` : `${diffDay}d ago`;
   return new Date(ts).toLocaleDateString();
 }
 
@@ -50,8 +55,6 @@ function getInitials(name: string): string {
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return (parts[0][0] + parts[1][0]).toUpperCase();
 }
-
-const QUICK_EMOJIS = ['😊', '😂', '❤️', '👍', '🙏', '🔥', '🎉', '👏'];
 
 const REPLY_EMOJIS = [
   '😊', '😂', '❤️', '👍', '🙏', '🔥', '👏', '🎉',
@@ -125,7 +128,13 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
   const [message, setMessage] = useState('');
   const [posting, setPosting] = useState(false);
 
+  const [feedFilter, setFeedFilter] = useState<FeedFilter>('ALL');
+  const [feedSearch, setFeedSearch] = useState('');
+  const [showAllPosts, setShowAllPosts] = useState(false);
+  const [mobileComposerOpen, setMobileComposerOpen] = useState(false);
+
   const [expandedPostIds, setExpandedPostIds] = useState<Record<string, boolean>>({});
+  const [replyOpenPostIds, setReplyOpenPostIds] = useState<Record<string, boolean>>({});
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
   const [commentSubmitting, setCommentSubmitting] = useState<Record<string, boolean>>({});
 
@@ -305,6 +314,7 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
       const sentEmojis = extractBurstEmojis(cleanMsg);
       setMessage('');
       setPostEmojiOpen(false);
+      setMobileComposerOpen(false);
       markFreshPost(data.post.id);
       setPosts((prev) => [data.post!, ...prev]);
       if (sentEmojis.length > 0) {
@@ -382,7 +392,8 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
     const cleanName = authorName.trim();
     const cleanCmt = (commentDrafts[postId] || '').trim();
     if (cleanName.length < 2) {
-      setError(t('Weka jina lako juu kabla ya kuandika maoni.', 'Enter your name above before commenting.'));
+      setError(t('Weka jina lako kwanza kabla ya kujibu.', 'Enter your name in the composer before replying.'));
+      setMobileComposerOpen(true);
       return;
     }
     if (!cleanCmt) return;
@@ -468,148 +479,206 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
     }
   };
 
+  const totalCommentsCount = useMemo(
+    () => posts.reduce((acc, p) => acc + p.comments.length, 0),
+    [posts]
+  );
+
+  const pinnedCount = useMemo(
+    () => posts.filter((p) => p.pinned).length,
+    [posts]
+  );
+
+  const filteredPosts = useMemo(() => {
+    const q = feedSearch.trim().toLowerCase();
+    let list = posts.filter((p) => {
+      if (feedFilter === 'PINNED' && !p.pinned) return false;
+      if (!q) return true;
+      const inPost =
+        p.authorName.toLowerCase().includes(q) ||
+        p.message.toLowerCase().includes(q);
+      const inComments = p.comments.some(
+        (c) =>
+          c.authorName.toLowerCase().includes(q) ||
+          c.message.toLowerCase().includes(q)
+      );
+      return inPost || inComments;
+    });
+
+    if (feedFilter === 'POPULAR') {
+      list = [...list].sort((a, b) => {
+        const scoreB = b.likesCount * 2 + b.comments.length * 3;
+        const scoreA = a.likesCount * 2 + a.comments.length * 3;
+        return scoreB - scoreA;
+      });
+    }
+    return list;
+  }, [posts, feedFilter, feedSearch]);
+
+  const DEFAULT_VISIBLE = 5;
+  const visiblePosts = showAllPosts
+    ? filteredPosts
+    : filteredPosts.slice(0, DEFAULT_VISIBLE);
+  const hiddenCount = Math.max(0, filteredPosts.length - visiblePosts.length);
+
   return (
-    <section id="jamii" className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-700">
-            <Users className="w-4 h-4" />
-            <span>{t('UKUMBI WA WATEJA (LIVE CHAT)', 'CUSTOMER COMMUNITY WALL')}</span>
+    <section
+      id="jamii"
+      className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden"
+    >
+      {/* Unified Executive Header */}
+      <div className="bg-[#071942] text-white px-5 py-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-amber-400/20">
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-amber-400 text-[#071942] flex items-center justify-center shrink-0">
+            <Users className="w-5 h-5" />
           </div>
-          <h2 className="font-display text-2xl font-extrabold text-[#071942] mt-1">
-            {t('Mazungumzo & Maoni ya Wateja', 'Customer Chatting & Feedback')}
-          </h2>
-          <p className="text-sm text-slate-600 mt-0.5">
-            {t(
-              'Andika ujumbe, uliza swali, toa maoni na ubonyeze Like au Dislike moja kwa moja kabla hata ya kuingia.',
-              'Share feedback, ask questions, comment, and react with Like or Dislike right from the public wall.'
-            )}
-          </p>
+          <div className="min-w-0">
+            <h2 className="font-display text-lg sm:text-xl font-extrabold text-white leading-tight">
+              {t('Ukumbi wa Wateja & Maoni', 'Customer Community Wall')}
+            </h2>
+            <div className="text-xs text-blue-200 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+              <span>{posts.length} {t('mijadala', 'posts')}</span>
+              <span aria-hidden="true">&middot;</span>
+              <span>{totalCommentsCount} {t('maoni', 'replies')}</span>
+              <span aria-hidden="true">&middot;</span>
+              <span className="text-amber-300 font-semibold">
+                {t('Wazi kwa kila mteja', 'Open live chat')}
+              </span>
+            </div>
+          </div>
         </div>
-        <div className="text-xs font-semibold text-slate-500 tabular-nums">
-          {posts.length} {t('mijadala hewani', 'live posts')}
-        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setMobileComposerOpen((prev) => !prev);
+            window.setTimeout(() => postTextareaRef.current?.focus(), 60);
+          }}
+          className="lg:hidden min-h-[42px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+        >
+          {mobileComposerOpen ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+          <span>
+            {mobileComposerOpen
+              ? t('Funga Sanduku', 'Close Form')
+              : t('Andika Ujumbe / Maoni', 'Write a Message')}
+          </span>
+        </button>
       </div>
 
-      {/* Composer Box */}
-      <form
-        onSubmit={handleSubmitPost}
-        className="relative bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3"
-      >
-        {/* Floating Emoji Burst Overlay for Post Composer */}
-        <div
-          className="pointer-events-none absolute inset-x-0 top-0 h-0 overflow-visible z-20"
-          aria-hidden="true"
+      {/* Main Split Workspace: Composer Rail (left on desktop) + Organized Feed (right) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12">
+        {/* Composer Column */}
+        <aside
+          className={`${
+            mobileComposerOpen || posts.length === 0 ? 'block' : 'hidden lg:block'
+          } lg:col-span-4 bg-slate-50/80 border-b lg:border-b-0 lg:border-r border-slate-200 p-4 sm:p-5`}
         >
-          {emojiBursts
-            .filter((b) => b.target === 'POST_COMPOSER')
-            .map((burst) => (
-              <span
-                key={burst.id}
-                style={{ left: `${burst.offsetPct}%` }}
-                className="emoji-float-burst absolute top-2 text-2xl sm:text-3xl select-none"
-              >
-                {burst.emoji}
-              </span>
-            ))}
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="sm:col-span-1">
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              {t('Jina Lako', 'Your Name')}
-            </label>
-            <input
-              type="text"
-              value={authorName}
-              onChange={(e) => setAuthorName(e.target.value)}
-              maxLength={40}
-              placeholder={t('Mfano: Asha Juma', 'e.g. Asha Juma')}
-              className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#071942]"
-            />
-          </div>
-          <div className="sm:col-span-2">
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              {t('Ujumbe / Maoni Yako', 'What is on your mind?')}
-            </label>
-            <div className="flex flex-col sm:flex-row gap-2">
+          <form onSubmit={handleSubmitPost} className="relative space-y-3.5">
+            {/* Floating Emoji Burst Overlay */}
+            <div
+              className="pointer-events-none absolute inset-x-0 top-0 h-0 overflow-visible z-20"
+              aria-hidden="true"
+            >
+              {emojiBursts
+                .filter((b) => b.target === 'POST_COMPOSER')
+                .map((burst) => (
+                  <span
+                    key={burst.id}
+                    style={{ left: `${burst.offsetPct}%` }}
+                    className="emoji-float-burst absolute top-2 text-2xl select-none"
+                  >
+                    {burst.emoji}
+                  </span>
+                ))}
+            </div>
+
+            <div>
+              <h3 className="font-display text-sm font-extrabold text-[#071942]">
+                {t('Tuma Ujumbe au Swali', 'Start a Discussion')}
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {t(
+                  'Shiriki maoni yako kuhusu huduma, bidhaa, Wi-Fi au Spin.',
+                  'Ask a question or share feedback about AVALON services.'
+                )}
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {t('Jina Lako', 'Your Name')}
+              </label>
+              <input
+                type="text"
+                value={authorName}
+                onChange={(e) => setAuthorName(e.target.value)}
+                maxLength={40}
+                placeholder={t('Mfano: Asha Juma', 'e.g. Asha Juma')}
+                className="w-full h-10 px-3.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#071942]"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-semibold text-slate-700">
+                  {t('Ujumbe Wako', 'Your Message')}
+                </label>
+                <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                  {message.length}/600
+                </span>
+              </div>
               <textarea
                 ref={postTextareaRef}
-                rows={2}
+                rows={4}
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
                 maxLength={600}
                 placeholder={t(
-                  'Andika hapa kuhusu huduma za AVALON, Wi-Fi, miamala au Spin...',
-                  'Share thoughts about AVALON services, Wi-Fi, agency banking, or Spin lottery...'
+                  'Andika hapa ujumbe, pongezi au swali lako...',
+                  'Write your message, review, or question here...'
                 )}
-                className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-sm text-slate-900 resize-none focus:outline-none focus:ring-2 focus:ring-[#071942]"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 resize-none focus:outline-none focus:ring-2 focus:ring-[#071942]"
               />
-              <div className="flex items-center gap-2 sm:self-end shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setPostEmojiOpen((prev) => !prev)}
-                  aria-label={t('Chagua emoji', 'Choose emoji')}
-                  aria-expanded={postEmojiOpen}
-                  className={`min-h-[44px] min-w-[44px] px-3 rounded-xl border inline-flex items-center justify-center gap-1.5 text-xs font-bold cursor-pointer transition-colors ${
-                    postEmojiOpen
-                      ? 'bg-amber-100 border-amber-400 text-[#071942]'
-                      : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  <Smile className="w-5 h-5" />
-                  <span className="sm:hidden">{t('Emoji', 'Emoji')}</span>
-                </button>
-                <button
-                  type="submit"
-                  disabled={posting}
-                  className="flex-1 sm:flex-none min-h-[44px] px-5 rounded-xl bg-[#071942] hover:bg-[#0f2966] disabled:opacity-60 text-amber-400 text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0 transition-colors"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>{posting ? t('Inatuma...', 'Posting...') : t('Chapisha', 'Post')}</span>
-                </button>
-              </div>
             </div>
 
-            {/* Quick-Tap Emoji Row */}
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-2">
-              {QUICK_EMOJIS.map((em) => {
-                const key = `quick-${em}`;
-                return (
-                  <button
-                    key={em}
-                    type="button"
-                    onClick={() => insertPostEmoji(em, key)}
-                    aria-label={`Weka ${em}`}
-                    className={`min-h-[36px] min-w-[36px] rounded-lg hover:bg-slate-100 active:scale-95 text-lg flex items-center justify-center cursor-pointer transition-transform shrink-0 ${
-                      bouncingKey === key ? 'emoji-tap-bounce' : ''
-                    }`}
-                  >
-                    {em}
-                  </button>
-                );
-              })}
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setPostEmojiOpen((prev) => !prev)}
-                className="min-h-[36px] px-2.5 rounded-lg text-[11px] font-bold text-[#071942] hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+                aria-label={t('Chagua emoji', 'Choose emoji')}
+                aria-expanded={postEmojiOpen}
+                className={`min-h-[42px] px-3 rounded-xl border inline-flex items-center justify-center gap-1.5 text-xs font-bold cursor-pointer transition-colors shrink-0 ${
+                  postEmojiOpen
+                    ? 'bg-amber-50 border-amber-400 text-[#071942]'
+                    : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                }`}
               >
-                {postEmojiOpen ? t('Ficha', 'Hide') : t('Zaidi +', 'More +')}
+                <Smile className="w-4 h-4" />
+                <span>{t('Emoji', 'Emoji')}</span>
+              </button>
+
+              <button
+                type="submit"
+                disabled={posting}
+                className="flex-1 min-h-[42px] px-4 rounded-xl bg-[#071942] hover:bg-[#0f2966] disabled:opacity-60 text-amber-400 text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              >
+                <Send className="w-4 h-4" />
+                <span>{posting ? t('Inatuma...', 'Posting...') : t('Chapisha Ujumbe', 'Publish Post')}</span>
               </button>
             </div>
 
-            {/* Categorized Emoji Picker */}
             {postEmojiOpen && (
-              <div className="emoji-picker-pop mt-2 rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2.5 shadow-sm">
-                <div className="flex items-center gap-1 border-b border-slate-200 pb-2">
+              <div className="emoji-picker-pop rounded-xl border border-slate-200 bg-white p-2.5 space-y-2 shadow-sm">
+                <div className="flex items-center gap-1 border-b border-slate-100 pb-1.5">
                   {EMOJI_CATEGORIES.map((cat) => (
                     <button
                       key={cat.id}
                       type="button"
                       onClick={() => setEmojiCategory(cat.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors whitespace-nowrap ${
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors whitespace-nowrap ${
                         emojiCategory === cat.id
                           ? 'bg-[#071942] text-amber-300'
-                          : 'text-slate-600 hover:bg-white'
+                          : 'text-slate-600 hover:bg-slate-100'
                       }`}
                     >
                       {isSw ? cat.swLabel : cat.enLabel}
@@ -626,7 +695,7 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
                           type="button"
                           onClick={() => insertPostEmoji(em, key)}
                           aria-label={`Weka ${em}`}
-                          className={`min-h-[40px] rounded-lg hover:bg-white active:scale-95 text-xl flex items-center justify-center cursor-pointer transition-all ${
+                          className={`min-h-[34px] rounded-lg hover:bg-slate-100 active:scale-95 text-lg flex items-center justify-center cursor-pointer transition-all ${
                             bouncingKey === key ? 'emoji-tap-bounce' : ''
                           }`}
                         >
@@ -638,317 +707,453 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
                 </div>
               </div>
             )}
-          </div>
-        </div>
-        {error && (
-          <div
-            role="alert"
-            className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2"
-          >
-            {error}
-          </div>
-        )}
-      </form>
 
-      {/* Feed List */}
-      {loading ? (
-        <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
-          {t('Inapakia ukumbi wa wateja...', 'Loading community wall...')}
-        </div>
-      ) : posts.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-2">
-          <MessageSquare className="w-8 h-8 text-slate-300 mx-auto" />
-          <p className="text-sm font-semibold text-slate-700">
-            {t('Kuwa wa kwanza kuanzisha mazungumzo hapa!', 'Be the first to start a conversation here!')}
-          </p>
-          <p className="text-xs text-slate-500">
-            {t(
-              'Maoni yako, maswali na uzoefu wako vinawasaidia wateja wengine wa AVALON.',
-              'Your reviews, questions, and feedback help everyone in the AVALON community.'
+            {error && (
+              <div
+                role="alert"
+                className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2"
+              >
+                {error}
+              </div>
             )}
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-3.5">
-          {posts.map((post) => {
-            const isExpanded = Boolean(expandedPostIds[post.id]) || post.comments.length <= 2;
-            const visibleComments = isExpanded ? post.comments : post.comments.slice(-2);
+          </form>
+        </aside>
 
-            return (
-              <article
-                key={post.id}
-                className={`bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3 ${
-                  freshPostIds[post.id] ? 'community-item-pop' : ''
+        {/* Organized Feed Column */}
+        <div className="lg:col-span-8 flex flex-col min-w-0">
+          {/* Feed Filter & Search Toolbar */}
+          <div className="px-4 sm:px-5 py-3 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 shrink-0">
+              <button
+                type="button"
+                onClick={() => setFeedFilter('ALL')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors whitespace-nowrap ${
+                  feedFilter === 'ALL'
+                    ? 'bg-white text-[#071942] shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {/* Post Header */}
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-10 h-10 rounded-full bg-[#071942] text-amber-300 font-display font-bold text-xs flex items-center justify-center shrink-0">
-                      {getInitials(post.authorName)}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-display font-bold text-sm text-[#071942] truncate">
-                          {post.authorName}
-                        </span>
-                        {post.pinned && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700">
-                            <Pin className="w-3 h-3" />
-                            <span>{t('Imebandikwa', 'Pinned')}</span>
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs text-slate-500">
-                        {formatRelativeTime(post.createdAt, isSw)}
-                      </div>
-                    </div>
-                  </div>
+                {t('Mpya Zote', 'Latest')}
+              </button>
+              {pinnedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setFeedFilter('PINNED')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors whitespace-nowrap ${
+                    feedFilter === 'PINNED'
+                      ? 'bg-white text-[#071942] shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {t('Zilizobandikwa', 'Pinned')} ({pinnedCount})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setFeedFilter('POPULAR')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors whitespace-nowrap ${
+                  feedFilter === 'POPULAR'
+                    ? 'bg-white text-[#071942] shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {t('Maarufu', 'Popular')}
+              </button>
+            </div>
 
-                  {canModerate && staffAuthFetch && (
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => void handleTogglePin(post)}
-                        title={post.pinned ? 'Ondoa pini' : 'Bandika juu'}
-                        className={`p-2 rounded-lg border text-xs cursor-pointer transition-colors ${
-                          post.pinned
-                            ? 'bg-amber-50 border-amber-300 text-amber-800'
-                            : 'border-slate-200 text-slate-500 hover:bg-slate-50'
-                        }`}
-                      >
-                        <Pin className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeletePost(post.id)}
-                        title="Futa ujumbe"
-                        className="p-2 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs cursor-pointer transition-colors"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )}
-                </div>
+            <div className="relative flex-1 min-w-[160px] max-w-xs">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={feedSearch}
+                onChange={(e) => setFeedSearch(e.target.value)}
+                placeholder={t('Tafuta kwenye maoni...', 'Filter messages...')}
+                className="w-full h-9 pl-8 pr-3 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#071942]"
+              />
+            </div>
+          </div>
 
-                {/* Post Body */}
-                <p className="text-sm text-slate-800 leading-relaxed whitespace-pre-wrap break-words">
-                  {post.message}
-                </p>
+          {/* Discussions List */}
+          {loading ? (
+            <div className="p-8 text-center text-sm text-slate-500">
+              {t('Inapakia ukumbi wa wateja...', 'Loading community wall...')}
+            </div>
+          ) : filteredPosts.length === 0 ? (
+            <div className="p-8 sm:p-10 text-center space-y-2">
+              <MessageSquare className="w-8 h-8 text-slate-300 mx-auto" />
+              <p className="text-sm font-bold text-slate-700">
+                {feedSearch.trim()
+                  ? t('Hakuna ujumbe unaolingana na utafutaji wako.', 'No messages match your search.')
+                  : t('Kuwa wa kwanza kuanzisha mazungumzo hapa!', 'Be the first to start a conversation here!')}
+              </p>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                {t(
+                  'Maoni yako, maswali na uzoefu wako vinawasaidia wateja wengine wa AVALON.',
+                  'Your reviews, questions, and feedback help everyone in the AVALON community.'
+                )}
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="divide-y divide-slate-100 max-h-[540px] overflow-y-auto">
+                {visiblePosts.map((post) => {
+                  const isExpanded =
+                    Boolean(expandedPostIds[post.id]) || post.comments.length <= 2;
+                  const isReplyOpen = Boolean(replyOpenPostIds[post.id]);
+                  const visibleComments = isExpanded
+                    ? post.comments
+                    : post.comments.slice(-2);
 
-                {/* Reaction + Comment Action Row */}
-                <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void handleReact('POST', post.id, 'LIKE')}
-                      className={`min-h-[36px] px-3 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors tabular-nums ${
-                        post.viewerReaction === 'LIKE'
-                          ? 'bg-blue-50 border-blue-400 text-[#071942]'
-                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                  return (
+                    <article
+                      key={post.id}
+                      className={`px-4 sm:px-5 py-4 space-y-2.5 transition-colors hover:bg-slate-50/40 ${
+                        freshPostIds[post.id] ? 'community-item-pop bg-amber-50/30' : ''
                       }`}
                     >
-                      <ThumbsUp className="w-3.5 h-3.5" />
-                      <span>{t('Penda', 'Like')}</span>
-                      <span>{post.likesCount}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => void handleReact('POST', post.id, 'DISLIKE')}
-                      className={`min-h-[36px] px-3 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors tabular-nums ${
-                        post.viewerReaction === 'DISLIKE'
-                          ? 'bg-red-50 border-red-400 text-red-700'
-                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                      }`}
-                    >
-                      <ThumbsDown className="w-3.5 h-3.5" />
-                      <span>{t('Sipendi', 'Dislike')}</span>
-                      <span>{post.dislikesCount}</span>
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setExpandedPostIds((prev) => ({ ...prev, [post.id]: !isExpanded }))
-                    }
-                    className="min-h-[36px] px-3 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 inline-flex items-center gap-1.5 cursor-pointer tabular-nums"
-                  >
-                    <MessageSquare className="w-3.5 h-3.5" />
-                    <span>
-                      {post.comments.length} {t('Maoni', 'Comments')}
-                    </span>
-                    {post.comments.length > 2 &&
-                      (isExpanded ? (
-                        <ChevronUp className="w-3.5 h-3.5" />
-                      ) : (
-                        <ChevronDown className="w-3.5 h-3.5" />
-                      ))}
-                  </button>
-                </div>
-
-                {/* Comments Thread */}
-                <div className="bg-slate-50/90 rounded-xl p-3 space-y-2.5 border border-slate-100">
-                  {post.comments.length > 2 && !isExpanded && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedPostIds((prev) => ({ ...prev, [post.id]: true }))
-                      }
-                      className="text-xs font-bold text-[#071942] hover:underline cursor-pointer"
-                    >
-                      {t(
-                        `Onyesha maoni yote ${post.comments.length}...`,
-                        `View all ${post.comments.length} comments...`
-                      )}
-                    </button>
-                  )}
-
-                  {visibleComments.map((cmt) => (
-                    <div
-                      key={cmt.id}
-                      className={`bg-white rounded-xl border border-slate-200/80 px-3 py-2.5 space-y-1.5 ${
-                        freshCommentIds[cmt.id] ? 'community-item-pop' : ''
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="text-xs">
-                          <span className="font-bold text-[#071942]">{cmt.authorName}</span>
-                          <span className="text-slate-400 mx-1.5">&middot;</span>
-                          <span className="text-slate-500">
-                            {formatRelativeTime(cmt.createdAt, isSw)}
-                          </span>
+                      {/* Post Header */}
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-9 h-9 rounded-full bg-[#071942] text-amber-300 font-display font-bold text-xs flex items-center justify-center shrink-0">
+                            {getInitials(post.authorName)}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap text-xs">
+                              <span className="font-display font-bold text-sm text-[#071942] truncate">
+                                {post.authorName}
+                              </span>
+                              <span className="text-slate-300" aria-hidden="true">
+                                &middot;
+                              </span>
+                              <span className="text-slate-500">
+                                {formatRelativeTime(post.createdAt, isSw)}
+                              </span>
+                              {post.pinned && (
+                                <>
+                                  <span className="text-slate-300" aria-hidden="true">
+                                    &middot;
+                                  </span>
+                                  <span className="inline-flex items-center gap-1 font-bold text-amber-700">
+                                    <Pin className="w-3 h-3" />
+                                    <span>{t('Imebandikwa', 'Pinned')}</span>
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
                         </div>
+
                         {canModerate && staffAuthFetch && (
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteComment(post.id, cmt.id)}
-                            title="Futa maoni"
-                            className="text-red-500 hover:text-red-700 p-1 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                      <p className="text-xs sm:text-sm text-slate-800 whitespace-pre-wrap break-words">
-                        {cmt.message}
-                      </p>
-                      <div className="flex items-center gap-2 pt-0.5">
-                        <button
-                          type="button"
-                          onClick={() => void handleReact('COMMENT', cmt.id, 'LIKE')}
-                          className={`px-2 py-0.5 rounded text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer tabular-nums ${
-                            cmt.viewerReaction === 'LIKE'
-                              ? 'text-blue-700 bg-blue-50'
-                              : 'text-slate-500 hover:text-slate-800'
-                          }`}
-                        >
-                          <ThumbsUp className="w-3 h-3" />
-                          <span>{cmt.likesCount}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleReact('COMMENT', cmt.id, 'DISLIKE')}
-                          className={`px-2 py-0.5 rounded text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer tabular-nums ${
-                            cmt.viewerReaction === 'DISLIKE'
-                              ? 'text-red-700 bg-red-50'
-                              : 'text-slate-500 hover:text-slate-800'
-                          }`}
-                        >
-                          <ThumbsDown className="w-3 h-3" />
-                          <span>{cmt.dislikesCount}</span>
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-
-                  {/* Inline Comment Box with Emoji Picker */}
-                  <div className="relative space-y-1.5 pt-1">
-                    {/* Floating Emoji Burst Overlay for Comment Reply */}
-                    <div
-                      className="pointer-events-none absolute inset-x-0 top-0 h-0 overflow-visible z-20"
-                      aria-hidden="true"
-                    >
-                      {emojiBursts
-                        .filter((b) => b.target === `COMMENT_${post.id}`)
-                        .map((burst) => (
-                          <span
-                            key={burst.id}
-                            style={{ left: `${burst.offsetPct}%` }}
-                            className="emoji-float-burst absolute top-0 text-xl sm:text-2xl select-none"
-                          >
-                            {burst.emoji}
-                          </span>
-                        ))}
-                    </div>
-
-                    <form
-                      onSubmit={(e) => void handleSubmitComment(post.id, e)}
-                      className="flex items-center gap-2"
-                    >
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setOpenCommentEmojiPostId((prev) => (prev === post.id ? null : post.id))
-                        }
-                        aria-label={t('Chagua emoji kwa maoni', 'Add emoji to comment')}
-                        aria-expanded={openCommentEmojiPostId === post.id}
-                        className={`min-h-[38px] min-w-[38px] rounded-lg border flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
-                          openCommentEmojiPostId === post.id
-                            ? 'bg-amber-100 border-amber-400 text-[#071942]'
-                            : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
-                        }`}
-                      >
-                        <Smile className="w-4 h-4" />
-                      </button>
-                      <input
-                        type="text"
-                        value={commentDrafts[post.id] || ''}
-                        onChange={(e) =>
-                          setCommentDrafts((prev) => ({ ...prev, [post.id]: e.target.value }))
-                        }
-                        maxLength={400}
-                        placeholder={t('Andika maoni yako...', 'Write a comment...')}
-                        className="flex-1 min-w-0 h-9.5 px-3 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#071942]"
-                      />
-                      <button
-                        type="submit"
-                        disabled={Boolean(commentSubmitting[post.id])}
-                        className="min-h-[38px] px-3.5 rounded-lg bg-[#071942] hover:bg-[#0f2966] disabled:opacity-50 text-amber-400 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        <span>{t('Jibu', 'Reply')}</span>
-                      </button>
-                    </form>
-
-                    {openCommentEmojiPostId === post.id && (
-                      <div className="emoji-picker-pop grid grid-cols-8 gap-1 p-2 rounded-xl bg-white border border-slate-200 shadow-sm">
-                        {REPLY_EMOJIS.map((em) => {
-                          const key = `reply-${post.id}-${em}`;
-                          return (
+                          <div className="flex items-center gap-1 shrink-0">
                             <button
-                              key={em}
                               type="button"
-                              onClick={() => insertCommentEmoji(post.id, em, key)}
-                              aria-label={`Weka ${em}`}
-                              className={`min-h-[36px] rounded-lg hover:bg-slate-100 active:scale-95 text-lg flex items-center justify-center cursor-pointer transition-transform ${
-                                bouncingKey === key ? 'emoji-tap-bounce' : ''
+                              onClick={() => void handleTogglePin(post)}
+                              title={post.pinned ? 'Ondoa pini' : 'Bandika juu'}
+                              className={`p-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                                post.pinned
+                                  ? 'bg-amber-50 border-amber-300 text-amber-800'
+                                  : 'border-slate-200 text-slate-500 hover:bg-slate-50'
                               }`}
                             >
-                              {em}
+                              <Pin className="w-3.5 h-3.5" />
                             </button>
-                          );
-                        })}
+                            <button
+                              type="button"
+                              onClick={() => void handleDeletePost(post.id)}
+                              title="Futa ujumbe"
+                              className="p-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs cursor-pointer transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
                       </div>
+
+                      {/* Post Body */}
+                      <p className="text-sm text-slate-800 leading-relaxed whitespace-pre-wrap break-words pl-12">
+                        {post.message}
+                      </p>
+
+                      {/* Clean Action Bar */}
+                      <div className="pl-12 flex flex-wrap items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleReact('POST', post.id, 'LIKE')}
+                          className={`min-h-[32px] px-2.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors tabular-nums ${
+                            post.viewerReaction === 'LIKE'
+                              ? 'bg-blue-50 text-[#071942]'
+                              : 'text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          <ThumbsUp className="w-3.5 h-3.5" />
+                          <span>{post.likesCount}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => void handleReact('POST', post.id, 'DISLIKE')}
+                          className={`min-h-[32px] px-2.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors tabular-nums ${
+                            post.viewerReaction === 'DISLIKE'
+                              ? 'bg-red-50 text-red-700'
+                              : 'text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          <ThumbsDown className="w-3.5 h-3.5" />
+                          <span>{post.dislikesCount}</span>
+                        </button>
+
+                        {post.comments.length > 2 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedPostIds((prev) => ({ ...prev, [post.id]: !isExpanded }))
+                            }
+                            className="min-h-[32px] px-2.5 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 inline-flex items-center gap-1 cursor-pointer tabular-nums"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            <span>
+                              {isExpanded
+                                ? t('Ficha maoni', 'Hide')
+                                : t(`Maoni ${post.comments.length}`, `${post.comments.length} replies`)}
+                            </span>
+                            {isExpanded ? (
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReplyOpenPostIds((prev) => ({
+                              ...prev,
+                              [post.id]: !prev[post.id],
+                            }))
+                          }
+                          className={`min-h-[32px] px-2.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                            isReplyOpen
+                              ? 'bg-[#071942] text-amber-300'
+                              : 'text-[#071942] hover:bg-slate-100'
+                          }`}
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          <span>{t('Jibu', 'Reply')}</span>
+                          {post.comments.length > 0 && post.comments.length <= 2 && (
+                            <span className="font-mono tabular-nums text-[11px] opacity-75">
+                              ({post.comments.length})
+                            </span>
+                          )}
+                        </button>
+                      </div>
+
+                      {/* Clean Thread List & On-Demand Reply Box (No nested boxes!) */}
+                      {(post.comments.length > 0 || isReplyOpen) && (
+                        <div className="ml-6 sm:ml-12 bg-slate-50/90 rounded-xl px-3.5 py-2.5 space-y-2.5">
+                          {post.comments.length > 2 && !isExpanded && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedPostIds((prev) => ({ ...prev, [post.id]: true }))
+                              }
+                              className="text-xs font-bold text-[#071942] hover:underline cursor-pointer"
+                            >
+                              {t(
+                                `Onyesha maoni yote ${post.comments.length}...`,
+                                `View all ${post.comments.length} replies...`
+                              )}
+                            </button>
+                          )}
+
+                          {visibleComments.length > 0 && (
+                            <div className="divide-y divide-slate-200/70">
+                              {visibleComments.map((cmt) => (
+                                <div
+                                  key={cmt.id}
+                                  className={`py-2 first:pt-0 last:pb-0 space-y-1 ${
+                                    freshCommentIds[cmt.id] ? 'community-item-pop' : ''
+                                  }`}
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="text-xs">
+                                      <span className="font-bold text-[#071942]">
+                                        {cmt.authorName}
+                                      </span>
+                                      <span className="text-slate-400 mx-1.5">&middot;</span>
+                                      <span className="text-slate-500">
+                                        {formatRelativeTime(cmt.createdAt, isSw)}
+                                      </span>
+                                    </div>
+                                    {canModerate && staffAuthFetch && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleDeleteComment(post.id, cmt.id)
+                                        }
+                                        title="Futa maoni"
+                                        className="text-red-500 hover:text-red-700 p-0.5 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                  </div>
+                                  <p className="text-xs sm:text-sm text-slate-700 whitespace-pre-wrap break-words">
+                                    {cmt.message}
+                                  </p>
+                                  <div className="flex items-center gap-2 pt-0.5">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleReact('COMMENT', cmt.id, 'LIKE')
+                                      }
+                                      className={`px-1.5 py-0.5 rounded text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer tabular-nums ${
+                                        cmt.viewerReaction === 'LIKE'
+                                          ? 'text-blue-700 bg-blue-100/70'
+                                          : 'text-slate-500 hover:text-slate-800'
+                                      }`}
+                                    >
+                                      <ThumbsUp className="w-3 h-3" />
+                                      <span>{cmt.likesCount}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleReact('COMMENT', cmt.id, 'DISLIKE')
+                                      }
+                                      className={`px-1.5 py-0.5 rounded text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer tabular-nums ${
+                                        cmt.viewerReaction === 'DISLIKE'
+                                          ? 'text-red-700 bg-red-100/70'
+                                          : 'text-slate-500 hover:text-slate-800'
+                                      }`}
+                                    >
+                                      <ThumbsDown className="w-3 h-3" />
+                                      <span>{cmt.dislikesCount}</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {isReplyOpen && (
+                            <div className="relative space-y-1.5 pt-1 border-t border-slate-200/70">
+                              <div
+                                className="pointer-events-none absolute inset-x-0 top-0 h-0 overflow-visible z-20"
+                                aria-hidden="true"
+                              >
+                                {emojiBursts
+                                  .filter((b) => b.target === `COMMENT_${post.id}`)
+                                  .map((burst) => (
+                                    <span
+                                      key={burst.id}
+                                      style={{ left: `${burst.offsetPct}%` }}
+                                      className="emoji-float-burst absolute top-0 text-xl select-none"
+                                    >
+                                      {burst.emoji}
+                                    </span>
+                                  ))}
+                              </div>
+
+                              <form
+                                onSubmit={(e) => void handleSubmitComment(post.id, e)}
+                                className="flex items-center gap-2 pt-1.5"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setOpenCommentEmojiPostId((prev) =>
+                                      prev === post.id ? null : post.id
+                                    )
+                                  }
+                                  aria-label={t('Chagua emoji kwa maoni', 'Add emoji')}
+                                  className={`min-h-[36px] min-w-[36px] rounded-lg border flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
+                                    openCommentEmojiPostId === post.id
+                                      ? 'bg-amber-100 border-amber-400 text-[#071942]'
+                                      : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  <Smile className="w-4 h-4" />
+                                </button>
+                                <input
+                                  type="text"
+                                  value={commentDrafts[post.id] || ''}
+                                  onChange={(e) =>
+                                    setCommentDrafts((prev) => ({
+                                      ...prev,
+                                      [post.id]: e.target.value,
+                                    }))
+                                  }
+                                  maxLength={400}
+                                  placeholder={t('Andika jibu lako...', 'Write your reply...')}
+                                  className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#071942]"
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={Boolean(commentSubmitting[post.id])}
+                                  className="min-h-[36px] px-3.5 rounded-lg bg-[#071942] hover:bg-[#0f2966] disabled:opacity-50 text-amber-400 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                                >
+                                  <Send className="w-3.5 h-3.5" />
+                                  <span>{t('Tuma', 'Send')}</span>
+                                </button>
+                              </form>
+
+                              {openCommentEmojiPostId === post.id && (
+                                <div className="emoji-picker-pop grid grid-cols-8 gap-1 p-2 rounded-xl bg-white border border-slate-200 shadow-sm">
+                                  {REPLY_EMOJIS.map((em) => {
+                                    const key = `reply-${post.id}-${em}`;
+                                    return (
+                                      <button
+                                        key={em}
+                                        type="button"
+                                        onClick={() => insertCommentEmoji(post.id, em, key)}
+                                        aria-label={`Weka ${em}`}
+                                        className={`min-h-[34px] rounded-lg hover:bg-slate-100 active:scale-95 text-lg flex items-center justify-center cursor-pointer transition-transform ${
+                                          bouncingKey === key ? 'emoji-tap-bounce' : ''
+                                        }`}
+                                      >
+                                        {em}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+
+              {(hiddenCount > 0 || showAllPosts) && filteredPosts.length > DEFAULT_VISIBLE && (
+                <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 text-center">
+                  <button
+                    type="button"
+                    onClick={() => setShowAllPosts((prev) => !prev)}
+                    className="text-xs font-bold text-[#071942] hover:underline inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <span>
+                      {showAllPosts
+                        ? t('Punguza Orodha', 'Show Fewer')
+                        : t(
+                            `Onyesha Mijadala Mingine ${hiddenCount}`,
+                            `Show ${hiddenCount} More Discussions`
+                          )}
+                    </span>
+                    {showAllPosts ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
                     )}
-                  </div>
+                  </button>
                 </div>
-              </article>
-            );
-          })}
+              )}
+            </>
+          )}
         </div>
-      )}
+      </div>
     </section>
   );
 };
