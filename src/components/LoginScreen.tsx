@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Cloud,
   Eye,
+  Fingerprint,
   Globe,
   LockKeyhole,
   Mail,
@@ -24,6 +25,7 @@ import { DEMO_USERS } from '../data/demoData';
 import { auth, signInWithGoogle, signOutFirebase } from '../firebase';
 import { LanguageToggle, useLanguage } from '../i18n';
 import { loadCloudVaultFromFirestore } from '../services/cloudVault';
+import { signInWithFingerprintPasskey } from '../utils/webauthnClient';
 import type { UserAccount } from '../types';
 import { BrandMark } from './BrandMark';
 import {
@@ -91,6 +93,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [cloudNotice, setCloudNotice] = useState<string | null>(null);
   const [isGoogleAuthBusy, setIsGoogleAuthBusy] = useState(false);
+  const [isBiometricBusy, setIsBiometricBusy] = useState(false);
 
   const [viewMode, setViewMode] = useState<'PORTAL' | 'COMPANY'>(() => {
     if (typeof window !== 'undefined') {
@@ -534,6 +537,36 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setMfaCode('');
     setMfaRequired(false);
     void performLogin(user.email, code);
+  };
+
+  const handleFingerprintSignIn = async () => {
+    if (isOffline) {
+      setError(
+        t(
+          'Unahitaji intaneti mara ya kwanza kuthibitisha Fingerprint kwenye server.',
+          'Internet connection is required to verify biometric sign-in.'
+        )
+      );
+      return;
+    }
+    setError(null);
+    setCloudNotice(null);
+    setIsBiometricBusy(true);
+    try {
+      const result = await signInWithFingerprintPasskey(email);
+      onLoginSuccess({ token: result.token, user: result.user });
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t(
+              'Imeshindikana kuingia kwa Fingerprint.',
+              'Fingerprint sign-in failed.'
+            )
+      );
+    } finally {
+      setIsBiometricBusy(false);
+    }
   };
 
   const handleGoogleCloudSignIn = async () => {
@@ -1115,7 +1148,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
                 <button
                   type="submit"
-                  disabled={isSubmitting || isGoogleAuthBusy}
+                  disabled={isSubmitting || isGoogleAuthBusy || isBiometricBusy}
                   className="w-full min-h-[48px] bg-gradient-to-r from-royal-950 via-royal-900 to-royal-950 hover:from-royal-900 hover:to-royal-800 border border-amber-400/40 text-amber-300 font-extrabold text-sm rounded-xl px-5 py-3 flex items-center justify-center gap-2 shadow-md shadow-royal-950/20 transition-all cursor-pointer disabled:opacity-60 active:scale-98"
                 >
                   <span>
@@ -1125,6 +1158,23 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   </span>
                   <ArrowRight className="w-4 h-4 text-amber-400" />
                 </button>
+
+                {/* Biometric Fingerprint / Face ID Sign-In */}
+                {!isOffline && (
+                  <button
+                    type="button"
+                    disabled={isSubmitting || isGoogleAuthBusy || isBiometricBusy}
+                    onClick={() => void handleFingerprintSignIn()}
+                    className="w-full min-h-[46px] bg-gradient-to-r from-amber-400 via-amber-300 to-amber-400 hover:from-amber-300 hover:to-amber-200 text-royal-950 font-extrabold text-sm rounded-xl px-4 py-2.5 flex items-center justify-center gap-2.5 shadow-sm transition-all cursor-pointer disabled:opacity-60 active:scale-98"
+                  >
+                    <Fingerprint className={`w-5 h-5 shrink-0 ${isBiometricBusy ? 'animate-pulse' : ''}`} />
+                    <span>
+                      {isBiometricBusy
+                        ? t('Weka Kidole Kwenye Kihisi...', 'Touch Fingerprint Sensor...')
+                        : t('Ingia kwa Fingerprint / Face ID', 'Sign In with Fingerprint / Face ID')}
+                    </span>
+                  </button>
+                )}
 
                 {/* Firebase Google Cloud Owner Persistence & 1-Click Restore */}
                 {!isOffline && (
@@ -1137,7 +1187,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     )}
                     <button
                       type="button"
-                      disabled={isSubmitting || isGoogleAuthBusy}
+                      disabled={isSubmitting || isGoogleAuthBusy || isBiometricBusy}
                       onClick={() => void handleGoogleCloudSignIn()}
                       className="w-full min-h-[46px] bg-white hover:bg-slate-50 border border-slate-300 text-royal-950 font-semibold text-sm rounded-xl px-4 py-2.5 flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-xs"
                     >

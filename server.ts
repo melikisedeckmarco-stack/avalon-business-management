@@ -10,11 +10,14 @@ import {
   appendMoneyAuditDirect,
   archiveOperationalLogsBefore,
   closeDb,
+  consumeWebAuthnChallenge,
   countNonDemoOwners,
   deleteStoredUser,
+  deleteUserWebAuthnCredential,
   exportStoredUsersWithMfa,
   findAuthSessionBySid,
   findStoredUserById,
+  findWebAuthnCredentialById,
   getBackupHistoryById,
   getBranchAndBusinessNamesLight,
   getBusinessState,
@@ -26,6 +29,7 @@ import {
   isPathWithinRoot,
   listHotspotPlans,
   listUserAuthSessions,
+  listUserWebAuthnCredentials,
   pingDatabase,
   freshStartWorkspace,
   isDemoWorkspacePurged,
@@ -36,7 +40,10 @@ import {
   revokeAuthSessionBySid,
   saveBusinessState,
   saveMoneyState,
+  saveWebAuthnChallenge,
+  saveWebAuthnCredential,
   SEEDED_DEMO_USER_IDS,
+  updateWebAuthnCredentialSignCount,
   upsertStoredUser,
   withDbTransaction,
   type StoredUserWithMfa,
@@ -70,6 +77,11 @@ import {
   verifyUserAccessCode,
   verifyUserMfaChallenge,
 } from './src/server/authSecurity.ts';
+import {
+  resolveWebAuthnContext,
+  verifyWebAuthnAssertion,
+  verifyWebAuthnRegistration,
+} from './src/server/webauthn.ts';
 import {
   createDatabaseBackup,
   getBackupScheduleSummary,
@@ -1735,6 +1747,419 @@ async function startServer() {
       return;
     }
     res.json({ ok: true });
+  });
+
+  // WebAuthn Biometric Passkeys (Fingerprint / Face ID / Windows Hello)
+  app.get('/api/auth/webauthn/credentials', requireAuth, (req: AuthedRequest, res) => {
+    const creds = listUserWebAuthnCredentials(req.authUser!.id).map((c) => ({
+      credentialId: c.credentialId,
+      deviceLabel: c.deviceLabel,
+      transports: c.transports,
+      createdAt: c.createdAt,
+      lastUsedAt: c.lastUsedAt,
+    }));
+    res.json({ credentials: creds });
+  });
+
+  app.delete('/api/auth/webauthn/credentials/:credentialId', requireAuth, (req: AuthedRequest, res) => {
+    const credentialId = asStr(req.params.credentialId).trim();
+    if (!credentialId) {
+      res.status(400).json({ error: 'Credential ID is required.' });
+      return;
+    }
+    const deleted = deleteUserWebAuthnCredential(req.authUser!.id, credentialId);
+    if (!deleted) {
+      res.status(404).json({ error: 'Biometric credential not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/webauthn/register/options', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    const ctx = resolveWebAuthnContext({
+      originHeader: req.headers.origin,
+      hostHeader: req.headers.host,
+      forwardedHostHeader: req.headers['x-forwarded-host'],
+      trustProxy,
+      isHttps: isHttpsRequest(req),
+    });
+    const challenge = crypto.randomBytes(32).toString('base64url');
+    saveWebAuthnChallenge({
+      challenge,
+      purpose: 'REGISTER',
+      userId: actor.id,
+      rpId: ctx.rpId,
+    });
+    const existing = listUserWebAuthnCredentials(actor.id);
+    res.json({
+      options: {
+        rp: {
+          name: 'AVALON BUSINESS SYSTEM',
+          id: ctx.rpId,
+        },
+        user: {
+          id: Buffer.from(actor.id, 'utf8').toString('base64url'),
+          name: actor.email || actor.username || actor.id,
+          displayName: actor.name,
+        },
+        challenge,
+        pubKeyCredParams: [
+          { type: 'public-key', alg: -7 },
+          { type: 'public-key', alg: -257 },
+        ],
+        timeout: 60000,
+        attestation: 'none',
+        authenticatorSelection: {
+          authenticatorAttachment: 'platform',
+          residentKey: 'preferred',
+          requireResidentKey: false,
+          userVerification: 'required',
+        },
+        excludeCredentials: existing.map((c) => ({
+          id: c.credentialId,
+          type: 'public-key',
+          transports: c.transports.length > 0 ? c.transports : ['internal'],
+        })),
+      },
+    });
+  });
+
+  app.post('/api/auth/webauthn/register/verify', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      credentialId?: unknown;
+      rawId?: unknown;
+      clientDataJSON?: unknown;
+      attestationObject?: unknown;
+      transports?: unknown;
+      deviceLabel?: unknown;
+    };
+    const clientDataJsonB64 = asStr(body.clientDataJSON).trim();
+    const attestationObjectB64 = asStr(body.attestationObject).trim();
+    const rawIdB64 = asStr(body.rawId || body.credentialId).trim();
+    if (!clientDataJsonB64 || !attestationObjectB64 || !rawIdB64) {
+      res.status(400).json({ error: 'Incomplete WebAuthn registration payload.' });
+      return;
+    }
+
+    let challengeB64 = '';
+    try {
+      const parsedClient = JSON.parse(
+        Buffer.from(clientDataJsonB64, 'base64url').toString('utf8')
+      ) as { challenge?: unknown };
+      challengeB64 = asStr(parsedClient.challenge).trim();
+    } catch {
+      res.status(400).json({ error: 'Invalid WebAuthn clientDataJSON.' });
+      return;
+    }
+
+    const challengeRec = consumeWebAuthnChallenge(challengeB64, 'REGISTER');
+    if (!challengeRec || challengeRec.userId !== actor.id) {
+      res.status(400).json({ error: 'Biometric registration session expired. Please try again.' });
+      return;
+    }
+
+    const ctx = resolveWebAuthnContext({
+      originHeader: req.headers.origin,
+      hostHeader: req.headers.host,
+      forwardedHostHeader: req.headers['x-forwarded-host'],
+      trustProxy,
+      isHttps: isHttpsRequest(req),
+    });
+
+    try {
+      const verified = verifyWebAuthnRegistration({
+        credentialIdB64: asStr(body.credentialId).trim() || rawIdB64,
+        rawIdB64,
+        clientDataJsonB64,
+        attestationObjectB64,
+        expectedChallenge: challengeRec.challenge,
+        expectedRpId: challengeRec.rpId,
+        expectedOrigins: ctx.expectedOrigins,
+      });
+
+      const uaLabel = parseDeviceLabelFromUserAgent(req.headers['user-agent']);
+      const customLabel = asStr(body.deviceLabel).trim();
+      const transports = Array.isArray(body.transports)
+        ? body.transports.filter((t): t is string => typeof t === 'string')
+        : ['internal'];
+
+      const saved = saveWebAuthnCredential({
+        credentialId: verified.credentialId,
+        userId: actor.id,
+        publicKeySpkiB64: verified.publicKeySpkiB64,
+        alg: verified.alg,
+        signCount: verified.signCount,
+        deviceLabel: customLabel || `${uaLabel} · Fingerprint`,
+        transports,
+      });
+
+      if (hasMoneyModuleAccess(actor)) {
+        withDbTransaction(() => {
+          const state = getMoneyState();
+          appendMoneyAudit(state, {
+            userId: actor.id,
+            userName: actor.name,
+            userRole: actor.role,
+            branchId: actor.branchId || 'ALL',
+            deviceId: req.authDeviceId || actor.deviceId,
+            action: 'LOGIN',
+            summary: `Registered biometric Fingerprint/Passkey on ${saved.deviceLabel}`,
+            severity: 'INFO',
+          });
+          saveMoneyState(state);
+        });
+      }
+
+      res.json({
+        ok: true,
+        credential: {
+          credentialId: saved.credentialId,
+          deviceLabel: saved.deviceLabel,
+          transports: saved.transports,
+          createdAt: saved.createdAt,
+          lastUsedAt: saved.lastUsedAt,
+        },
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Biometric registration verification failed.',
+      });
+    }
+  });
+
+  app.post('/api/auth/webauthn/login/options', (req, res) => {
+    const csrf = validateCsrfRequest({
+      method: 'POST',
+      originHeader: req.headers.origin,
+      refererHeader: req.headers.referer,
+      hostHeader: req.headers.host,
+      forwardedHostHeader: req.headers['x-forwarded-host'],
+      trustProxy,
+      isHttps: isHttpsRequest(req),
+      requireOriginForBrowser: false,
+      requireCustomHeader: false,
+    });
+    if (!csrf.valid) {
+      res.status(403).json({ error: csrf.reason || 'Invalid request origin.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      email?: unknown;
+    };
+    const emailQuery = asStr(body.email).trim().toLowerCase();
+    let allowCredentials: Array<{ id: string; type: 'public-key'; transports?: string[] }> = [];
+    let targetUserId: string | null = null;
+
+    if (emailQuery) {
+      const found = getStoredUsers().find(
+        (u) =>
+          u.profile.email.toLowerCase() === emailQuery ||
+          (u.profile.username && u.profile.username.toLowerCase() === emailQuery)
+      );
+      if (found) {
+        const creds = listUserWebAuthnCredentials(found.profile.id);
+        if (creds.length === 0) {
+          res.status(404).json({
+            error:
+              'Akaunti hii haijasajiliwa Fingerprint/Face ID bado. Ingia kwanza kwa namba ya siri au Google kisha sajili kwenye Vifaa Vyangu & Usalama.',
+          });
+          return;
+        }
+        targetUserId = found.profile.id;
+        allowCredentials = creds.map((c) => ({
+          id: c.credentialId,
+          type: 'public-key',
+          transports: c.transports.length > 0 ? c.transports : ['internal'],
+        }));
+      }
+    }
+
+    const ctx = resolveWebAuthnContext({
+      originHeader: req.headers.origin,
+      hostHeader: req.headers.host,
+      forwardedHostHeader: req.headers['x-forwarded-host'],
+      trustProxy,
+      isHttps: isHttpsRequest(req),
+    });
+    const challenge = crypto.randomBytes(32).toString('base64url');
+    saveWebAuthnChallenge({
+      challenge,
+      purpose: 'LOGIN',
+      userId: targetUserId,
+      rpId: ctx.rpId,
+    });
+
+    res.json({
+      options: {
+        challenge,
+        rpId: ctx.rpId,
+        timeout: 60000,
+        userVerification: 'required',
+        ...(allowCredentials.length > 0 ? { allowCredentials } : {}),
+      },
+    });
+  });
+
+  app.post('/api/auth/webauthn/login/verify', (req, res) => {
+    const csrf = validateCsrfRequest({
+      method: 'POST',
+      originHeader: req.headers.origin,
+      refererHeader: req.headers.referer,
+      hostHeader: req.headers.host,
+      forwardedHostHeader: req.headers['x-forwarded-host'],
+      trustProxy,
+      isHttps: isHttpsRequest(req),
+      requireOriginForBrowser: false,
+      requireCustomHeader: false,
+    });
+    if (!csrf.valid) {
+      res.status(403).json({ error: csrf.reason || 'Invalid request origin.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      credentialId?: unknown;
+      rawId?: unknown;
+      clientDataJSON?: unknown;
+      authenticatorData?: unknown;
+      signature?: unknown;
+    };
+    const credentialId = asStr(body.rawId || body.credentialId).trim();
+    const clientDataJsonB64 = asStr(body.clientDataJSON).trim();
+    const authenticatorDataB64 = asStr(body.authenticatorData).trim();
+    const signatureB64 = asStr(body.signature).trim();
+
+    if (!credentialId || !clientDataJsonB64 || !authenticatorDataB64 || !signatureB64) {
+      res.status(400).json({ error: 'Incomplete biometric sign-in payload.' });
+      return;
+    }
+
+    let challengeB64 = '';
+    try {
+      const parsedClient = JSON.parse(
+        Buffer.from(clientDataJsonB64, 'base64url').toString('utf8')
+      ) as { challenge?: unknown };
+      challengeB64 = asStr(parsedClient.challenge).trim();
+    } catch {
+      res.status(400).json({ error: 'Invalid WebAuthn clientDataJSON.' });
+      return;
+    }
+
+    const challengeRec = consumeWebAuthnChallenge(challengeB64, 'LOGIN');
+    if (!challengeRec) {
+      res.status(401).json({ error: 'Biometric login challenge expired. Please try again.' });
+      return;
+    }
+
+    const cred = findWebAuthnCredentialById(credentialId);
+    if (!cred || (challengeRec.userId && cred.userId !== challengeRec.userId)) {
+      res.status(401).json({
+        error:
+          'Fingerprint hii haijasajiliwa kwenye server. Ingia kwa namba ya siri kwanza kisha sajili kifaa chako.',
+      });
+      return;
+    }
+
+    const found = findStoredUserById(cred.userId);
+    if (!found || found.profile.active === false) {
+      res.status(401).json({ error: 'Employee account is inactive or no longer exists.' });
+      return;
+    }
+    if (found.isDemoAccount && (!isDemoLoginAllowed() || isDemoWorkspacePurged())) {
+      res.status(403).json({
+        error: 'Demo credentials are disabled in production.',
+      });
+      return;
+    }
+
+    const clientIp = resolveClientIp(req);
+    const devCtx = resolveSanitizedDeviceContext(
+      req.headers as Record<string, unknown>,
+      found.profile.deviceId
+    );
+    const rateDeviceId = devCtx.hasClientDeviceId ? devCtx.deviceId : undefined;
+    const gate = checkLoginAllowed(found.profile.email.toLowerCase(), clientIp, rateDeviceId);
+    if (!gate.allowed) {
+      res.status(gate.statusCode || 429).json({
+        error: gate.error || 'Too many failed sign-in attempts.',
+      });
+      return;
+    }
+
+    const ctx = resolveWebAuthnContext({
+      originHeader: req.headers.origin,
+      hostHeader: req.headers.host,
+      forwardedHostHeader: req.headers['x-forwarded-host'],
+      trustProxy,
+      isHttps: isHttpsRequest(req),
+    });
+
+    try {
+      const verified = verifyWebAuthnAssertion({
+        clientDataJsonB64,
+        authenticatorDataB64,
+        signatureB64,
+        publicKeySpkiB64: cred.publicKeySpkiB64,
+        storedSignCount: cred.signCount,
+        expectedChallenge: challengeRec.challenge,
+        expectedRpId: challengeRec.rpId,
+        expectedOrigins: ctx.expectedOrigins,
+      });
+
+      updateWebAuthnCredentialSignCount(cred.credentialId, verified.newSignCount);
+      clearAccountLockout(found.profile.email.toLowerCase(), clientIp, rateDeviceId);
+
+      const sessionDeviceId = devCtx.hasClientDeviceId
+        ? devCtx.deviceId
+        : found.profile.deviceId;
+      const { token, sid, deviceId, expiresAtMs } = signSessionToken(found.profile, {
+        deviceId: sessionDeviceId,
+        deviceLabel: devCtx.deviceLabel,
+        ipAddress: clientIp,
+      });
+
+      const dataSourceMode = withDbTransaction(() => {
+        const state = getMoneyState();
+        if (hasMoneyModuleAccess(found.profile)) {
+          appendMoneyAudit(state, {
+            userId: found.profile.id,
+            userName: found.profile.name,
+            userRole: found.profile.role,
+            branchId: found.profile.branchId || 'ALL',
+            deviceId,
+            action: 'LOGIN',
+            summary: `Authenticated via Biometric Fingerprint/Passkey (${cred.deviceLabel}) on ${devCtx.deviceLabel}`,
+            severity: 'INFO',
+          });
+          saveMoneyState(state);
+        }
+        return state.dataSourceMode;
+      });
+
+      res.setHeader(
+        'Set-Cookie',
+        buildSessionCookieHeader(token, expiresAtMs, {
+          secure: isHttpsRequest(req),
+        })
+      );
+      res.json({
+        token,
+        sessionId: sid,
+        deviceId,
+        expiresAt: new Date(expiresAtMs).toISOString(),
+        user: found.profile,
+        mfaEnabled: getUserMfaStatus(found.profile.id).mfaEnabled,
+        dataSourceMode,
+      });
+    } catch (err) {
+      recordFailedLoginAttempt(found.profile.email.toLowerCase(), clientIp, rateDeviceId);
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Biometric authentication failed.',
+      });
+    }
   });
 
   // Stage 3F-1D: Unified Staff Management (Money Services, Business, Both, Auditor)

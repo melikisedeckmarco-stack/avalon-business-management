@@ -149,6 +149,27 @@ export interface LoginAttemptRecord {
   lockedUntil: number;
 }
 
+export interface WebAuthnCredentialRecord {
+  credentialId: string;
+  userId: string;
+  publicKeySpkiB64: string;
+  alg: number;
+  signCount: number;
+  deviceLabel: string;
+  transports: string[];
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+export interface WebAuthnChallengeRecord {
+  challenge: string;
+  purpose: 'REGISTER' | 'LOGIN';
+  userId: string | null;
+  rpId: string;
+  expiresAt: number;
+  createdAt: string;
+}
+
 export interface BackupHistoryRecord {
   id: string;
   createdAt: string;
@@ -2109,6 +2130,50 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied027 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('027_webauthn_biometric_passkeys');
+  if (!applied027) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS webauthn_credentials (
+          credential_id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          public_key_spki_b64 TEXT NOT NULL,
+          alg INTEGER NOT NULL,
+          sign_count INTEGER NOT NULL DEFAULT 0,
+          device_label TEXT NOT NULL DEFAULT '',
+          transports_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL,
+          last_used_at TEXT,
+          FOREIGN KEY(user_id) REFERENCES app_users(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_webauthn_credentials_user
+          ON webauthn_credentials(user_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS webauthn_challenges (
+          challenge TEXT PRIMARY KEY,
+          purpose TEXT NOT NULL,
+          user_id TEXT,
+          rp_id TEXT NOT NULL,
+          expires_at INTEGER NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_webauthn_challenges_exp
+          ON webauthn_challenges(expires_at);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('027_webauthn_biometric_passkeys', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -3385,6 +3450,223 @@ export function purgeExpiredAuthSessions(nowMs = Date.now()): number {
     .prepare(`DELETE FROM auth_sessions WHERE expires_at < ?`)
     .run(nowMs);
   return Number(res.changes || 0);
+}
+
+export function saveWebAuthnChallenge(params: {
+  challenge: string;
+  purpose: 'REGISTER' | 'LOGIN';
+  userId?: string | null;
+  rpId: string;
+  ttlMs?: number;
+}): WebAuthnChallengeRecord {
+  const db = ensureDb();
+  const nowMs = Date.now();
+  db.prepare(`DELETE FROM webauthn_challenges WHERE expires_at <= ?`).run(nowMs);
+  const createdAt = new Date(nowMs).toISOString();
+  const expiresAt = nowMs + (params.ttlMs ?? 5 * 60_000);
+  db.prepare(`
+    INSERT OR REPLACE INTO webauthn_challenges (
+      challenge, purpose, user_id, rp_id, expires_at, created_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(
+    params.challenge,
+    params.purpose,
+    params.userId ?? null,
+    params.rpId,
+    expiresAt,
+    createdAt
+  );
+  return {
+    challenge: params.challenge,
+    purpose: params.purpose,
+    userId: params.userId ?? null,
+    rpId: params.rpId,
+    expiresAt,
+    createdAt,
+  };
+}
+
+export function consumeWebAuthnChallenge(
+  challenge: string,
+  purpose: 'REGISTER' | 'LOGIN'
+): WebAuthnChallengeRecord | null {
+  const db = ensureDb();
+  const nowMs = Date.now();
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const row = db
+      .prepare(
+        `SELECT challenge, purpose, user_id, rp_id, expires_at, created_at FROM webauthn_challenges WHERE challenge = ? AND purpose = ?`
+      )
+      .get(challenge, purpose) as
+      | {
+          challenge: string;
+          purpose: 'REGISTER' | 'LOGIN';
+          user_id: string | null;
+          rp_id: string;
+          expires_at: number;
+          created_at: string;
+        }
+      | undefined;
+    db.prepare(`DELETE FROM webauthn_challenges WHERE challenge = ?`).run(challenge);
+    db.exec('COMMIT;');
+    if (!row || row.expires_at <= nowMs) return null;
+    return {
+      challenge: row.challenge,
+      purpose: row.purpose,
+      userId: row.user_id,
+      rpId: row.rp_id,
+      expiresAt: row.expires_at,
+      createdAt: row.created_at,
+    };
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+}
+
+function mapWebAuthnCredentialRow(row: {
+  credential_id: string;
+  user_id: string;
+  public_key_spki_b64: string;
+  alg: number;
+  sign_count: number;
+  device_label: string;
+  transports_json: string;
+  created_at: string;
+  last_used_at: string | null;
+}): WebAuthnCredentialRecord {
+  let transports: string[] = [];
+  try {
+    const parsed = JSON.parse(row.transports_json);
+    if (Array.isArray(parsed)) {
+      transports = parsed.filter((t): t is string => typeof t === 'string');
+    }
+  } catch {
+    transports = [];
+  }
+  return {
+    credentialId: row.credential_id,
+    userId: row.user_id,
+    publicKeySpkiB64: row.public_key_spki_b64,
+    alg: row.alg,
+    signCount: row.sign_count,
+    deviceLabel: row.device_label,
+    transports,
+    createdAt: row.created_at,
+    lastUsedAt: row.last_used_at,
+  };
+}
+
+export function saveWebAuthnCredential(params: {
+  credentialId: string;
+  userId: string;
+  publicKeySpkiB64: string;
+  alg: number;
+  signCount: number;
+  deviceLabel: string;
+  transports?: string[];
+}): WebAuthnCredentialRecord {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  const cleanLabel = sanitizeDeviceLabelForStorage(params.deviceLabel || 'Biometric Passkey');
+  const transports = Array.isArray(params.transports)
+    ? params.transports.filter((t): t is string => typeof t === 'string').slice(0, 8)
+    : [];
+  db.prepare(`
+    INSERT OR REPLACE INTO webauthn_credentials (
+      credential_id, user_id, public_key_spki_b64, alg, sign_count,
+      device_label, transports_json, created_at, last_used_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+  `).run(
+    params.credentialId,
+    params.userId,
+    params.publicKeySpkiB64,
+    params.alg,
+    Math.max(0, Math.floor(params.signCount)),
+    cleanLabel,
+    JSON.stringify(transports),
+    nowIso
+  );
+  return {
+    credentialId: params.credentialId,
+    userId: params.userId,
+    publicKeySpkiB64: params.publicKeySpkiB64,
+    alg: params.alg,
+    signCount: Math.max(0, Math.floor(params.signCount)),
+    deviceLabel: cleanLabel,
+    transports,
+    createdAt: nowIso,
+    lastUsedAt: null,
+  };
+}
+
+export function listUserWebAuthnCredentials(userId: string): WebAuthnCredentialRecord[] {
+  const db = ensureDb();
+  const rows = db
+    .prepare(
+      `SELECT credential_id, user_id, public_key_spki_b64, alg, sign_count, device_label, transports_json, created_at, last_used_at FROM webauthn_credentials WHERE user_id = ? ORDER BY created_at DESC`
+    )
+    .all(userId) as Array<{
+    credential_id: string;
+    user_id: string;
+    public_key_spki_b64: string;
+    alg: number;
+    sign_count: number;
+    device_label: string;
+    transports_json: string;
+    created_at: string;
+    last_used_at: string | null;
+  }>;
+  return rows.map(mapWebAuthnCredentialRow);
+}
+
+export function findWebAuthnCredentialById(
+  credentialId: string
+): WebAuthnCredentialRecord | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(
+      `SELECT credential_id, user_id, public_key_spki_b64, alg, sign_count, device_label, transports_json, created_at, last_used_at FROM webauthn_credentials WHERE credential_id = ?`
+    )
+    .get(credentialId) as
+    | {
+        credential_id: string;
+        user_id: string;
+        public_key_spki_b64: string;
+        alg: number;
+        sign_count: number;
+        device_label: string;
+        transports_json: string;
+        created_at: string;
+        last_used_at: string | null;
+      }
+    | undefined;
+  return row ? mapWebAuthnCredentialRow(row) : null;
+}
+
+export function updateWebAuthnCredentialSignCount(
+  credentialId: string,
+  signCount: number
+): void {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `UPDATE webauthn_credentials SET sign_count = ?, last_used_at = ? WHERE credential_id = ?`
+  ).run(Math.max(0, Math.floor(signCount)), nowIso, credentialId);
+}
+
+export function deleteUserWebAuthnCredential(
+  userId: string,
+  credentialId: string
+): boolean {
+  const db = ensureDb();
+  const res = db
+    .prepare(`DELETE FROM webauthn_credentials WHERE credential_id = ? AND user_id = ?`)
+    .run(credentialId, userId);
+  return Number(res.changes || 0) > 0;
 }
 
 export function getLoginAttemptRecord(attemptKey: string): LoginAttemptRecord | null {

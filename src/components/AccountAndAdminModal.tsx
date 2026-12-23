@@ -9,6 +9,7 @@ import {
   Database,
   Download,
   ExternalLink,
+  Fingerprint,
   KeyRound,
   Laptop,
   LockKeyhole,
@@ -44,6 +45,12 @@ import type {
 } from '../hooks/useDevicePresence.ts';
 import { formatDateTime } from '../utils/formatters.ts';
 import { useLanguage } from '../i18n.tsx';
+import {
+  isPlatformBiometricAvailable,
+  isWebAuthnSupported,
+  registerFingerprintPasskey,
+  type RegisteredBiometricCredential,
+} from '../utils/webauthnClient.ts';
 
 async function fileToCompressedAvatarDataUrl(file: File): Promise<string> {
   if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type)) {
@@ -263,6 +270,12 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   const [sendingAlarm, setSendingAlarm] = useState(false);
   const [cancellingAlarmId, setCancellingAlarmId] = useState<string | null>(null);
 
+  // WebAuthn Fingerprint / Biometrics
+  const [biometricCreds, setBiometricCreds] = useState<RegisteredBiometricCredential[]>([]);
+  const [biometricSupported, setBiometricSupported] = useState<boolean>(() => isWebAuthnSupported());
+  const [biometricDeviceLabel, setBiometricDeviceLabel] = useState('');
+  const [registeringBiometric, setRegisteringBiometric] = useState(false);
+
   // Unified Staff Management (seed immediately from cached parent list for zero-wait mobile load)
   const [staffList, setStaffList] = useState<StaffRecord[]>(() => initialStaffAccounts || []);
   const [showStaffForm, setShowStaffForm] = useState(false);
@@ -315,10 +328,13 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   const loadMySessions = useCallback(async () => {
     setLoading(true);
     try {
-      const [sessRes, mfaRes] = await Promise.all([
+      const [sessRes, mfaRes, bioRes, platformAvail] = await Promise.all([
         authFetch('/api/auth/sessions'),
         authFetch('/api/auth/mfa/status'),
+        authFetch('/api/auth/webauthn/credentials').catch(() => null),
+        isPlatformBiometricAvailable(),
       ]);
+      setBiometricSupported(isWebAuthnSupported() && platformAvail);
       if (sessRes.ok) {
         const data = (await sessRes.json()) as { sessions?: AuthSessionRecord[] };
         setMySessions(data.sessions || []);
@@ -326,6 +342,12 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
       if (mfaRes.ok) {
         const mfaData = (await mfaRes.json()) as { mfaEnabled?: boolean };
         setMfaEnabled(Boolean(mfaData.mfaEnabled));
+      }
+      if (bioRes && bioRes.ok) {
+        const bioData = (await bioRes.json()) as {
+          credentials?: RegisteredBiometricCredential[];
+        };
+        setBiometricCreds(bioData.credentials || []);
       }
     } finally {
       setLoading(false);
@@ -868,6 +890,60 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
       setFeedback({
         type: 'ok',
         text: t('Ulinzi wa hatua mbili (MFA) umewashwa.', 'Two-factor authentication enabled.'),
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRegisterBiometric = async () => {
+    if (registeringBiometric) return;
+    setRegisteringBiometric(true);
+    setFeedback(null);
+    try {
+      const saved = await registerFingerprintPasskey(authFetch, biometricDeviceLabel);
+      setBiometricCreds((prev) => [saved, ...prev.filter((c) => c.credentialId !== saved.credentialId)]);
+      setBiometricDeviceLabel('');
+      setFeedback({
+        type: 'ok',
+        text: t(
+          `Fingerprint / Biometrics imesajiliwa kwa mafanikio (${saved.deviceLabel}). Sasa unaweza kuingia AVALON kwa kidole moja kwa moja!`,
+          `Fingerprint / Biometrics registered (${saved.deviceLabel}). You can now sign in with one touch!`
+        ),
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : t('Imeshindwa kusajili Fingerprint.', 'Could not register Fingerprint.'),
+      });
+    } finally {
+      setRegisteringBiometric(false);
+    }
+  };
+
+  const handleDeleteBiometric = async (credentialId: string) => {
+    if (submitting) return;
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch(
+        `/api/auth/webauthn/credentials/${encodeURIComponent(credentialId)}`,
+        { method: 'DELETE' }
+      );
+      if (!res.ok) {
+        setFeedback({
+          type: 'err',
+          text: t('Imeshindwa kuondoa kifaa cha Fingerprint.', 'Could not remove biometric credential.'),
+        });
+        return;
+      }
+      setBiometricCreds((prev) => prev.filter((c) => c.credentialId !== credentialId));
+      setFeedback({
+        type: 'ok',
+        text: t('Fingerprint ya kifaa imeondolewa.', 'Biometric credential removed.'),
       });
     } finally {
       setSubmitting(false);
@@ -1746,6 +1822,100 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                         )}
                       </li>
                     </ol>
+                  </div>
+                )}
+              </section>
+
+              {/* Biometric Fingerprint / Face ID Registration */}
+              <section className="border-2 border-amber-300/80 bg-gradient-to-br from-amber-50/60 via-white to-blue-50/40 rounded-2xl p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="font-display font-bold text-sm text-royal-950 flex items-center gap-2">
+                      <Fingerprint className="w-4 h-4 text-amber-700" />
+                      <span>
+                        {t(
+                          'Kuingia kwa Fingerprint / Face ID (Alama ya Kidole)',
+                          'Fingerprint / Face ID Sign-In (Biometrics)'
+                        )}
+                      </span>
+                    </h3>
+                    <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                      {t(
+                        'Sajili alama ya kidole au uso ya simu/PC hii ili uweze kuingia kwenye AVALON kwa mguso mmoja bila kuandika namba ya siri kila mara.',
+                        'Register your phone or PC fingerprint/Face ID so you can sign in to AVALON with one tap.'
+                      )}
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-royal-950 text-amber-300 font-mono font-bold text-[11px] shrink-0">
+                    {biometricCreds.length} {t('zimesajiliwa', 'registered')}
+                  </span>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={biometricDeviceLabel}
+                    onChange={(e) => setBiometricDeviceLabel(e.target.value)}
+                    placeholder={t(
+                      'Jina la kifaa (hiari, mf: Simu ya Boss / Samsung)',
+                      'Device nickname (optional, e.g. Boss Android Phone)'
+                    )}
+                    className="flex-1 h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={registeringBiometric}
+                    onClick={() => void handleRegisterBiometric()}
+                    className="min-h-[40px] px-4 rounded-xl bg-royal-950 hover:bg-royal-900 disabled:opacity-60 text-amber-300 font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shrink-0"
+                  >
+                    <Fingerprint className={`w-4 h-4 ${registeringBiometric ? 'animate-pulse' : ''}`} />
+                    <span>
+                      {registeringBiometric
+                        ? t('Weka Kidole Kwenye Kihisi...', 'Touch Fingerprint Sensor...')
+                        : t('Sajili Fingerprint ya Kifaa Hiki', 'Register This Device Fingerprint')}
+                    </span>
+                  </button>
+                </div>
+
+                {!biometricSupported && (
+                  <div className="text-[11px] text-amber-900 bg-amber-100/70 border border-amber-200 rounded-xl px-3 py-2">
+                    {t(
+                      'Kumbuka: Kihisi cha Fingerprint hakijaripotiwa na kivinjari hiki (au uko ndani ya dirisha dogo). Fungua AVALON moja kwa moja kwenye Chrome/Safari ya simu (HTTPS).',
+                      'Note: Biometric sensor was not detected by this frame/browser. Open AVALON directly in Chrome or Safari over HTTPS.'
+                    )}
+                  </div>
+                )}
+
+                {biometricCreds.length > 0 && (
+                  <div className="divide-y divide-slate-100 bg-white rounded-xl border border-slate-200 px-3">
+                    {biometricCreds.map((cred) => (
+                      <div
+                        key={cred.credentialId}
+                        className="py-2.5 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold text-royal-950 flex items-center gap-1.5 truncate">
+                            <Fingerprint className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            <span className="truncate">{cred.deviceLabel || 'Fingerprint Passkey'}</span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 tabular-nums">
+                            {t('Ilisajiliwa:', 'Added:')} {formatDateTime(cred.createdAt)}
+                            {cred.lastUsedAt
+                              ? ` · ${t('Mwisho kutumika:', 'Last used:')} ${formatDateTime(cred.lastUsedAt)}`
+                              : ''}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => void handleDeleteBiometric(cred.credentialId)}
+                          className="min-h-[34px] px-2.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{t('Ondoa', 'Remove')}</span>
+                        </button>
+                      </div>
+                    ))}
                   </div>
                 )}
               </section>
