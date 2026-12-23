@@ -665,11 +665,11 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
 
               <button
                 type="button"
-                onClick={() => downloadAvalonPlaybookPdf(20_000_000, lang)}
+                onClick={() => downloadAvalonPlaybookPdf(20_000_000, 'both')}
                 className="min-h-[46px] px-4 rounded-xl bg-white/10 hover:bg-white/20 border border-amber-300/40 text-amber-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
               >
                 <Download className="w-4 h-4 shrink-0" />
-                <span>{t('Pakua PDF (20M)', 'Download PDF')}</span>
+                <span>{t('Pakua PDF (SW + EN)', 'Download PDF (SW + EN)')}</span>
               </button>
             </div>
           </section>

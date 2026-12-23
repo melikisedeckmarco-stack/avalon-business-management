@@ -366,19 +366,25 @@ function wrapTextLines(text: string, maxChars: number): string[] {
   return lines;
 }
 
+export type PlaybookPdfLang = 'sw' | 'en' | 'both';
+
 interface PdfLineSpec {
-  text: string;
-  size: number;
-  font: 'F1' | 'F2'; // F1 = Helvetica, F2 = Helvetica-Bold
+  text?: string;
+  size?: number;
+  font?: 'F1' | 'F2'; // F1 = Helvetica, F2 = Helvetica-Bold
   colorRgb?: [number, number, number];
   spaceBefore?: number;
   spaceAfter?: number;
   indent?: number;
+  pageBreakBefore?: boolean;
 }
 
-function buildAvalonPlaybookPdfBlob(loanAmountTzs: number, lang: 'sw' | 'en'): Blob {
-  const isSw = lang === 'sw';
-  const safeLoan = Number.isFinite(loanAmountTzs) && loanAmountTzs > 0 ? loanAmountTzs : 20_000_000;
+function appendLanguageEditionBlocks(
+  blocks: PdfLineSpec[],
+  safeLoan: number,
+  edition: 'sw' | 'en'
+): void {
+  const isSw = edition === 'sw';
   const fmtTzs = (v: number) => `TZS ${Math.round(v).toLocaleString('en-US')}`;
 
   const NAVY: [number, number, number] = [0.027, 0.098, 0.259];
@@ -386,12 +392,10 @@ function buildAvalonPlaybookPdfBlob(loanAmountTzs: number, lang: 'sw' | 'en'): B
   const SLATE: [number, number, number] = [0.2, 0.25, 0.33];
   const BODY: [number, number, number] = [0.09, 0.12, 0.17];
 
-  const blocks: PdfLineSpec[] = [];
-
   blocks.push({
     text: isSw
-      ? 'AVALON INVESTMENT - MWONGOZO RASMI WA BIASHARA & VIJANA'
-      : 'AVALON INVESTMENT - EXECUTIVE BUSINESS & STARTUP PLAYBOOK',
+      ? 'AVALON INVESTMENT - MWONGOZO RASMI WA BIASHARA & VIJANA (TOLEO LA KISWAHILI)'
+      : 'AVALON INVESTMENT - EXECUTIVE BUSINESS & STARTUP PLAYBOOK (ENGLISH EDITION)',
     size: 10,
     font: 'F2',
     colorRgb: GOLD_DARK,
@@ -528,6 +532,24 @@ function buildAvalonPlaybookPdfBlob(loanAmountTzs: number, lang: 'sw' | 'en'): B
       indent: 12,
     });
   }
+}
+
+function buildAvalonPlaybookPdfBlob(
+  loanAmountTzs: number,
+  lang: PlaybookPdfLang = 'both'
+): Blob {
+  const safeLoan = Number.isFinite(loanAmountTzs) && loanAmountTzs > 0 ? loanAmountTzs : 20_000_000;
+  const BODY: [number, number, number] = [0.09, 0.12, 0.17];
+
+  const blocks: PdfLineSpec[] = [];
+
+  if (lang === 'both') {
+    appendLanguageEditionBlocks(blocks, safeLoan, 'sw');
+    blocks.push({ pageBreakBefore: true });
+    appendLanguageEditionBlocks(blocks, safeLoan, 'en');
+  } else {
+    appendLanguageEditionBlocks(blocks, safeLoan, lang);
+  }
 
   // Paginate onto A4 portrait (595.28 x 841.89 pt)
   const PAGE_W = 595.28;
@@ -539,14 +561,25 @@ function buildAvalonPlaybookPdfBlob(loanAmountTzs: number, lang: 'sw' | 'en'): B
   const pagesCmds: string[][] = [[]];
   let y = TOP_Y;
 
+  const startNewPage = () => {
+    pagesCmds.push([]);
+    y = TOP_Y;
+  };
+
   const ensureSpace = (needed: number) => {
     if (y - needed < BOTTOM_Y) {
-      pagesCmds.push([]);
-      y = TOP_Y;
+      startNewPage();
     }
   };
 
   for (const blk of blocks) {
+    if (blk.pageBreakBefore) {
+      if (pagesCmds[pagesCmds.length - 1].length > 0) {
+        startNewPage();
+      }
+      continue;
+    }
+    if (!blk.text || !blk.size || !blk.font) continue;
     const indent = blk.indent || 0;
     const approxChars = Math.max(36, Math.floor((PAGE_W - MARGIN_X * 2 - indent) / (blk.size * 0.51)));
     const wrapped = wrapTextLines(blk.text, approxChars);
@@ -571,7 +604,7 @@ function buildAvalonPlaybookPdfBlob(loanAmountTzs: number, lang: 'sw' | 'en'): B
       `0.027 0.098 0.259 rg 0 ${(PAGE_H - 18).toFixed(2)} ${PAGE_W.toFixed(2)} 18 re f`,
       `0.961 0.620 0.043 rg 0 ${(PAGE_H - 21).toFixed(2)} ${PAGE_W.toFixed(2)} 3 re f`,
       `0.88 0.90 0.94 RG 0.6 w ${MARGIN_X} 36 m ${(PAGE_W - MARGIN_X).toFixed(2)} 36 l S`,
-      `BT /F1 8 Tf 0.40 0.45 0.52 rg ${MARGIN_X} 23 Td (AVALON INVESTMENT · Business Blueprint & Rules · +255 613 601 119) Tj ET`,
+      `BT /F1 8 Tf 0.40 0.45 0.52 rg ${MARGIN_X} 23 Td (AVALON INVESTMENT - Business Playbook & Rules [SW + EN] - +255 613 601 119) Tj ET`,
       `BT /F2 8 Tf 0.027 0.098 0.259 rg ${(PAGE_W - MARGIN_X - 58).toFixed(2)} 23 Td (Page ${idx + 1} / ${totalPages}) Tj ET`,
     ];
     return [...headerBar, ...cmds].join('\n');
@@ -596,11 +629,6 @@ function buildAvalonPlaybookPdfBlob(loanAmountTzs: number, lang: 'sw' | 'en'): B
     pushStr(`${objNum} 0 obj\n${body}\nendobj\n`);
   };
 
-  // Object 1: Catalog
-  // Object 2: Pages
-  // Object 3: Font F1 (Helvetica)
-  // Object 4: Font F2 (Helvetica-Bold)
-  // Object 5+: Alternating Page & Content stream objects
   const pageObjNums: number[] = [];
   const contentObjNums: number[] = [];
   let nextObj = 5;
@@ -648,12 +676,20 @@ function buildAvalonPlaybookPdfBlob(loanAmountTzs: number, lang: 'sw' | 'en'): B
   return new Blob(blobParts, { type: 'application/pdf' });
 }
 
-export function downloadAvalonPlaybookPdf(loanAmountTzs: number, lang: 'sw' | 'en'): void {
+export function downloadAvalonPlaybookPdf(
+  loanAmountTzs: number,
+  lang: PlaybookPdfLang = 'both'
+): void {
   const blob = buildAvalonPlaybookPdfBlob(loanAmountTzs, lang);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'AVALON-Siri-na-Sheria-za-Biashara-20M.pdf';
+  a.download =
+    lang === 'both'
+      ? 'AVALON-Playbook-Siri-na-Sheria-20M-SW-EN.pdf'
+      : lang === 'en'
+      ? 'AVALON-Business-Playbook-20M-EN.pdf'
+      : 'AVALON-Siri-na-Sheria-za-Biashara-20M-SW.pdf';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
