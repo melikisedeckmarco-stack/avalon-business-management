@@ -17,6 +17,7 @@ import {
   Navigation,
   Package,
   PlusCircle,
+  QrCode,
   RefreshCw,
   Settings2,
   ShieldAlert,
@@ -40,6 +41,7 @@ import type { AppModule, AppRoute, Branch, UserAccount } from '../types';
 import { LanguageToggle, useLanguage } from '../i18n';
 import { BrandMark } from './BrandMark';
 import { PWAInstallButton } from './PWAControls';
+import { AvalonQrShareModal } from './AvalonQrShareModal';
 
 interface AppShellProps {
   user: UserAccount;
@@ -281,6 +283,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 }) => {
   const { lang, t } = useLanguage();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [showAvalonQrModal, setShowAvalonQrModal] = useState(false);
 
   // Lock background scroll while mobile drawer sheet is open
   useEffect(() => {
@@ -845,7 +848,11 @@ export const AppShell: React.FC<AppShellProps> = ({
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 lg:pl-64 flex flex-col min-h-screen">
+      <div
+        className={`flex-1 min-w-0 lg:pl-64 flex flex-col min-h-screen ${
+          showAvalonQrModal ? 'print:hidden' : ''
+        }`}
+      >
         {/* Clean Single-Row Sticky Top Bar with Subtle Gold Accent Border */}
         <header className="sticky top-0 z-20 pt-safe bg-white/95 backdrop-blur-md border-b border-amber-200/50 shadow-xs no-print">
           <div className="h-[52px] lg:h-16 px-3 sm:px-4 lg:px-8 flex items-center justify-between gap-2.5">
@@ -991,6 +998,16 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <LanguageToggle compact />
                 <PWAInstallButton compact />
               </div>
+
+              <button
+                type="button"
+                onClick={() => setShowAvalonQrModal(true)}
+                title={t('Fungua QR Code ya kuingia Avalon moja kwa moja', 'Open direct Avalon QR Code')}
+                className="min-h-[38px] lg:min-h-[36px] px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-royal-950 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <QrCode className="w-4 h-4 lg:w-3.5 lg:h-3.5 text-amber-700 shrink-0" />
+                <span className="hidden md:inline">{t('QR ya Avalon', 'Avalon QR')}</span>
+              </button>
 
               <button
                 type="button"
@@ -1395,6 +1412,21 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <PWAInstallButton compact />
                 </div>
 
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setShowAvalonQrModal(true);
+                  }}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-xs font-bold text-royal-950 flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <QrCode className="w-4 h-4 text-amber-700" />
+                    <span>{t('QR Code ya Moja kwa Moja (AVALON)', 'Direct Avalon QR Code')}</span>
+                  </span>
+                  <span className="text-[11px] font-semibold text-amber-800">{t('Scan / Pakua', 'Scan / Save')}</span>
+                </button>
+
                 {user.role !== 'AUDITOR' && (
                   <button
                     type="button"
@@ -1457,6 +1489,13 @@ export const AppShell: React.FC<AppShellProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {showAvalonQrModal && (
+        <AvalonQrShareModal
+          onClose={() => setShowAvalonQrModal(false)}
+          businessName={activeBusiness?.name || 'AVALON INVESTMENT'}
+        />
       )}
     </div>
   );

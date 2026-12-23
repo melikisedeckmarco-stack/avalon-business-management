@@ -9,6 +9,7 @@ import {
   MessageCircle,
   PackageCheck,
   Phone,
+  QrCode,
   ShieldCheck,
   Smartphone,
   Store,
@@ -24,6 +25,8 @@ import { PublicCommunityFeed } from './PublicCommunityFeed';
 import { PublicStorefrontModal } from './PublicStorefrontModal';
 import { PublicOrderTrackerModal } from './PublicOrderTrackerModal';
 import { BankAndMobilePaymentHub } from './BankAndMobilePaymentHub';
+import { QrCodeBox } from './QrCodeBox';
+import { AvalonQrShareModal } from './AvalonQrShareModal';
 import { loadRecentCustomerOrders } from '../utils/customerOrdersStorage';
 
 interface PublicProfileData {
@@ -55,7 +58,14 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
 }) => {
   const { lang, setLang, t } = useLanguage();
   const [liveProfile, setLiveProfile] = useState<PublicProfileData | null>(null);
-  const [showStorefrontModal, setShowStorefrontModal] = useState<boolean>(false);
+  const [showStorefrontModal, setShowStorefrontModal] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return params.get('shop') === '1' || params.get('open') === 'shop';
+  });
+  const [showAvalonQrModal, setShowAvalonQrModal] = useState<boolean>(false);
+  const directAvalonUrl =
+    typeof window !== 'undefined' ? `${window.location.origin}/` : '/';
   const [initialTrackCode, setInitialTrackCode] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
     return new URLSearchParams(window.location.search).get('track')?.trim().toUpperCase() || '';
@@ -108,6 +118,7 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col">
+      <div className={showAvalonQrModal ? 'print:hidden flex flex-col flex-1' : 'flex flex-col flex-1'}>
       {/* Clean 3-Zone Top Navbar (zero horizontal overflow on Android & iPhone) */}
       <nav className="sticky top-0 z-30 pt-safe bg-[#071942]/95 backdrop-blur-md text-white border-b border-amber-400/20">
         <div className="max-w-6xl mx-auto h-[52px] sm:h-16 px-4 sm:px-6 flex items-center justify-between gap-4 sm:gap-8">
@@ -301,12 +312,22 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
               </button>
 
               <div className="flex items-center justify-between gap-2 pt-1 text-xs">
-                <a
-                  href="#install"
-                  className="font-semibold text-[#071942] hover:underline"
-                >
-                  {t('Weka kwenye Simu / PC ↓', 'Install on Phone / PC ↓')}
-                </a>
+                <div className="flex items-center gap-3 flex-wrap">
+                  <a
+                    href="#install"
+                    className="font-semibold text-[#071942] hover:underline"
+                  >
+                    {t('Weka kwenye Simu / PC ↓', 'Install on Phone / PC ↓')}
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setShowAvalonQrModal(true)}
+                    className="inline-flex items-center gap-1 font-bold text-amber-700 hover:text-amber-800 cursor-pointer"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>{t('QR Code', 'QR Code')}</span>
+                  </button>
+                </div>
                 <div className="inline-flex rounded-lg bg-slate-100 border border-slate-200 p-0.5 text-[11px] font-bold shrink-0">
                   <button
                     type="button"
@@ -668,6 +689,46 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
             <BankAndMobilePaymentHub />
           </section>
 
+          {/* Direct Scannable Avalon QR Card */}
+          <section
+            id="qr-avalon"
+            className="scroll-mt-20 rounded-2xl bg-white p-5 sm:p-7 border-2 border-amber-300/70 shadow-xs flex flex-col sm:flex-row items-center gap-5 sm:gap-7"
+          >
+            <QrCodeBox
+              value={directAvalonUrl}
+              size={116}
+              caption="AVALON"
+            />
+            <div className="flex-1 text-center sm:text-left space-y-2">
+              <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-700 uppercase tracking-wider">
+                <QrCode className="w-4 h-4" />
+                <span>{t('Scan QR ya AVALON Moja kwa Moja', 'Scan Direct AVALON QR')}</span>
+              </div>
+              <h3 className="font-display text-lg sm:text-xl font-extrabold text-[#071942]">
+                {t(
+                  'Mtu Akiscan Msimbo Huu Anaenda Moja kwa Moja Kwenye Avalon',
+                  'Scan This Code to Open Avalon Immediately'
+                )}
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed max-w-2xl">
+                {t(
+                  'Elekeza kamera ya simu yoyote au QR scanner kwenye msimbo huu kufungua tovuti ya Avalon moja kwa moja. Unaweza pia kuchagua QR ya Duka la Bidhaa, Spin, Wi-Fi Hotspot au Login na kupakua bango la kuchapisha.',
+                  'Point any smartphone camera or QR scanner at this code to open Avalon right away. You can also generate & print QR posters for Storefront, Spin, Wi-Fi Hotspot, or Staff Login.'
+                )}
+              </p>
+              <div className="pt-1 flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowAvalonQrModal(true)}
+                  className="min-h-[44px] px-5 rounded-xl bg-[#071942] hover:bg-[#0d2b6b] text-amber-300 text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                >
+                  <QrCode className="w-4 h-4" />
+                  <span>{t('Pakua / Chapisha Bango la QR', 'Download / Print QR Poster')}</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
           <div className="rounded-2xl bg-[#071942] text-white p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <h3 className="font-display text-lg font-extrabold text-amber-400">
@@ -941,6 +1002,12 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
           onClose={() => {
             setShowStorefrontModal(false);
             syncRecentOrdersCount();
+            if (typeof window !== 'undefined' && (window.location.search.includes('shop=') || window.location.search.includes('open='))) {
+              const url = new URL(window.location.href);
+              url.searchParams.delete('shop');
+              url.searchParams.delete('open');
+              window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+            }
           }}
         />
       )}
@@ -958,6 +1025,11 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
             }
           }}
         />
+      )}
+      </div>
+
+      {showAvalonQrModal && (
+        <AvalonQrShareModal onClose={() => setShowAvalonQrModal(false)} />
       )}
     </div>
   );
