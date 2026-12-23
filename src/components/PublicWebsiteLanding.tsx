@@ -11,6 +11,7 @@ import {
   PackageCheck,
   Phone,
   QrCode,
+  Search,
   ShieldCheck,
   Smartphone,
   Store,
@@ -29,6 +30,7 @@ import { BankAndMobilePaymentHub } from './BankAndMobilePaymentHub';
 import { QrCodeBox } from './QrCodeBox';
 import { AvalonQrShareModal } from './AvalonQrShareModal';
 import { AvalonAnthemControl } from './AvalonAnthemControl';
+import { PublicSearchModal } from './PublicSearchModal';
 import { loadRecentCustomerOrders } from '../utils/customerOrdersStorage';
 import { signInWithFingerprintPasskey } from '../utils/webauthnClient';
 import type { UserAccount } from '../types';
@@ -69,6 +71,9 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
     const params = new URLSearchParams(window.location.search);
     return params.get('shop') === '1' || params.get('open') === 'shop';
   });
+  const [storefrontInitialSearch, setStorefrontInitialSearch] = useState<string>('');
+  const [storefrontInitialBranchId, setStorefrontInitialBranchId] = useState<string>('');
+  const [showPublicSearchModal, setShowPublicSearchModal] = useState<boolean>(false);
   const [showAvalonQrModal, setShowAvalonQrModal] = useState<boolean>(false);
   const [isBiometricBusy, setIsBiometricBusy] = useState<boolean>(false);
   const [biometricError, setBiometricError] = useState<string | null>(null);
@@ -261,25 +266,50 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
               )}
             </p>
 
-            {/* Primary CTA Pair (focused, uncluttered) */}
-            <div className="flex flex-wrap items-center gap-3 pt-1">
+            {/* Primary CTA Pair + Quick Customer Search Trigger */}
+            <div className="space-y-3 pt-1">
               <button
                 type="button"
-                onClick={() => setShowStorefrontModal(true)}
-                className="min-h-[48px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-lg shadow-amber-500/20 flex-1 sm:flex-none whitespace-nowrap"
+                onClick={() => setShowPublicSearchModal(true)}
+                className="w-full max-w-md min-h-[46px] px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-amber-400/40 text-left flex items-center justify-between gap-3 cursor-pointer transition-colors"
               >
-                <Store className="w-4 h-4 shrink-0" />
-                <span>{t('Agiza Bidhaa Sasa', 'Order Products')}</span>
+                <span className="flex items-center gap-2.5 min-w-0 text-sm text-blue-100">
+                  <Search className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span className="truncate">
+                    {t(
+                      'Tafuta bidhaa, dawa, Wi-Fi, tawi au oda...',
+                      'Search products, Wi-Fi plans, branches or orders...'
+                    )}
+                  </span>
+                </span>
+                <span className="text-xs font-bold text-amber-300 whitespace-nowrap shrink-0">
+                  {t('Tafuta', 'Search')}
+                </span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => setShowOrderTrackerModal(true)}
-                className="min-h-[48px] px-5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors flex-1 sm:flex-none whitespace-nowrap"
-              >
-                <PackageCheck className="w-4 h-4 text-amber-300 shrink-0" />
-                <span>{t('Fuatilia Oda', 'Track Order')}</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStorefrontInitialSearch('');
+                    setStorefrontInitialBranchId('');
+                    setShowStorefrontModal(true);
+                  }}
+                  className="min-h-[48px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-lg shadow-amber-500/20 flex-1 sm:flex-none whitespace-nowrap"
+                >
+                  <Store className="w-4 h-4 shrink-0" />
+                  <span>{t('Agiza Bidhaa Sasa', 'Order Products')}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowOrderTrackerModal(true)}
+                  className="min-h-[48px] px-5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors flex-1 sm:flex-none whitespace-nowrap"
+                >
+                  <PackageCheck className="w-4 h-4 text-amber-300 shrink-0" />
+                  <span>{t('Fuatilia Oda', 'Track Order')}</span>
+                </button>
+              </div>
             </div>
 
             <div className="pt-2 text-xs sm:text-sm space-y-1.5">
@@ -986,6 +1016,20 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                   type="button"
                   onClick={() => {
                     setMobileMenuOpen(false);
+                    setShowPublicSearchModal(true);
+                  }}
+                  className="min-h-[48px] px-3 rounded-2xl bg-[#071942] text-amber-300 text-xs font-extrabold flex items-center justify-between gap-2 cursor-pointer col-span-2"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Search className="w-4 h-4 shrink-0" />
+                    <span>{t('Tafuta Bidhaa, Huduma au Oda', 'Search Products, Services or Orders')}</span>
+                  </span>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
                     setShowAvalonQrModal(true);
                   }}
                   className="min-h-[52px] px-3 rounded-2xl bg-amber-50 border border-amber-300 text-[#071942] text-xs font-bold flex items-center gap-2.5 cursor-pointer col-span-2"
@@ -1064,8 +1108,12 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
 
       {showStorefrontModal && (
         <PublicStorefrontModal
+          initialSearchQuery={storefrontInitialSearch}
+          initialBranchId={storefrontInitialBranchId}
           onClose={() => {
             setShowStorefrontModal(false);
+            setStorefrontInitialSearch('');
+            setStorefrontInitialBranchId('');
             syncRecentOrdersCount();
             if (typeof window !== 'undefined' && (window.location.search.includes('shop=') || window.location.search.includes('open='))) {
               const url = new URL(window.location.href);
@@ -1092,6 +1140,30 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
         />
       )}
       </div>
+
+      {showPublicSearchModal && (
+        <PublicSearchModal
+          isOpen={showPublicSearchModal}
+          onClose={() => setShowPublicSearchModal(false)}
+          profile={liveProfile}
+          onOpenStorefront={(opts) => {
+            setStorefrontInitialSearch(opts?.searchQuery || '');
+            setStorefrontInitialBranchId(opts?.branchId || '');
+            setShowStorefrontModal(true);
+          }}
+          onOpenOrderTracker={(code) => {
+            if (code) setInitialTrackCode(code);
+            setShowOrderTrackerModal(true);
+          }}
+          onOpenWifiPortal={onOpenWifiPortal}
+          onOpenSpinLottery={onOpenSpinLottery}
+          onOpenLogin={onOpenLogin}
+          onOpenQr={() => setShowAvalonQrModal(true)}
+          onScrollToSection={(sectionId) => {
+            document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
+          }}
+        />
+      )}
 
       {showAvalonQrModal && (
         <AvalonQrShareModal onClose={() => setShowAvalonQrModal(false)} />

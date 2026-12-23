@@ -20,6 +20,7 @@ import {
   PlusCircle,
   QrCode,
   RefreshCw,
+  Search,
   Settings2,
   ShieldAlert,
   ShieldCheck,
@@ -79,6 +80,10 @@ interface AppShellProps {
   canGoBack?: boolean;
   onGoBack?: () => void;
   backLabel?: string;
+  onOpenSearch?: () => void;
+  qrModalOpen?: boolean;
+  onOpenQrModal?: () => void;
+  onCloseQrModal?: () => void;
   children: React.ReactNode;
 }
 
@@ -281,11 +286,24 @@ export const AppShell: React.FC<AppShellProps> = ({
   canGoBack = false,
   onGoBack,
   backLabel,
+  onOpenSearch,
+  qrModalOpen,
+  onOpenQrModal,
+  onCloseQrModal,
   children,
 }) => {
   const { lang, t } = useLanguage();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [showAvalonQrModal, setShowAvalonQrModal] = useState(false);
+  const [internalQrOpen, setInternalQrOpen] = useState(false);
+  const showAvalonQrModal = qrModalOpen ?? internalQrOpen;
+  const openAvalonQrModal = () => {
+    if (onOpenQrModal) onOpenQrModal();
+    else setInternalQrOpen(true);
+  };
+  const closeAvalonQrModal = () => {
+    if (onCloseQrModal) onCloseQrModal();
+    else setInternalQrOpen(false);
+  };
 
   // Lock background scroll while mobile drawer sheet is open
   useEffect(() => {
@@ -301,6 +319,19 @@ export const AppShell: React.FC<AppShellProps> = ({
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [mobileMenuOpen]);
+
+  // Global Ctrl+K / Cmd+K shortcut to open search
+  useEffect(() => {
+    if (!onOpenSearch) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        onOpenSearch();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onOpenSearch]);
 
   const hasMoneyAccess =
     user.moduleAccess !== 'BUSINESS' && user.role !== 'BUSINESS_MANAGER';
@@ -594,6 +625,20 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto px-3 py-3 space-y-4">
+          {onOpenSearch && (
+            <button
+              type="button"
+              onClick={onOpenSearch}
+              className="w-full px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-blue-100 text-xs font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors"
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <Search className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span className="truncate">{t('Tafuta kitu chochote...', 'Search anything...')}</span>
+              </span>
+              <span className="font-mono text-[10px] text-amber-300/80 shrink-0">Ctrl K</span>
+            </button>
+          )}
+
           {/* Core Operations Group */}
           <div className="space-y-0.5">
             <div className="px-2.5 pb-1 text-[11px] font-semibold text-blue-300/75">
@@ -1001,11 +1046,24 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <PWAInstallButton compact />
               </div>
 
+              {onOpenSearch && (
+                <button
+                  type="button"
+                  onClick={onOpenSearch}
+                  aria-label={t('Tafuta kwenye AVALON', 'Search AVALON')}
+                  title={t('Tafuta bidhaa, mteja, muamala, risiti... (Ctrl+K)', 'Search products, customers, transactions... (Ctrl+K)')}
+                  className="min-h-[38px] lg:min-h-[36px] px-2.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-royal-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Search className="w-4 h-4 lg:w-3.5 lg:h-3.5 text-royal-900 shrink-0" />
+                  <span className="hidden md:inline">{t('Tafuta', 'Search')}</span>
+                </button>
+              )}
+
               <AvalonAnthemControl variant="header" />
 
               <button
                 type="button"
-                onClick={() => setShowAvalonQrModal(true)}
+                onClick={openAvalonQrModal}
                 title={t('Fungua QR Code ya kuingia Avalon moja kwa moja', 'Open direct Avalon QR Code')}
                 className="min-h-[38px] lg:min-h-[36px] px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-royal-950 text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
@@ -1304,6 +1362,22 @@ export const AppShell: React.FC<AppShellProps> = ({
 
             {/* Scrollable Sheet Body */}
             <div className="flex-1 overflow-y-auto px-4 py-4 space-y-5">
+              {onOpenSearch && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenSearch();
+                  }}
+                  className="w-full min-h-[46px] px-3.5 rounded-2xl bg-[#071942] text-amber-300 text-xs font-extrabold flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Search className="w-4 h-4 shrink-0" />
+                    <span>{t('Tafuta Bidhaa, Mteja, Muamala au Ukurasa', 'Search Products, Customers, Transactions...')}</span>
+                  </span>
+                </button>
+              )}
+
               {/* All Workspace Modules Grid */}
               <div className="space-y-2">
                 <div className="text-xs font-bold text-slate-500">
@@ -1423,7 +1497,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   type="button"
                   onClick={() => {
                     setMobileMenuOpen(false);
-                    setShowAvalonQrModal(true);
+                    openAvalonQrModal();
                   }}
                   className="w-full min-h-[44px] px-3.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-xs font-bold text-royal-950 flex items-center justify-between gap-2 cursor-pointer"
                 >
@@ -1517,7 +1591,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {showAvalonQrModal && (
         <AvalonQrShareModal
-          onClose={() => setShowAvalonQrModal(false)}
+          onClose={closeAvalonQrModal}
           businessName={activeBusiness?.name || 'AVALON INVESTMENT'}
         />
       )}

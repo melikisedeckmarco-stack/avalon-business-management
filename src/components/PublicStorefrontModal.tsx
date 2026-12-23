@@ -97,6 +97,8 @@ interface CartLineItem {
 
 interface PublicStorefrontModalProps {
   onClose: () => void;
+  initialSearchQuery?: string;
+  initialBranchId?: string;
 }
 
 interface QtyInputProps {
@@ -171,18 +173,22 @@ function formatLineLabel(line: CartLineItem): string {
   return parts.join(' ');
 }
 
-export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ onClose }) => {
+export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
+  onClose,
+  initialSearchQuery = '',
+  initialBranchId = '',
+}) => {
   const { t } = useLanguage();
   const [businesses, setBusinesses] = useState<BusinessItem[]>([]);
   const [branches, setBranches] = useState<BranchItem[]>([]);
   const [categories, setCategories] = useState<CategoryItem[]>([]);
   const [products, setProducts] = useState<ProductItem[]>([]);
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
-  const [selectedBranchId, setSelectedBranchId] = useState<string>('');
+  const [selectedBranchId, setSelectedBranchId] = useState<string>(initialBranchId);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [search, setSearch] = useState<string>('');
+  const [search, setSearch] = useState<string>(initialSearchQuery);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('ALL');
 
   const [cart, setCart] = useState<CartLineItem[]>([]);
@@ -228,7 +234,9 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({ on
           setProducts(Array.isArray(data.products) ? data.products : []);
           setInventory(Array.isArray(data.inventory) ? data.inventory : []);
           if (Array.isArray(data.branches) && data.branches.length > 0) {
-            setSelectedBranchId(data.branches[0].id);
+            const hasRequested =
+              initialBranchId && data.branches.some((b: BranchItem) => b.id === initialBranchId);
+            setSelectedBranchId(hasRequested ? initialBranchId : data.branches[0].id);
           }
         }
       })

@@ -3,6 +3,7 @@ import { BellRing, X } from 'lucide-react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { AccountAndAdminModal } from './components/AccountAndAdminModal';
 import { AppShell } from './components/AppShell';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { AuditLogsView, BranchesView } from './components/BranchesAndAuditView';
 import { DashboardView } from './components/DashboardView';
 import { DeviceAlarmOverlay } from './components/DeviceAlarmOverlay';
@@ -141,6 +142,8 @@ export default function App() {
     open: boolean;
     tab: 'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS';
   }>({ open: false, tab: 'DEVICES' });
+  const [searchModalOpen, setSearchModalOpen] = useState<boolean>(false);
+  const [qrModalOpen, setQrModalOpen] = useState<boolean>(false);
   const syncVersionsRef = useRef<{ moneyVersion: number; businessVersion: number } | null>(null);
   const moneyStateReadyRef = useRef<boolean>(false);
   const bizStateReadyRef = useRef<boolean>(false);
@@ -2692,6 +2695,10 @@ export default function App() {
       canGoBack={canGoBack}
       onGoBack={handleGoBack}
       backLabel={backLabel}
+      onOpenSearch={() => setSearchModalOpen(true)}
+      qrModalOpen={qrModalOpen}
+      onOpenQrModal={() => setQrModalOpen(true)}
+      onCloseQrModal={() => setQrModalOpen(false)}
     >
       {/* EXECUTIVE CONSOLIDATED OVERVIEW */}
       {safeModule === 'OWNER_CONSOLIDATED' && (
@@ -3307,6 +3314,26 @@ export default function App() {
           </button>
         </div>
       )}
+      <GlobalSearchModal
+        isOpen={searchModalOpen}
+        onClose={() => setSearchModalOpen(false)}
+        user={user}
+        moneyState={serverState}
+        transactions={combinedTransactions}
+        businessState={businessState}
+        staffAccounts={staffAccounts}
+        onSelectModule={handleSelectModule}
+        onNavigateMoney={handleNavigateMoney}
+        onSelectMoneyBranch={setSelectedBranchId}
+        onSelectBusiness={(bizId) => {
+          setSelectedBusinessId(bizId);
+          setSelectedBizBranchId('ALL');
+        }}
+        onSelectBizBranch={setSelectedBizBranchId}
+        onNavigateBiz={handleNavigateBiz}
+        onOpenAdmin={(tab) => setAdminModalState({ open: true, tab })}
+        onOpenQr={() => setQrModalOpen(true)}
+      />
       <PWAOfflineBanner isOffline={isOffline} />
     </AppShell>
   );
