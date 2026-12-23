@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Building2,
+  Fingerprint,
   Home,
   LogIn,
   MapPin,
@@ -28,6 +29,8 @@ import { BankAndMobilePaymentHub } from './BankAndMobilePaymentHub';
 import { QrCodeBox } from './QrCodeBox';
 import { AvalonQrShareModal } from './AvalonQrShareModal';
 import { loadRecentCustomerOrders } from '../utils/customerOrdersStorage';
+import { signInWithFingerprintPasskey } from '../utils/webauthnClient';
+import type { UserAccount } from '../types';
 
 interface PublicProfileData {
   agencyBranches: Array<{ name: string; region: string; address: string }>;
@@ -47,12 +50,14 @@ interface PublicProfileData {
 
 interface PublicWebsiteLandingProps {
   onOpenLogin: () => void;
+  onLoginSuccess?: (payload: { token: string | null; user: UserAccount }) => void;
   onOpenWifiPortal?: () => void;
   onOpenSpinLottery?: () => void;
 }
 
 export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
   onOpenLogin,
+  onLoginSuccess,
   onOpenWifiPortal,
   onOpenSpinLottery,
 }) => {
@@ -64,6 +69,8 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
     return params.get('shop') === '1' || params.get('open') === 'shop';
   });
   const [showAvalonQrModal, setShowAvalonQrModal] = useState<boolean>(false);
+  const [isBiometricBusy, setIsBiometricBusy] = useState<boolean>(false);
+  const [biometricError, setBiometricError] = useState<string | null>(null);
   const directAvalonUrl =
     typeof window !== 'undefined' ? `${window.location.origin}/` : '/';
   const [initialTrackCode, setInitialTrackCode] = useState<string>(() => {
@@ -78,6 +85,31 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
     () => loadRecentCustomerOrders().length
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+
+  const handleQuickBiometricLogin = async () => {
+    if (isBiometricBusy) return;
+    setBiometricError(null);
+    setIsBiometricBusy(true);
+    try {
+      const result = await signInWithFingerprintPasskey();
+      if (onLoginSuccess) {
+        onLoginSuccess({ token: result.token, user: result.user });
+      } else {
+        onOpenLogin();
+      }
+    } catch (err) {
+      setBiometricError(
+        err instanceof Error
+          ? err.message
+          : t(
+              'Fingerprint / Face ID haijatambuliwa bado. Bonyeza "Fungua Avalon App Sasa" uingie na kusajili.',
+              'Fingerprint / Face ID not registered yet. Open the app first to register.'
+            )
+      );
+    } finally {
+      setIsBiometricBusy(false);
+    }
+  };
 
   const syncRecentOrdersCount = () => {
     setRecentOrdersCount(loadRecentCustomerOrders().length);
@@ -311,23 +343,44 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                 <ArrowRight className="w-4 h-4 text-amber-400" />
               </button>
 
-              <div className="flex items-center justify-between gap-2 pt-1 text-xs">
-                <div className="flex items-center gap-3 flex-wrap">
-                  <a
-                    href="#install"
-                    className="font-semibold text-[#071942] hover:underline"
-                  >
-                    {t('Weka kwenye Simu / PC ↓', 'Install on Phone / PC ↓')}
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => setShowAvalonQrModal(true)}
-                    className="inline-flex items-center gap-1 font-bold text-amber-700 hover:text-amber-800 cursor-pointer"
-                  >
-                    <QrCode className="w-3.5 h-3.5" />
-                    <span>{t('QR Code', 'QR Code')}</span>
-                  </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={isBiometricBusy}
+                  onClick={() => void handleQuickBiometricLogin()}
+                  className="min-h-[44px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-[#071942] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Fingerprint className={`w-4 h-4 shrink-0 ${isBiometricBusy ? 'animate-pulse' : ''}`} />
+                  <span>
+                    {isBiometricBusy
+                      ? t('Weka Kidole / Uso...', 'Verifying...')
+                      : t('Fingerprint / Face ID', 'Fingerprint / Face ID')}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowAvalonQrModal(true)}
+                  className="min-h-[44px] px-3 rounded-xl border border-amber-400 bg-amber-50 hover:bg-amber-100 text-[#071942] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <QrCode className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>{t('QR Code ya AVALON', 'AVALON QR Code')}</span>
+                </button>
+              </div>
+
+              {biometricError && (
+                <div className="text-[11px] text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
+                  {biometricError}
                 </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                <a
+                  href="#install"
+                  className="font-semibold text-[#071942] hover:underline"
+                >
+                  {t('Weka kwenye Simu / PC ↓', 'Install on Phone / PC ↓')}
+                </a>
                 <div className="inline-flex rounded-lg bg-slate-100 border border-slate-200 p-0.5 text-[11px] font-bold shrink-0">
                   <button
                     type="button"
@@ -495,6 +548,46 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
       {/* Main Content Sections */}
       <main id="install" className="flex-1 px-4 sm:px-6 py-10 sm:py-12">
         <div className="max-w-6xl mx-auto space-y-10">
+          {/* Direct Scannable Avalon QR Card (Top visibility right below Quick Grid) */}
+          <section
+            id="qr-avalon"
+            className="scroll-mt-20 rounded-2xl bg-white p-5 sm:p-7 border-2 border-amber-300/80 shadow-xs flex flex-col sm:flex-row items-center gap-5 sm:gap-7"
+          >
+            <QrCodeBox
+              value={directAvalonUrl}
+              size={116}
+              caption="AVALON"
+            />
+            <div className="flex-1 text-center sm:text-left space-y-2">
+              <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-700 uppercase tracking-wider">
+                <QrCode className="w-4 h-4" />
+                <span>{t('Scan QR ya AVALON Moja kwa Moja', 'Scan Direct AVALON QR')}</span>
+              </div>
+              <h3 className="font-display text-lg sm:text-xl font-extrabold text-[#071942]">
+                {t(
+                  'Mtu Akiscan Msimbo Huu Anaenda Moja kwa Moja Kwenye Avalon',
+                  'Scan This Code to Open Avalon Immediately'
+                )}
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed max-w-2xl">
+                {t(
+                  'Elekeza kamera ya simu yoyote kufungua tovuti ya Avalon moja kwa moja, au bonyeza hapa kuchagua QR ya Duka la Bidhaa, Spin, Wi-Fi Hotspot, Login na kupakua bango la kuchapisha.',
+                  'Point any smartphone camera here to open Avalon right away, or tap below to generate & print QR posters for Storefront, Spin, Wi-Fi Hotspot, or Login.'
+                )}
+              </p>
+              <div className="pt-1 flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowAvalonQrModal(true)}
+                  className="min-h-[44px] px-5 rounded-xl bg-[#071942] hover:bg-[#0d2b6b] text-amber-300 text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                >
+                  <QrCode className="w-4 h-4" />
+                  <span>{t('Pakua / Chapisha Bango la QR', 'Download / Print QR Poster')}</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
           {/* Public Customer Community Chatting */}
           <div id="community-chat" className="scroll-mt-20">
             <PublicCommunityFeed />
@@ -687,46 +780,6 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
             className="scroll-mt-20 rounded-2xl bg-white p-5 sm:p-7 border border-slate-200 shadow-xs"
           >
             <BankAndMobilePaymentHub />
-          </section>
-
-          {/* Direct Scannable Avalon QR Card */}
-          <section
-            id="qr-avalon"
-            className="scroll-mt-20 rounded-2xl bg-white p-5 sm:p-7 border-2 border-amber-300/70 shadow-xs flex flex-col sm:flex-row items-center gap-5 sm:gap-7"
-          >
-            <QrCodeBox
-              value={directAvalonUrl}
-              size={116}
-              caption="AVALON"
-            />
-            <div className="flex-1 text-center sm:text-left space-y-2">
-              <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-700 uppercase tracking-wider">
-                <QrCode className="w-4 h-4" />
-                <span>{t('Scan QR ya AVALON Moja kwa Moja', 'Scan Direct AVALON QR')}</span>
-              </div>
-              <h3 className="font-display text-lg sm:text-xl font-extrabold text-[#071942]">
-                {t(
-                  'Mtu Akiscan Msimbo Huu Anaenda Moja kwa Moja Kwenye Avalon',
-                  'Scan This Code to Open Avalon Immediately'
-                )}
-              </h3>
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed max-w-2xl">
-                {t(
-                  'Elekeza kamera ya simu yoyote au QR scanner kwenye msimbo huu kufungua tovuti ya Avalon moja kwa moja. Unaweza pia kuchagua QR ya Duka la Bidhaa, Spin, Wi-Fi Hotspot au Login na kupakua bango la kuchapisha.',
-                  'Point any smartphone camera or QR scanner at this code to open Avalon right away. You can also generate & print QR posters for Storefront, Spin, Wi-Fi Hotspot, or Staff Login.'
-                )}
-              </p>
-              <div className="pt-1 flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setShowAvalonQrModal(true)}
-                  className="min-h-[44px] px-5 rounded-xl bg-[#071942] hover:bg-[#0d2b6b] text-amber-300 text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer transition-colors"
-                >
-                  <QrCode className="w-4 h-4" />
-                  <span>{t('Pakua / Chapisha Bango la QR', 'Download / Print QR Poster')}</span>
-                </button>
-              </div>
-            </div>
           </section>
 
           <div className="rounded-2xl bg-[#071942] text-white p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -928,6 +981,17 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                     <span>{t('Wi-Fi Hotspot', 'Wi-Fi Hotspot')}</span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setShowAvalonQrModal(true);
+                  }}
+                  className="min-h-[52px] px-3 rounded-2xl bg-amber-50 border border-amber-300 text-[#071942] text-xs font-bold flex items-center gap-2.5 cursor-pointer col-span-2"
+                >
+                  <QrCode className="w-5 h-5 text-amber-700 shrink-0" />
+                  <span>{t('QR Code ya AVALON (Scan / Pakua Bango)', 'AVALON QR Code (Scan / Poster)')}</span>
+                </button>
               </div>
 
               <div className="flex flex-col gap-1 border-t border-slate-100 pt-3">

@@ -9,6 +9,7 @@ import {
   Database,
   Eye,
   FileSpreadsheet,
+  Fingerprint,
   Layers,
   LayoutDashboard,
   LogOut,
@@ -816,11 +817,11 @@ export const AppShell: React.FC<AppShellProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenAdmin('DEVICES')}
-                title={t('Vifaa & Usalama', 'Devices & Security')}
+                title={t('Fingerprint, Vifaa & Usalama', 'Fingerprint, Devices & Security')}
                 className="flex-1 py-1.5 px-2 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-medium text-blue-100 flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               >
-                <ShieldCheck className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                <span>{t('Usalama', 'Security')}</span>
+                <Fingerprint className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span>{t('Fingerprint / Usalama', 'Biometrics / Security')}</span>
               </button>
             )}
             {onOpenAdmin && user.role === 'OWNER' && (
@@ -1003,9 +1004,10 @@ export const AppShell: React.FC<AppShellProps> = ({
                 type="button"
                 onClick={() => setShowAvalonQrModal(true)}
                 title={t('Fungua QR Code ya kuingia Avalon moja kwa moja', 'Open direct Avalon QR Code')}
-                className="min-h-[38px] lg:min-h-[36px] px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-royal-950 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="min-h-[38px] lg:min-h-[36px] px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-royal-950 text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <QrCode className="w-4 h-4 lg:w-3.5 lg:h-3.5 text-amber-700 shrink-0" />
+                <span className="md:hidden">QR</span>
                 <span className="hidden md:inline">{t('QR ya Avalon', 'Avalon QR')}</span>
               </button>
 
@@ -1426,6 +1428,23 @@ export const AppShell: React.FC<AppShellProps> = ({
                   </span>
                   <span className="text-[11px] font-semibold text-amber-800">{t('Scan / Pakua', 'Scan / Save')}</span>
                 </button>
+
+                {onOpenAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onOpenAdmin('DEVICES');
+                    }}
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-royal-950 hover:bg-royal-900 border border-amber-400/40 text-xs font-bold text-amber-300 flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Fingerprint className="w-4 h-4 text-amber-400" />
+                      <span>{t('Sajili Fingerprint / Face ID', 'Register Fingerprint / Face ID')}</span>
+                    </span>
+                    <span className="text-[11px] font-semibold text-amber-200">{t('Usalama', 'Biometrics')}</span>
+                  </button>
+                )}
 
                 {user.role !== 'AUDITOR' && (
                   <button

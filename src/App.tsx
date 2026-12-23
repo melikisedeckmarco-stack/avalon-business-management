@@ -2561,6 +2561,7 @@ export default function App() {
       return (
         <>
           <PublicWebsiteLanding
+            onLoginSuccess={handleLoginSuccess}
             onOpenLogin={() => {
               setShowLoginView(true);
               if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
