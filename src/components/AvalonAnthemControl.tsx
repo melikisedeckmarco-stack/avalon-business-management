@@ -104,8 +104,8 @@ export const AvalonAnthemControl: React.FC<AvalonAnthemControlProps> = ({
                 </h3>
                 <p className="text-[11px] text-blue-100/85">
                   {t(
-                    'Mdundo wa Utulivu, Safari & Msukumo wa Biashara (Bila Maneno · Instrumental)',
-                    'Calm Journey & Business Idealist Instrumental (Zero Vocals)'
+                    'Mdundo wa Acoustic Pop · Furaha & Msukumo (Bila Maneno · Instrumental)',
+                    'Upbeat Acoustic-Pop Instrumental Beat (Zero Vocals)'
                   )}
                 </p>
               </div>
@@ -213,7 +213,7 @@ export const AvalonAnthemControl: React.FC<AvalonAnthemControlProps> = ({
                   AVALON ANTHEM
                 </div>
                 <div className="text-[10px] text-blue-200 truncate">
-                  {t('Utulivu & Msukumo (Instrumental)', 'Calm & Inspiring Beat')}
+                  {t('Acoustic Pop Beat · Bila Maneno', 'Acoustic-Pop Beat · No Vocals')}
                 </div>
               </div>
             </div>
