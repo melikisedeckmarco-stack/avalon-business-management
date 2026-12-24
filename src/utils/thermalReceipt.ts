@@ -6,6 +6,7 @@ import type {
   PosSale,
 } from '../businessTypes.ts';
 import { formatDateTime, formatTzs } from './formatters.ts';
+import { AVALON_RECEIPT_SEAL_LINE } from './avalonSeal.ts';
 
 export type ThermalPaperWidth = 58 | 80;
 
@@ -178,6 +179,7 @@ export function printPosSaleThermalReceipt(params: {
       <div>Keshia: ${escapeHtml(sale.cashierName)}</div>
       <div>Mteja: ${escapeHtml(sale.customerName || 'Walk-in')}</div>
       <div style="margin-top:4px;" class="bold">Asante kwa kufanya biashara nasi!</div>
+      <div style="margin-top:5px; font-size:9px; letter-spacing:0.4px;" class="bold">${escapeHtml(AVALON_RECEIPT_SEAL_LINE)}</div>
     </div>
   `;
 
@@ -231,6 +233,7 @@ export function printCreditRepaymentThermalReceipt(params: {
     <div class="center muted">
       <div>Aliyepokea: ${escapeHtml(repayment.recordedByName)}</div>
       <div style="margin-top:4px;" class="bold">Asante kwa uaminifu wako!</div>
+      <div style="margin-top:5px; font-size:9px; letter-spacing:0.4px;" class="bold">${escapeHtml(AVALON_RECEIPT_SEAL_LINE)}</div>
     </div>
   `;
 

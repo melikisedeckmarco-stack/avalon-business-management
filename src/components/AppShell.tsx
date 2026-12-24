@@ -27,6 +27,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   ShoppingCart,
+  Stamp,
   Store,
   Trophy,
   Users,
@@ -47,6 +48,7 @@ import { PWAInstallButton } from './PWAControls';
 import { AvalonQrShareModal } from './AvalonQrShareModal';
 import { AvalonAnthemControl } from './AvalonAnthemControl';
 import { AvalonBusinessPlaybookModal } from './AvalonBusinessPlaybookModal';
+import { AvalonSealModal } from './AvalonOfficialSeal';
 
 interface AppShellProps {
   user: UserAccount;
@@ -304,6 +306,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [internalQrOpen, setInternalQrOpen] = useState(false);
   const [internalPlaybookOpen, setInternalPlaybookOpen] = useState(false);
+  const [sealModalOpen, setSealModalOpen] = useState(false);
   const showAvalonQrModal = qrModalOpen ?? internalQrOpen;
   const openAvalonQrModal = () => {
     if (onOpenQrModal) onOpenQrModal();
@@ -797,6 +800,17 @@ export const AppShell: React.FC<AppShellProps> = ({
               </span>
               <span className="font-mono text-[10px] text-amber-300/80 shrink-0">PDF</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setSealModalOpen(true)}
+              className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-medium text-amber-200/95 hover:bg-white/10 hover:text-amber-200 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <Stamp className="w-4 h-4 text-amber-300 shrink-0" />
+                <span className="truncate">{t('Muhuri wa AVALON', 'AVALON Official Seal')}</span>
+              </span>
+              <span className="font-mono text-[10px] text-amber-300/80 shrink-0">SEAL</span>
+            </button>
           </div>
 
           {activeModule === 'OWNER_CONSOLIDATED' && businesses.length > 0 && (
@@ -926,7 +940,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Main Content Area */}
       <div
         className={`flex-1 min-w-0 lg:pl-64 flex flex-col min-h-screen ${
-          showAvalonQrModal || showPlaybookModal ? 'print:hidden' : ''
+          showAvalonQrModal || showPlaybookModal || sealModalOpen ? 'print:hidden' : ''
         }`}
       >
         {/* Clean Single-Row Sticky Top Bar with Subtle Gold Accent Border */}
@@ -1552,6 +1566,21 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <span className="text-[11px] font-semibold text-amber-700">PDF</span>
                 </button>
 
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setSealModalOpen(true);
+                  }}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-amber-300/80 text-xs font-bold text-royal-950 flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Stamp className="w-4 h-4 text-amber-700" />
+                    <span>{t('Muhuri Rasmi wa AVALON', 'AVALON Official Seal')}</span>
+                  </span>
+                  <span className="text-[11px] font-semibold text-amber-700">PNG / SVG</span>
+                </button>
+
                 {onOpenAdmin && (
                   <button
                     type="button"
@@ -1642,6 +1671,11 @@ export const AppShell: React.FC<AppShellProps> = ({
       <AvalonBusinessPlaybookModal
         isOpen={showPlaybookModal}
         onClose={closePlaybookModal}
+      />
+      <AvalonSealModal
+        isOpen={sealModalOpen}
+        onClose={() => setSealModalOpen(false)}
+        canRevealHiddenKey={user.role === 'OWNER'}
       />
     </div>
   );

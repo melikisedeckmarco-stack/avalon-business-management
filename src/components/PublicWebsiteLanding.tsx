@@ -32,6 +32,7 @@ import { BankAndMobilePaymentHub } from './BankAndMobilePaymentHub';
 import { QrCodeBox } from './QrCodeBox';
 import { AvalonQrShareModal } from './AvalonQrShareModal';
 import { AvalonAnthemControl } from './AvalonAnthemControl';
+import { AvalonOfficialSeal } from './AvalonOfficialSeal';
 import { PublicSearchModal } from './PublicSearchModal';
 import { AvalonBusinessPlaybookModal } from './AvalonBusinessPlaybookModal';
 import { downloadAvalonPlaybookPdf } from '../utils/avalonPlaybookPdf';
@@ -888,7 +889,10 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
       </main>
 
       {/* Footer (extra bottom space on mobile so fixed quick bar never overlaps phone numbers) */}
-      <footer className="bg-[#050f26] text-slate-300 px-4 sm:px-6 pt-8 pb-[calc(5rem+env(safe-area-inset-bottom,0px))] md:pb-8 text-center text-xs sm:text-sm space-y-2">
+      <footer className="bg-[#050f26] text-slate-300 px-4 sm:px-6 pt-8 pb-[calc(5rem+env(safe-area-inset-bottom,0px))] md:pb-8 text-center text-xs sm:text-sm space-y-2.5">
+        <div className="flex justify-center">
+          <AvalonOfficialSeal variant="gold_navy" size={64} className="drop-shadow-md" />
+        </div>
         <p>
           <strong className="text-amber-400">AVALON INVESTMENT</strong> &middot; MERKISEDECK MARCO BANDIHAI
         </p>

@@ -21,6 +21,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Smartphone,
+  Stamp,
   Trash2,
   Upload,
   User,
@@ -46,6 +47,8 @@ import type {
 import { formatDateTime } from '../utils/formatters.ts';
 import { useLanguage } from '../i18n.tsx';
 import { AvalonAnthemControl } from './AvalonAnthemControl.tsx';
+import { AvalonOfficialSeal, AvalonSealModal } from './AvalonOfficialSeal.tsx';
+import { SEAL_REGISTRY_SERIAL } from '../utils/avalonSeal.ts';
 import {
   isPlatformBiometricAvailable,
   isWebAuthnSupported,
@@ -296,6 +299,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
 
   // WebAuthn Fingerprint / Biometrics
   const [biometricCreds, setBiometricCreds] = useState<RegisteredBiometricCredential[]>([]);
+  const [sealModalOpen, setSealModalOpen] = useState(false);
   const [biometricSupported, setBiometricSupported] = useState<boolean>(() => isWebAuthnSupported());
   const [biometricDeviceLabel, setBiometricDeviceLabel] = useState('');
   const [registeringBiometric, setRegisteringBiometric] = useState(false);
@@ -1911,6 +1915,35 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
               {/* AVALON ANTHEM Instrumental Settings */}
               <AvalonAnthemControl variant="card" />
 
+              {/* MUHURI RASMI WA AVALON (Official Seal & Export Studio) */}
+              <section className="border-2 border-amber-300/75 bg-gradient-to-br from-[#071942] via-[#0b2358] to-[#051232] text-white rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs shadow-sm">
+                <div className="flex items-center gap-3 min-w-0">
+                  <AvalonOfficialSeal variant="gold_navy" size={62} />
+                  <div className="min-w-0 space-y-0.5">
+                    <h3 className="font-display font-extrabold text-sm text-amber-300 tracking-wide truncate">
+                      {t('MUHURI WA AVALON', 'AVALON OFFICIAL SEAL')}
+                    </h3>
+                    <p className="text-[11px] font-mono text-amber-200/90 truncate">
+                      {SEAL_REGISTRY_SERIAL}
+                    </p>
+                    <p className="text-[11px] text-blue-100/80 leading-snug">
+                      {t(
+                        'Pakua muhuri wa PNG/SVG (Dhahabu, Bluu au Mwekundu) kwa barua na ankara.',
+                        'Export transparent PNG or vector SVG stamps for letters and invoices.'
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSealModalOpen(true)}
+                  className="min-h-[40px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] font-extrabold text-xs inline-flex items-center gap-2 cursor-pointer transition-colors shrink-0"
+                >
+                  <Stamp className="w-4 h-4" />
+                  <span>{t('Fungua & Pakua Muhuri', 'Open & Export Seal')}</span>
+                </button>
+              </section>
+
               {/* Biometric Fingerprint / Face ID Registration */}
               <section className="border-2 border-amber-300/80 bg-gradient-to-br from-amber-50/60 via-white to-blue-50/40 rounded-2xl p-4 space-y-3 text-xs">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -3264,6 +3297,11 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
           )}
         </div>
       </div>
+      <AvalonSealModal
+        isOpen={sealModalOpen}
+        onClose={() => setSealModalOpen(false)}
+        canRevealHiddenKey={isOwner}
+      />
     </div>
   );
 };
