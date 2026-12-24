@@ -2245,6 +2245,67 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied030 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('030_multi_store_customer_orders');
+  if (!applied030) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      const alterOrderCols: Array<[string, string]> = [
+        ['branch_ids_json', `ALTER TABLE biz_customer_orders ADD COLUMN branch_ids_json TEXT`],
+        ['allocations_json', `ALTER TABLE biz_customer_orders ADD COLUMN allocations_json TEXT`],
+        ['is_multi_store', `ALTER TABLE biz_customer_orders ADD COLUMN is_multi_store INTEGER NOT NULL DEFAULT 0`],
+        ['collected_by_branch_id', `ALTER TABLE biz_customer_orders ADD COLUMN collected_by_branch_id TEXT`],
+        ['collected_by_branch_name', `ALTER TABLE biz_customer_orders ADD COLUMN collected_by_branch_name TEXT`],
+        ['collected_by_user_id', `ALTER TABLE biz_customer_orders ADD COLUMN collected_by_user_id TEXT`],
+        ['collected_by_user_name', `ALTER TABLE biz_customer_orders ADD COLUMN collected_by_user_name TEXT`],
+        ['collected_amount_tzs', `ALTER TABLE biz_customer_orders ADD COLUMN collected_amount_tzs REAL DEFAULT 0`],
+        ['collected_at', `ALTER TABLE biz_customer_orders ADD COLUMN collected_at TEXT`],
+      ];
+      for (const [col, ddl] of alterOrderCols) {
+        if (!hasColumn(db, 'biz_customer_orders', col)) {
+          db.exec(ddl);
+        }
+      }
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS biz_customer_order_branches (
+          order_id TEXT NOT NULL,
+          branch_id TEXT NOT NULL,
+          business_id TEXT NOT NULL DEFAULT '',
+          PRIMARY KEY (order_id, branch_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_biz_customer_order_branches_branch
+          ON biz_customer_order_branches(branch_id);
+      `);
+      const existingOrders = db
+        .prepare(`SELECT id, branch_id, business_id FROM biz_customer_orders`)
+        .all() as Array<{ id: string; branch_id?: string | null; business_id?: string | null }>;
+      const insBranch = db.prepare(
+        `INSERT OR IGNORE INTO biz_customer_order_branches (order_id, branch_id, business_id) VALUES (?, ?, ?)`
+      );
+      const updBranchJson = db.prepare(
+        `UPDATE biz_customer_orders SET branch_ids_json = COALESCE(branch_ids_json, ?) WHERE id = ?`
+      );
+      for (const er of existingOrders) {
+        const bid = String(er.branch_id || '').trim();
+        if (bid) {
+          insBranch.run(er.id, bid, String(er.business_id || '').trim());
+          updBranchJson.run(JSON.stringify([bid]), er.id);
+        } else {
+          updBranchJson.run('[]', er.id);
+        }
+      }
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('030_multi_store_customer_orders', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -10914,10 +10975,61 @@ export function getAdminSpinState(): AdminSpinStatePayload {
 export interface CustomerOrderItem {
   productId: string;
   variantId?: string;
+  modifierIds?: string[];
+  businessId?: string;
+  businessName?: string;
+  branchId?: string;
+  branchName?: string;
   productName: string;
   quantity: number;
   unitPriceTzs: number;
   totalPriceTzs: number;
+}
+
+export interface StoreOrderAllocation {
+  branchId: string;
+  branchName: string;
+  businessId: string;
+  businessName: string;
+  itemsSubtotalTzs: number;
+  deliveryFeeShareTzs: number;
+  totalShareTzs: number;
+  status: 'PENDING' | 'ACCEPTED' | 'PROCESSING' | 'PROCESSED' | 'CANCELLED';
+  paymentSettled: boolean;
+  settlementMethod:
+    | 'ONLINE_AUTO_SPLIT'
+    | 'COLLECTED_AT_STORE'
+    | 'CLAIM_FROM_COLLECTOR'
+    | null;
+  claimStatus: 'NONE' | 'CLAIMABLE' | 'CLAIMED_PENDING' | 'SETTLED';
+  claimChannel?: string | null;
+  claimAccount?: string | null;
+  claimNotes?: string | null;
+  claimTxRef?: string | null;
+  claimedByUserId?: string | null;
+  claimedByUserName?: string | null;
+  claimedAt?: string | null;
+  settledByUserId?: string | null;
+  settledByUserName?: string | null;
+  settledAt?: string | null;
+  stockDeducted?: boolean;
+  posSaleId?: string | null;
+  posReceiptNumber?: string | null;
+}
+
+export interface ScopedOutgoingClaim {
+  branchId: string;
+  branchName: string;
+  totalShareTzs: number;
+  claimStatus: StoreOrderAllocation['claimStatus'];
+  claimChannel?: string | null;
+  claimAccount?: string | null;
+  claimNotes?: string | null;
+  claimTxRef?: string | null;
+  claimedByUserName?: string | null;
+  claimedAt?: string | null;
+  settledByUserName?: string | null;
+  settledAt?: string | null;
 }
 
 export interface CustomerOrder {
@@ -10925,6 +11037,11 @@ export interface CustomerOrder {
   trackingCode: string;
   businessId?: string;
   branchId?: string;
+  branchIds?: string[];
+  businessIds?: string[];
+  isMultiStore?: boolean;
+  multiStoreCount?: number;
+  storeAllocations?: StoreOrderAllocation[];
   customerName: string;
   customerPhone: string;
   fulfillmentType: 'DELIVERY' | 'PICKUP';
@@ -10947,6 +11064,16 @@ export interface CustomerOrder {
   expiresAt?: string | null;
   posSaleId?: string | null;
   posReceiptNumber?: string | null;
+  collectedByBranchId?: string | null;
+  collectedByBranchName?: string | null;
+  collectedByUserId?: string | null;
+  collectedByUserName?: string | null;
+  collectedAmountTzs?: number;
+  collectedAt?: string | null;
+  scopedItemsTotalTzs?: number;
+  scopedTotalTzs?: number;
+  isScopedView?: boolean;
+  outgoingSettlementClaims?: ScopedOutgoingClaim[];
   createdAt: string;
   updatedAt: string;
 }
@@ -10977,6 +11104,81 @@ function generateOrderTrackingCode(db: ReturnType<typeof ensureDb>): string {
   return `AV-${Date.now().toString().slice(-6)}`;
 }
 
+function synthesizeOrderAllocations(
+  items: CustomerOrderItem[],
+  fallbackBranchId: string,
+  fallbackBusinessId: string,
+  deliveryFeeTzs: number,
+  orderStatus: CustomerOrder['status'],
+  paymentStatus: CustomerOrder['paymentStatus'],
+  posSaleId?: string | null,
+  posReceiptNumber?: string | null
+): StoreOrderAllocation[] {
+  const bizState = getBusinessState();
+  const branchById = new Map(bizState.branches.map((b) => [b.id, b]));
+  const bizById = new Map(bizState.businesses.map((biz) => [biz.id, biz]));
+  const productById = new Map(bizState.products.map((p) => [p.id, p]));
+
+  const grouped = new Map<
+    string,
+    {
+      branchId: string;
+      branchName: string;
+      businessId: string;
+      businessName: string;
+      itemsSubtotalTzs: number;
+    }
+  >();
+
+  for (const it of items) {
+    const prod = productById.get(it.productId);
+    const bId =
+      (it.branchId || '').trim() ||
+      fallbackBranchId ||
+      bizState.branches.find((b) => b.businessId === (it.businessId || prod?.businessId || fallbackBusinessId))?.id ||
+      '';
+    const br = branchById.get(bId);
+    const bizId = (it.businessId || br?.businessId || prod?.businessId || fallbackBusinessId || '').trim();
+    const biz = bizById.get(bizId);
+    const key = bId || bizId || 'DEFAULT';
+    const existing = grouped.get(key);
+    const lineAmt = Math.round(Number(it.totalPriceTzs || 0));
+    if (existing) {
+      existing.itemsSubtotalTzs += lineAmt;
+    } else {
+      grouped.set(key, {
+        branchId: bId,
+        branchName: it.branchName || br?.name || biz?.name || 'Duka',
+        businessId: bizId,
+        businessName: it.businessName || biz?.name || '',
+        itemsSubtotalTzs: lineAmt,
+      });
+    }
+  }
+
+  const list = Array.from(grouped.values());
+  return list.map((g, idx) => {
+    const deliv = idx === 0 ? Math.round(Number(deliveryFeeTzs || 0)) : 0;
+    const settled = paymentStatus === 'PAID';
+    return {
+      branchId: g.branchId,
+      branchName: g.branchName,
+      businessId: g.businessId,
+      businessName: g.businessName,
+      itemsSubtotalTzs: g.itemsSubtotalTzs,
+      deliveryFeeShareTzs: deliv,
+      totalShareTzs: g.itemsSubtotalTzs + deliv,
+      status: orderStatus,
+      paymentSettled: settled,
+      settlementMethod: settled ? 'ONLINE_AUTO_SPLIT' : null,
+      claimStatus: settled ? 'SETTLED' : 'NONE',
+      stockDeducted: orderStatus === 'PROCESSED',
+      posSaleId: idx === 0 ? posSaleId || null : null,
+      posReceiptNumber: idx === 0 ? posReceiptNumber || null : null,
+    };
+  });
+}
+
 function mapCustomerOrderRow(r: any): CustomerOrder {
   let items: CustomerOrderItem[] = [];
   try {
@@ -10984,12 +11186,71 @@ function mapCustomerOrderRow(r: any): CustomerOrder {
   } catch {
     items = [];
   }
+  let branchIds: string[] = [];
+  try {
+    if (r.branch_ids_json) {
+      const parsed = JSON.parse(r.branch_ids_json);
+      if (Array.isArray(parsed)) branchIds = parsed.filter((x) => typeof x === 'string' && x.trim().length > 0);
+    }
+  } catch {
+    branchIds = [];
+  }
+  if (branchIds.length === 0) {
+    const fromItems = Array.from(
+      new Set(items.map((it) => String(it.branchId || '').trim()).filter(Boolean))
+    );
+    if (fromItems.length > 0) branchIds = fromItems;
+    else if (r.branch_id) branchIds = [String(r.branch_id)];
+  }
+
+  let storeAllocations: StoreOrderAllocation[] = [];
+  try {
+    if (r.allocations_json) {
+      const parsed = JSON.parse(r.allocations_json);
+      if (Array.isArray(parsed)) storeAllocations = parsed;
+    }
+  } catch {
+    storeAllocations = [];
+  }
+
+  const orderStatus = r.status as CustomerOrder['status'];
+  const paymentStatus: CustomerOrder['paymentStatus'] =
+    r.payment_status === 'PAID' ? 'PAID' : 'UNPAID';
+
+  if (storeAllocations.length === 0 && items.length > 0) {
+    storeAllocations = synthesizeOrderAllocations(
+      items,
+      String(r.branch_id || ''),
+      String(r.business_id || ''),
+      Number(r.delivery_fee_tzs || 0),
+      orderStatus,
+      paymentStatus,
+      r.pos_sale_id || null,
+      r.pos_receipt_number || null
+    );
+  }
+
+  const businessIds = Array.from(
+    new Set(
+      storeAllocations
+        .map((a) => String(a.businessId || '').trim())
+        .concat(r.business_id ? [String(r.business_id)] : [])
+        .filter(Boolean)
+    )
+  );
+  const isMultiStore = r.is_multi_store === 1 || branchIds.length > 1 || storeAllocations.length > 1;
   const fallbackCode = `AV-${String(r.id || '').replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase()}`;
+
   return {
     id: r.id,
     trackingCode: r.tracking_code || fallbackCode,
     businessId: r.business_id,
     branchId: r.branch_id,
+    branchIds,
+    businessIds,
+    isMultiStore,
+    multiStoreCount: Math.max(branchIds.length, storeAllocations.length, 1),
+    storeAllocations,
     customerName: r.customer_name,
     customerPhone: r.customer_phone,
     fulfillmentType: r.fulfillment_type as CustomerOrder['fulfillmentType'],
@@ -10999,8 +11260,8 @@ function mapCustomerOrderRow(r: any): CustomerOrder {
     deliveryFeeTzs: Number(r.delivery_fee_tzs || 0),
     items,
     totalAmountTzs: Number(r.total_amount_tzs || 0),
-    status: r.status as CustomerOrder['status'],
-    paymentStatus: r.payment_status === 'PAID' ? 'PAID' : 'UNPAID',
+    status: orderStatus,
+    paymentStatus,
     paymentMethod: r.payment_method === 'PAY_AT_STORE' ? 'PAY_AT_STORE' : 'ONLINE',
     paymentProvider: r.payment_provider || null,
     paymentRef: r.payment_ref || null,
@@ -11012,6 +11273,12 @@ function mapCustomerOrderRow(r: any): CustomerOrder {
     expiresAt: r.expires_at || null,
     posSaleId: r.pos_sale_id || null,
     posReceiptNumber: r.pos_receipt_number || null,
+    collectedByBranchId: r.collected_by_branch_id || null,
+    collectedByBranchName: r.collected_by_branch_name || null,
+    collectedByUserId: r.collected_by_user_id || null,
+    collectedByUserName: r.collected_by_user_name || null,
+    collectedAmountTzs: Number(r.collected_amount_tzs || 0),
+    collectedAt: r.collected_at || null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -11047,6 +11314,66 @@ export function createCustomerOrder(params: {
 }): CustomerOrder {
   return withDbTransaction(() => {
     const db = ensureDb();
+    const bizState = getBusinessState();
+    const branchById = new Map(bizState.branches.map((b) => [b.id, b]));
+    const bizById = new Map(bizState.businesses.map((biz) => [biz.id, biz]));
+    const productById = new Map(bizState.products.map((p) => [p.id, p]));
+
+    const normalizedItems: CustomerOrderItem[] = params.items.map((rawIt) => {
+      const prod = productById.get(rawIt.productId);
+      const requestedBranchId = String(rawIt.branchId || params.branchId || '').trim();
+      const matchedBranch = branchById.get(requestedBranchId);
+
+      const resolvedBizId =
+        prod?.businessId ||
+        matchedBranch?.businessId ||
+        String(rawIt.businessId || params.businessId || '').trim();
+      const resolvedBranch =
+        (matchedBranch && (!prod || matchedBranch.businessId === prod.businessId)
+          ? matchedBranch
+          : bizState.branches.find((b) => b.businessId === resolvedBizId)) ||
+        matchedBranch ||
+        bizState.branches[0];
+      const resolvedBiz = bizById.get(resolvedBizId || resolvedBranch?.businessId || '');
+
+      const qty = Math.max(
+        0.01,
+        Number((Number.isFinite(rawIt.quantity) && rawIt.quantity > 0 ? rawIt.quantity : 1).toFixed(4))
+      );
+
+      let unitPriceTzs = Math.max(0, Number(rawIt.unitPriceTzs || 0));
+      let displayName = String(rawIt.productName || '').trim();
+      if (prod) {
+        const variant = rawIt.variantId
+          ? prod.variants.find((v) => v.id === rawIt.variantId)
+          : undefined;
+        const basePrice = variant ? Number(variant.priceTzs) : Number(prod.sellingPriceTzs);
+        const modIds = Array.isArray(rawIt.modifierIds) ? rawIt.modifierIds : [];
+        const matchedMods = prod.modifiers.filter((m) => modIds.includes(m.id));
+        const modDelta = matchedMods.reduce((s, m) => s + Number(m.priceDeltaTzs || 0), 0);
+        unitPriceTzs = Math.max(0, basePrice + modDelta);
+        if (!displayName) {
+          displayName = variant ? `${prod.name} (${variant.name})` : prod.name;
+        }
+      }
+
+      return {
+        productId: rawIt.productId,
+        ...(rawIt.variantId ? { variantId: rawIt.variantId } : {}),
+        ...(Array.isArray(rawIt.modifierIds) && rawIt.modifierIds.length > 0
+          ? { modifierIds: rawIt.modifierIds }
+          : {}),
+        businessId: resolvedBiz?.id || resolvedBizId,
+        businessName: resolvedBiz?.name || rawIt.businessName || '',
+        branchId: resolvedBranch?.id || requestedBranchId,
+        branchName: resolvedBranch?.name || rawIt.branchName || '',
+        productName: displayName || 'Bidhaa',
+        quantity: qty,
+        unitPriceTzs,
+        totalPriceTzs: Math.round(qty * unitPriceTzs),
+      };
+    });
+
     const id = `ord-${crypto.randomUUID().slice(0, 10)}`;
     const trackingCode = generateOrderTrackingCode(db);
     const nowIso = new Date().toISOString();
@@ -11054,16 +11381,49 @@ export function createCustomerOrder(params: {
     const isDelivery = params.fulfillmentType === 'DELIVERY';
     const isFree = isDelivery && distance <= 3.0;
     const deliveryFee = isDelivery && !isFree ? 3000 : 0;
-    const itemsTotal = params.items.reduce((sum, it) => sum + Number(it.totalPriceTzs || 0), 0);
+    const itemsTotal = normalizedItems.reduce((sum, it) => sum + Number(it.totalPriceTzs || 0), 0);
     const totalAmount = itemsTotal + deliveryFee;
     const paymentMethod: 'PAY_AT_STORE' | 'ONLINE' =
       params.paymentMethod === 'PAY_AT_STORE' ? 'PAY_AT_STORE' : 'ONLINE';
 
+    const storeAllocations = synthesizeOrderAllocations(
+      normalizedItems,
+      params.branchId || normalizedItems[0]?.branchId || '',
+      params.businessId || normalizedItems[0]?.businessId || '',
+      deliveryFee,
+      'PENDING',
+      'UNPAID'
+    );
+    const branchIds = Array.from(
+      new Set(
+        storeAllocations
+          .map((a) => a.branchId)
+          .concat(params.branchId ? [params.branchId] : [])
+          .filter(Boolean)
+      )
+    );
+    const businessIds = Array.from(
+      new Set(
+        storeAllocations
+          .map((a) => a.businessId)
+          .concat(params.businessId ? [params.businessId] : [])
+          .filter(Boolean)
+      )
+    );
+    const primaryBranchId = branchIds[0] || params.branchId || '';
+    const primaryBusinessId = businessIds[0] || params.businessId || '';
+    const isMultiStore = branchIds.length > 1 || storeAllocations.length > 1;
+
     const record: CustomerOrder = {
       id,
       trackingCode,
-      businessId: params.businessId || '',
-      branchId: params.branchId || '',
+      businessId: primaryBusinessId,
+      branchId: primaryBranchId,
+      branchIds,
+      businessIds,
+      isMultiStore,
+      multiStoreCount: Math.max(branchIds.length, storeAllocations.length, 1),
+      storeAllocations,
       customerName: params.customerName.trim(),
       customerPhone: params.customerPhone.trim(),
       fulfillmentType: params.fulfillmentType,
@@ -11071,7 +11431,7 @@ export function createCustomerOrder(params: {
       deliveryDistanceKm: distance,
       isFreeDelivery: isFree,
       deliveryFeeTzs: deliveryFee,
-      items: params.items,
+      items: normalizedItems,
       totalAmountTzs: totalAmount,
       status: 'PENDING',
       paymentStatus: 'UNPAID',
@@ -11084,22 +11444,31 @@ export function createCustomerOrder(params: {
       paymentSmsRaw: null,
       acceptedAt: null,
       expiresAt: null,
+      collectedByBranchId: null,
+      collectedByBranchName: null,
+      collectedByUserId: null,
+      collectedByUserName: null,
+      collectedAmountTzs: 0,
+      collectedAt: null,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
 
     (db.prepare(`
       INSERT INTO biz_customer_orders (
-        id, tracking_code, business_id, branch_id, customer_name, customer_phone,
-        fulfillment_type, delivery_address, delivery_distance_km,
+        id, tracking_code, business_id, branch_id, branch_ids_json, allocations_json, is_multi_store,
+        customer_name, customer_phone, fulfillment_type, delivery_address, delivery_distance_km,
         is_free_delivery, delivery_fee_tzs, items_json, total_amount_tzs,
         status, payment_status, payment_method, created_at, updated_at, payload_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 'UNPAID', ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 'UNPAID', ?, ?, ?, ?)
     `) as any).run(
       record.id,
       record.trackingCode,
       record.businessId,
       record.branchId,
+      JSON.stringify(branchIds),
+      JSON.stringify(storeAllocations),
+      isMultiStore ? 1 : 0,
       record.customerName,
       record.customerPhone,
       record.fulfillmentType,
@@ -11114,6 +11483,18 @@ export function createCustomerOrder(params: {
       record.updatedAt,
       JSON.stringify(record)
     );
+
+    const insOrderBranch = db.prepare(
+      `INSERT OR IGNORE INTO biz_customer_order_branches (order_id, branch_id, business_id) VALUES (?, ?, ?)`
+    );
+    for (const alloc of storeAllocations) {
+      if (alloc.branchId) {
+        insOrderBranch.run(record.id, alloc.branchId, alloc.businessId || '');
+      }
+    }
+    if (storeAllocations.length === 0 && primaryBranchId) {
+      insOrderBranch.run(record.id, primaryBranchId, primaryBusinessId);
+    }
 
     return record;
   });
@@ -11140,6 +11521,7 @@ export function purgeExpiredAcceptedCustomerOrders(): { deletedCount: number; de
 
   const deletedIds = expiredRows.map((r) => r.id);
   const ph = deletedIds.map(() => '?').join(',');
+  (db.prepare(`DELETE FROM biz_customer_order_branches WHERE order_id IN (${ph})`).run as any)(...deletedIds);
   (db.prepare(`DELETE FROM biz_customer_orders WHERE id IN (${ph})`).run as any)(...deletedIds);
   return { deletedCount: deletedIds.length, deletedIds };
 }
@@ -11154,6 +11536,8 @@ export function trackCustomerOrderByCode(rawCode: string): {
   deliveryFeeTzs: number;
   items: CustomerOrderItem[];
   totalAmountTzs: number;
+  isMultiStore: boolean;
+  multiStoreCount: number;
   status: CustomerOrder['status'];
   paymentStatus: CustomerOrder['paymentStatus'];
   paymentMethod: CustomerOrder['paymentMethod'];
@@ -11207,6 +11591,8 @@ export function trackCustomerOrderByCode(rawCode: string): {
     deliveryFeeTzs: order.deliveryFeeTzs,
     items: order.items,
     totalAmountTzs: order.totalAmountTzs,
+    isMultiStore: Boolean(order.isMultiStore),
+    multiStoreCount: order.multiStoreCount || 1,
     status: order.status,
     paymentStatus: order.paymentStatus,
     paymentMethod: order.paymentMethod,
@@ -11218,20 +11604,98 @@ export function trackCustomerOrderByCode(rawCode: string): {
   };
 }
 
-export function listCustomerOrders(branchIds?: string[]): CustomerOrder[] {
+export function getCustomerOrderById(orderId: string): CustomerOrder | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`)
+    .get(orderId) as any;
+  return row ? mapCustomerOrderRow(row) : null;
+}
+
+export function listCustomerOrders(branchIds?: string[] | null): CustomerOrder[] {
   purgeExpiredAcceptedCustomerOrders();
   const db = ensureDb();
   let rows: any[];
 
-  if (branchIds && branchIds.length > 0) {
+  if (Array.isArray(branchIds)) {
+    if (branchIds.length === 0) {
+      return [];
+    }
     const ph = branchIds.map(() => '?').join(',');
-    const stmt = db.prepare(`SELECT * FROM biz_customer_orders WHERE branch_id IN (${ph}) ORDER BY created_at DESC`);
-    rows = (stmt.all as any)(...branchIds) as any[];
+    const stmt = db.prepare(`
+      SELECT DISTINCT o.*
+      FROM biz_customer_orders o
+      LEFT JOIN biz_customer_order_branches ob ON ob.order_id = o.id
+      WHERE ob.branch_id IN (${ph}) OR o.branch_id IN (${ph})
+      ORDER BY o.created_at DESC
+    `);
+    rows = (stmt.all as any)(...branchIds, ...branchIds) as any[];
   } else {
     rows = db.prepare(`SELECT * FROM biz_customer_orders ORDER BY created_at DESC`).all() as any[];
   }
 
   return rows.map(mapCustomerOrderRow);
+}
+
+export function projectCustomerOrderForActor(
+  order: CustomerOrder,
+  allowedBranchIds: string[] | null
+): CustomerOrder {
+  if (allowedBranchIds === null) {
+    return {
+      ...order,
+      isScopedView: false,
+      scopedItemsTotalTzs: order.items.reduce((s, it) => s + Number(it.totalPriceTzs || 0), 0),
+      scopedTotalTzs: order.totalAmountTzs,
+    };
+  }
+  const allowedSet = new Set(allowedBranchIds);
+  const allAllocations = order.storeAllocations || [];
+  const visibleItems = order.items.filter((it) => {
+    const itemBranch = (it.branchId || order.branchId || '').trim();
+    return itemBranch ? allowedSet.has(itemBranch) : false;
+  });
+  const visibleAllocations = allAllocations.filter((a) => allowedSet.has(a.branchId));
+  const scopedItemsTotalTzs = visibleItems.reduce(
+    (s, it) => s + Math.round(Number(it.totalPriceTzs || 0)),
+    0
+  );
+  const scopedTotalTzs =
+    visibleAllocations.length > 0
+      ? visibleAllocations.reduce((s, a) => s + Math.round(Number(a.totalShareTzs || 0)), 0)
+      : scopedItemsTotalTzs;
+
+  const isCollectorBranch = Boolean(
+    order.collectedByBranchId && allowedSet.has(order.collectedByBranchId)
+  );
+  const outgoingSettlementClaims: ScopedOutgoingClaim[] | undefined = isCollectorBranch
+    ? allAllocations
+        .filter((a) => !allowedSet.has(a.branchId))
+        .map((a) => ({
+          branchId: a.branchId,
+          branchName: a.branchName,
+          totalShareTzs: a.totalShareTzs,
+          claimStatus: a.claimStatus,
+          claimChannel: a.claimChannel || null,
+          claimAccount: a.claimAccount || null,
+          claimNotes: a.claimNotes || null,
+          claimTxRef: a.claimTxRef || null,
+          claimedByUserName: a.claimedByUserName || null,
+          claimedAt: a.claimedAt || null,
+          settledByUserName: a.settledByUserName || null,
+          settledAt: a.settledAt || null,
+        }))
+    : undefined;
+
+  return {
+    ...order,
+    items: visibleItems,
+    storeAllocations: visibleAllocations,
+    isScopedView: true,
+    scopedItemsTotalTzs,
+    scopedTotalTzs,
+    outgoingSettlementClaims,
+  };
 }
 
 export function listOrderPaymentEvents(limit = 40): OrderPaymentEvent[] {
@@ -11380,6 +11844,7 @@ export function matchIncomingPaymentToCustomerOrder(params: {
           .prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`)
           .get(candidate.id) as any;
         matchedOrder = mapCustomerOrderRow(refreshed);
+        matchedOrder = settleAllAllocationsOnlineAutoSplit(db, matchedOrder, nowIso);
 
         const smsBody = `Habari ${matchedOrder.customerName}, tumepokea malipo yako ya ${amount.toLocaleString('en-US')} TZS kupitia ${providerClean} (Ref: ${txRefClean}) kwa Order #${matchedOrder.id.slice(-6)}. Oda yako sasa imewekwa PAID na inaandaliwa! Asante.`;
         try {
@@ -11479,9 +11944,10 @@ export function linkPaymentEventToOrder(
        WHERE id = ?`
     ) as any).run(orderId, eventId);
 
-    const refreshedOrder = mapCustomerOrderRow(
+    let refreshedOrder = mapCustomerOrderRow(
       db.prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`).get(orderId)
     );
+    refreshedOrder = settleAllAllocationsOnlineAutoSplit(db, refreshedOrder, nowIso);
     const refreshedEvent = mapOrderPaymentEventRow(
       db.prepare(`SELECT * FROM order_payment_events WHERE id = ?`).get(eventId)
     );
@@ -11504,333 +11970,866 @@ export function linkPaymentEventToOrder(
   });
 }
 
-function syncProcessedOrderToPosAndInventory(
+function resolvePosPaymentMethodFromOrder(
+  order: CustomerOrder,
+  override?: PaymentMethodPos
+): PaymentMethodPos {
+  if (override) return override;
+  const provUpper = String(order.paymentProvider || '').toUpperCase();
+  if (
+    provUpper.includes('NMB') ||
+    provUpper.includes('CRDB') ||
+    provUpper.includes('EQUITY') ||
+    provUpper.includes('BANK')
+  ) {
+    return 'BANK';
+  }
+  if (order.paymentMethod === 'PAY_AT_STORE' || provUpper.includes('DUKANI') || provUpper.includes('CASH')) {
+    return 'CASH';
+  }
+  return 'MOBILE_MONEY';
+}
+
+function syncAllocationToStorePosLedger(
   db: ReturnType<typeof ensureDb>,
   order: CustomerOrder,
-  actor?: { id: string; name: string; role: string; deviceId?: string }
-): { saleId: string; receiptNumber: string } | null {
-  if (order.posSaleId) {
-    return {
-      saleId: order.posSaleId,
-      receiptNumber: order.posReceiptNumber || `ORD-${order.trackingCode}`,
-    };
+  alloc: StoreOrderAllocation,
+  opts: {
+    settleLedger: boolean;
+    deductStock: boolean;
+    settlementMethod?: StoreOrderAllocation['settlementMethod'];
+    paymentMethodOverride?: PaymentMethodPos;
+    actor?: { id: string; name: string; role: string; deviceId?: string };
   }
-
-  const expectedSaleId = `sale-${order.id}`;
-  const expectedIdemKey = `ord-pos-${order.id}`;
+): StoreOrderAllocation {
   const state = getBusinessState();
-  const alreadyRecorded = state.sales.find(
-    (s) => s.id === expectedSaleId || s.idempotencyKey === expectedIdemKey
-  );
-  if (alreadyRecorded) {
-    db.prepare(
-      `UPDATE biz_customer_orders SET pos_sale_id = ?, pos_receipt_number = ? WHERE id = ?`
-    ).run(alreadyRecorded.id, alreadyRecorded.receiptNumber, order.id);
-    return {
-      saleId: alreadyRecorded.id,
-      receiptNumber: alreadyRecorded.receiptNumber,
-    };
-  }
+  const branch =
+    state.branches.find((b) => b.id === alloc.branchId) ||
+    state.branches.find((b) => b.businessId === alloc.businessId) ||
+    state.branches[0];
+  const business =
+    state.businesses.find((biz) => biz.id === (alloc.businessId || branch?.businessId)) ||
+    state.businesses[0];
 
-  let branch = order.branchId
-    ? state.branches.find((b) => b.id === order.branchId)
-    : undefined;
-  let business =
-    (order.businessId
-      ? state.businesses.find((biz) => biz.id === order.businessId)
-      : undefined) ||
-    (branch ? state.businesses.find((biz) => biz.id === branch!.businessId) : undefined);
-
-  if (!business && order.items.length > 0) {
-    const firstProd = state.products.find((p) => p.id === order.items[0].productId);
-    if (firstProd) {
-      business = state.businesses.find((biz) => biz.id === firstProd.businessId);
-    }
-  }
-  if (!business) {
-    business = state.businesses[0];
-  }
-  if (!branch && business) {
-    branch = state.branches.find((b) => b.businessId === business!.id);
-  }
-  if (!business || !branch) {
-    return null;
-  }
+  if (!business || !branch) return alloc;
 
   const nowIso = new Date().toISOString();
   const trackingCode =
     (order.trackingCode || '').trim() ||
     `AV-${order.id.replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase()}`;
 
-  let candidateReceipt = `ORD-${trackingCode}`;
-  let suffixIdx = 2;
-  while (state.sales.some((s) => s.receiptNumber === candidateReceipt)) {
-    candidateReceipt = `ORD-${trackingCode}-${suffixIdx}`;
-    suffixIdx += 1;
+  const isSingleStore = (order.storeAllocations?.length || 1) <= 1 && !order.isMultiStore;
+  const expectedSaleId = isSingleStore ? `sale-${order.id}` : `sale-${order.id}-${branch.id}`;
+  const expectedIdemKey = isSingleStore
+    ? `ord-pos-${order.id}`
+    : `ord-pos-${order.id}-${branch.id}`;
+
+  const branchItems = order.items.filter((it) => {
+    const itemBranchId = (it.branchId || order.branchId || branch.id).trim();
+    return itemBranchId === branch.id;
+  });
+  const effectiveItems = branchItems.length > 0 ? branchItems : isSingleStore ? order.items : [];
+
+  const actorId = opts.actor?.id || 'system-orders';
+  const actorName = opts.actor?.name || 'Online Orders';
+  const actorRole = opts.actor?.role || 'CASHIER';
+
+  let stateMutated = false;
+  let updatedAlloc: StoreOrderAllocation = { ...alloc };
+
+  if (opts.settleLedger && !updatedAlloc.posSaleId) {
+    const existingSale = state.sales.find(
+      (s) => s.id === expectedSaleId || s.idempotencyKey === expectedIdemKey
+    );
+    if (existingSale) {
+      updatedAlloc.posSaleId = existingSale.id;
+      updatedAlloc.posReceiptNumber = existingSale.receiptNumber;
+      updatedAlloc.paymentSettled = true;
+      if (opts.settlementMethod) updatedAlloc.settlementMethod = opts.settlementMethod;
+    } else {
+      const shortBranch = branch.id.replace(/[^a-zA-Z0-9]/g, '').slice(-4).toUpperCase();
+      let candidateReceipt = isSingleStore
+        ? `ORD-${trackingCode}`
+        : `ORD-${trackingCode}-${shortBranch || 'ST'}`;
+      let suffixIdx = 2;
+      while (state.sales.some((s) => s.receiptNumber === candidateReceipt)) {
+        candidateReceipt = `${candidateReceipt}-${suffixIdx}`;
+        suffixIdx += 1;
+      }
+
+      const lineItems: PosSaleLineItem[] = [];
+      let subtotalTzs = 0;
+      let taxTotalTzs = 0;
+      let totalCostTzs = 0;
+
+      for (let idx = 0; idx < effectiveItems.length; idx += 1) {
+        const item = effectiveItems[idx];
+        const qty = Math.max(0.01, Number(item.quantity || 1));
+        const product = state.products.find((p) => p.id === item.productId);
+        const variantId = item.variantId || null;
+        const variant =
+          variantId && product
+            ? product.variants.find((v) => v.id === variantId)
+            : undefined;
+        const unitCostTzs = variant
+          ? Number(variant.costTzs || 0)
+          : product
+          ? Number(product.purchaseCostTzs || 0)
+          : 0;
+        const lineTotal = Math.round(Number(item.totalPriceTzs || qty * item.unitPriceTzs));
+        const taxRate =
+          product && product.taxable
+            ? Number(product.taxRatePct ?? business.defaultTaxRatePct ?? 0)
+            : 0;
+        const taxAmt = taxRate > 0 ? Math.round((lineTotal * taxRate) / (100 + taxRate)) : 0;
+        const netSub = Math.max(0, lineTotal - taxAmt);
+
+        subtotalTzs += netSub;
+        taxTotalTzs += taxAmt;
+        totalCostTzs += Math.round(unitCostTzs * qty);
+
+        lineItems.push({
+          id: `oli-${order.id.slice(-6)}-${branch.id.slice(-4)}-${idx + 1}`,
+          productId: item.productId,
+          variantId,
+          productName: item.productName,
+          sku: variant?.sku || product?.sku || `ORD-${idx + 1}`,
+          unitOfMeasure: product?.unitOfMeasure || 'pcs',
+          quantity: qty,
+          unitPriceTzs: Number(item.unitPriceTzs || 0),
+          unitCostTzs,
+          modifiers: [],
+          discountType: 'NONE',
+          discountValue: 0,
+          discountAmountTzs: 0,
+          taxRatePct: taxRate,
+          taxAmountTzs: taxAmt,
+          lineSubtotalTzs: netSub,
+          lineTotalTzs: lineTotal,
+          refundedQty: 0,
+        });
+      }
+
+      if (alloc.deliveryFeeShareTzs > 0) {
+        const fee = Math.round(alloc.deliveryFeeShareTzs);
+        subtotalTzs += fee;
+        lineItems.push({
+          id: `oli-${order.id.slice(-6)}-deliv`,
+          productId: 'delivery-fee',
+          variantId: null,
+          productName: 'Gharama ya Delivery',
+          sku: 'DELIVERY',
+          unitOfMeasure: 'trip',
+          quantity: 1,
+          unitPriceTzs: fee,
+          unitCostTzs: 0,
+          modifiers: [],
+          discountType: 'NONE',
+          discountValue: 0,
+          discountAmountTzs: 0,
+          taxRatePct: 0,
+          taxAmountTzs: 0,
+          lineSubtotalTzs: fee,
+          lineTotalTzs: fee,
+          refundedQty: 0,
+        });
+      }
+
+      const totalTzs = Math.round(Number(alloc.totalShareTzs || subtotalTzs + taxTotalTzs));
+      const grossProfitTzs = Math.max(0, totalTzs - taxTotalTzs) - totalCostTzs;
+      const posMethod = resolvePosPaymentMethodFromOrder(order, opts.paymentMethodOverride);
+
+      const activeShift = state.shifts.find(
+        (s) => s.branchId === branch.id && s.status === 'OPEN'
+      );
+      if (activeShift) {
+        if (posMethod === 'CASH') {
+          activeShift.cashSalesTzs += totalTzs;
+        } else {
+          activeShift.otherPaymentsTotalTzs += totalTzs;
+        }
+        activeShift.expectedCashTzs =
+          activeShift.openingCashTzs +
+          activeShift.cashInTotalTzs -
+          activeShift.cashOutTotalTzs +
+          activeShift.cashSalesTzs -
+          activeShift.cashRefundsTzs;
+      }
+
+      const settlementTag =
+        opts.settlementMethod === 'CLAIM_FROM_COLLECTOR'
+          ? 'Claim ya Malipo Mtandaoni'
+          : opts.settlementMethod === 'ONLINE_AUTO_SPLIT'
+          ? 'Mgawanyo Otomatiki (Online)'
+          : 'Malipo ya Dukani';
+
+      const completedSale: PosSale = {
+        id: expectedSaleId,
+        idempotencyKey: expectedIdemKey,
+        receiptNumber: candidateReceipt,
+        businessId: business.id,
+        branchId: branch.id,
+        terminalId: activeShift?.terminalId || null,
+        terminalName: activeShift?.terminalName,
+        shiftId: activeShift?.id || null,
+        cashierUserId: actorId,
+        cashierName: actorName,
+        customerId: null,
+        customerName: `${order.customerName} (${order.customerPhone})`,
+        ticketName: `Oda ${trackingCode}`,
+        status: 'COMPLETED',
+        items: lineItems,
+        subtotalTzs,
+        itemDiscountsTzs: 0,
+        receiptDiscountType: 'NONE',
+        receiptDiscountValue: 0,
+        receiptDiscountTzs: 0,
+        taxTotalTzs,
+        totalTzs,
+        totalCostTzs,
+        grossProfitTzs,
+        payments: [
+          {
+            method: posMethod,
+            amountTzs: totalTzs,
+            reference: alloc.claimTxRef || order.paymentRef || trackingCode,
+          },
+        ],
+        amountTenderedTzs: totalTzs,
+        changeDueTzs: 0,
+        loyaltyPointsEarned: 0,
+        loyaltyPointsRedeemed: 0,
+        refunds: [],
+        notes: `Oda ${trackingCode} · ${settlementTag}${
+          order.paymentProvider ? ` · ${order.paymentProvider}` : ''
+        }`,
+        createdAt: order.createdAt || nowIso,
+        completedAt: nowIso,
+        syncStatus: 'SYNCED',
+      };
+
+      state.sales.unshift(completedSale);
+      state.auditLogs.unshift({
+        id: `baud-${crypto.randomUUID().slice(0, 12)}`,
+        timestamp: nowIso,
+        businessId: business.id,
+        branchId: branch.id,
+        userId: actorId,
+        userName: actorName,
+        userRole: actorRole as UserAccount['role'],
+        deviceId: opts.actor?.deviceId || 'WEB-STAFF',
+        action: 'POS_SALE_COMPLETED',
+        summary: `${settlementTag}: ${trackingCode} · ${branch.name} (${totalTzs.toLocaleString(
+          'en-US'
+        )} TZS)`,
+        severity: 'INFO',
+      });
+      stateMutated = true;
+
+      updatedAlloc.posSaleId = completedSale.id;
+      updatedAlloc.posReceiptNumber = completedSale.receiptNumber;
+      updatedAlloc.paymentSettled = true;
+      if (opts.settlementMethod) updatedAlloc.settlementMethod = opts.settlementMethod;
+    }
   }
 
-  const lineItems: PosSaleLineItem[] = [];
-  let subtotalTzs = 0;
-  let taxTotalTzs = 0;
-  let totalCostTzs = 0;
-
-  const actorId = actor?.id || 'system-orders';
-  const actorName = actor?.name || 'Online Orders';
-  const actorRole = actor?.role || 'CASHIER';
-
-  for (let idx = 0; idx < order.items.length; idx += 1) {
-    const item = order.items[idx];
-    const qty = Math.max(0.01, Number(item.quantity || 1));
-    const product = state.products.find((p) => p.id === item.productId);
-    const variantId = item.variantId || null;
-    const variant =
-      variantId && product
-        ? product.variants.find((v) => v.id === variantId)
-        : undefined;
-
-    const unitCostTzs = variant
-      ? Number(variant.costTzs || 0)
-      : product
-      ? Number(product.purchaseCostTzs || 0)
-      : 0;
-    const lineTotal = Math.round(Number(item.totalPriceTzs || qty * item.unitPriceTzs));
-    const taxRate =
-      product && product.taxable
-        ? Number(product.taxRatePct ?? business.defaultTaxRatePct ?? 0)
+  if (opts.deductStock && !updatedAlloc.stockDeducted) {
+    for (let idx = 0; idx < effectiveItems.length; idx += 1) {
+      const item = effectiveItems[idx];
+      const qty = Math.max(0.01, Number(item.quantity || 1));
+      const product = state.products.find((p) => p.id === item.productId);
+      const variantId = item.variantId || null;
+      const variant =
+        variantId && product
+          ? product.variants.find((v) => v.id === variantId)
+          : undefined;
+      const unitCostTzs = variant
+        ? Number(variant.costTzs || 0)
+        : product
+        ? Number(product.purchaseCostTzs || 0)
         : 0;
-    const taxAmt =
-      taxRate > 0 ? Math.round((lineTotal * taxRate) / (100 + taxRate)) : 0;
-    const netSub = Math.max(0, lineTotal - taxAmt);
 
-    subtotalTzs += netSub;
-    taxTotalTzs += taxAmt;
-    totalCostTzs += Math.round(unitCostTzs * qty);
+      if (product && product.trackStock) {
+        let invRecord = state.inventory.find(
+          (inv) =>
+            inv.businessId === business.id &&
+            inv.branchId === branch.id &&
+            inv.productId === product.id &&
+            (inv.variantId || null) === (variantId || null)
+        );
+        if (!invRecord) {
+          invRecord = {
+            id: `inv-${branch.id}-${product.id}${variantId ? `-${variantId}` : ''}`,
+            businessId: business.id,
+            branchId: branch.id,
+            productId: product.id,
+            variantId,
+            quantityOnHand: 0,
+            updatedAt: nowIso,
+          };
+          state.inventory.push(invRecord);
+        }
+        const nextBalance = Number((Number(invRecord.quantityOnHand || 0) - qty).toFixed(4));
+        invRecord.quantityOnHand = nextBalance;
+        invRecord.updatedAt = nowIso;
 
-    lineItems.push({
-      id: `oli-${order.id.slice(-6)}-${idx + 1}`,
-      productId: item.productId,
-      variantId,
-      productName: item.productName,
-      sku: variant?.sku || product?.sku || `ORD-${idx + 1}`,
-      unitOfMeasure: product?.unitOfMeasure || 'pcs',
-      quantity: qty,
-      unitPriceTzs: Number(item.unitPriceTzs || 0),
-      unitCostTzs,
-      modifiers: [],
-      discountType: 'NONE',
-      discountValue: 0,
-      discountAmountTzs: 0,
-      taxRatePct: taxRate,
-      taxAmountTzs: taxAmt,
-      lineSubtotalTzs: netSub,
-      lineTotalTzs: lineTotal,
-      refundedQty: 0,
-    });
-
-    if (product && product.trackStock) {
-      let invRecord = state.inventory.find(
-        (inv) =>
-          inv.businessId === business!.id &&
-          inv.branchId === branch!.id &&
-          inv.productId === product.id &&
-          (inv.variantId || null) === (variantId || null)
-      );
-      if (!invRecord) {
-        invRecord = {
-          id: `inv-${branch.id}-${product.id}${variantId ? `-${variantId}` : ''}`,
+        const movement: StockMovement = {
+          id: `mov-ord-${order.id.slice(-8)}-${branch.id.slice(-4)}-${idx + 1}`,
           businessId: business.id,
           branchId: branch.id,
           productId: product.id,
           variantId,
-          quantityOnHand: 0,
-          updatedAt: nowIso,
+          productName: item.productName,
+          sku: variant?.sku || product.sku,
+          type: 'SALE_DEDUCTION',
+          quantityDelta: -qty,
+          balanceAfter: nextBalance,
+          unitCostTzs,
+          referenceId: updatedAlloc.posSaleId || expectedSaleId,
+          referenceCode: updatedAlloc.posReceiptNumber || `ORD-${trackingCode}`,
+          reason: `Oda ya Mtandaoni ${trackingCode} (${order.customerName})`,
+          performedByUserId: actorId,
+          performedByName: actorName,
+          createdAt: nowIso,
         };
-        state.inventory.push(invRecord);
+        state.stockMovements.unshift(movement);
+        stateMutated = true;
       }
-      const nextBalance = Number((Number(invRecord.quantityOnHand || 0) - qty).toFixed(4));
-      invRecord.quantityOnHand = nextBalance;
-      invRecord.updatedAt = nowIso;
-
-      const movement: StockMovement = {
-        id: `mov-ord-${order.id.slice(-8)}-${idx + 1}`,
-        businessId: business.id,
-        branchId: branch.id,
-        productId: product.id,
-        variantId,
-        productName: item.productName,
-        sku: variant?.sku || product.sku,
-        type: 'SALE_DEDUCTION',
-        quantityDelta: -qty,
-        balanceAfter: nextBalance,
-        unitCostTzs,
-        referenceId: expectedSaleId,
-        referenceCode: candidateReceipt,
-        reason: `Oda ya Mtandaoni ${trackingCode} (${order.customerName})`,
-        performedByUserId: actorId,
-        performedByName: actorName,
-        createdAt: nowIso,
-      };
-      state.stockMovements.unshift(movement);
     }
+    updatedAlloc.stockDeducted = true;
   }
 
-  if (order.deliveryFeeTzs > 0) {
-    const fee = Math.round(order.deliveryFeeTzs);
-    subtotalTzs += fee;
-    lineItems.push({
-      id: `oli-${order.id.slice(-6)}-deliv`,
-      productId: 'delivery-fee',
-      variantId: null,
-      productName: 'Gharama ya Delivery',
-      sku: 'DELIVERY',
-      unitOfMeasure: 'trip',
-      quantity: 1,
-      unitPriceTzs: fee,
-      unitCostTzs: 0,
-      modifiers: [],
-      discountType: 'NONE',
-      discountValue: 0,
-      discountAmountTzs: 0,
-      taxRatePct: 0,
-      taxAmountTzs: 0,
-      lineSubtotalTzs: fee,
-      lineTotalTzs: fee,
-      refundedQty: 0,
+  if (stateMutated) {
+    saveBusinessState(state);
+  }
+
+  if (updatedAlloc.posSaleId && !order.posSaleId) {
+    db.prepare(
+      `UPDATE biz_customer_orders SET pos_sale_id = ?, pos_receipt_number = ? WHERE id = ?`
+    ).run(updatedAlloc.posSaleId, updatedAlloc.posReceiptNumber ?? null, order.id);
+  }
+
+  return updatedAlloc;
+}
+
+function settleAllAllocationsOnlineAutoSplit(
+  db: ReturnType<typeof ensureDb>,
+  order: CustomerOrder,
+  nowIso: string
+): CustomerOrder {
+  const allocations = order.storeAllocations || [];
+  if (allocations.length === 0) return order;
+
+  const updatedAllocations = allocations.map((alloc) => {
+    const nextAlloc: StoreOrderAllocation = {
+      ...alloc,
+      paymentSettled: true,
+      settlementMethod: 'ONLINE_AUTO_SPLIT',
+      claimStatus: 'SETTLED',
+      settledAt: alloc.settledAt || nowIso,
+      settledByUserName: alloc.settledByUserName || 'Online Auto-Split',
+    };
+    return syncAllocationToStorePosLedger(db, order, nextAlloc, {
+      settleLedger: true,
+      deductStock: false,
+      settlementMethod: 'ONLINE_AUTO_SPLIT',
     });
-  }
-
-  const totalTzs = Math.round(Number(order.totalAmountTzs || subtotalTzs + taxTotalTzs));
-  const grossProfitTzs = Math.max(0, totalTzs - taxTotalTzs) - totalCostTzs;
-
-  const provUpper = String(order.paymentProvider || '').toUpperCase();
-  const posMethod: PaymentMethodPos =
-    provUpper.includes('NMB') ||
-    provUpper.includes('CRDB') ||
-    provUpper.includes('EQUITY') ||
-    provUpper.includes('BANK')
-      ? 'BANK'
-      : order.paymentMethod === 'PAY_AT_STORE' || provUpper.includes('DUKANI')
-      ? 'CASH'
-      : 'MOBILE_MONEY';
-
-  const activeShift = state.shifts.find(
-    (s) => s.branchId === branch!.id && s.status === 'OPEN'
-  );
-  if (activeShift) {
-    if (posMethod === 'CASH') {
-      activeShift.cashSalesTzs += totalTzs;
-    } else {
-      activeShift.otherPaymentsTotalTzs += totalTzs;
-    }
-    activeShift.expectedCashTzs =
-      activeShift.openingCashTzs +
-      activeShift.cashInTotalTzs -
-      activeShift.cashOutTotalTzs +
-      activeShift.cashSalesTzs -
-      activeShift.cashRefundsTzs;
-  }
-
-  const completedSale: PosSale = {
-    id: expectedSaleId,
-    idempotencyKey: expectedIdemKey,
-    receiptNumber: candidateReceipt,
-    businessId: business.id,
-    branchId: branch.id,
-    terminalId: activeShift?.terminalId || null,
-    terminalName: activeShift?.terminalName,
-    shiftId: activeShift?.id || null,
-    cashierUserId: actorId,
-    cashierName: actorName,
-    customerId: null,
-    customerName: `${order.customerName} (${order.customerPhone})`,
-    ticketName: `Oda ${trackingCode}`,
-    status: 'COMPLETED',
-    items: lineItems,
-    subtotalTzs,
-    itemDiscountsTzs: 0,
-    receiptDiscountType: 'NONE',
-    receiptDiscountValue: 0,
-    receiptDiscountTzs: 0,
-    taxTotalTzs,
-    totalTzs,
-    totalCostTzs,
-    grossProfitTzs,
-    payments: [
-      {
-        method: posMethod,
-        amountTzs: totalTzs,
-        reference: order.paymentRef || trackingCode,
-      },
-    ],
-    amountTenderedTzs: totalTzs,
-    changeDueTzs: 0,
-    loyaltyPointsEarned: 0,
-    loyaltyPointsRedeemed: 0,
-    refunds: [],
-    notes: `Oda ya Mtandaoni ${trackingCode} · ${
-      order.fulfillmentType === 'DELIVERY' ? 'Delivery' : 'Pickup'
-    }${order.paymentProvider ? ` · ${order.paymentProvider}` : ''}`,
-    createdAt: order.createdAt || nowIso,
-    completedAt: nowIso,
-    syncStatus: 'SYNCED',
-  };
-
-  state.sales.unshift(completedSale);
-  state.auditLogs.unshift({
-    id: `baud-${crypto.randomUUID().slice(0, 12)}`,
-    timestamp: nowIso,
-    businessId: business.id,
-    branchId: branch.id,
-    userId: actorId,
-    userName: actorName,
-    userRole: actorRole as UserAccount['role'],
-    deviceId: actor?.deviceId || 'WEB-STAFF',
-    action: 'POS_SALE_COMPLETED',
-    summary: `Auto-synced Customer Order ${trackingCode} to POS Receipt ${candidateReceipt} (${totalTzs.toLocaleString('en-US')} TZS)`,
-    severity: 'INFO',
   });
 
-  saveBusinessState(state);
-
   db.prepare(
-    `UPDATE biz_customer_orders SET pos_sale_id = ?, pos_receipt_number = ? WHERE id = ?`
-  ).run(completedSale.id, completedSale.receiptNumber, order.id);
+    `UPDATE biz_customer_orders
+     SET allocations_json = ?,
+         pos_sale_id = COALESCE(pos_sale_id, ?),
+         pos_receipt_number = COALESCE(pos_receipt_number, ?),
+         updated_at = ?
+     WHERE id = ?`
+  ).run(
+    JSON.stringify(updatedAllocations),
+    updatedAllocations[0]?.posSaleId || null,
+    updatedAllocations[0]?.posReceiptNumber || null,
+    nowIso,
+    order.id
+  );
 
-  return {
-    saleId: completedSale.id,
-    receiptNumber: completedSale.receiptNumber,
-  };
+  return mapCustomerOrderRow(
+    db.prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`).get(order.id)
+  );
+}
+
+export function collectFullCustomerOrderPayment(params: {
+  orderId: string;
+  collectorBranchId: string;
+  receivedAmountTzs: number;
+  paymentMethod: 'CASH' | 'MOBILE_MONEY' | 'BANK';
+  reference?: string;
+  notes?: string;
+  actor: { id: string; name: string; role: string; deviceId?: string };
+}): CustomerOrder {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const row = db
+      .prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`)
+      .get(params.orderId) as any;
+    if (!row) throw new Error('Oda haijapatikana.');
+    const order = mapCustomerOrderRow(row);
+    if (order.status === 'CANCELLED') {
+      throw new Error('Huwezi kupokea malipo ya oda iliyoghairiwa.');
+    }
+    if (order.paymentStatus === 'PAID') {
+      throw new Error('Oda hii tayari imeshalipiwa.');
+    }
+
+    const requiredTotal = Math.round(Number(order.totalAmountTzs || 0));
+    const received = Math.round(Number(params.receivedAmountTzs || 0));
+    if (received < requiredTotal) {
+      throw new Error(
+        `Kiasi kilichopokelewa (${received.toLocaleString('en-US')} TZS) ni pungufu ya jumla ya oda yote (${requiredTotal.toLocaleString('en-US')} TZS).`
+      );
+    }
+
+    const bizState = getBusinessState();
+    const collectorBranch = bizState.branches.find((b) => b.id === params.collectorBranchId);
+    const collectorBranchName = collectorBranch?.name || 'Duka';
+    const nowIso = new Date().toISOString();
+    const trackingCode = order.trackingCode;
+
+    const providerLabel =
+      params.paymentMethod === 'CASH'
+        ? 'DUKANI (CASH/POS)'
+        : params.paymentMethod === 'BANK'
+        ? 'DUKANI (BANK)'
+        : 'DUKANI (MOBILE MONEY)';
+    const posMethod: PaymentMethodPos =
+      params.paymentMethod === 'CASH'
+        ? 'CASH'
+        : params.paymentMethod === 'BANK'
+        ? 'BANK'
+        : 'MOBILE_MONEY';
+
+    const allocations = order.storeAllocations || [];
+    let otherStoresHeldTotal = 0;
+
+    const updatedAllocations = allocations.map((alloc) => {
+      if (alloc.branchId === params.collectorBranchId) {
+        const settledAlloc: StoreOrderAllocation = {
+          ...alloc,
+          paymentSettled: true,
+          settlementMethod: 'COLLECTED_AT_STORE',
+          claimStatus: 'SETTLED',
+          settledByUserId: params.actor.id,
+          settledByUserName: params.actor.name,
+          settledAt: nowIso,
+        };
+        return syncAllocationToStorePosLedger(db, order, settledAlloc, {
+          settleLedger: true,
+          deductStock: false,
+          settlementMethod: 'COLLECTED_AT_STORE',
+          paymentMethodOverride: posMethod,
+          actor: params.actor,
+        });
+      } else {
+        otherStoresHeldTotal += Math.round(Number(alloc.totalShareTzs || 0));
+        return {
+          ...alloc,
+          paymentSettled: false,
+          settlementMethod: null,
+          claimStatus: 'CLAIMABLE' as const,
+        };
+      }
+    });
+
+    // If paid in CASH and holding funds on behalf of partner stores, record CASH_IN on collector's open shift
+    if (params.paymentMethod === 'CASH' && otherStoresHeldTotal > 0 && collectorBranch) {
+      const freshState = getBusinessState();
+      const openShift = freshState.shifts.find(
+        (s) => s.branchId === collectorBranch.id && s.status === 'OPEN'
+      );
+      if (openShift) {
+        openShift.movements.unshift({
+          id: `mov-hold-${order.id.slice(-6)}-${Date.now().toString().slice(-4)}`,
+          type: 'CASH_IN',
+          amountTzs: otherStoresHeldTotal,
+          reason: `Pesa ya maduka mengine (Oda ${trackingCode}) — inasubiri ku-claim`,
+          recordedByName: params.actor.name,
+          createdAt: nowIso,
+        });
+        openShift.cashInTotalTzs += otherStoresHeldTotal;
+        openShift.expectedCashTzs =
+          openShift.openingCashTzs +
+          openShift.cashInTotalTzs -
+          openShift.cashOutTotalTzs +
+          openShift.cashSalesTzs -
+          openShift.cashRefundsTzs;
+        saveBusinessState(freshState);
+      }
+    }
+
+    const nextRef = (params.reference || '').trim() || `COL-${trackingCode}`;
+    db.prepare(`
+      UPDATE biz_customer_orders
+      SET payment_status = 'PAID',
+          payment_provider = ?,
+          payment_ref = ?,
+          paid_amount_tzs = ?,
+          paid_at = ?,
+          collected_by_branch_id = ?,
+          collected_by_branch_name = ?,
+          collected_by_user_id = ?,
+          collected_by_user_name = ?,
+          collected_amount_tzs = ?,
+          collected_at = ?,
+          allocations_json = ?,
+          status = CASE WHEN status = 'PENDING' THEN 'ACCEPTED' ELSE status END,
+          updated_at = ?
+      WHERE id = ?
+    `).run(
+      providerLabel,
+      nextRef,
+      requiredTotal,
+      nowIso,
+      params.collectorBranchId,
+      collectorBranchName,
+      params.actor.id,
+      params.actor.name,
+      requiredTotal,
+      nowIso,
+      JSON.stringify(updatedAllocations),
+      nowIso,
+      order.id
+    );
+
+    try {
+      enqueueOutboxMessage({
+        channel: 'SMS',
+        recipient: order.customerPhone,
+        body: `Habari ${order.customerName}, tumepokea malipo yako kamili ya ${requiredTotal.toLocaleString(
+          'en-US'
+        )} TZS kwa Oda ${trackingCode} kupitia ${collectorBranchName}. Asante!`,
+        messageKind: 'GENERAL',
+        relatedEntityType: 'CUSTOMER_ORDER',
+        relatedEntityId: order.id,
+      });
+    } catch {
+      // ignore SMS failure
+    }
+
+    return mapCustomerOrderRow(
+      db.prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`).get(order.id)
+    );
+  });
+}
+
+export function claimCustomerOrderPayment(params: {
+  orderId: string;
+  targetBranchId: string;
+  payoutChannel: string;
+  payoutAccount: string;
+  notes?: string;
+  actor: { id: string; name: string; role: string; deviceId?: string };
+}): CustomerOrder {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const row = db
+      .prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`)
+      .get(params.orderId) as any;
+    if (!row) throw new Error('Oda haijapatikana.');
+    const order = mapCustomerOrderRow(row);
+    if (order.paymentStatus !== 'PAID') {
+      throw new Error('Oda hii haijalipiwa bado.');
+    }
+
+    const allocations = order.storeAllocations || [];
+    const targetAlloc = allocations.find((a) => a.branchId === params.targetBranchId);
+    if (!targetAlloc) {
+      throw new Error('Duka lako halina mgao wa bidhaa kwenye oda hii.');
+    }
+    if (targetAlloc.paymentSettled || targetAlloc.claimStatus === 'SETTLED') {
+      throw new Error('Malipo ya duka lako kwenye oda hii tayari yameshakamilika.');
+    }
+    if (targetAlloc.claimStatus === 'CLAIMED_PENDING') {
+      throw new Error('Ombi la claim kwa duka lako tayari limeshatumwa, linasubiri uthibitisho.');
+    }
+    if (targetAlloc.claimStatus !== 'CLAIMABLE') {
+      throw new Error('Mgawo huu haujawekwa tayari kwa claim.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const updatedAllocations = allocations.map((a) =>
+      a.branchId === params.targetBranchId
+        ? {
+            ...a,
+            claimStatus: 'CLAIMED_PENDING' as const,
+            claimChannel: (params.payoutChannel || 'MOBILE_MONEY').trim(),
+            claimAccount: (params.payoutAccount || '').trim(),
+            claimNotes: (params.notes || '').trim() || null,
+            claimedByUserId: params.actor.id,
+            claimedByUserName: params.actor.name,
+            claimedAt: nowIso,
+          }
+        : a
+    );
+
+    db.prepare(
+      `UPDATE biz_customer_orders SET allocations_json = ?, updated_at = ? WHERE id = ?`
+    ).run(JSON.stringify(updatedAllocations), nowIso, order.id);
+
+    const state = getBusinessState();
+    state.auditLogs.unshift({
+      id: `baud-${crypto.randomUUID().slice(0, 12)}`,
+      timestamp: nowIso,
+      businessId: targetAlloc.businessId || order.businessId || '',
+      branchId: targetAlloc.branchId,
+      userId: params.actor.id,
+      userName: params.actor.name,
+      userRole: params.actor.role as UserAccount['role'],
+      deviceId: params.actor.deviceId || 'WEB-STAFF',
+      action: 'BUSINESS_UPDATED',
+      summary: `${targetAlloc.branchName} imetuma Claim ya ${targetAlloc.totalShareTzs.toLocaleString(
+        'en-US'
+      )} TZS kwa Oda ${order.trackingCode} (kutoka ${order.collectedByBranchName || 'Mpokeaji'})`,
+      severity: 'INFO',
+    });
+    saveBusinessState(state);
+
+    return mapCustomerOrderRow(
+      db.prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`).get(order.id)
+    );
+  });
+}
+
+export function settleClaimedOrderPayment(params: {
+  orderId: string;
+  targetBranchId: string;
+  settlementChannel: 'MOBILE_MONEY' | 'BANK';
+  txRef?: string;
+  notes?: string;
+  actor: { id: string; name: string; role: string; deviceId?: string };
+}): CustomerOrder {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const row = db
+      .prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`)
+      .get(params.orderId) as any;
+    if (!row) throw new Error('Oda haijapatikana.');
+    const order = mapCustomerOrderRow(row);
+    if (order.paymentStatus !== 'PAID') {
+      throw new Error('Oda hii haijalipiwa bado.');
+    }
+
+    const allocations = order.storeAllocations || [];
+    const targetAlloc = allocations.find((a) => a.branchId === params.targetBranchId);
+    if (!targetAlloc) {
+      throw new Error('Mgawo wa duka hilo haujapatikana.');
+    }
+    if (targetAlloc.paymentSettled || targetAlloc.claimStatus === 'SETTLED') {
+      throw new Error('Claim hii tayari imeshalipwa.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const refClean =
+      (params.txRef || '').trim() || `CLM-${order.trackingCode}-${targetAlloc.branchId.slice(-4).toUpperCase()}`;
+
+    const settledAllocDraft: StoreOrderAllocation = {
+      ...targetAlloc,
+      paymentSettled: true,
+      settlementMethod: 'CLAIM_FROM_COLLECTOR',
+      claimStatus: 'SETTLED',
+      claimTxRef: refClean,
+      claimNotes: (params.notes || '').trim() || targetAlloc.claimNotes || null,
+      settledByUserId: params.actor.id,
+      settledByUserName: params.actor.name,
+      settledAt: nowIso,
+    };
+
+    const syncedTarget = syncAllocationToStorePosLedger(db, order, settledAllocDraft, {
+      settleLedger: true,
+      deductStock: false,
+      settlementMethod: 'CLAIM_FROM_COLLECTOR',
+      paymentMethodOverride: params.settlementChannel === 'BANK' ? 'BANK' : 'MOBILE_MONEY',
+      actor: params.actor,
+    });
+
+    // If collector originally received CASH in drawer, record CASH_OUT transfer on collector's open shift
+    if (
+      order.collectedByBranchId &&
+      String(order.paymentProvider || '').toUpperCase().includes('CASH')
+    ) {
+      const freshState = getBusinessState();
+      const collectorShift = freshState.shifts.find(
+        (s) => s.branchId === order.collectedByBranchId && s.status === 'OPEN'
+      );
+      if (collectorShift) {
+        const amt = Math.round(Number(targetAlloc.totalShareTzs || 0));
+        collectorShift.movements.unshift({
+          id: `mov-rel-${order.id.slice(-6)}-${targetAlloc.branchId.slice(-4)}`,
+          type: 'CASH_OUT',
+          amountTzs: amt,
+          reason: `Malipo ya Claim ya ${targetAlloc.branchName} (Oda ${order.trackingCode} · Ref: ${refClean})`,
+          recordedByName: params.actor.name,
+          createdAt: nowIso,
+        });
+        collectorShift.cashOutTotalTzs += amt;
+        collectorShift.expectedCashTzs =
+          collectorShift.openingCashTzs +
+          collectorShift.cashInTotalTzs -
+          collectorShift.cashOutTotalTzs +
+          collectorShift.cashSalesTzs -
+          collectorShift.cashRefundsTzs;
+        saveBusinessState(freshState);
+      }
+    }
+
+    const updatedAllocations = allocations.map((a) =>
+      a.branchId === params.targetBranchId ? syncedTarget : a
+    );
+
+    db.prepare(
+      `UPDATE biz_customer_orders SET allocations_json = ?, updated_at = ? WHERE id = ?`
+    ).run(JSON.stringify(updatedAllocations), nowIso, order.id);
+
+    return mapCustomerOrderRow(
+      db.prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`).get(order.id)
+    );
+  });
 }
 
 export function updateCustomerOrderStatus(
   orderId: string,
   status: CustomerOrder['status'],
-  actor?: { id: string; name: string; role: string; deviceId?: string }
+  actor?: { id: string; name: string; role: string; deviceId?: string },
+  scopedBranchIds?: string[] | null
 ): CustomerOrder | null {
   return withDbTransaction(() => {
     const db = ensureDb();
-    const row = db.prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`).get(orderId) as {
-      tracking_code?: string | null;
-      customer_name: string;
-      customer_phone: string;
-      is_free_delivery: number;
-      total_amount_tzs: number;
-      payment_method?: string;
-      payment_provider?: string | null;
-      pos_sale_id?: string | null;
-      payload_json: string;
-    } | undefined;
+    const rawRow = db.prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`).get(orderId) as any;
+    if (!rawRow) return null;
 
-    if (!row) return null;
+    const currentOrder = mapCustomerOrderRow(rawRow);
     const nowIso = new Date().toISOString();
-    const isPayAtStore = row.payment_method === 'PAY_AT_STORE';
-    const trackingCode =
-      (row.tracking_code || '').trim() ||
-      `AV-${orderId.replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase()}`;
+    const isPayAtStore = currentOrder.paymentMethod === 'PAY_AT_STORE';
+    const trackingCode = currentOrder.trackingCode;
+    const allocations = currentOrder.storeAllocations || [];
+    const targetBranchSet =
+      Array.isArray(scopedBranchIds) && scopedBranchIds.length > 0
+        ? new Set(scopedBranchIds)
+        : null;
 
+    if (currentOrder.isMultiStore && allocations.length > 1) {
+      if (status === 'PROCESSED' && currentOrder.paymentStatus !== 'PAID') {
+        throw new Error(
+          'Oda hii ya maduka tofauti haijalipiwa bado. Kwanza pokea malipo kamili ya oda yote au subiri malipo ya mtandaoni kabla ya kukamilisha.'
+        );
+      }
+
+      const updatedAllocations = allocations.map((alloc) => {
+        const matchesScope = !targetBranchSet || targetBranchSet.has(alloc.branchId);
+        if (!matchesScope) return alloc;
+        if (status === 'PROCESSED') {
+          const nextAlloc: StoreOrderAllocation = {
+            ...alloc,
+            status: 'PROCESSED',
+          };
+          return syncAllocationToStorePosLedger(db, currentOrder, nextAlloc, {
+            settleLedger: !nextAlloc.posSaleId && nextAlloc.paymentSettled,
+            deductStock: true,
+            actor,
+          });
+        }
+        if (alloc.status === 'PROCESSED' && actor?.role?.toUpperCase() !== 'OWNER') {
+          return alloc;
+        }
+        return {
+          ...alloc,
+          status,
+        };
+      });
+
+      const allProcessed = updatedAllocations.every((a) => a.status === 'PROCESSED');
+      const allCancelled = updatedAllocations.every((a) => a.status === 'CANCELLED');
+      const anyProcessingOrProcessed = updatedAllocations.some(
+        (a) => a.status === 'PROCESSING' || a.status === 'PROCESSED'
+      );
+      const anyAccepted = updatedAllocations.some((a) => a.status === 'ACCEPTED');
+
+      const rolledStatus: CustomerOrder['status'] = allProcessed
+        ? 'PROCESSED'
+        : allCancelled
+        ? 'CANCELLED'
+        : anyProcessingOrProcessed
+        ? 'PROCESSING'
+        : anyAccepted
+        ? 'ACCEPTED'
+        : status;
+
+      const expiresAtIso =
+        rolledStatus === 'PROCESSED' || (rolledStatus === 'ACCEPTED' && currentOrder.paymentStatus !== 'PAID')
+          ? new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString()
+          : currentOrder.expiresAt || null;
+
+      db.prepare(`
+        UPDATE biz_customer_orders
+        SET status = ?,
+            allocations_json = ?,
+            tracking_code = COALESCE(tracking_code, ?),
+            accepted_at = CASE WHEN ? = 'ACCEPTED' THEN COALESCE(accepted_at, ?) ELSE accepted_at END,
+            expires_at = COALESCE(?, expires_at),
+            updated_at = ?
+        WHERE id = ?
+      `).run(
+        rolledStatus,
+        JSON.stringify(updatedAllocations),
+        trackingCode,
+        rolledStatus,
+        nowIso,
+        expiresAtIso,
+        nowIso,
+        orderId
+      );
+
+      if (rolledStatus === 'ACCEPTED' && currentOrder.status !== 'ACCEPTED') {
+        const freeText = currentOrder.isFreeDelivery
+          ? ' Umepewa offer ya FREE DELIVERY (ndani ya km 3)!'
+          : '';
+        const totalFormatted = `${Math.round(currentOrder.totalAmountTzs).toLocaleString('en-US')} TZS`;
+        const smsBody = isPayAtStore
+          ? `Habari ${currentOrder.customerName}, Order yako ya maduka ${updatedAllocations.length} imekubaliwa na Avalon! Code: ${trackingCode} (${totalFormatted}).${freeText} Karibu dukani ndani ya masaa 72. Asante.`
+          : `Habari ${currentOrder.customerName}, Order yako ya maduka ${updatedAllocations.length} imekubaliwa na Avalon! Code: ${trackingCode} (${totalFormatted}).${freeText} Lipia ndani ya masaa 72. ${formatPaymentAccountsForSms()} Asante.`;
+        try {
+          enqueueOutboxMessage({
+            channel: 'SMS',
+            recipient: currentOrder.customerPhone,
+            body: smsBody,
+            messageKind: 'GENERAL',
+            relatedEntityType: 'CUSTOMER_ORDER',
+            relatedEntityId: orderId,
+          });
+        } catch {
+          // ignore
+        }
+      } else if (rolledStatus === 'PROCESSED' && currentOrder.status !== 'PROCESSED') {
+        try {
+          enqueueOutboxMessage({
+            channel: 'SMS',
+            recipient: currentOrder.customerPhone,
+            body: `Habari ${currentOrder.customerName}, Order yako (${trackingCode}) ya maduka ${updatedAllocations.length} imekamilika (PROCESSED) kikamilifu! Asante kwa kuchagua Avalon.`,
+            messageKind: 'GENERAL',
+            relatedEntityType: 'CUSTOMER_ORDER',
+            relatedEntityId: orderId,
+          });
+        } catch {
+          // ignore
+        }
+      }
+
+      return mapCustomerOrderRow(
+        db.prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`).get(orderId)
+      );
+    }
+
+    // Single-store order path (backward-compatible)
     if (status === 'PROCESSED') {
       const nextProvider =
-        row.payment_provider || (isPayAtStore ? 'DUKANI (CASH/POS)' : null);
+        currentOrder.paymentProvider || (isPayAtStore ? 'DUKANI (CASH/POS)' : 'DUKANI (ONLINE VERIFIED)');
       const processedExpiresAtIso = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
       db.prepare(`
         UPDATE biz_customer_orders
@@ -11844,41 +12843,73 @@ export function updateCustomerOrderStatus(
         WHERE id = ?
       `).run(status, nextProvider, nowIso, processedExpiresAtIso, nowIso, orderId);
 
-      if (!row.pos_sale_id) {
-        const currentOrder = mapCustomerOrderRow(
-          db.prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`).get(orderId)
-        );
-        syncProcessedOrderToPosAndInventory(db, currentOrder, actor);
-      }
+      const refreshed = mapCustomerOrderRow(
+        db.prepare(`SELECT * FROM biz_customer_orders WHERE id = ?`).get(orderId)
+      );
+      const updatedAllocs = (refreshed.storeAllocations || []).map((alloc) => {
+        const nextAlloc: StoreOrderAllocation = {
+          ...alloc,
+          status: 'PROCESSED',
+          paymentSettled: true,
+          settlementMethod:
+            alloc.settlementMethod ||
+            (isPayAtStore ? 'COLLECTED_AT_STORE' : 'ONLINE_AUTO_SPLIT'),
+          claimStatus: 'SETTLED',
+          settledAt: alloc.settledAt || nowIso,
+        };
+        return syncAllocationToStorePosLedger(db, refreshed, nextAlloc, {
+          settleLedger: true,
+          deductStock: true,
+          settlementMethod: nextAlloc.settlementMethod,
+          actor,
+        });
+      });
+      db.prepare(
+        `UPDATE biz_customer_orders
+         SET allocations_json = ?,
+             pos_sale_id = COALESCE(pos_sale_id, ?),
+             pos_receipt_number = COALESCE(pos_receipt_number, ?),
+             updated_at = ?
+         WHERE id = ?`
+      ).run(
+        JSON.stringify(updatedAllocs),
+        updatedAllocs[0]?.posSaleId || null,
+        updatedAllocs[0]?.posReceiptNumber || null,
+        nowIso,
+        orderId
+      );
     } else if (status === 'ACCEPTED') {
       const expiresAtIso = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
+      const updatedAllocs = allocations.map((a) => ({ ...a, status: 'ACCEPTED' as const }));
       db.prepare(`
         UPDATE biz_customer_orders
         SET status = ?,
+            allocations_json = ?,
             tracking_code = COALESCE(tracking_code, ?),
             accepted_at = COALESCE(accepted_at, ?),
             expires_at = ?,
             updated_at = ?
         WHERE id = ?
-      `).run(status, trackingCode, nowIso, expiresAtIso, nowIso, orderId);
+      `).run(status, JSON.stringify(updatedAllocs), trackingCode, nowIso, expiresAtIso, nowIso, orderId);
     } else {
+      const updatedAllocs = allocations.map((a) => ({ ...a, status }));
       db.prepare(`
         UPDATE biz_customer_orders
-        SET status = ?, updated_at = ?
+        SET status = ?, allocations_json = ?, updated_at = ?
         WHERE id = ?
-      `).run(status, nowIso, orderId);
+      `).run(status, JSON.stringify(updatedAllocs), nowIso, orderId);
     }
 
     if (status === 'ACCEPTED') {
-      const freeText = row.is_free_delivery === 1 ? ' Umepewa offer ya FREE DELIVERY (ndani ya km 3)!' : '';
-      const totalFormatted = `${Math.round(Number(row.total_amount_tzs || 0)).toLocaleString('en-US')} TZS`;
+      const freeText = currentOrder.isFreeDelivery ? ' Umepewa offer ya FREE DELIVERY (ndani ya km 3)!' : '';
+      const totalFormatted = `${Math.round(Number(currentOrder.totalAmountTzs || 0)).toLocaleString('en-US')} TZS`;
       const smsBody = isPayAtStore
-        ? `Habari ${row.customer_name}, Order yako imekubaliwa na Avalon! Code ya kufuatilia: ${trackingCode} (${totalFormatted}).${freeText} Umechagua KULIPIA DUKANI — karibu dukani ndani ya masaa 72 (kabla haijafutwa kiotomatiki). Fuatilia kwenye ukurasa wetu kwa code ${trackingCode}. Asante.`
-        : `Habari ${row.customer_name}, Order yako imekubaliwa na Avalon! Code ya kufuatilia: ${trackingCode} (${totalFormatted}).${freeText} Lipia ndani ya masaa 72 ili iwe processed (kabla haijafutwa kiotomatiki). ${formatPaymentAccountsForSms()} Asante.`;
+        ? `Habari ${currentOrder.customerName}, Order yako imekubaliwa na Avalon! Code ya kufuatilia: ${trackingCode} (${totalFormatted}).${freeText} Umechagua KULIPIA DUKANI — karibu dukani ndani ya masaa 72 (kabla haijafutwa kiotomatiki). Fuatilia kwenye ukurasa wetu kwa code ${trackingCode}. Asante.`
+        : `Habari ${currentOrder.customerName}, Order yako imekubaliwa na Avalon! Code ya kufuatilia: ${trackingCode} (${totalFormatted}).${freeText} Lipia ndani ya masaa 72 ili iwe processed (kabla haijafutwa kiotomatiki). ${formatPaymentAccountsForSms()} Asante.`;
       try {
         enqueueOutboxMessage({
           channel: 'SMS',
-          recipient: row.customer_phone,
+          recipient: currentOrder.customerPhone,
           body: smsBody,
           messageKind: 'GENERAL',
           relatedEntityType: 'CUSTOMER_ORDER',
@@ -11888,11 +12919,11 @@ export function updateCustomerOrderStatus(
         // ignore
       }
     } else if (status === 'PROCESSED') {
-      const smsBody = `Habari ${row.customer_name}, Order yako (${trackingCode}) imeshalipiwa${isPayAtStore ? ' dukani' : ''} na imeshakuwa processed kikamilifu! Kumbukumbu yake itabaki kwenye mfumo kwa masaa 72 kisha itajifuta yenyewe kiotomatiki. Asante kwa kuchagua Avalon.`;
+      const smsBody = `Habari ${currentOrder.customerName}, Order yako (${trackingCode}) imeshalipiwa${isPayAtStore ? ' dukani' : ''} na imeshakuwa processed kikamilifu! Kumbukumbu yake itabaki kwenye mfumo kwa masaa 72 kisha itajifuta yenyewe kiotomatiki. Asante kwa kuchagua Avalon.`;
       try {
         enqueueOutboxMessage({
           channel: 'SMS',
-          recipient: row.customer_phone,
+          recipient: currentOrder.customerPhone,
           body: smsBody,
           messageKind: 'GENERAL',
           relatedEntityType: 'CUSTOMER_ORDER',
@@ -11919,6 +12950,7 @@ export function deleteCustomerOrder(orderId: string, userRole: string): boolean 
       throw new Error('Mmiliki wa mfumo pekee ndiye anayeweza kufuta oda zilizolipwa na kuwekwa processed.');
     }
 
+    db.prepare(`DELETE FROM biz_customer_order_branches WHERE order_id = ?`).run(orderId);
     db.prepare(`DELETE FROM biz_customer_orders WHERE id = ?`).run(orderId);
     return true;
   });
@@ -11948,6 +12980,7 @@ export function deleteCustomerOrdersBulk(
     }
     if (deletableIds.length > 0) {
       const delPh = deletableIds.map(() => '?').join(',');
+      db.prepare(`DELETE FROM biz_customer_order_branches WHERE order_id IN (${delPh})`).run(...deletableIds);
       db.prepare(`DELETE FROM biz_customer_orders WHERE id IN (${delPh})`).run(...deletableIds);
     }
     return { deletedIds: deletableIds, skippedProcessedCount };

@@ -849,10 +849,59 @@ export default function App() {
     }
   }, [userId, isOffline, authFetch]);
 
+  const userOrderScopeRef = useRef<{
+    hasAccess: boolean;
+    isUnrestricted: boolean;
+    branchIds: string[];
+    businessId: string;
+  }>({ hasAccess: false, isUnrestricted: false, branchIds: [], businessId: '' });
+
+  userOrderScopeRef.current = useMemo(() => {
+    if (!user || user.moduleAccess === 'MONEY_SERVICES') {
+      return { hasAccess: false, isUnrestricted: false, branchIds: [], businessId: '' };
+    }
+    if (user.role === 'OWNER') {
+      return { hasAccess: true, isUnrestricted: true, branchIds: [], businessId: '' };
+    }
+    const assigned = Array.isArray(user.assignedBranchIds)
+      ? user.assignedBranchIds.filter((b) => b && b !== 'ALL')
+      : [];
+    const primary = user.branchId && user.branchId !== 'ALL' ? user.branchId : '';
+    const bizId = user.businessId && user.businessId !== 'ALL' ? user.businessId : '';
+    const branchIds = assigned.length > 0 ? assigned : primary ? [primary] : [];
+    const isUnrestricted =
+      branchIds.length === 0 &&
+      !bizId &&
+      (user.role === 'MANAGER' || user.role === 'BUSINESS_MANAGER' || user.role === 'AUDITOR');
+    return {
+      hasAccess: isUnrestricted || branchIds.length > 0 || Boolean(bizId),
+      isUnrestricted,
+      branchIds,
+      businessId: bizId,
+    };
+  }, [user]);
+
   usePublicLiveSocket(
     (ev) => {
       if (!userId || isOffline) return;
+      const scope = userOrderScopeRef.current;
+      const evBranchIds = Array.isArray(ev.branchIds)
+        ? ev.branchIds.filter((x): x is string => typeof x === 'string')
+        : typeof ev.branchId === 'string' && ev.branchId
+        ? [ev.branchId]
+        : [];
+      const evBusinessIds = Array.isArray(ev.businessIds)
+        ? ev.businessIds.filter((x): x is string => typeof x === 'string')
+        : [];
+      const isOrderRelevant =
+        scope.hasAccess &&
+        (scope.isUnrestricted ||
+          (scope.branchIds.length > 0
+            ? evBranchIds.length === 0 || evBranchIds.some((bid) => scope.branchIds.includes(bid))
+            : Boolean(scope.businessId && (evBusinessIds.length === 0 || evBusinessIds.includes(scope.businessId)))));
+
       if (ev.type === 'order:created') {
+        if (!isOrderRelevant) return;
         playNewOrderChime();
         setNewOrderToast({
           id: String(ev.orderId || Date.now()),
@@ -868,6 +917,8 @@ export default function App() {
         ev.type === 'order:deleted' ||
         ev.type === 'order:expired_cleanup'
       ) {
+        if (!scope.hasAccess) return;
+        if (ev.type !== 'order:expired_cleanup' && !isOrderRelevant) return;
         void refreshPendingOrdersCount();
         if (ev.type === 'order:updated' && ev.status === 'PROCESSED' && hasBizAccess) {
           void refreshBusinessState();

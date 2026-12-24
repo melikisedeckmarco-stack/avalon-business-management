@@ -55,7 +55,9 @@ import {
   verifyDeviceBridgeToken,
   getBusinessState,
   createCustomerOrder,
+  getCustomerOrderById,
   listCustomerOrders,
+  projectCustomerOrderForActor,
   updateCustomerOrderStatus,
   deleteCustomerOrder,
   deleteCustomerOrdersBulk,
@@ -64,6 +66,9 @@ import {
   listOrderPaymentEvents,
   matchIncomingPaymentToCustomerOrder,
   linkPaymentEventToOrder,
+  collectFullCustomerOrderPayment,
+  claimCustomerOrderPayment,
+  settleClaimedOrderPayment,
   listWakalaSimRoutes,
   upsertWakalaSimRoute,
   deleteWakalaSimRoute,
@@ -136,6 +141,71 @@ function isManagerOrOwner(actor: UserAccount): boolean {
     actor.role === 'MANAGER' ||
     actor.role === 'BUSINESS_MANAGER'
   );
+}
+
+/**
+ * Returns:
+ * - `null`: unrestricted HQ view (OWNER, or unrestricted AUDITOR/MANAGER/BUSINESS_MANAGER without store/business assignment)
+ * - `string[]`: strict list of allowed business branch IDs (empty `[]` means no store access)
+ */
+function resolveActorOrderBranchIds(actor: UserAccount): string[] | null {
+  if (actor.moduleAccess === 'MONEY_SERVICES') {
+    return [];
+  }
+  const role = actor.role;
+  if (role === 'OWNER') {
+    return null;
+  }
+
+  const assignedList = Array.isArray(actor.assignedBranchIds)
+    ? Array.from(new Set(actor.assignedBranchIds.map((b) => String(b || '').trim()).filter((b) => b && b !== 'ALL')))
+    : [];
+  const primaryBranch =
+    actor.branchId && actor.branchId !== 'ALL' ? String(actor.branchId).trim() : '';
+  const specificBusinessId =
+    actor.businessId && actor.businessId !== 'ALL' ? String(actor.businessId).trim() : '';
+
+  const bizState = getBusinessState();
+  const validBizBranchIds = new Set(bizState.branches.map((b) => b.id));
+
+  if (assignedList.length > 0) {
+    return assignedList;
+  }
+
+  if (primaryBranch) {
+    // Only use primaryBranch if it's a valid business branch, or if user has no businessId scope
+    if (validBizBranchIds.has(primaryBranch) || !specificBusinessId) {
+      return [primaryBranch];
+    }
+  }
+
+  if (specificBusinessId) {
+    const bizBranches = bizState.branches
+      .filter((b) => b.businessId === specificBusinessId)
+      .map((b) => b.id);
+    return bizBranches;
+  }
+
+  if (role === 'MANAGER' || role === 'BUSINESS_MANAGER' || role === 'AUDITOR') {
+    return null;
+  }
+
+  return [];
+}
+
+function getOrderParticipatingBranchIds(order: CustomerOrder): string[] {
+  const fromAllocs = (order.storeAllocations || []).map((a) => a.branchId).filter(Boolean);
+  const fromList = Array.isArray(order.branchIds) ? order.branchIds.filter(Boolean) : [];
+  const fromPrimary = order.branchId ? [order.branchId] : [];
+  return Array.from(new Set([...fromAllocs, ...fromList, ...fromPrimary]));
+}
+
+function canActorAccessOrder(order: CustomerOrder, allowedBranchIds: string[] | null): boolean {
+  if (allowedBranchIds === null) return true;
+  if (allowedBranchIds.length === 0) return false;
+  const allowedSet = new Set(allowedBranchIds);
+  const orderBranches = getOrderParticipatingBranchIds(order);
+  return orderBranches.some((bid) => allowedSet.has(bid));
 }
 
 // Simple sliding-window rate limiter per IP + bucket
@@ -2342,9 +2412,21 @@ export function registerCommunityAndSpinRoutes(
       const quantity = Math.max(0.01, Number((Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 1).toFixed(4)));
       const unitPriceTzs = Math.max(0, Number(it.unitPriceTzs || it.price || 0));
       const variantId = asStr(it.variantId).trim() || undefined;
+      const modifierIds = Array.isArray(it.modifierIds)
+        ? it.modifierIds.map((m: unknown) => asStr(m).trim()).filter(Boolean)
+        : undefined;
+      const itemBranchId = asStr(it.branchId).trim() || branchId;
+      const itemBranchName = asStr(it.branchName).trim() || undefined;
+      const itemBusinessId = asStr(it.businessId).trim() || businessId;
+      const itemBusinessName = asStr(it.businessName).trim() || undefined;
       return {
         productId: asStr(it.productId),
         ...(variantId ? { variantId } : {}),
+        ...(modifierIds && modifierIds.length > 0 ? { modifierIds } : {}),
+        ...(itemBranchId ? { branchId: itemBranchId } : {}),
+        ...(itemBranchName ? { branchName: itemBranchName } : {}),
+        ...(itemBusinessId ? { businessId: itemBusinessId } : {}),
+        ...(itemBusinessName ? { businessName: itemBusinessName } : {}),
         productName: asStr(it.productName || it.name),
         quantity,
         unitPriceTzs,
@@ -2372,6 +2454,9 @@ export function registerCommunityAndSpinRoutes(
         customerName: order.customerName,
         totalAmountTzs: order.totalAmountTzs,
         branchId: order.branchId || '',
+        branchIds: order.branchIds || (order.branchId ? [order.branchId] : []),
+        businessIds: order.businessIds || (order.businessId ? [order.businessId] : []),
+        isMultiStore: Boolean(order.isMultiStore),
         serverTime: new Date().toISOString(),
       });
 
@@ -2399,14 +2484,12 @@ export function registerCommunityAndSpinRoutes(
     res.json({ order });
   });
 
-  // Authenticated Business Customer Orders
+  // Authenticated Business Customer Orders (Strictly scoped to actor's assigned store(s))
   app.get('/api/business/customer-orders', requireAuth, (req: AuthedRequest, res) => {
     const actor = req.authUser!;
-    let targetBranchIds: string[] | undefined = undefined;
-    if (!isManagerOrOwner(actor)) {
-      targetBranchIds = actor.assignedBranchIds && actor.assignedBranchIds.length > 0 ? actor.assignedBranchIds : undefined;
-    }
-    const orders = listCustomerOrders(targetBranchIds);
+    const allowedBranchIds = resolveActorOrderBranchIds(actor);
+    const rawOrders = listCustomerOrders(allowedBranchIds);
+    const orders = rawOrders.map((o) => projectCustomerOrderForActor(o, allowedBranchIds));
     res.json({ orders });
   });
 
@@ -2416,14 +2499,28 @@ export function registerCommunityAndSpinRoutes(
       res.status(403).json({ error: 'Huna ruhusa ya kuona kumbukumbu za malipo.' });
       return;
     }
-    const events = listOrderPaymentEvents(50);
-    res.json({ events });
+    const allowedBranchIds = resolveActorOrderBranchIds(actor);
+    const allEvents = listOrderPaymentEvents(50);
+    if (allowedBranchIds === null) {
+      res.json({ events: allEvents });
+      return;
+    }
+    const accessibleOrderIds = new Set(listCustomerOrders(allowedBranchIds).map((o) => o.id));
+    const filteredEvents = allEvents.filter(
+      (ev) => ev.matchedOrderId && accessibleOrderIds.has(ev.matchedOrderId)
+    );
+    res.json({ events: filteredEvents });
   });
 
   app.post('/api/business/customer-orders/match-sms', requireAuth, (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     if (!isManagerOrOwner(actor) && actor.role !== 'CASHIER') {
       res.status(403).json({ error: 'Huna ruhusa ya kuchakata SMS za malipo.' });
+      return;
+    }
+    const allowedBranchIds = resolveActorOrderBranchIds(actor);
+    if (Array.isArray(allowedBranchIds) && allowedBranchIds.length === 0) {
+      res.status(403).json({ error: 'Hujapangiwa duka lolote.' });
       return;
     }
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -2458,12 +2555,24 @@ export function registerCommunityAndSpinRoutes(
         broadcastLiveEvent({
           type: 'order:updated',
           orderId: result.matchedOrder.id,
+          branchIds: result.matchedOrder.branchIds || [],
           paymentStatus: 'PAID',
           serverTime: new Date().toISOString(),
         });
       }
 
-      res.json({ ...result, parsed });
+      const safeMatchedOrder =
+        result.matchedOrder && canActorAccessOrder(result.matchedOrder, allowedBranchIds)
+          ? projectCustomerOrderForActor(result.matchedOrder, allowedBranchIds)
+          : undefined;
+
+      res.json({
+        event: result.event,
+        duplicate: result.duplicate,
+        reason: result.reason,
+        matchedOrder: safeMatchedOrder,
+        parsed,
+      });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Imeshindwa kuchakata SMS.' });
     }
@@ -2476,6 +2585,16 @@ export function registerCommunityAndSpinRoutes(
       return;
     }
     const orderId = req.params.id;
+    const allowedBranchIds = resolveActorOrderBranchIds(actor);
+    const existingOrder = getCustomerOrderById(orderId);
+    if (!existingOrder) {
+      res.status(404).json({ error: 'Oda haijapatikana.' });
+      return;
+    }
+    if (!canActorAccessOrder(existingOrder, allowedBranchIds)) {
+      res.status(403).json({ error: 'Huna ruhusa ya kugusa oda ya duka jingine.' });
+      return;
+    }
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const eventId = asStr(body.eventId).trim();
     if (!eventId) {
@@ -2487,12 +2606,223 @@ export function registerCommunityAndSpinRoutes(
       broadcastLiveEvent({
         type: 'order:updated',
         orderId,
+        branchIds: result.order.branchIds || [],
         paymentStatus: 'PAID',
         serverTime: new Date().toISOString(),
       });
-      res.json(result);
+      res.json({
+        event: result.event,
+        order: projectCustomerOrderForActor(result.order, allowedBranchIds),
+      });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Imeshindwa kuunganisha malipo.' });
+    }
+  });
+
+  // Attendant collects full customer order payment (single or multi-store), enabling partner claims
+  app.post('/api/business/customer-orders/:id/collect-payment', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!isManagerOrOwner(actor) && actor.role !== 'CASHIER') {
+      res.status(403).json({ error: 'Huna ruhusa ya kupokea malipo ya oda.' });
+      return;
+    }
+    const orderId = req.params.id;
+    const allowedBranchIds = resolveActorOrderBranchIds(actor);
+    const existingOrder = getCustomerOrderById(orderId);
+    if (!existingOrder) {
+      res.status(404).json({ error: 'Oda haijapatikana.' });
+      return;
+    }
+    if (!canActorAccessOrder(existingOrder, allowedBranchIds)) {
+      res.status(403).json({ error: 'Huna ruhusa ya kupokea malipo kwa oda ya duka jingine.' });
+      return;
+    }
+
+    const orderBranches = getOrderParticipatingBranchIds(existingOrder);
+    const eligibleBranches =
+      allowedBranchIds === null
+        ? orderBranches
+        : orderBranches.filter((bid) => allowedBranchIds.includes(bid));
+    if (eligibleBranches.length === 0) {
+      res.status(403).json({ error: 'Duka lako halihusiki kwenye oda hii.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const requestedBranchId = asStr(body.collectorBranchId).trim();
+    const collectorBranchId = requestedBranchId || eligibleBranches[0];
+    if (!eligibleBranches.includes(collectorBranchId)) {
+      res.status(403).json({ error: 'Huna ruhusa ya kupokea malipo kwa niaba ya duka hilo.' });
+      return;
+    }
+
+    const receivedAmountTzs = Math.round(Number(body.receivedAmountTzs || 0));
+    const methodRaw = asStr(body.paymentMethod).trim().toUpperCase();
+    const paymentMethod: 'CASH' | 'MOBILE_MONEY' | 'BANK' =
+      methodRaw === 'BANK' ? 'BANK' : methodRaw === 'MOBILE_MONEY' ? 'MOBILE_MONEY' : 'CASH';
+    const reference = asStr(body.reference).trim().slice(0, 64);
+    const notes = asStr(body.notes).trim().slice(0, 240);
+
+    try {
+      const updated = collectFullCustomerOrderPayment({
+        orderId,
+        collectorBranchId,
+        receivedAmountTzs,
+        paymentMethod,
+        reference,
+        notes,
+        actor: {
+          id: actor.id,
+          name: actor.name,
+          role: actor.role,
+          deviceId: req.authDeviceId || actor.deviceId,
+        },
+      });
+      broadcastLiveEvent({
+        type: 'order:updated',
+        orderId: updated.id,
+        branchIds: updated.branchIds || [],
+        paymentStatus: 'PAID',
+        serverTime: new Date().toISOString(),
+      });
+      res.json({ order: projectCustomerOrderForActor(updated, allowedBranchIds) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Imeshindwa kurekodi malipo.' });
+    }
+  });
+
+  // Partner store submits an online claim to the collecting store for its share
+  app.post('/api/business/customer-orders/:id/claim-payment', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!isManagerOrOwner(actor) && actor.role !== 'CASHIER') {
+      res.status(403).json({ error: 'Huna ruhusa ya ku-claim malipo.' });
+      return;
+    }
+    const orderId = req.params.id;
+    const allowedBranchIds = resolveActorOrderBranchIds(actor);
+    const existingOrder = getCustomerOrderById(orderId);
+    if (!existingOrder) {
+      res.status(404).json({ error: 'Oda haijapatikana.' });
+      return;
+    }
+    if (!canActorAccessOrder(existingOrder, allowedBranchIds)) {
+      res.status(403).json({ error: 'Huna ruhusa ya ku-claim oda ya duka jingine.' });
+      return;
+    }
+
+    const orderBranches = getOrderParticipatingBranchIds(existingOrder);
+    const eligibleBranches = (
+      allowedBranchIds === null
+        ? orderBranches
+        : orderBranches.filter((bid) => allowedBranchIds.includes(bid))
+    ).filter((bid) => bid !== existingOrder.collectedByBranchId);
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const requestedBranchId = asStr(body.branchId).trim();
+    const targetBranchId = requestedBranchId || eligibleBranches[0];
+    if (!targetBranchId || !eligibleBranches.includes(targetBranchId)) {
+      res.status(403).json({ error: 'Duka lako halina mgao wa ku-claim kwenye oda hii.' });
+      return;
+    }
+
+    const payoutChannel = asStr(body.payoutChannel).trim().slice(0, 48);
+    const payoutAccount = asStr(body.payoutAccount).trim().slice(0, 64);
+    const notes = asStr(body.notes).trim().slice(0, 240);
+    if (!payoutChannel || !payoutAccount) {
+      res.status(400).json({ error: 'Weka njia ya malipo (mf. M-Pesa/Bank) na namba ya akaunti ya kupokelea.' });
+      return;
+    }
+
+    try {
+      const updated = claimCustomerOrderPayment({
+        orderId,
+        targetBranchId,
+        payoutChannel,
+        payoutAccount,
+        notes,
+        actor: {
+          id: actor.id,
+          name: actor.name,
+          role: actor.role,
+          deviceId: req.authDeviceId || actor.deviceId,
+        },
+      });
+      broadcastLiveEvent({
+        type: 'order:updated',
+        orderId: updated.id,
+        branchIds: updated.branchIds || [],
+        serverTime: new Date().toISOString(),
+      });
+      res.json({ order: projectCustomerOrderForActor(updated, allowedBranchIds) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Imeshindwa kutuma Claim.' });
+    }
+  });
+
+  // Collector store / Owner pays & settles a partner store's claim into that store's POS ledger
+  app.post('/api/business/customer-orders/:id/settle-claim', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!isManagerOrOwner(actor) && actor.role !== 'CASHIER') {
+      res.status(403).json({ error: 'Huna ruhusa ya kuthibitisha malipo ya Claim.' });
+      return;
+    }
+    const orderId = req.params.id;
+    const allowedBranchIds = resolveActorOrderBranchIds(actor);
+    const existingOrder = getCustomerOrderById(orderId);
+    if (!existingOrder) {
+      res.status(404).json({ error: 'Oda haijapatikana.' });
+      return;
+    }
+
+    const canSettle =
+      allowedBranchIds === null ||
+      Boolean(
+        existingOrder.collectedByBranchId &&
+          allowedBranchIds.includes(existingOrder.collectedByBranchId)
+      );
+    if (!canSettle) {
+      res.status(403).json({
+        error: 'Mhudumu aliyepokea malipo au Msimamizi Mkuu pekee ndiye anayeweza kulipa Claim hii.',
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const targetBranchId = asStr(body.targetBranchId).trim();
+    const channelRaw = asStr(body.settlementChannel).trim().toUpperCase();
+    const settlementChannel: 'MOBILE_MONEY' | 'BANK' =
+      channelRaw === 'BANK' ? 'BANK' : 'MOBILE_MONEY';
+    const txRef = asStr(body.txRef).trim().slice(0, 64);
+    const notes = asStr(body.notes).trim().slice(0, 240);
+
+    if (!targetBranchId) {
+      res.status(400).json({ error: 'targetBranchId ya duka linalodai inahitajika.' });
+      return;
+    }
+
+    try {
+      const updated = settleClaimedOrderPayment({
+        orderId,
+        targetBranchId,
+        settlementChannel,
+        txRef,
+        notes,
+        actor: {
+          id: actor.id,
+          name: actor.name,
+          role: actor.role,
+          deviceId: req.authDeviceId || actor.deviceId,
+        },
+      });
+      broadcastLiveEvent({
+        type: 'order:updated',
+        orderId: updated.id,
+        branchIds: updated.branchIds || [],
+        serverTime: new Date().toISOString(),
+      });
+      res.json({ order: projectCustomerOrderForActor(updated, allowedBranchIds) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Imeshindwa kulipa Claim.' });
     }
   });
 
@@ -2503,6 +2833,17 @@ export function registerCommunityAndSpinRoutes(
       return;
     }
     const orderId = req.params.id;
+    const allowedBranchIds = resolveActorOrderBranchIds(actor);
+    const existingOrder = getCustomerOrderById(orderId);
+    if (!existingOrder) {
+      res.status(404).json({ error: 'Oda haijapatikana.' });
+      return;
+    }
+    if (!canActorAccessOrder(existingOrder, allowedBranchIds)) {
+      res.status(403).json({ error: 'Huna ruhusa ya kubadilisha hali ya oda ya duka jingine.' });
+      return;
+    }
+
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const status = asStr(body.status).trim().toUpperCase() as CustomerOrder['status'];
 
@@ -2511,30 +2852,58 @@ export function registerCommunityAndSpinRoutes(
       return;
     }
 
-    const updated = updateCustomerOrderStatus(orderId, status, {
-      id: actor.id,
-      name: actor.name,
-      role: actor.role,
-      deviceId: actor.deviceId,
-    });
-    if (!updated) {
-      res.status(404).json({ error: 'Oda haijapatikana.' });
-      return;
+    try {
+      const updated = updateCustomerOrderStatus(
+        orderId,
+        status,
+        {
+          id: actor.id,
+          name: actor.name,
+          role: actor.role,
+          deviceId: actor.deviceId,
+        },
+        allowedBranchIds
+      );
+      if (!updated) {
+        res.status(404).json({ error: 'Oda haijapatikana.' });
+        return;
+      }
+
+      broadcastLiveEvent({
+        type: 'order:updated',
+        orderId,
+        branchIds: updated.branchIds || [],
+        status: updated.status,
+        serverTime: new Date().toISOString(),
+      });
+
+      res.json({ order: projectCustomerOrderForActor(updated, allowedBranchIds) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Imeshindwa kusasisha hali ya oda.' });
     }
-
-    broadcastLiveEvent({
-      type: 'order:updated',
-      orderId,
-      status,
-      serverTime: new Date().toISOString(),
-    });
-
-    res.json({ order: updated });
   });
 
   app.delete('/api/business/customer-orders/:id', requireAuth, (req: AuthedRequest, res) => {
     const actor = req.authUser!;
+    if (!isManagerOrOwner(actor) && actor.role !== 'CASHIER') {
+      res.status(403).json({ error: 'Huna ruhusa ya kufuta oda.' });
+      return;
+    }
     const orderId = req.params.id;
+    const allowedBranchIds = resolveActorOrderBranchIds(actor);
+    const existingOrder = getCustomerOrderById(orderId);
+    if (!existingOrder) {
+      res.status(404).json({ error: 'Oda haijapatikana.' });
+      return;
+    }
+    if (!canActorAccessOrder(existingOrder, allowedBranchIds)) {
+      res.status(403).json({ error: 'Huna ruhusa ya kufuta oda ya duka jingine.' });
+      return;
+    }
+    if (existingOrder.isMultiStore && allowedBranchIds !== null) {
+      res.status(403).json({ error: 'Oda ya maduka tofauti inaweza kufutwa na Msimamizi Mkuu au Mmiliki pekee.' });
+      return;
+    }
     try {
       const success = deleteCustomerOrder(orderId, actor.role);
       if (!success) {
@@ -2544,6 +2913,7 @@ export function registerCommunityAndSpinRoutes(
       broadcastLiveEvent({
         type: 'order:deleted',
         orderId,
+        branchIds: existingOrder.branchIds || [],
         serverTime: new Date().toISOString(),
       });
       res.json({ ok: true });
@@ -2554,11 +2924,27 @@ export function registerCommunityAndSpinRoutes(
 
   app.post('/api/business/customer-orders/bulk-delete', requireAuth, (req: AuthedRequest, res) => {
     const actor = req.authUser!;
-    const ids = Array.isArray((req.body as { ids?: unknown })?.ids)
+    if (!isManagerOrOwner(actor) && actor.role !== 'CASHIER') {
+      res.status(403).json({ error: 'Huna ruhusa ya kufuta oda.' });
+      return;
+    }
+    const allowedBranchIds = resolveActorOrderBranchIds(actor);
+    const rawIds = Array.isArray((req.body as { ids?: unknown })?.ids)
       ? ((req.body as { ids: unknown[] }).ids.filter((x): x is string => typeof x === 'string'))
       : [];
-    if (ids.length === 0) {
+    if (rawIds.length === 0) {
       res.status(400).json({ error: 'Chagua oda angalau moja ya kufuta.' });
+      return;
+    }
+    const ids =
+      allowedBranchIds === null
+        ? rawIds
+        : rawIds.filter((id) => {
+            const ord = getCustomerOrderById(id);
+            return Boolean(ord && !ord.isMultiStore && canActorAccessOrder(ord, allowedBranchIds));
+          });
+    if (ids.length === 0) {
+      res.status(403).json({ error: 'Huna ruhusa ya kufuta oda zilizochaguliwa (au zinahusisha maduka mengine).' });
       return;
     }
     try {

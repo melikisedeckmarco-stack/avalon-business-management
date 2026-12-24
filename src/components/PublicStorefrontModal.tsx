@@ -89,6 +89,10 @@ interface ProductItem {
 
 interface CartLineItem {
   key: string;
+  branchId: string;
+  branchName: string;
+  businessId: string;
+  businessName: string;
   product: ProductItem;
   variant: ProductVariantItem | null;
   modifiers: ProductModifierItem[];
@@ -154,6 +158,7 @@ const QtyInput: React.FC<QtyInputProps> = ({ value, unit, onCommit }) => {
 };
 
 function makeLineKey(
+  branchId: string,
   productId: string,
   variantId: string | null,
   modifiers: ProductModifierItem[]
@@ -162,7 +167,7 @@ function makeLineKey(
     .map((m) => m.id)
     .sort()
     .join(',');
-  return `${productId}::${variantId || 'BASE'}::${modKey}`;
+  return `${branchId}::${productId}::${variantId || 'BASE'}::${modKey}`;
 }
 
 function formatLineLabel(line: CartLineItem): string {
@@ -267,11 +272,6 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
     setSelectedBranchId(nextBranchId);
     setSelectedCategoryId('ALL');
     setSearch('');
-    // Reset cart if switching to a different business store
-    const nextBranch = branches.find((b) => b.id === nextBranchId);
-    if (nextBranch?.businessId !== selectedBranch?.businessId) {
-      setCart([]);
-    }
     setError(null);
   };
 
@@ -329,10 +329,14 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
     modifiers: ProductModifierItem[],
     qtyToAdd = 1
   ) => {
+    const branchId = selectedBranch?.id || selectedBranchId || '';
+    const branchName = selectedBranch?.name || 'Duka';
+    const businessId = selectedBranch?.businessId || product.businessId || '';
+    const businessName = selectedBranch?.businessName || selectedBusiness?.name || '';
     const basePrice = variant ? Number(variant.priceTzs) : Number(product.sellingPriceTzs);
     const modTotal = modifiers.reduce((s, m) => s + Number(m.priceDeltaTzs || 0), 0);
     const unitPriceTzs = basePrice + modTotal;
-    const key = makeLineKey(product.id, variant?.id || null, modifiers);
+    const key = makeLineKey(branchId, product.id, variant?.id || null, modifiers);
     const roundedQty = Math.max(0.01, Number(qtyToAdd.toFixed(4)));
 
     setCart((prev) => {
@@ -344,7 +348,21 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
             : item
         );
       }
-      return [...prev, { key, product, variant, modifiers, quantity: roundedQty, unitPriceTzs }];
+      return [
+        ...prev,
+        {
+          key,
+          branchId,
+          branchName,
+          businessId,
+          businessName,
+          product,
+          variant,
+          modifiers,
+          quantity: roundedQty,
+          unitPriceTzs,
+        },
+      ];
     });
   };
 
@@ -377,7 +395,10 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
     const defaultVariant = product.variants[0] || null;
     const unitPrice = defaultVariant ? defaultVariant.priceTzs : product.sellingPriceTzs;
     const existing = cart.find(
-      (c) => c.product.id === product.id && (c.variant?.id || null) === (defaultVariant?.id || null)
+      (c) =>
+        c.branchId === selectedBranchId &&
+        c.product.id === product.id &&
+        (c.variant?.id || null) === (defaultVariant?.id || null)
     );
     const initQty = existing ? existing.quantity : 1;
     setDoseModal({
@@ -430,8 +451,27 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
 
   const getProductQtyInCart = (productId: string): number =>
     cart
-      .filter((item) => item.product.id === productId)
+      .filter((item) => item.branchId === selectedBranchId && item.product.id === productId)
       .reduce((sum, item) => sum + item.quantity, 0);
+
+  const distinctCartBranches = useMemo(() => {
+    const map = new Map<string, { branchId: string; branchName: string; count: number }>();
+    for (const item of cart) {
+      const existing = map.get(item.branchId);
+      if (existing) {
+        existing.count += item.quantity;
+      } else {
+        map.set(item.branchId, {
+          branchId: item.branchId,
+          branchName: item.branchName,
+          count: item.quantity,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [cart]);
+
+  const isMultiStoreCart = distinctCartBranches.length > 1;
 
   const itemsTotalTzs = cart.reduce(
     (sum, item) => sum + Math.round(item.quantity * item.unitPriceTzs),
@@ -468,11 +508,16 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
         paymentMethod,
         deliveryAddress: deliveryAddress.trim(),
         deliveryDistanceKm,
-        branchId: selectedBranchId || undefined,
-        businessId: selectedBranch?.businessId || undefined,
+        branchId: cart[0]?.branchId || selectedBranchId || undefined,
+        businessId: cart[0]?.businessId || selectedBranch?.businessId || undefined,
         items: cart.map((item) => ({
           productId: item.product.id,
           variantId: item.variant?.id || undefined,
+          modifierIds: item.modifiers.map((m) => m.id),
+          branchId: item.branchId,
+          branchName: item.branchName,
+          businessId: item.businessId,
+          businessName: item.businessName,
           productName: formatLineLabel(item),
           quantity: item.quantity,
           unitPriceTzs: item.unitPriceTzs,
@@ -498,7 +543,9 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
           totalAmountTzs: Number(data.order.totalAmountTzs || 0),
           status: data.order.status,
           paymentStatus: data.order.paymentStatus,
-          storeName: selectedBranch?.name || selectedBusiness?.name || 'AVALON',
+          storeName: data.order.isMultiStore
+            ? `Maduka ${data.order.multiStoreCount || distinctCartBranches.length}`
+            : selectedBranch?.name || selectedBusiness?.name || 'AVALON',
           createdAt: data.order.createdAt || new Date().toISOString(),
           expiresAt: data.order.expiresAt || null,
         });
@@ -573,13 +620,23 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                 </h3>
                 <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
                   Namba ya Oda:{' '}
-                  <strong className="text-emerald-700 font-mono">#{successOrder.id}</strong> · Jumla:{' '}
+                  <strong className="text-emerald-700 font-mono">#{successOrder.id}</strong> · Jumla Kuu:{' '}
                   <strong className="text-slate-900 font-mono">
                     {formatTzs(Number(successOrder.totalAmountTzs || 0))}
                   </strong>
                   . Mhudumu wa duka ataikagua na kukutumia SMS kwenye namba{' '}
                   <strong className="text-slate-900">{successOrder.customerPhone}</strong>.
                 </p>
+
+                {successOrder.isMultiStore && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 font-semibold flex items-center justify-center gap-2">
+                    <Store className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span>
+                      Oda ya Maduka Tofauti ({successOrder.multiStoreCount || 2} Maduka) — Malipo
+                      yako ya jumla yataunganishwa kwa maduka yote yanayohusika.
+                    </span>
+                  </div>
+                )}
 
                 {successOrder.trackingCode && (
                   <div className="p-4 rounded-2xl bg-[#071942] text-white flex flex-col sm:flex-row items-center justify-between gap-4 text-left">
@@ -732,13 +789,19 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                     onChange={(e) => handleBranchChange(e.target.value)}
                     className="h-10 px-3 rounded-xl border border-slate-300 bg-slate-50 text-xs sm:text-sm font-semibold text-[#071942] focus:outline-none focus:ring-2 focus:ring-[#071942] max-w-full"
                   >
-                    {branches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.businessName ? `${b.businessName} · ` : ''}
-                        {b.name}
-                        {b.region ? ` (${b.region})` : ''}
-                      </option>
-                    ))}
+                    {branches.map((b) => {
+                      const inCartCount = cart
+                        .filter((it) => it.branchId === b.id)
+                        .reduce((s, it) => s + it.quantity, 0);
+                      return (
+                        <option key={b.id} value={b.id}>
+                          {b.businessName ? `${b.businessName} · ` : ''}
+                          {b.name}
+                          {b.region ? ` (${b.region})` : ''}
+                          {inCartCount > 0 ? ` — Kikapuni: ×${Number(inCartCount.toFixed(1))}` : ''}
+                        </option>
+                      );
+                    })}
                   </select>
 
                   <span className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold whitespace-nowrap">
@@ -1007,7 +1070,10 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                         <span>Kikapu Chako</span>
                       </h3>
                       <p className="text-[11px] text-slate-500">
-                        {selectedBranch?.name || 'Duka'} · {totalUnitsInCart} bidhaa
+                        {isMultiStoreCart
+                          ? `Maduka ${distinctCartBranches.length} tofauti`
+                          : selectedBranch?.name || 'Duka'}{' '}
+                        · {totalUnitsInCart} bidhaa
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
@@ -1030,11 +1096,21 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                     </div>
                   </div>
 
+                  {isMultiStoreCart && (
+                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-[11px] text-amber-950 font-medium leading-snug">
+                      <span className="font-extrabold text-amber-900">
+                        Oda ya Maduka Tofauti ({distinctCartBranches.length} Maduka):
+                      </span>{' '}
+                      Bidhaa zako zote zitawekwa kwenye oda moja na utalipa{' '}
+                      <strong>Jumla Kuu moja tu</strong> ({formatTzs(grandTotalTzs)}).
+                    </div>
+                  )}
+
                   {/* Cart Lines */}
                   {cart.length === 0 ? (
                     <div className="py-6 text-center text-slate-400 text-xs italic bg-slate-50 rounded-xl border border-dashed border-slate-200 px-3">
                       Kikapu hakina bidhaa bado. Bonyeza box ya bidhaa au kitufe cha{' '}
-                      <strong className="text-slate-600">Dose / Idadi</strong> kushoto.
+                      <strong className="text-slate-600">Dose / Idadi</strong> kushoto (unaweza kuchanganya bidhaa za maduka tofauti).
                     </div>
                   ) : (
                     <div className="space-y-2 max-h-[240px] overflow-y-auto pr-1">
@@ -1050,6 +1126,10 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                               </p>
                               <p className="text-[11px] text-slate-500 font-mono">
                                 {formatTzs(item.unitPriceTzs)} / {item.product.unitOfMeasure}
+                              </p>
+                              <p className="text-[10px] text-[#071942] font-semibold truncate">
+                                Duka: {item.businessName ? `${item.businessName} · ` : ''}
+                                {item.branchName}
                               </p>
                             </div>
                             <div className="text-right shrink-0">
@@ -1367,7 +1447,8 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
           <div className="shrink-0 bg-[#071942] border-t-2 border-amber-400 px-3 sm:px-5 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom,0px))] flex items-center justify-between gap-3 shadow-2xl">
             <div className="min-w-0 text-white">
               <div className="text-[11px] text-amber-300 font-bold truncate">
-                Umechagua bidhaa {totalUnitsInCart} ·{' '}
+                Umechagua bidhaa {totalUnitsInCart}
+                {isMultiStoreCart ? ` (Maduka ${distinctCartBranches.length})` : ''} ·{' '}
                 {paymentMethod === 'PAY_AT_STORE' ? 'Lipa Dukani' : 'Lipa Benki/Simu'}
               </div>
               <div className="font-mono font-extrabold text-sm sm:text-base text-white tabular-nums">
@@ -1424,6 +1505,7 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                     const inCartVar = cart
                       .filter(
                         (item) =>
+                          item.branchId === selectedBranchId &&
                           item.product.id === pickerProduct.id &&
                           (item.variant?.id || null) === v.id
                       )

@@ -20,6 +20,9 @@ import {
   Printer,
   MessageCircle,
   QrCode,
+  Store,
+  Wallet,
+  Send,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { formatTzs } from '../utils/formatters';
@@ -34,9 +37,55 @@ import { QrCodeBox } from './QrCodeBox';
 interface CustomerOrderItem {
   productId: string;
   productName: string;
+  branchId?: string;
+  branchName?: string;
+  businessId?: string;
+  businessName?: string;
   quantity: number;
   unitPriceTzs: number;
   totalPriceTzs: number;
+}
+
+interface StoreOrderAllocation {
+  branchId: string;
+  branchName: string;
+  businessId: string;
+  businessName: string;
+  itemsSubtotalTzs: number;
+  deliveryFeeShareTzs: number;
+  totalShareTzs: number;
+  status: 'PENDING' | 'ACCEPTED' | 'PROCESSING' | 'PROCESSED' | 'CANCELLED';
+  paymentSettled: boolean;
+  settlementMethod?: 'ONLINE_AUTO_SPLIT' | 'COLLECTED_AT_STORE' | 'CLAIM_FROM_COLLECTOR' | null;
+  claimStatus: 'NONE' | 'CLAIMABLE' | 'CLAIMED_PENDING' | 'SETTLED';
+  claimChannel?: string | null;
+  claimAccount?: string | null;
+  claimNotes?: string | null;
+  claimTxRef?: string | null;
+  claimedByUserId?: string | null;
+  claimedByUserName?: string | null;
+  claimedAt?: string | null;
+  settledByUserId?: string | null;
+  settledByUserName?: string | null;
+  settledAt?: string | null;
+  posSaleId?: string | null;
+  posReceiptNumber?: string | null;
+  stockDeducted?: boolean;
+}
+
+interface ScopedOutgoingClaim {
+  branchId: string;
+  branchName: string;
+  totalShareTzs: number;
+  claimStatus: 'NONE' | 'CLAIMABLE' | 'CLAIMED_PENDING' | 'SETTLED';
+  claimChannel?: string | null;
+  claimAccount?: string | null;
+  claimNotes?: string | null;
+  claimTxRef?: string | null;
+  claimedByUserName?: string | null;
+  claimedAt?: string | null;
+  settledByUserName?: string | null;
+  settledAt?: string | null;
 }
 
 interface CustomerOrder {
@@ -44,6 +93,21 @@ interface CustomerOrder {
   trackingCode?: string;
   businessId?: string;
   branchId?: string;
+  branchIds?: string[];
+  businessIds?: string[];
+  isMultiStore?: boolean;
+  multiStoreCount?: number;
+  storeAllocations?: StoreOrderAllocation[];
+  isScopedView?: boolean;
+  scopedItemsTotalTzs?: number;
+  scopedTotalTzs?: number;
+  outgoingSettlementClaims?: ScopedOutgoingClaim[];
+  collectedByBranchId?: string | null;
+  collectedByBranchName?: string | null;
+  collectedByUserId?: string | null;
+  collectedByUserName?: string | null;
+  collectedAmountTzs?: number;
+  collectedAt?: string | null;
   customerName: string;
   customerPhone: string;
   fulfillmentType: 'DELIVERY' | 'PICKUP';
@@ -87,7 +151,13 @@ interface OrderPaymentEvent {
 
 interface CustomerOrdersAdminViewProps {
   currentUser: {
+    id?: string;
+    name?: string;
     role: string;
+    branchId?: string | null;
+    branchName?: string;
+    businessId?: string | null;
+    assignedBranchIds?: string[];
     branchNames?: string[];
   };
   authFetch: (url: string, options?: RequestInit) => Promise<Response>;
@@ -124,6 +194,22 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
   const [printQrUrl, setPrintQrUrl] = useState<string>('');
   const [qrPreviewOrder, setQrPreviewOrder] = useState<CustomerOrder | null>(null);
 
+  // Full payment collection & inter-store claim states
+  const [collectPanelOrderId, setCollectPanelOrderId] = useState<string | null>(null);
+  const [collectBranchId, setCollectBranchId] = useState<string>('');
+  const [collectAmountInput, setCollectAmountInput] = useState<string>('');
+  const [collectMethod, setCollectMethod] = useState<'CASH' | 'MOBILE_MONEY' | 'BANK'>('CASH');
+  const [collectRef, setCollectRef] = useState<string>('');
+
+  const [claimPanelKey, setClaimPanelKey] = useState<string | null>(null); // `${orderId}::${branchId}`
+  const [claimChannel, setClaimChannel] = useState<string>('M-Pesa');
+  const [claimAccount, setClaimAccount] = useState<string>('');
+  const [claimNotes, setClaimNotes] = useState<string>('');
+
+  const [settlePanelKey, setSettlePanelKey] = useState<string | null>(null); // `${orderId}::${targetBranchId}`
+  const [settleChannel, setSettleChannel] = useState<'MOBILE_MONEY' | 'BANK'>('MOBILE_MONEY');
+  const [settleTxRef, setSettleTxRef] = useState<string>('');
+
   const isOwner = currentUser.role.toUpperCase() === 'OWNER';
   const unpaidOrders = orders.filter(
     (o) => o.paymentStatus !== 'PAID' && o.status !== 'CANCELLED'
@@ -133,7 +219,7 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
       ? orders
       : orders.filter((o) => o.status === statusFilter);
   const deletableVisibleOrderIds = filteredOrders
-    .filter((o) => isOwner || o.status !== 'PROCESSED')
+    .filter((o) => (isOwner || o.status !== 'PROCESSED') && !(o.isMultiStore && o.isScopedView))
     .map((o) => o.id);
   const selectedVisibleOrderIds = selectedOrderIds.filter((id) =>
     deletableVisibleOrderIds.includes(id)
@@ -143,6 +229,20 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
     selectedVisibleOrderIds.length === deletableVisibleOrderIds.length;
   const countByStatus = (st: CustomerOrder['status']) =>
     orders.filter((o) => o.status === st).length;
+
+  const claimableReceivablesCount = orders.filter((o) =>
+    (o.storeAllocations || []).some((a) => a.claimStatus === 'CLAIMABLE')
+  ).length;
+  const outgoingPendingClaimsCount = orders.filter((o) => {
+    const outgoing = o.outgoingSettlementClaims
+      ? o.outgoingSettlementClaims
+      : o.collectedByBranchId
+      ? (o.storeAllocations || []).filter((a) => a.branchId !== o.collectedByBranchId)
+      : [];
+    return outgoing.some(
+      (c) => c.claimStatus === 'CLAIMED_PENDING' || c.claimStatus === 'CLAIMABLE'
+    );
+  }).length;
 
   const bridgeEndpoint =
     typeof window !== 'undefined'
@@ -203,13 +303,129 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
           `Oda #${orderId} imekubaliwa! SMS ya malipo (NMB, EQUITY, CRDB, M-Pesa, HaloPesa — MERKISEDECK) imewekwa kwenye foleni.`
         );
       } else if (nextStatus === 'PROCESSED') {
-        const recNo = data.order?.posReceiptNumber;
+        const recNo =
+          data.order?.storeAllocations?.[0]?.posReceiptNumber || data.order?.posReceiptNumber;
         setSuccessMsg(
           `Oda #${orderId} imekamilika (PAID & PROCESSED)${
             recNo ? `, imeingizwa POS (${recNo}) & stoo imepunguzwa` : ''
           } na SMS ya uthibitisho imewekwa kwenye foleni.`
         );
       }
+      onOrdersChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Hitilafu imetokea.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleOpenCollectPanel = (order: CustomerOrder) => {
+    setCollectPanelOrderId((prev) => (prev === order.id ? null : order.id));
+    setCollectBranchId(order.storeAllocations?.[0]?.branchId || order.branchId || '');
+    setCollectAmountInput(String(Math.round(order.totalAmountTzs)));
+    setCollectMethod('CASH');
+    setCollectRef('');
+  };
+
+  const handleCollectFullPayment = async (order: CustomerOrder) => {
+    const received = Math.round(Number(collectAmountInput || 0));
+    if (!Number.isFinite(received) || received < order.totalAmountTzs) {
+      setError(
+        `Kiasi lazima kiwe angalau jumla ya oda yote (${formatTzs(order.totalAmountTzs)}).`
+      );
+      return;
+    }
+    setBusyId(order.id);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await authFetch(`/api/business/customer-orders/${order.id}/collect-payment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          collectorBranchId: collectBranchId || undefined,
+          receivedAmountTzs: received,
+          paymentMethod: collectMethod,
+          reference: collectRef.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Imeshindwa kurekodi malipo.');
+      setOrders((prev) => prev.map((o) => (o.id === order.id ? data.order : o)));
+      setCollectPanelOrderId(null);
+      setSuccessMsg(
+        `Malipo kamili (${formatTzs(order.totalAmountTzs)}) yamerekodiwa! ${
+          order.isMultiStore
+            ? 'Maduka mengine yanayohusika sasa yanaona oda hii imelipiwa (PAID) na yanaweza ku-claim fungu lao.'
+            : 'Mgao wa duka umeingizwa kwenye Ledger.'
+        }`
+      );
+      onOrdersChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Hitilafu imetokea.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSubmitClaim = async (order: CustomerOrder, targetBranchId: string) => {
+    if (!claimAccount.trim()) {
+      setError('Weka namba ya simu au akaunti ya benki ya kupokelea malipo yako.');
+      return;
+    }
+    setBusyId(order.id);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await authFetch(`/api/business/customer-orders/${order.id}/claim-payment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          branchId: targetBranchId,
+          payoutChannel: claimChannel,
+          payoutAccount: claimAccount.trim(),
+          notes: claimNotes.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Imeshindwa kutuma Claim.');
+      setOrders((prev) => prev.map((o) => (o.id === order.id ? data.order : o)));
+      setClaimPanelKey(null);
+      setClaimAccount('');
+      setClaimNotes('');
+      setSuccessMsg(
+        `Ombi la Claim ya mtandaoni limetumwa kwa ${order.collectedByBranchName || 'Mpokeaji'} (${order.collectedByUserName || 'Mhudumu'}).`
+      );
+      onOrdersChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Hitilafu imetokea.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSettleClaim = async (order: CustomerOrder, targetBranchId: string) => {
+    setBusyId(order.id);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await authFetch(`/api/business/customer-orders/${order.id}/settle-claim`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetBranchId,
+          settlementChannel: settleChannel,
+          txRef: settleTxRef.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Imeshindwa kuthibitisha malipo ya Claim.');
+      setOrders((prev) => prev.map((o) => (o.id === order.id ? data.order : o)));
+      setSettlePanelKey(null);
+      setSettleTxRef('');
+      setSuccessMsg(
+        `Malipo ya Claim yamethibitishwa na kuingizwa moja kwa moja kwenye Ledger ya duka husika!`
+      );
       onOrdersChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Hitilafu imetokea.');
@@ -243,8 +459,14 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
     const code = order.trackingCode || `AV-${order.id.slice(-6).toUpperCase()}`;
     const trackUrl = buildOrderTrackUrl(code);
     const itemsSummary = order.items
-      .map((it) => `• ${it.productName} x${it.quantity} = ${formatTzs(it.totalPriceTzs)}`)
+      .map(
+        (it) =>
+          `• ${it.productName}${it.branchName ? ` (${it.branchName})` : ''} x${it.quantity} = ${formatTzs(it.totalPriceTzs)}`
+      )
       .join('\n');
+    const displayTotal = order.isScopedView
+      ? order.scopedTotalTzs ?? order.totalAmountTzs
+      : order.totalAmountTzs;
     const statusLine =
       order.status === 'PROCESSED'
         ? 'IMELIPWA & IMEKAMILIKA (PROCESSED)'
@@ -258,12 +480,12 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
       `Oda yako ya AVALON: *${code}*\n` +
       `Hali: *${statusLine}*\n\n` +
       `Bidhaa:\n${itemsSummary}\n` +
-      (order.deliveryFeeTzs > 0
+      (!order.isScopedView && order.deliveryFeeTzs > 0
         ? `Delivery: ${formatTzs(order.deliveryFeeTzs)}\n`
         : order.isFreeDelivery
         ? `Delivery: BURE (Free Delivery ≤ 3km)\n`
         : '') +
-      `*Jumla Kuu: ${formatTzs(order.totalAmountTzs)}*\n\n` +
+      `*${order.isScopedView ? 'Jumla ya Duka' : 'Jumla Kuu'}: ${formatTzs(displayTotal)}*\n\n` +
       `Fuatilia oda yako hapa: ${trackUrl}`;
     return `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`;
   };
@@ -677,6 +899,23 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
         {formatPaymentAccountsForSms()}
       </div>
 
+      {(claimableReceivablesCount > 0 || outgoingPendingClaimsCount > 0) && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-bold">
+            <Wallet className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              {claimableReceivablesCount > 0
+                ? `Una oda ${claimableReceivablesCount} zilizolipwa kupitia duka jingine zinazosubiri u-Claim fungu lako mtandaoni.`
+                : ''}
+              {claimableReceivablesCount > 0 && outgoingPendingClaimsCount > 0 ? ' · ' : ''}
+              {outgoingPendingClaimsCount > 0
+                ? `Una madai (Claims) ${outgoingPendingClaimsCount} kutoka maduka mengine ya kuthibitisha malipo.`
+                : ''}
+            </span>
+          </div>
+        </div>
+      )}
+
       {successMsg && (
         <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-bold flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -807,8 +1046,49 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
           {filteredOrders.map((order) => {
             const isBusy = busyId === order.id;
             const isPaid = order.paymentStatus === 'PAID';
-            const canDeleteOrder = isOwner || order.status !== 'PROCESSED';
+            const canDeleteOrder =
+              (isOwner || order.status !== 'PROCESSED') &&
+              !(order.isMultiStore && order.isScopedView);
             const isOrderSelected = selectedVisibleOrderIds.includes(order.id);
+            const allocations = order.storeAllocations || [];
+            const effectiveStatus: CustomerOrder['status'] =
+              order.isScopedView && order.isMultiStore && allocations.length === 1
+                ? allocations[0].status
+                : order.status;
+            const scopedReceipt = order.isScopedView
+              ? allocations.find((a) => a.posReceiptNumber)?.posReceiptNumber || null
+              : order.posReceiptNumber || allocations[0]?.posReceiptNumber || null;
+
+            const claimableAllocs = allocations.filter(
+              (a) =>
+                a.claimStatus === 'CLAIMABLE' ||
+                a.claimStatus === 'CLAIMED_PENDING' ||
+                (order.isMultiStore &&
+                  a.claimStatus === 'SETTLED' &&
+                  a.settlementMethod !== 'ONLINE_AUTO_SPLIT')
+            );
+
+            const outgoingClaims: ScopedOutgoingClaim[] = order.outgoingSettlementClaims
+              ? order.outgoingSettlementClaims
+              : !order.isScopedView && order.collectedByBranchId
+              ? allocations
+                  .filter((a) => a.branchId !== order.collectedByBranchId)
+                  .map((a) => ({
+                    branchId: a.branchId,
+                    branchName: a.branchName,
+                    totalShareTzs: a.totalShareTzs,
+                    claimStatus: a.claimStatus,
+                    claimChannel: a.claimChannel || null,
+                    claimAccount: a.claimAccount || null,
+                    claimNotes: a.claimNotes || null,
+                    claimTxRef: a.claimTxRef || null,
+                    claimedByUserName: a.claimedByUserName || null,
+                    claimedAt: a.claimedAt || null,
+                    settledByUserName: a.settledByUserName || null,
+                    settledAt: a.settledAt || null,
+                  }))
+              : [];
+
             return (
               <div
                 key={order.id}
@@ -850,14 +1130,20 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       <span>{isPaid ? 'PAID (IMELIPIWA)' : 'UNPAID'}</span>
                     </span>
+                    {order.isMultiStore && (
+                      <span className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300 inline-flex items-center gap-1">
+                        <Store className="w-3.5 h-3.5 text-amber-700" />
+                        <span>Oda ya Maduka Tofauti ({order.multiStoreCount || allocations.length || 2})</span>
+                      </span>
+                    )}
                     {order.paymentMethod === 'PAY_AT_STORE' && !isPaid && (
                       <span className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-blue-100 text-[#071942] border border-blue-200">
                         LIPA DUKANI
                       </span>
                     )}
-                    {order.posReceiptNumber && (
+                    {scopedReceipt && (
                       <span className="px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
-                        POS &amp; Stoo: {order.posReceiptNumber}
+                        POS &amp; Stoo: {scopedReceipt}
                       </span>
                     )}
                     {((order.status === 'ACCEPTED' && !isPaid) || order.status === 'PROCESSED') &&
@@ -891,18 +1177,18 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                   <div className="flex items-center gap-2">
                     <span
                       className={`px-3 py-1 rounded-full text-xs font-extrabold ${
-                        order.status === 'PROCESSED'
+                        effectiveStatus === 'PROCESSED'
                           ? 'bg-emerald-100 text-emerald-800'
-                          : order.status === 'ACCEPTED'
+                          : effectiveStatus === 'ACCEPTED'
                           ? 'bg-blue-100 text-blue-800'
-                          : order.status === 'PROCESSING'
+                          : effectiveStatus === 'PROCESSING'
                           ? 'bg-amber-100 text-amber-800'
-                          : order.status === 'CANCELLED'
+                          : effectiveStatus === 'CANCELLED'
                           ? 'bg-rose-100 text-rose-800'
                           : 'bg-slate-100 text-slate-700'
                       }`}
                     >
-                      {order.status}
+                      {effectiveStatus}
                     </span>
                     <span className="text-xs text-slate-400">
                       {new Date(order.createdAt).toLocaleString()}
@@ -911,17 +1197,23 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                 </div>
 
                 {/* Captured Payment Evidence Banner */}
-                {isPaid && order.paymentProvider && (
+                {isPaid && (order.paymentProvider || order.collectedByUserName) && (
                   <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <strong className="text-emerald-800">
-                        {order.paymentProvider === 'DUKANI (CASH/POS)'
+                        {order.collectedByUserName
+                          ? `Imelipwa kwa ${order.collectedByUserName} (${order.collectedByBranchName || 'Duka'}):`
+                          : order.paymentProvider === 'DUKANI (CASH/POS)'
                           ? 'Malipo yamethibitishwa dukani na mhudumu:'
-                          : 'Malipo yamethibitishwa (SMS Auto):'}
+                          : 'Malipo yamethibitishwa (SMS Auto / Online Split):'}
                       </strong>
-                      <span className="font-bold">{order.paymentProvider}</span>
+                      {order.paymentProvider && (
+                        <span className="font-bold">{order.paymentProvider}</span>
+                      )}
                       {order.paidAmountTzs ? (
-                        <span className="font-mono font-extrabold">{formatTzs(order.paidAmountTzs)}</span>
+                        <span className="font-mono font-extrabold">
+                          {formatTzs(order.paidAmountTzs)}
+                        </span>
                       ) : null}
                       {order.paymentRef && (
                         <span className="font-mono text-[11px]">Ref: {order.paymentRef}</span>
@@ -938,7 +1230,7 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                   </div>
                 )}
 
-                {/* Fulfillment & Items */}
+                {/* Fulfillment & Items (Scoped for store staff, grouped for HQ/Owner) */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                   <div className="space-y-1.5 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                     <p className="font-bold text-slate-900 flex items-center gap-1.5">
@@ -955,7 +1247,8 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                         <p className="text-slate-600 flex items-center gap-1">
                           <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                           <span>
-                            Anwani: {order.deliveryAddress || 'Haijawekwa'} ({order.deliveryDistanceKm} km)
+                            Anwani: {order.deliveryAddress || 'Haijawekwa'} (
+                            {order.deliveryDistanceKm} km)
                           </span>
                         </p>
                         {order.isFreeDelivery && (
@@ -966,26 +1259,379 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                         )}
                       </>
                     )}
+                    {order.isMultiStore && !order.isScopedView && allocations.length > 1 && (
+                      <div className="pt-2 mt-2 border-t border-slate-200 space-y-1">
+                        <div className="font-bold text-[#071942]">
+                          Mgawanyo wa Maduka ({allocations.length}):
+                        </div>
+                        {allocations.map((alloc) => (
+                          <div
+                            key={alloc.branchId}
+                            className="flex items-center justify-between gap-2 text-[11px]"
+                          >
+                            <span className="text-slate-700 truncate">
+                              {alloc.branchName} ·{' '}
+                              <strong className="text-slate-900">
+                                {alloc.claimStatus === 'SETTLED'
+                                  ? alloc.settlementMethod === 'ONLINE_AUTO_SPLIT'
+                                    ? 'Imegawanywa Online'
+                                    : 'Imelipwa Kwenye Ledger'
+                                  : alloc.claimStatus === 'CLAIMED_PENDING'
+                                  ? 'Claim Inasubiri'
+                                  : alloc.claimStatus === 'CLAIMABLE'
+                                  ? 'Tayari ku-Claim'
+                                  : alloc.status}
+                              </strong>
+                            </span>
+                            <span className="font-mono font-bold text-slate-900 shrink-0">
+                              {formatTzs(alloc.totalShareTzs)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="space-y-1.5 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-                    <p className="font-bold text-slate-900 mb-1">Bidhaa Zilizoagizwa:</p>
+                    <p className="font-bold text-slate-900 mb-1">
+                      {order.isScopedView
+                        ? `Bidhaa za Duka Lako (${allocations[0]?.branchName || 'Duka'}):`
+                        : 'Bidhaa Zilizoagizwa:'}
+                    </p>
                     <ul className="space-y-1">
                       {order.items.map((it, idx) => (
-                        <li key={idx} className="flex justify-between text-slate-700">
-                          <span>
-                            {it.productName} x {it.quantity}
+                        <li key={idx} className="flex justify-between gap-2 text-slate-700">
+                          <span className="min-w-0">
+                            {it.productName} × {it.quantity}
+                            {!order.isScopedView && it.branchName ? (
+                              <span className="text-[10px] text-slate-500 font-semibold">
+                                {' '}
+                                ({it.branchName})
+                              </span>
+                            ) : null}
                           </span>
-                          <span className="font-bold">{formatTzs(it.totalPriceTzs)}</span>
+                          <span className="font-mono font-bold shrink-0">
+                            {formatTzs(it.totalPriceTzs)}
+                          </span>
                         </li>
                       ))}
                     </ul>
-                    <div className="border-t border-slate-200 pt-1.5 mt-1.5 flex justify-between font-extrabold text-slate-900">
-                      <span>Jumla Kuu:</span>
-                      <span className="text-amber-700">{formatTzs(order.totalAmountTzs)}</span>
-                    </div>
+                    {order.isScopedView ? (
+                      <div className="border-t border-slate-200 pt-1.5 mt-1.5 space-y-1">
+                        <div className="flex justify-between font-extrabold text-slate-900">
+                          <span>Jumla ya Duka Lako:</span>
+                          <span className="font-mono text-emerald-700">
+                            {formatTzs(order.scopedTotalTzs ?? order.scopedItemsTotalTzs ?? 0)}
+                          </span>
+                        </div>
+                        {order.isMultiStore && (
+                          <div className="flex justify-between text-[11px] font-semibold text-slate-600">
+                            <span>Jumla Kuu ya Oda Yote (Maduka {order.multiStoreCount || 2}):</span>
+                            <span className="font-mono text-amber-700">
+                              {formatTzs(order.totalAmountTzs)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="border-t border-slate-200 pt-1.5 mt-1.5 flex justify-between font-extrabold text-slate-900">
+                        <span>Jumla Kuu:</span>
+                        <span className="font-mono text-amber-700">
+                          {formatTzs(order.totalAmountTzs)}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
+
+                {/* Full Payment Collection Panel (for unpaid orders, especially multi-store) */}
+                {collectPanelOrderId === order.id && !isPaid && (
+                  <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 space-y-3 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-extrabold text-[#071942] flex items-center gap-1.5">
+                        <Wallet className="w-4 h-4 text-[#071942]" />
+                        <span>
+                          Pokea Malipo Kamili ya Oda Yote ({formatTzs(order.totalAmountTzs)})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setCollectPanelOrderId(null)}
+                        className="text-[11px] font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
+                      >
+                        Funga
+                      </button>
+                    </div>
+                    {order.isMultiStore && (
+                      <p className="text-[11px] text-slate-700 leading-relaxed">
+                        Ukirekodi kiasi kamili kilichopokelewa kutoka kwa mteja, oda yote itaonekana{' '}
+                        <strong>PAID</strong> kwa maduka yote husika na maduka mengine yataweza{' '}
+                        <strong>ku-Claim mgao wao mtandaoni</strong> kutoka kwako.
+                      </p>
+                    )}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                      {!order.isScopedView && allocations.length > 1 && (
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                            Duka Linalopokea Pesa
+                          </label>
+                          <select
+                            value={collectBranchId}
+                            onChange={(e) => setCollectBranchId(e.target.value)}
+                            className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white font-semibold"
+                          >
+                            {allocations.map((a) => (
+                              <option key={a.branchId} value={a.branchId}>
+                                {a.branchName}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                          Kiasi Kilichopokelewa (TZS)
+                        </label>
+                        <input
+                          type="number"
+                          min={order.totalAmountTzs}
+                          value={collectAmountInput}
+                          onChange={(e) => setCollectAmountInput(e.target.value)}
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white font-mono font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                          Njia ya Malipo
+                        </label>
+                        <select
+                          value={collectMethod}
+                          onChange={(e) =>
+                            setCollectMethod(e.target.value as 'CASH' | 'MOBILE_MONEY' | 'BANK')
+                          }
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white font-semibold"
+                        >
+                          <option value="CASH">Cash (Dukani)</option>
+                          <option value="MOBILE_MONEY">Simu (M-Pesa / Mixx / Halo / Airtel)</option>
+                          <option value="BANK">Benki (CRDB / NMB / Equity)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                          Namba ya Kumbukumbu (Hiari)
+                        </label>
+                        <input
+                          type="text"
+                          value={collectRef}
+                          onChange={(e) => setCollectRef(e.target.value)}
+                          placeholder="Mf. Risiti / Ref"
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleCollectFullPayment(order)}
+                        className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold cursor-pointer"
+                      >
+                        Thibitisha Malipo ({formatTzs(order.totalAmountTzs)})
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Partner Store Online Claim Section (when another store collected the payment) */}
+                {isPaid && claimableAllocs.length > 0 && (
+                  <div className="space-y-2">
+                    {claimableAllocs.map((alloc) => {
+                      const pKey = `${order.id}::${alloc.branchId}`;
+                      const isFormOpen = claimPanelKey === pKey;
+                      if (alloc.claimStatus === 'CLAIMABLE') {
+                        return (
+                          <div
+                            key={alloc.branchId}
+                            className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 space-y-2.5 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="text-amber-950">
+                                <strong>{alloc.branchName}:</strong> Oda hii ishalipiwa kupitia{' '}
+                                <strong>{order.collectedByBranchName || 'Duka Jingine'}</strong>
+                                {order.collectedByUserName
+                                  ? ` (${order.collectedByUserName})`
+                                  : ''}
+                                . Fungu lako ni{' '}
+                                <strong className="font-mono text-[#071942]">
+                                  {formatTzs(alloc.totalShareTzs)}
+                                </strong>
+                                .
+                              </div>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  setClaimPanelKey((prev) => (prev === pKey ? null : pKey))
+                                }
+                                className="px-3 py-1.5 rounded-lg bg-[#071942] hover:bg-[#0d2763] text-amber-300 font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Send className="w-3.5 h-3.5" />
+                                <span>
+                                  {isFormOpen ? 'Funga' : 'Claim Malipo Mtandaoni'}
+                                </span>
+                              </button>
+                            </div>
+                            {isFormOpen && (
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-amber-200">
+                                <select
+                                  value={claimChannel}
+                                  onChange={(e) => setClaimChannel(e.target.value)}
+                                  className="h-9 px-2.5 rounded-lg border border-amber-300 bg-white font-semibold"
+                                >
+                                  <option value="M-Pesa">M-Pesa</option>
+                                  <option value="Mixx by Yas">Mixx by Yas / Tigo Pesa</option>
+                                  <option value="HaloPesa">HaloPesa</option>
+                                  <option value="Airtel Money">Airtel Money</option>
+                                  <option value="NMB">Benki - NMB</option>
+                                  <option value="CRDB">Benki - CRDB</option>
+                                </select>
+                                <input
+                                  type="text"
+                                  value={claimAccount}
+                                  onChange={(e) => setClaimAccount(e.target.value)}
+                                  placeholder="Namba ya simu / Lipa Namba / Akaunti"
+                                  className="h-9 px-2.5 rounded-lg border border-amber-300 bg-white"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleSubmitClaim(order, alloc.branchId)}
+                                  className="h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold cursor-pointer"
+                                >
+                                  Tuma Claim ({formatTzs(alloc.totalShareTzs)})
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      }
+                      if (alloc.claimStatus === 'CLAIMED_PENDING') {
+                        return (
+                          <div
+                            key={alloc.branchId}
+                            className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs text-[#071942] flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <span>
+                              <strong>{alloc.branchName}:</strong> Ombi la Claim ya{' '}
+                              <strong className="font-mono">{formatTzs(alloc.totalShareTzs)}</strong>{' '}
+                              limetumwa kwenda{' '}
+                              <strong>{order.collectedByBranchName || 'Mpokeaji'}</strong> (
+                              {alloc.claimChannel}: {alloc.claimAccount}) — inasubiri uthibitisho.
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-blue-200/70 text-[#071942] font-extrabold text-[10px]">
+                              CLAIMED PENDING
+                            </span>
+                          </div>
+                        );
+                      }
+                      if (alloc.claimStatus === 'SETTLED') {
+                        return (
+                          <div
+                            key={alloc.branchId}
+                            className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <span>
+                              <strong>{alloc.branchName}:</strong> Malipo ya{' '}
+                              <strong className="font-mono">{formatTzs(alloc.totalShareTzs)}</strong>{' '}
+                              yameshaingia kwenye Ledger
+                              {alloc.claimTxRef ? ` (Ref: ${alloc.claimTxRef})` : ''}.
+                            </span>
+                            <span className="font-extrabold text-emerald-700">SETTLED</span>
+                          </div>
+                        );
+                      }
+                      return null;
+                    })}
+                  </div>
+                )}
+
+                {/* Collector / Owner Incoming Claims to Settle */}
+                {isPaid && outgoingClaims.length > 0 && (
+                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-300 space-y-2 text-xs">
+                    <div className="font-extrabold text-[#071942]">
+                      Madai ya Maduka Mengine Yanayotokana na Malipo Uliyopokea:
+                    </div>
+                    {outgoingClaims.map((claim) => {
+                      const sKey = `${order.id}::${claim.branchId}`;
+                      const isSettleOpen = settlePanelKey === sKey;
+                      return (
+                        <div
+                          key={claim.branchId}
+                          className="p-2.5 rounded-lg bg-white border border-slate-200 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <span className="font-bold text-slate-900">{claim.branchName}</span> ·{' '}
+                              <span className="font-mono font-extrabold text-emerald-700">
+                                {formatTzs(claim.totalShareTzs)}
+                              </span>
+                              {claim.claimChannel && claim.claimAccount && (
+                                <span className="text-[11px] text-slate-600 ml-2">
+                                  ({claim.claimChannel}: {claim.claimAccount})
+                                </span>
+                              )}
+                            </div>
+                            {claim.claimStatus === 'SETTLED' ? (
+                              <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-extrabold text-[10px]">
+                                IMELIPWA ({claim.claimTxRef || 'SETTLED'})
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  setSettlePanelKey((prev) => (prev === sKey ? null : sKey))
+                                }
+                                className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer"
+                              >
+                                {isSettleOpen ? 'Funga' : 'Lipa & Thibitisha Claim'}
+                              </button>
+                            )}
+                          </div>
+                          {isSettleOpen && claim.claimStatus !== 'SETTLED' && (
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-100">
+                              <select
+                                value={settleChannel}
+                                onChange={(e) =>
+                                  setSettleChannel(e.target.value as 'MOBILE_MONEY' | 'BANK')
+                                }
+                                className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white font-semibold"
+                              >
+                                <option value="MOBILE_MONEY">Simu (Mobile Money)</option>
+                                <option value="BANK">Benki (Bank Transfer)</option>
+                              </select>
+                              <input
+                                type="text"
+                                value={settleTxRef}
+                                onChange={(e) => setSettleTxRef(e.target.value)}
+                                placeholder="Ref / Muamala ID (Hiari)"
+                                className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white font-mono"
+                              />
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleSettleClaim(order, claim.branchId)}
+                                className="h-9 px-3 rounded-lg bg-[#071942] hover:bg-[#0d2763] text-amber-300 font-extrabold cursor-pointer"
+                              >
+                                Thibitisha &amp; Weka Ledger
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {/* Action Controls */}
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
@@ -993,7 +1639,7 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                     <span className="text-xs font-bold text-slate-500">Badilisha Hali:</span>
                     <button
                       type="button"
-                      disabled={isBusy || order.status === 'ACCEPTED'}
+                      disabled={isBusy || effectiveStatus === 'ACCEPTED' || effectiveStatus === 'PROCESSED'}
                       onClick={() => handleUpdateStatus(order.id, 'ACCEPTED')}
                       className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold text-xs transition-colors cursor-pointer"
                     >
@@ -1001,19 +1647,32 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                     </button>
                     <button
                       type="button"
-                      disabled={isBusy || order.status === 'PROCESSING'}
+                      disabled={isBusy || effectiveStatus === 'PROCESSING' || effectiveStatus === 'PROCESSED'}
                       onClick={() => handleUpdateStatus(order.id, 'PROCESSING')}
                       className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-bold text-xs transition-colors cursor-pointer"
                     >
                       Inashughulikiwa
                     </button>
+                    {!isPaid && order.status !== 'CANCELLED' && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleOpenCollectPanel(order)}
+                        className="px-3 py-1.5 rounded-lg bg-[#071942] hover:bg-[#0d2763] disabled:opacity-50 text-amber-300 font-extrabold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Wallet className="w-3.5 h-3.5" />
+                        <span>Pokea Malipo ya Oda Yote</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      disabled={isBusy || order.status === 'PROCESSED'}
+                      disabled={isBusy || effectiveStatus === 'PROCESSED'}
                       onClick={() => handleUpdateStatus(order.id, 'PROCESSED')}
                       className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs transition-colors cursor-pointer"
                     >
-                      {order.paymentMethod === 'PAY_AT_STORE' && !isPaid
+                      {order.isMultiStore && !isPaid
+                        ? 'Kamilisha (Lipa Kwanza)'
+                        : order.paymentMethod === 'PAY_AT_STORE' && !isPaid
                         ? 'Thibitisha Amelipa & Mpe Order'
                         : 'Imelipiwa & Processed & SMS'}
                     </button>
@@ -1052,8 +1711,8 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                       );
                     })()}
 
-                    {/* Delete button (Owner only for PROCESSED, or owner can delete any) */}
-                    {(isOwner || order.status !== 'PROCESSED') &&
+                    {/* Delete button (Owner only for PROCESSED; never scoped multi-store) */}
+                    {canDeleteOrder &&
                       (confirmDeleteId === order.id ? (
                         <div className="inline-flex items-center gap-2">
                           <span className="text-xs font-bold text-rose-700">Futa oda?</span>
@@ -1161,7 +1820,7 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                 <span>{formatTzs(it.totalPriceTzs)}</span>
               </div>
             ))}
-            {printOrder.deliveryFeeTzs > 0 && (
+            {!printOrder.isScopedView && printOrder.deliveryFeeTzs > 0 && (
               <div className="flex justify-between gap-2">
                 <span>Delivery</span>
                 <span>{formatTzs(printOrder.deliveryFeeTzs)}</span>
@@ -1169,9 +1828,21 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
             )}
           </div>
           <div className="flex justify-between font-bold text-xs mb-1">
-            <span>JUMLA KUU:</span>
-            <span>{formatTzs(printOrder.totalAmountTzs)}</span>
+            <span>{printOrder.isScopedView ? 'JUMLA YA DUKA:' : 'JUMLA KUU:'}</span>
+            <span>
+              {formatTzs(
+                printOrder.isScopedView
+                  ? printOrder.scopedTotalTzs ?? printOrder.totalAmountTzs
+                  : printOrder.totalAmountTzs
+              )}
+            </span>
           </div>
+          {printOrder.isScopedView && printOrder.isMultiStore && (
+            <div className="flex justify-between text-[10px] mb-1">
+              <span>Oda Yote ({printOrder.multiStoreCount || 2} Maduka):</span>
+              <span>{formatTzs(printOrder.totalAmountTzs)}</span>
+            </div>
+          )}
           <div className="text-[10px] mb-2">
             Malipo:{' '}
             <strong>

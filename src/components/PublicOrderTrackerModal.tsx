@@ -33,11 +33,14 @@ interface TrackedOrder {
   deliveryFeeTzs: number;
   items: Array<{
     productName: string;
+    branchName?: string;
     quantity: number;
     unitPriceTzs: number;
     totalPriceTzs: number;
   }>;
   totalAmountTzs: number;
+  isMultiStore?: boolean;
+  multiStoreCount?: number;
   status: 'PENDING' | 'ACCEPTED' | 'PROCESSING' | 'PROCESSED' | 'CANCELLED';
   paymentStatus: 'UNPAID' | 'PAID';
   paymentMethod: 'PAY_AT_STORE' | 'ONLINE';
@@ -274,6 +277,16 @@ export const PublicOrderTrackerModal: React.FC<PublicOrderTrackerModalProps> = (
                 </span>
               </div>
 
+              {order.isMultiStore && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 font-semibold flex items-center gap-2">
+                  <Store className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>
+                    Oda ya Maduka Tofauti ({order.multiStoreCount || 2} Maduka) — Malipo yako ni
+                    jumla moja tu.
+                  </span>
+                </div>
+              )}
+
               {/* 72-Hour Active Countdown Notice for Unpaid Accepted Orders */}
               {order.status === 'ACCEPTED' && order.paymentStatus !== 'PAID' && order.remainingHours !== null && (
                 <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-900 flex items-start gap-2.5">
@@ -356,8 +369,11 @@ export const PublicOrderTrackerModal: React.FC<PublicOrderTrackerModalProps> = (
                   <ul className="space-y-1">
                     {order.items.map((it, idx) => (
                       <li key={idx} className="flex justify-between gap-2 text-slate-700">
-                        <span className="truncate">
+                        <span className="min-w-0 truncate">
                           {it.productName} × {it.quantity}
+                          {it.branchName ? (
+                            <span className="text-[10px] text-slate-400"> · {it.branchName}</span>
+                          ) : null}
                         </span>
                         <span className="font-mono font-bold shrink-0">
                           {formatTzs(it.totalPriceTzs)}
