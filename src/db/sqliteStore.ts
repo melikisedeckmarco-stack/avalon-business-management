@@ -30,6 +30,7 @@ import type {
 import { BUSINESS_DEMO_USERS, INITIAL_BUSINESS_STATE } from '../data/businessDemoData.ts';
 import { DEMO_USERS, INITIAL_DEMO_STATE } from '../data/demoData.ts';
 import { formatPaymentAccountsForSms } from '../constants/paymentChannels.ts';
+import { resolveEffectiveProductPrices, type PriceTier } from '../utils/pricing.ts';
 import type {
   AlarmStatus,
   DeviceAlarmRecord,
@@ -10984,6 +10985,7 @@ export interface CustomerOrderItem {
   quantity: number;
   unitPriceTzs: number;
   totalPriceTzs: number;
+  priceTier?: PriceTier;
 }
 
 export interface StoreOrderAllocation {
@@ -11343,15 +11345,20 @@ export function createCustomerOrder(params: {
 
       let unitPriceTzs = Math.max(0, Number(rawIt.unitPriceTzs || 0));
       let displayName = String(rawIt.productName || '').trim();
+      let appliedTier: PriceTier = rawIt.priceTier === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL';
       if (prod) {
         const variant = rawIt.variantId
           ? prod.variants.find((v) => v.id === rawIt.variantId)
           : undefined;
-        const basePrice = variant ? Number(variant.priceTzs) : Number(prod.sellingPriceTzs);
+        const pricing = resolveEffectiveProductPrices(prod, resolvedBranch?.id, variant, {
+          requestedTier: rawIt.priceTier === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL',
+          quantity: qty,
+        });
+        appliedTier = pricing.appliedTier;
         const modIds = Array.isArray(rawIt.modifierIds) ? rawIt.modifierIds : [];
         const matchedMods = prod.modifiers.filter((m) => modIds.includes(m.id));
         const modDelta = matchedMods.reduce((s, m) => s + Number(m.priceDeltaTzs || 0), 0);
-        unitPriceTzs = Math.max(0, basePrice + modDelta);
+        unitPriceTzs = Math.max(0, pricing.unitPriceTzs + modDelta);
         if (!displayName) {
           displayName = variant ? `${prod.name} (${variant.name})` : prod.name;
         }
@@ -11371,6 +11378,7 @@ export function createCustomerOrder(params: {
         quantity: qty,
         unitPriceTzs,
         totalPriceTzs: Math.round(qty * unitPriceTzs),
+        priceTier: appliedTier,
       };
     });
 

@@ -20,6 +20,11 @@ import {
   Check,
 } from 'lucide-react';
 import { formatTzs } from '../utils/formatters';
+import {
+  resolveEffectiveProductPrices,
+  type PriceTier,
+  type PublicBranchPriceOverride,
+} from '../utils/pricing';
 import { useLanguage } from '../i18n';
 import { BankAndMobilePaymentHub } from './BankAndMobilePaymentHub';
 import { QrCodeBox } from './QrCodeBox';
@@ -54,6 +59,7 @@ interface ProductVariantItem {
   name: string;
   sku: string;
   priceTzs: number;
+  wholesalePriceTzs?: number;
 }
 
 interface ProductModifierItem {
@@ -78,6 +84,9 @@ interface ProductItem {
   sku?: string;
   imageUrl?: string;
   sellingPriceTzs: number;
+  wholesalePriceTzs?: number;
+  minWholesaleQty?: number;
+  branchPrices?: Record<string, PublicBranchPriceOverride>;
   unitOfMeasure: string;
   minStockLevel: number;
   taxable?: boolean;
@@ -196,6 +205,7 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
 
   const [search, setSearch] = useState<string>(initialSearchQuery);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('ALL');
+  const [priceTier, setPriceTier] = useState<PriceTier>('RETAIL');
 
   const [cart, setCart] = useState<CartLineItem[]>([]);
   const [mobileCartOpen, setMobileCartOpen] = useState<boolean>(false);
@@ -333,9 +343,12 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
     const branchName = selectedBranch?.name || 'Duka';
     const businessId = selectedBranch?.businessId || product.businessId || '';
     const businessName = selectedBranch?.businessName || selectedBusiness?.name || '';
-    const basePrice = variant ? Number(variant.priceTzs) : Number(product.sellingPriceTzs);
+    const pricing = resolveEffectiveProductPrices(product, branchId, variant, {
+      requestedTier: priceTier,
+      quantity: qtyToAdd,
+    });
     const modTotal = modifiers.reduce((s, m) => s + Number(m.priceDeltaTzs || 0), 0);
-    const unitPriceTzs = basePrice + modTotal;
+    const unitPriceTzs = pricing.unitPriceTzs + modTotal;
     const key = makeLineKey(branchId, product.id, variant?.id || null, modifiers);
     const roundedQty = Math.max(0.01, Number(qtyToAdd.toFixed(4)));
 
@@ -393,7 +406,6 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
 
   const openDoseModalForProduct = (product: ProductItem) => {
     const defaultVariant = product.variants[0] || null;
-    const unitPrice = defaultVariant ? defaultVariant.priceTzs : product.sellingPriceTzs;
     const existing = cart.find(
       (c) =>
         c.branchId === selectedBranchId &&
@@ -401,31 +413,43 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
         (c.variant?.id || null) === (defaultVariant?.id || null)
     );
     const initQty = existing ? existing.quantity : 1;
+    const pricing = resolveEffectiveProductPrices(product, selectedBranchId, defaultVariant, {
+      requestedTier: priceTier,
+      quantity: initQty,
+    });
+    const modTotal = (existing?.modifiers || []).reduce((s, m) => s + Number(m.priceDeltaTzs || 0), 0);
+    const unitPrice = pricing.unitPriceTzs + modTotal;
     setDoseModal({
       product,
       variant: defaultVariant,
       modifiers: existing?.modifiers || [],
       lineKey: existing?.key,
-      unitPrice: existing ? existing.unitPriceTzs : unitPrice,
+      unitPrice,
       initialQty: initQty,
     });
     setDoseMode('BY_QTY');
     setDoseQtyInput(String(initQty));
-    setDoseAmountInput(String(Math.round(initQty * (existing ? existing.unitPriceTzs : unitPrice))));
+    setDoseAmountInput(String(Math.round(initQty * unitPrice)));
   };
 
   const openDoseModalForCartLine = (line: CartLineItem) => {
+    const pricing = resolveEffectiveProductPrices(line.product, line.branchId, line.variant, {
+      requestedTier: priceTier,
+      quantity: line.quantity,
+    });
+    const modTotal = line.modifiers.reduce((s, m) => s + Number(m.priceDeltaTzs || 0), 0);
+    const unitPrice = pricing.unitPriceTzs + modTotal;
     setDoseModal({
       product: line.product,
       variant: line.variant,
       modifiers: line.modifiers,
       lineKey: line.key,
-      unitPrice: line.unitPriceTzs,
+      unitPrice,
       initialQty: line.quantity,
     });
     setDoseMode('BY_QTY');
     setDoseQtyInput(String(line.quantity));
-    setDoseAmountInput(String(Math.round(line.quantity * line.unitPriceTzs)));
+    setDoseAmountInput(String(Math.round(line.quantity * unitPrice)));
   };
 
   const commitDoseModal = () => {
@@ -473,8 +497,20 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
 
   const isMultiStoreCart = distinctCartBranches.length > 1;
 
+  const getLinePricing = (item: CartLineItem) => {
+    const pricing = resolveEffectiveProductPrices(item.product, item.branchId, item.variant, {
+      requestedTier: priceTier,
+      quantity: item.quantity,
+    });
+    const modTotal = item.modifiers.reduce((s, m) => s + Number(m.priceDeltaTzs || 0), 0);
+    return {
+      ...pricing,
+      unitPriceWithMods: pricing.unitPriceTzs + modTotal,
+    };
+  };
+
   const itemsTotalTzs = cart.reduce(
-    (sum, item) => sum + Math.round(item.quantity * item.unitPriceTzs),
+    (sum, item) => sum + Math.round(item.quantity * getLinePricing(item).unitPriceWithMods),
     0
   );
   const totalUnitsInCart = Number(
@@ -510,19 +546,24 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
         deliveryDistanceKm,
         branchId: cart[0]?.branchId || selectedBranchId || undefined,
         businessId: cart[0]?.businessId || selectedBranch?.businessId || undefined,
-        items: cart.map((item) => ({
-          productId: item.product.id,
-          variantId: item.variant?.id || undefined,
-          modifierIds: item.modifiers.map((m) => m.id),
-          branchId: item.branchId,
-          branchName: item.branchName,
-          businessId: item.businessId,
-          businessName: item.businessName,
-          productName: formatLineLabel(item),
-          quantity: item.quantity,
-          unitPriceTzs: item.unitPriceTzs,
-          totalPriceTzs: Math.round(item.quantity * item.unitPriceTzs),
-        })),
+        priceTier,
+        items: cart.map((item) => {
+          const lp = getLinePricing(item);
+          return {
+            productId: item.product.id,
+            variantId: item.variant?.id || undefined,
+            modifierIds: item.modifiers.map((m) => m.id),
+            branchId: item.branchId,
+            branchName: item.branchName,
+            businessId: item.businessId,
+            businessName: item.businessName,
+            productName: formatLineLabel(item),
+            quantity: item.quantity,
+            unitPriceTzs: lp.unitPriceWithMods,
+            totalPriceTzs: Math.round(item.quantity * lp.unitPriceWithMods),
+            priceTier: lp.appliedTier,
+          };
+        }),
       };
 
       const res = await fetch('/api/public/storefront/orders', {
@@ -804,6 +845,31 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                     })}
                   </select>
 
+                  <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setPriceTier('RETAIL')}
+                      className={`min-h-[34px] px-3 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition-all ${
+                        priceTier === 'RETAIL'
+                          ? 'bg-[#071942] text-white shadow-xs'
+                          : 'text-slate-700 hover:bg-white'
+                      }`}
+                    >
+                      Rejareja
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPriceTier('WHOLESALE')}
+                      className={`min-h-[34px] px-3 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition-all ${
+                        priceTier === 'WHOLESALE'
+                          ? 'bg-amber-400 text-[#071942] shadow-xs'
+                          : 'text-slate-700 hover:bg-white'
+                      }`}
+                    >
+                      Jumla
+                    </button>
+                  </div>
+
                   <span className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold whitespace-nowrap">
                     {bizProducts.length} Bidhaa
                   </span>
@@ -1016,14 +1082,28 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                               )}
 
                               <div className="flex items-end justify-between gap-1 pt-0.5">
-                                <div className="min-w-0">
-                                  <div className="font-mono font-extrabold text-xs sm:text-sm text-[#071942] tabular-nums truncate">
-                                    {formatTzs(prod.sellingPriceTzs)}
-                                  </div>
-                                  <div className="text-[10px] text-slate-500 truncate">
-                                    / {prod.unitOfMeasure}
-                                  </div>
-                                </div>
+                                {(() => {
+                                  const displayPricing = resolveEffectiveProductPrices(
+                                    prod,
+                                    selectedBranchId,
+                                    null,
+                                    { requestedTier: priceTier, quantity: 1 }
+                                  );
+                                  return (
+                                    <div className="min-w-0">
+                                      <div className="font-mono font-extrabold text-xs sm:text-sm text-[#071942] tabular-nums truncate">
+                                        {formatTzs(displayPricing.unitPriceTzs)}
+                                      </div>
+                                      <div className="text-[10px] text-slate-500 truncate">
+                                        / {prod.unitOfMeasure}
+                                        {displayPricing.appliedTier === 'WHOLESALE' &&
+                                        displayPricing.hasWholesaleDiscount
+                                          ? ' · Jumla'
+                                          : ''}
+                                      </div>
+                                    </div>
+                                  );
+                                })()}
 
                                 <button
                                   type="button"
@@ -1114,30 +1194,37 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                     </div>
                   ) : (
                     <div className="space-y-2 max-h-[240px] overflow-y-auto pr-1">
-                      {cart.map((item) => (
-                        <div
-                          key={item.key}
-                          className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 space-y-2 text-xs"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0 flex-1">
-                              <p className="font-bold text-slate-900 leading-snug">
-                                {formatLineLabel(item)}
-                              </p>
-                              <p className="text-[11px] text-slate-500 font-mono">
-                                {formatTzs(item.unitPriceTzs)} / {item.product.unitOfMeasure}
-                              </p>
-                              <p className="text-[10px] text-[#071942] font-semibold truncate">
-                                Duka: {item.businessName ? `${item.businessName} · ` : ''}
-                                {item.branchName}
-                              </p>
+                      {cart.map((item) => {
+                        const lp = getLinePricing(item);
+                        return (
+                          <div
+                            key={item.key}
+                            className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 space-y-2 text-xs"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0 flex-1">
+                                <p className="font-bold text-slate-900 leading-snug">
+                                  {formatLineLabel(item)}
+                                </p>
+                                <p className="text-[11px] text-slate-500 font-mono">
+                                  {formatTzs(lp.unitPriceWithMods)} / {item.product.unitOfMeasure}
+                                  {lp.appliedTier === 'WHOLESALE' && lp.hasWholesaleDiscount && (
+                                    <span className="ml-1.5 font-sans font-semibold text-amber-800">
+                                      {lp.autoWholesaleTriggered ? '(Jumla auto)' : '(Jumla)'}
+                                    </span>
+                                  )}
+                                </p>
+                                <p className="text-[10px] text-[#071942] font-semibold truncate">
+                                  Duka: {item.businessName ? `${item.businessName} · ` : ''}
+                                  {item.branchName}
+                                </p>
+                              </div>
+                              <div className="text-right shrink-0">
+                                <p className="font-mono font-extrabold text-emerald-700">
+                                  {formatTzs(Math.round(item.quantity * lp.unitPriceWithMods))}
+                                </p>
+                              </div>
                             </div>
-                            <div className="text-right shrink-0">
-                              <p className="font-mono font-extrabold text-emerald-700">
-                                {formatTzs(Math.round(item.quantity * item.unitPriceTzs))}
-                              </p>
-                            </div>
-                          </div>
 
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-1">
@@ -1193,7 +1280,8 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                             </div>
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
 
@@ -1548,8 +1636,25 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                             {hasInv ? ` · Stoki: ${qty}` : ''}
                           </div>
                         </div>
-                        <div className="font-mono font-bold text-[#071942]">
-                          {formatTzs(v.priceTzs)}
+                        <div className="text-right font-mono font-bold text-[#071942]">
+                          {(() => {
+                            const vp = resolveEffectiveProductPrices(
+                              pickerProduct,
+                              selectedBranchId,
+                              v,
+                              { requestedTier: priceTier, quantity: 1 }
+                            );
+                            return (
+                              <>
+                                <div>{formatTzs(vp.unitPriceTzs)}</div>
+                                {vp.appliedTier === 'WHOLESALE' && vp.hasWholesaleDiscount && (
+                                  <div className="text-[10px] font-sans font-semibold text-amber-800">
+                                    Jumla
+                                  </div>
+                                )}
+                              </>
+                            );
+                          })()}
                         </div>
                       </button>
                     );
@@ -1602,9 +1707,14 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                   const mods = pickerProduct.modifiers.filter((m) =>
                     pickerModifiers.includes(m.id)
                   );
+                  const vp = resolveEffectiveProductPrices(
+                    pickerProduct,
+                    selectedBranchId,
+                    variant,
+                    { requestedTier: priceTier, quantity: 1 }
+                  );
                   const unitPrice =
-                    (variant ? variant.priceTzs : pickerProduct.sellingPriceTzs) +
-                    mods.reduce((s, m) => s + m.priceDeltaTzs, 0);
+                    vp.unitPriceTzs + mods.reduce((s, m) => s + m.priceDeltaTzs, 0);
                   setPickerProduct(null);
                   setDoseModal({
                     product: pickerProduct,

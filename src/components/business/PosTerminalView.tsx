@@ -42,6 +42,10 @@ import {
   formatTzs,
 } from '../../utils/formatters.ts';
 import {
+  resolveEffectiveProductPrices,
+  type PriceTier,
+} from '../../utils/pricing.ts';
+import {
   loadUiSubState,
   removeUiSubState,
   saveUiSubState,
@@ -84,6 +88,7 @@ interface PosTerminalViewProps {
     shiftId: string | null;
     customerId: string | null;
     ticketName: string;
+    priceTier?: PriceTier;
     items: Array<{
       productId: string;
       variantId: string | null;
@@ -248,6 +253,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
     const saved = loadUiSubState<{ selectedCategoryId?: string }>(posUiKey, {});
     return saved.selectedCategoryId || 'ALL';
   });
+  const [priceTier, setPriceTier] = useState<PriceTier>('RETAIL');
 
   type PosDraftPayload = {
     cart: CartLine[];
@@ -609,7 +615,6 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
 
   const openDoseModalForProduct = (product: Product) => {
     const variant = product.variants[0] || null;
-    const unitPrice = variant?.priceTzs ?? product.sellingPriceTzs;
     const existing = cart.find(
       (c) => c.product.id === product.id && (c.variant?.id || null) === (variant?.id || null)
     );
@@ -619,6 +624,11 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
         ? availableLeft
         : 10;
     const initQty = existing ? existing.quantity : defaultSuggested;
+    const pricing = resolveEffectiveProductPrices(product, effectiveBranchId, variant, {
+      requestedTier: priceTier,
+      quantity: initQty,
+    });
+    const unitPrice = pricing.unitPriceTzs;
     setDoseModal({
       product,
       variant,
@@ -633,9 +643,12 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
   };
 
   const openDoseModalForCartLine = (line: CartLine) => {
-    const basePrice = line.variant ? line.variant.priceTzs : line.product.sellingPriceTzs;
+    const pricing = resolveEffectiveProductPrices(line.product, effectiveBranchId, line.variant, {
+      requestedTier: priceTier,
+      quantity: line.quantity,
+    });
     const modSum = line.modifiers.reduce((s, m) => s + m.priceDeltaTzs, 0);
-    const unitPrice = basePrice + modSum;
+    const unitPrice = pricing.unitPriceTzs + modSum;
     setDoseModal({
       product: line.product,
       variant: line.variant,
@@ -852,9 +865,11 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
     let taxTotalTzs = 0;
 
     for (const line of cart) {
-      const basePrice = line.variant
-        ? line.variant.priceTzs
-        : line.product.sellingPriceTzs;
+      const pricing = resolveEffectiveProductPrices(line.product, effectiveBranchId, line.variant, {
+        requestedTier: priceTier,
+        quantity: line.quantity,
+      });
+      const basePrice = pricing.unitPriceTzs;
       const modSum = line.modifiers.reduce((s, m) => s + m.priceDeltaTzs, 0);
       const gross = Math.round((basePrice + modSum) * line.quantity);
       let disc = 0;
@@ -900,7 +915,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
       taxTotalTzs,
       totalTzs,
     };
-  }, [cart, receiptDiscountType, receiptDiscountValue, business.defaultTaxRatePct]);
+  }, [cart, receiptDiscountType, receiptDiscountValue, business.defaultTaxRatePct, effectiveBranchId, priceTier]);
 
   const clearCart = () => {
     setCart([]);
@@ -944,6 +959,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
       shiftId: openShift?.id || null,
       customerId: customerId || null,
       ticketName: ticketName.trim() || `Counter Ticket`,
+      priceTier,
       items: cart.map((c) => ({
         productId: c.product.id,
         variantId: c.variant?.id || null,
@@ -1335,7 +1351,39 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                 </form>
               </div>
 
-              {/* Category Chips */}
+              {/* Price Tier Switch & Category Chips */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setPriceTier('RETAIL')}
+                    className={`min-h-[34px] px-3 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition-all ${
+                      priceTier === 'RETAIL'
+                        ? 'bg-royal-900 text-white shadow-xs'
+                        : 'text-slate-700 hover:bg-white'
+                    }`}
+                  >
+                    {t('Bei ya Rejareja', 'Retail')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPriceTier('WHOLESALE')}
+                    className={`min-h-[34px] px-3 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition-all ${
+                      priceTier === 'WHOLESALE'
+                        ? 'bg-amber-500 text-royal-950 shadow-xs'
+                        : 'text-slate-700 hover:bg-white'
+                    }`}
+                  >
+                    {t('Bei ya Jumla', 'Wholesale')}
+                  </button>
+                </div>
+                {priceTier === 'WHOLESALE' && (
+                  <span className="text-[11px] font-semibold text-amber-800">
+                    {t('Inatumia bei ya jumla kwa kikapu chote', 'Wholesale pricing active for ticket')}
+                  </span>
+                )}
+              </div>
+
               <div className="flex items-center gap-2 overflow-x-auto pb-1">
                 <button
                   type="button"
@@ -1519,14 +1567,29 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                       )}
 
                       <div className="flex items-center justify-between gap-1 pt-0.5">
-                        <div className="min-w-0">
-                          <div className="font-mono font-bold text-sm text-royal-900 tabular-nums truncate">
-                            {formatTzs(prod.sellingPriceTzs)}
-                          </div>
-                          <div className="text-[10px] text-slate-500 truncate">
-                            / {prod.unitOfMeasure}
-                          </div>
-                        </div>
+                        {(() => {
+                          const displayPricing = resolveEffectiveProductPrices(
+                            prod,
+                            effectiveBranchId,
+                            null,
+                            { requestedTier: priceTier, quantity: 1 }
+                          );
+                          return (
+                            <div className="min-w-0">
+                              <div className="font-mono font-bold text-sm text-royal-900 tabular-nums truncate">
+                                {formatTzs(displayPricing.unitPriceTzs)}
+                              </div>
+                              <div className="text-[10px] text-slate-500 truncate">
+                                / {prod.unitOfMeasure}
+                                {displayPricing.appliedTier === 'WHOLESALE' && displayPricing.hasWholesaleDiscount
+                                  ? ' · Jumla'
+                                  : displayPricing.hasBranchOverride
+                                  ? ' · Tawi'
+                                  : ''}
+                              </div>
+                            </div>
+                          );
+                        })()}
 
                         <button
                           type="button"
@@ -1661,14 +1724,17 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
             ) : (
               <div className="divide-y divide-slate-100 max-h-[320px] overflow-y-auto pr-1">
                 {cart.map((line) => {
-                  const basePrice = line.variant
-                    ? line.variant.priceTzs
-                    : line.product.sellingPriceTzs;
+                  const pricing = resolveEffectiveProductPrices(
+                    line.product,
+                    effectiveBranchId,
+                    line.variant,
+                    { requestedTier: priceTier, quantity: line.quantity }
+                  );
                   const modSum = line.modifiers.reduce(
                     (s, m) => s + m.priceDeltaTzs,
                     0
                   );
-                  const unitPrice = basePrice + modSum;
+                  const unitPrice = pricing.unitPriceTzs + modSum;
                   const lineGross = Math.round(unitPrice * line.quantity);
                   return (
                     <div key={line.key} className="py-2.5 space-y-1.5 text-xs">
@@ -1685,6 +1751,11 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                           )}
                           <div className="text-[11px] font-mono text-slate-500 tabular-nums">
                             {formatTzs(unitPrice)} / {line.product.unitOfMeasure} × {line.quantity}
+                            {pricing.appliedTier === 'WHOLESALE' && pricing.hasWholesaleDiscount && (
+                              <span className="ml-1.5 font-sans font-semibold text-amber-800">
+                                {pricing.autoWholesaleTriggered ? '(Jumla auto)' : '(Jumla)'}
+                              </span>
+                            )}
                           </div>
                         </div>
                         <div className="font-mono font-bold text-royal-950 tabular-nums shrink-0">
@@ -2199,8 +2270,25 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                             )}
                           </div>
                         </div>
-                        <div className="font-mono font-bold text-royal-900 tabular-nums">
-                          {formatTzs(v.priceTzs)}
+                        <div className="text-right font-mono font-bold text-royal-900 tabular-nums">
+                          {(() => {
+                            const vp = resolveEffectiveProductPrices(
+                              pickerProduct,
+                              effectiveBranchId,
+                              v,
+                              { requestedTier: priceTier, quantity: 1 }
+                            );
+                            return (
+                              <>
+                                <div>{formatTzs(vp.unitPriceTzs)}</div>
+                                {vp.appliedTier === 'WHOLESALE' && vp.hasWholesaleDiscount && (
+                                  <div className="text-[10px] font-sans font-semibold text-amber-800">
+                                    Jumla
+                                  </div>
+                                )}
+                              </>
+                            );
+                          })()}
                         </div>
                       </button>
                     );

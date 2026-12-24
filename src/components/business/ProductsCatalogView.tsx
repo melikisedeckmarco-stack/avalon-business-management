@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import {
   Archive,
+  Check,
   CheckSquare,
   Download,
   Edit3,
@@ -9,6 +10,7 @@ import {
   HelpCircle,
   Layers,
   Lock,
+  MapPin,
   PackagePlus,
   RefreshCw,
   RotateCcw,
@@ -16,6 +18,7 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  Tag,
   Trash2,
   Upload,
   X,
@@ -32,6 +35,7 @@ import { useLanguage } from '../../i18n';
 import type { UserAccount } from '../../types.ts';
 import { formatTzs } from '../../utils/formatters.ts';
 import { exportGenericCsv } from '../../utils/storage.ts';
+import { resolveEffectiveProductPrices } from '../../utils/pricing.ts';
 import { SuccessNoticeBanner } from '../SuccessNoticeBanner';
 import { ConfirmDeleteModal } from '../ConfirmDeleteModal';
 import { CameraBarcodeModal } from './CameraBarcodeModal.tsx';
@@ -77,7 +81,22 @@ interface ProductsCatalogViewProps {
       expiryAlertDays?: number;
     }>;
   }) => Promise<{ ok: boolean; importedCount?: number; error?: string }>;
-  onAiAutoCatalog?: (payload: { businessId: string; branchId: string; customTopic?: string }) => Promise<{ ok: boolean; addedCategories?: number; addedProducts?: number; error?: string }>;
+  onSaveBranchPrice?: (
+    productId: string,
+    payload: {
+      branchId: string;
+      purchaseCostTzs?: number | null;
+      sellingPriceTzs?: number | null;
+      wholesalePriceTzs?: number | null;
+      reset?: boolean;
+    }
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onAiAutoCatalog?: (payload: {
+    businessId: string;
+    branchId: string;
+    customTopic?: string;
+    catalogMode?: 'RETAIL' | 'WHOLESALE' | 'BOTH';
+  }) => Promise<{ ok: boolean; addedCategories?: number; addedProducts?: number; error?: string }>;
 }
 
 const SAMPLE_CSV = `name,sku,barcode,category,purchaseCostTzs,sellingPriceTzs,wholesalePriceTzs,unitOfMeasure,minStockLevel,openingQty,expiryDate,expiryAlertDays
@@ -98,6 +117,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   onBulkDeleteProducts,
   onBulkUpdateProducts,
   onImportCsvProducts,
+  onSaveBranchPrice,
   onAiAutoCatalog,
 }) => {
   const { t } = useLanguage();
@@ -138,6 +158,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   const [pCost, setPCost] = useState('0');
   const [pPrice, setPPrice] = useState('0');
   const [pWholesale, setPWholesale] = useState('0');
+  const [pMinWholesaleQty, setPMinWholesaleQty] = useState('');
   const [pUom, setPUom] = useState('Unit');
   const [pTaxable, setPTaxable] = useState(business.defaultTaxRatePct > 0);
   const [pTaxRate, setPTaxRate] = useState(String(business.defaultTaxRatePct));
@@ -169,7 +190,167 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   const [isAiGeneratingCatalog, setIsAiGeneratingCatalog] = useState(false);
   const [showAiModal, setShowAiModal] = useState(false);
   const [aiTopic, setAiTopic] = useState('');
+  const [aiCatalogMode, setAiCatalogMode] = useState<'RETAIL' | 'WHOLESALE' | 'BOTH'>('BOTH');
   const [scannerMode, setScannerMode] = useState<'SEARCH' | 'FORM' | null>(null);
+
+  // Quick inline price edit state
+  const [inlineEditId, setInlineEditId] = useState<string | null>(null);
+  const [inlineScope, setInlineScope] = useState<'DEFAULT' | 'BRANCH'>('DEFAULT');
+  const [inlineCost, setInlineCost] = useState('');
+  const [inlineSell, setInlineSell] = useState('');
+  const [inlineWholesale, setInlineWholesale] = useState('');
+  const [inlineUom, setInlineUom] = useState('');
+  const [inlineSaving, setInlineSaving] = useState(false);
+
+  // Branch/Location price override modal
+  const [branchPriceProduct, setBranchPriceProduct] = useState<Product | null>(null);
+  const [bpBranchId, setBpBranchId] = useState<string>('');
+  const [bpCost, setBpCost] = useState('');
+  const [bpSell, setBpSell] = useState('');
+  const [bpWholesale, setBpWholesale] = useState('');
+  const [bpSaving, setBpSaving] = useState(false);
+
+  const startInlineEdit = (prod: Product) => {
+    const useBranch = selectedBranchId !== 'ALL' && Boolean(onSaveBranchPrice);
+    const resolved = resolveEffectiveProductPrices(
+      prod,
+      useBranch ? selectedBranchId : undefined
+    );
+    setInlineEditId(prod.id);
+    setInlineScope(useBranch && resolved.hasBranchOverride ? 'BRANCH' : 'DEFAULT');
+    setInlineCost(String(resolved.purchaseCostTzs));
+    setInlineSell(String(resolved.sellingPriceTzs));
+    setInlineWholesale(String(resolved.wholesalePriceTzs));
+    setInlineUom(prod.unitOfMeasure);
+  };
+
+  const handleSaveInlinePrice = async (prod: Product) => {
+    if (inlineSaving) return;
+    const sell = Number(inlineSell);
+    const ws = Number(inlineWholesale);
+    const cost = Number(inlineCost);
+    if (!Number.isFinite(sell) || sell < 0 || !Number.isFinite(ws) || ws < 0 || (canViewCost && (!Number.isFinite(cost) || cost < 0))) {
+      setFeedback({ type: 'err', text: 'Weka bei sahihi zisizo chini ya 0.' });
+      return;
+    }
+    setInlineSaving(true);
+    setFeedback(null);
+    try {
+      if (inlineScope === 'BRANCH' && selectedBranchId !== 'ALL' && onSaveBranchPrice) {
+        const res = await onSaveBranchPrice(prod.id, {
+          branchId: selectedBranchId,
+          sellingPriceTzs: Math.round(sell),
+          wholesalePriceTzs: Math.round(ws),
+          ...(canViewCost ? { purchaseCostTzs: Math.round(cost) } : {}),
+        });
+        if (!res.ok) {
+          setFeedback({ type: 'err', text: res.error || 'Imeshindwa kuhifadhi bei ya tawi.' });
+          return;
+        }
+        const brName = branches.find((b) => b.id === selectedBranchId)?.name || 'tawi';
+        setFeedback({
+          type: 'ok',
+          text: `Bei ya "${prod.name}" kwa ${brName} imesasishwa (${formatTzs(Math.round(sell))} rejareja / ${formatTzs(Math.round(ws))} jumla).`,
+        });
+      } else {
+        const res = await onUpdateProduct(prod.id, {
+          sellingPriceTzs: Math.round(sell),
+          wholesalePriceTzs: Math.round(ws),
+          ...(canViewCost ? { purchaseCostTzs: Math.round(cost) } : {}),
+          unitOfMeasure: inlineUom.trim() || prod.unitOfMeasure,
+        });
+        if (!res.ok) {
+          setFeedback({ type: 'err', text: res.error || 'Imeshindwa kuhifadhi bei.' });
+          return;
+        }
+        setFeedback({
+          type: 'ok',
+          text: `Bei ya "${prod.name}" imesasishwa (${formatTzs(Math.round(sell))} rejareja / ${formatTzs(Math.round(ws))} jumla).`,
+        });
+      }
+      setInlineEditId(null);
+    } finally {
+      setInlineSaving(false);
+    }
+  };
+
+  const openBranchPriceModal = (prod: Product) => {
+    const initBr =
+      selectedBranchId !== 'ALL' && branches.some((b) => b.id === selectedBranchId)
+        ? selectedBranchId
+        : branches[0]?.id || '';
+    const ov = prod.branchPrices?.[initBr];
+    setBranchPriceProduct(prod);
+    setBpBranchId(initBr);
+    setBpCost(ov?.purchaseCostTzs !== undefined ? String(ov.purchaseCostTzs) : '');
+    setBpSell(ov?.sellingPriceTzs !== undefined ? String(ov.sellingPriceTzs) : '');
+    setBpWholesale(ov?.wholesalePriceTzs !== undefined ? String(ov.wholesalePriceTzs) : '');
+    setModalError(null);
+  };
+
+  const handleBranchPriceBranchChange = (nextBrId: string) => {
+    setBpBranchId(nextBrId);
+    if (!branchPriceProduct) return;
+    const ov = branchPriceProduct.branchPrices?.[nextBrId];
+    setBpCost(ov?.purchaseCostTzs !== undefined ? String(ov.purchaseCostTzs) : '');
+    setBpSell(ov?.sellingPriceTzs !== undefined ? String(ov.sellingPriceTzs) : '');
+    setBpWholesale(ov?.wholesalePriceTzs !== undefined ? String(ov.wholesalePriceTzs) : '');
+  };
+
+  const handleSaveBranchPriceModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!branchPriceProduct || !onSaveBranchPrice || !bpBranchId || bpSaving) return;
+    setBpSaving(true);
+    setModalError(null);
+    try {
+      const payload: {
+        branchId: string;
+        purchaseCostTzs?: number | null;
+        sellingPriceTzs?: number | null;
+        wholesalePriceTzs?: number | null;
+      } = { branchId: bpBranchId };
+      if (bpSell.trim() !== '') payload.sellingPriceTzs = Math.max(0, Math.round(Number(bpSell)));
+      if (bpWholesale.trim() !== '') payload.wholesalePriceTzs = Math.max(0, Math.round(Number(bpWholesale)));
+      if (canViewCost && bpCost.trim() !== '') payload.purchaseCostTzs = Math.max(0, Math.round(Number(bpCost)));
+      const res = await onSaveBranchPrice(branchPriceProduct.id, payload);
+      if (!res.ok) {
+        setModalError(res.error || 'Imeshindwa kuhifadhi bei ya tawi.');
+        return;
+      }
+      const brName = branches.find((b) => b.id === bpBranchId)?.name || 'tawi';
+      setFeedback({
+        type: 'ok',
+        text: `Bei maalum ya "${branchPriceProduct.name}" kwa ${brName} imehifadhiwa na kurekodiwa kwenye kumbukumbu.`,
+      });
+      setBranchPriceProduct(null);
+    } finally {
+      setBpSaving(false);
+    }
+  };
+
+  const handleResetBranchPriceModal = async () => {
+    if (!branchPriceProduct || !onSaveBranchPrice || !bpBranchId || bpSaving) return;
+    setBpSaving(true);
+    setModalError(null);
+    try {
+      const res = await onSaveBranchPrice(branchPriceProduct.id, {
+        branchId: bpBranchId,
+        reset: true,
+      });
+      if (!res.ok) {
+        setModalError(res.error || 'Imeshindwa kurejesha bei ya kawaida.');
+        return;
+      }
+      const brName = branches.find((b) => b.id === bpBranchId)?.name || 'tawi';
+      setFeedback({
+        type: 'ok',
+        text: `"${branchPriceProduct.name}" kwenye ${brName} imerejeshwa kutumia bei ya kawaida ya biashara.`,
+      });
+      setBranchPriceProduct(null);
+    } finally {
+      setBpSaving(false);
+    }
+  };
 
   const handleAiAutoCatalogSubmit = async (customTopic?: string) => {
     if (!onAiAutoCatalog) return;
@@ -181,15 +362,22 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
         businessId: business.id,
         branchId: selectedBranchId !== 'ALL' ? selectedBranchId : branches[0]?.id || '',
         customTopic: topicToUse || undefined,
+        catalogMode: aiCatalogMode,
       });
       if (!res.ok) {
         setFeedback({ type: 'err', text: res.error || 'Imeshindwa kuzalisha katalogi ya AI.' });
         return;
       }
       setShowAiModal(false);
+      const modeText =
+        aiCatalogMode === 'RETAIL'
+          ? 'Rejareja'
+          : aiCatalogMode === 'WHOLESALE'
+          ? 'Jumla'
+          : 'Rejareja + Pakiti za Jumla';
       setFeedback({
         type: 'ok',
-        text: `SUCCESSFUL: AI imejaza makundi ${res.addedCategories ?? 0} na bidhaa ${res.addedProducts ?? 0} halisi za Tanzania kwa ${business.name}${topicToUse ? ` (${topicToUse})` : ''}!`,
+        text: `SUCCESSFUL: AI imejaza makundi ${res.addedCategories ?? 0} na bidhaa ${res.addedProducts ?? 0} (${modeText}) kwa ${business.name}${topicToUse ? ` (${topicToUse})` : ''}!`,
       });
     } catch {
       setFeedback({ type: 'err', text: 'Hitilafu ya mtandao wakati wa kuzalisha katalogi ya AI.' });
@@ -281,6 +469,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     setPCost('0');
     setPPrice('0');
     setPWholesale('0');
+    setPMinWholesaleQty('');
     setPUom('Unit');
     setPTaxable(business.defaultTaxRatePct > 0);
     setPTaxRate(String(business.defaultTaxRatePct));
@@ -309,6 +498,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     setPCost(String(prod.purchaseCostTzs));
     setPPrice(String(prod.sellingPriceTzs));
     setPWholesale(String(prod.wholesalePriceTzs));
+    setPMinWholesaleQty(prod.minWholesaleQty && prod.minWholesaleQty > 0 ? String(prod.minWholesaleQty) : '');
     setPUom(prod.unitOfMeasure);
     setPTaxable(prod.taxable);
     setPTaxRate(String(prod.taxRatePct));
@@ -366,6 +556,10 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
       purchaseCostTzs: safeCost,
       sellingPriceTzs: safePrice,
       wholesalePriceTzs: safeWholesale,
+      minWholesaleQty:
+        pMinWholesaleQty.trim() !== '' && Number.isFinite(Number(pMinWholesaleQty)) && Number(pMinWholesaleQty) > 0
+          ? Math.round(Number(pMinWholesaleQty))
+          : 0,
       unitOfMeasure: pUom.trim() || 'Unit',
       taxable: pTaxable,
       taxRatePct: pTaxable && Number.isFinite(Number(pTaxRate)) ? Number(pTaxRate || 0) : 0,
@@ -1024,12 +1218,20 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                   const qty = getProductStockInScope(p);
                   const isLow = p.trackStock && qty > 0 && qty <= p.minStockLevel;
                   const isOut = p.trackStock && qty <= 0;
+                  const isInlineEditing = inlineEditId === p.id;
+                  const resolved = resolveEffectiveProductPrices(
+                    p,
+                    selectedBranchId !== 'ALL' ? selectedBranchId : undefined
+                  );
+                  const overrideCount = p.branchPrices ? Object.keys(p.branchPrices).length : 0;
                   return (
                     <tr
                       key={p.id}
                       className={`transition-colors ${
                         p.archived
-                          ? 'bg-amber-50/40 hover:bg-amber-50/70 border-l-4 border-amber-400'
+                          ? 'bg-amber-50/40 hover:bg-amber-50/70'
+                          : isInlineEditing
+                          ? 'bg-blue-50/50'
                           : 'hover:bg-slate-50/70'
                       }`}
                     >
@@ -1049,12 +1251,36 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                           <span className="font-semibold text-royal-950">{p.name}</span>
                           {p.archived && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 shadow-2xs">
-                              ⚠️ Imehifadhiwa (Archived)
+                              Imehifadhiwa
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] font-mono text-slate-500">
-                          {p.sku} · {p.barcode} · {p.unitOfMeasure}
+                        <div className="text-[11px] font-mono text-slate-500 flex items-center gap-1.5 flex-wrap">
+                          {isInlineEditing && inlineScope === 'DEFAULT' ? (
+                            <>
+                              <span>{p.sku} ·</span>
+                              <input
+                                type="text"
+                                aria-label="Kipimo"
+                                value={inlineUom}
+                                onChange={(e) => setInlineUom(e.target.value)}
+                                className="h-7 px-2 w-28 rounded-md border border-slate-300 bg-white text-[11px] font-sans text-slate-900"
+                              />
+                            </>
+                          ) : (
+                            <>
+                              <span>
+                                {p.sku} · {p.barcode} · {p.unitOfMeasure}
+                              </span>
+                              {overrideCount > 0 && (
+                                <span className="font-sans font-semibold text-royal-800">
+                                  · {resolved.hasBranchOverride
+                                    ? t('Bei ya tawi hili', 'Branch price')
+                                    : t(`Bei maalum matawi ${overrideCount}`, `${overrideCount} branch override${overrideCount > 1 ? 's' : ''}`)}
+                                </span>
+                              )}
+                            </>
+                          )}
                         </div>
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-700">
@@ -1065,14 +1291,61 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                       </td>
                       {canViewCost && (
                         <td className="py-3 px-4 text-right font-mono text-xs tabular-nums text-slate-600">
-                          {formatTzs(p.purchaseCostTzs)}
+                          {isInlineEditing ? (
+                            <input
+                              type="number"
+                              min={0}
+                              aria-label="Bei ya kununua"
+                              value={inlineCost}
+                              onChange={(e) => setInlineCost(e.target.value)}
+                              className="h-8 w-24 px-2 rounded-md border border-slate-300 bg-white text-right font-mono text-xs text-slate-900"
+                            />
+                          ) : (
+                            formatTzs(resolved.purchaseCostTzs)
+                          )}
                         </td>
                       )}
                       <td className="py-3 px-4 text-right font-mono text-xs font-semibold tabular-nums text-royal-950">
-                        {formatTzs(p.sellingPriceTzs)}
+                        {isInlineEditing ? (
+                          <input
+                            type="number"
+                            min={0}
+                            aria-label="Bei ya rejareja"
+                            value={inlineSell}
+                            onChange={(e) => setInlineSell(e.target.value)}
+                            className="h-8 w-24 px-2 rounded-md border border-royal-700 bg-white text-right font-mono text-xs font-bold text-royal-950"
+                          />
+                        ) : (
+                          <div>
+                            <div>{formatTzs(resolved.sellingPriceTzs)}</div>
+                            {resolved.hasBranchOverride && (
+                              <div className="text-[10px] font-sans font-normal text-slate-400 line-through">
+                                {formatTzs(p.sellingPriceTzs)}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-right font-mono text-xs tabular-nums text-slate-600">
-                        {formatTzs(p.wholesalePriceTzs)}
+                        {isInlineEditing ? (
+                          <input
+                            type="number"
+                            min={0}
+                            aria-label="Bei ya jumla"
+                            value={inlineWholesale}
+                            onChange={(e) => setInlineWholesale(e.target.value)}
+                            className="h-8 w-24 px-2 rounded-md border border-slate-300 bg-white text-right font-mono text-xs text-slate-900"
+                          />
+                        ) : (
+                          <div>
+                            <div>{formatTzs(resolved.wholesalePriceTzs)}</div>
+                            {p.minWholesaleQty && p.minWholesaleQty > 0 && resolved.hasWholesaleDiscount && (
+                              <div className="text-[10px] font-sans text-slate-400">
+                                ≥{p.minWholesaleQty} {p.unitOfMeasure.split(' ')[0]}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-right tabular-nums">
                         {!p.trackStock ? (
@@ -1126,48 +1399,108 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                       </td>
                       {canManage && (
                         <td className="py-3 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openEditModal(p)}
-                              className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-medium text-slate-700 inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                              <span>{t('Hariri', 'Edit')}</span>
-                            </button>
-                            {p.archived ? (
+                          {isInlineEditing ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              {selectedBranchId !== 'ALL' && onSaveBranchPrice && (
+                                <select
+                                  aria-label="Wigo wa bei"
+                                  value={inlineScope}
+                                  onChange={(e) =>
+                                    setInlineScope(e.target.value === 'BRANCH' ? 'BRANCH' : 'DEFAULT')
+                                  }
+                                  className="h-9 px-2 rounded-lg border border-slate-300 bg-white text-[11px] font-semibold text-slate-800"
+                                >
+                                  <option value="DEFAULT">{t('Duka zima', 'All stores')}</option>
+                                  <option value="BRANCH">{t('Tawi hili', 'This branch')}</option>
+                                </select>
+                              )}
                               <button
                                 type="button"
-                                onClick={() => void handleToggleArchive(p)}
-                                className="min-h-[36px] px-3 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-xs font-bold text-emerald-800 inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
-                                title={t('Rejesha bidhaa iwe hai kwenye mauzo na stoo', 'Restore product to active in POS and stock')}
+                                disabled={inlineSaving}
+                                onClick={() => void handleSaveInlinePrice(p)}
+                                className="min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                               >
-                                <RotateCcw className="w-3.5 h-3.5 text-emerald-600" />
-                                <span>{t('Rejesha', 'Restore')}</span>
+                                <Check className="w-3.5 h-3.5" />
+                                <span>{inlineSaving ? '...' : t('Hifadhi', 'Save')}</span>
                               </button>
-                            ) : (
                               <button
                                 type="button"
-                                onClick={() => void handleToggleArchive(p)}
-                                className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-medium text-slate-600 inline-flex items-center gap-1 cursor-pointer"
-                                title={t('Weka kwenye kumbukumbu (haitatokea POS)', 'Archive product')}
+                                disabled={inlineSaving}
+                                onClick={() => setInlineEditId(null)}
+                                className="min-h-[36px] px-2 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs text-slate-600 cursor-pointer"
+                                aria-label={t('Ghairi', 'Cancel')}
                               >
-                                <Archive className="w-3.5 h-3.5 text-slate-500" />
-                                <span>{t('Hifadhi', 'Archive')}</span>
+                                <X className="w-3.5 h-3.5" />
                               </button>
-                            )}
-                            {user.role === 'OWNER' && onDeleteProduct && (
+                            </div>
+                          ) : (
+                            <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => setProductToDelete(p)}
-                                className="min-h-[36px] px-2.5 rounded-lg border border-red-200 hover:bg-red-50 text-xs font-medium text-red-700 inline-flex items-center gap-1 cursor-pointer"
-                                title={t('Futa bidhaa kabisa', 'Delete product permanently')}
+                                onClick={() => startInlineEdit(p)}
+                                className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 hover:bg-blue-50 hover:border-royal-700 text-xs font-medium text-royal-900 inline-flex items-center gap-1 cursor-pointer"
+                                title={t('Badili bei haraka hapa hapa', 'Quick inline price edit')}
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>{t('Futa', 'Delete')}</span>
+                                <Tag className="w-3.5 h-3.5" />
+                                <span>{t('Bei', 'Price')}</span>
                               </button>
-                            )}
-                          </div>
+                              {onSaveBranchPrice && branches.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => openBranchPriceModal(p)}
+                                  className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer ${
+                                    overrideCount > 0
+                                      ? 'border-royal-700 bg-blue-50 text-royal-900'
+                                      : 'border-slate-200 hover:bg-slate-100 text-slate-700'
+                                  }`}
+                                  title={t('Weka bei maalum kwa tawi/sehemu husika', 'Set location/branch-specific price')}
+                                >
+                                  <MapPin className="w-3.5 h-3.5" />
+                                  <span>{t('Tawi', 'Branch')}</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(p)}
+                                className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-medium text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>{t('Hariri', 'Edit')}</span>
+                              </button>
+                              {p.archived ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleToggleArchive(p)}
+                                  className="min-h-[36px] px-3 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-xs font-bold text-emerald-800 inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
+                                  title={t('Rejesha bidhaa iwe hai kwenye mauzo na stoo', 'Restore product to active in POS and stock')}
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5 text-emerald-600" />
+                                  <span>{t('Rejesha', 'Restore')}</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleToggleArchive(p)}
+                                  className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-medium text-slate-600 inline-flex items-center gap-1 cursor-pointer"
+                                  title={t('Weka kwenye kumbukumbu (haitatokea POS)', 'Archive product')}
+                                >
+                                  <Archive className="w-3.5 h-3.5 text-slate-500" />
+                                  <span>{t('Hifadhi', 'Archive')}</span>
+                                </button>
+                              )}
+                              {user.role === 'OWNER' && onDeleteProduct && (
+                                <button
+                                  type="button"
+                                  onClick={() => setProductToDelete(p)}
+                                  className="min-h-[36px] px-2.5 rounded-lg border border-red-200 hover:bg-red-50 text-xs font-medium text-red-700 inline-flex items-center gap-1 cursor-pointer"
+                                  title={t('Futa bidhaa kabisa', 'Delete product permanently')}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>{t('Futa', 'Delete')}</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </td>
                       )}
                     </tr>
@@ -1443,6 +1776,26 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                   {t(
                     'Bei kwa wanunuzi wa jumla (kama huuzi jumla weka sawa na Bei ya Kuuza).',
                     'Price for bulk buyers (if retail only, set equal to Selling Price).'
+                  )}
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {t('Idadi ya Chini ya Jumla (Min Wholesale Qty)', 'Min Qty for Auto-Wholesale')}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={pMinWholesaleQty}
+                  onChange={(e) => setPMinWholesaleQty(e.target.value)}
+                  placeholder="Mf. 5 au 10 (hiari)"
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {t(
+                    'Mteja akinunua kiasi hiki au zaidi, bei ya jumla inatumika kiotomatiki.',
+                    'Auto-applies wholesale price once quantity reaches this threshold.'
                   )}
                 </p>
               </div>
@@ -2083,6 +2436,42 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
             </div>
 
             <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Aina ya Uuzaji (Mfumo wa Kujaza Bidhaa &amp; Bei):
+                </label>
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-100 border border-slate-200">
+                  {(
+                    [
+                      { id: 'RETAIL' as const, label: 'Rejareja Tu' },
+                      { id: 'BOTH' as const, label: 'Rejareja & Jumla' },
+                      { id: 'WHOLESALE' as const, label: 'Jumla Tu' },
+                    ]
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      disabled={isAiGeneratingCatalog}
+                      onClick={() => setAiCatalogMode(m.id)}
+                      className={`min-h-[40px] px-2 rounded-lg text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
+                        aiCatalogMode === m.id
+                          ? 'bg-royal-900 text-white shadow-xs'
+                          : 'text-slate-700 hover:bg-white'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1.5 text-[11px] text-slate-500 leading-snug">
+                  {aiCatalogMode === 'RETAIL'
+                    ? 'Bidhaa zitawekwa kwa kipimo kidogo cha rejareja (kalamu 1, strip 10, kg 1, mita 1, chupa 1).'
+                    : aiCatalogMode === 'WHOLESALE'
+                    ? 'Bidhaa zitawekwa kwa vifungashio vikubwa vya jumla (box, tin, bale, roll 100m, mfuko 25/50kg).'
+                    : 'Kipimo kikuu kitakuwa rejareja (pamoja na bei ya jumla kwa ununuzi mwingi), na pakiti za jumla (box/tin/roll) zinawekwa kama chaguo la pili.'}
+                </p>
+              </div>
+
               <label className="block text-xs font-semibold text-slate-700">
                 Chagua Aina ya Biashara ya Kitanzania (Quick Presets):
               </label>
@@ -2200,6 +2589,152 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Branch / Location-Specific Price Override Modal */}
+      {branchPriceProduct && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveBranchPriceModal}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+              <div className="min-w-0">
+                <h3 className="font-display text-base font-bold text-royal-950 flex items-center gap-1.5">
+                  <MapPin className="w-4 h-4 text-royal-800 shrink-0" />
+                  <span>{t('Bei Maalum ya Tawi / Sehemu', 'Branch Price Override')}</span>
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5 truncate">
+                  {branchPriceProduct.name} · <span className="font-mono">{branchPriceProduct.sku}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBranchPriceProduct(null)}
+                className="w-9 h-9 rounded-lg hover:bg-slate-100 flex items-center justify-center cursor-pointer shrink-0"
+                aria-label="Funga"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {modalError && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 font-medium">
+                {modalError}
+              </div>
+            )}
+
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs text-slate-700 space-y-1">
+              <div className="font-semibold text-royal-950">
+                {t('Bei ya Kawaida ya Biashara (Default):', 'Default Business Price:')}
+              </div>
+              <div className="flex flex-wrap gap-3 font-mono tabular-nums text-[11px]">
+                {canViewCost && (
+                  <span>Mtaji: {formatTzs(branchPriceProduct.purchaseCostTzs)}</span>
+                )}
+                <span>Rejareja: {formatTzs(branchPriceProduct.sellingPriceTzs)}</span>
+                <span>Jumla: {formatTzs(branchPriceProduct.wholesalePriceTzs)}</span>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {t('Chagua Tawi / Sehemu', 'Select Branch / Location')}
+              </label>
+              <select
+                value={bpBranchId}
+                onChange={(e) => handleBranchPriceBranchChange(e.target.value)}
+                className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm bg-white"
+              >
+                {branches.map((b) => {
+                  const hasOv = Boolean(branchPriceProduct.branchPrices?.[b.id]);
+                  return (
+                    <option key={b.id} value={b.id}>
+                      {b.name} {b.region ? `(${b.region})` : ''} {hasOv ? '· Bei maalum' : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {t('Bei ya Rejareja (TZS)', 'Retail Price (TZS)')}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={bpSell}
+                  onChange={(e) => setBpSell(e.target.value)}
+                  placeholder={String(branchPriceProduct.sellingPriceTzs)}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {t('Bei ya Jumla (TZS)', 'Wholesale Price (TZS)')}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={bpWholesale}
+                  onChange={(e) => setBpWholesale(e.target.value)}
+                  placeholder={String(branchPriceProduct.wholesalePriceTzs)}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono tabular-nums"
+                />
+              </div>
+              {canViewCost && (
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {t('Bei ya Kununulia / Mtaji (hiari, TZS)', 'Purchase Cost (optional, TZS)')}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={bpCost}
+                    onChange={(e) => setBpCost(e.target.value)}
+                    placeholder={String(branchPriceProduct.purchaseCostTzs)}
+                    className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono tabular-nums"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              {branchPriceProduct.branchPrices?.[bpBranchId] ? (
+                <button
+                  type="button"
+                  disabled={bpSaving}
+                  onClick={() => void handleResetBranchPriceModal()}
+                  className="min-h-[42px] px-3 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-900 cursor-pointer disabled:opacity-50"
+                >
+                  {t('Rudi Bei ya Kawaida', 'Reset to Default')}
+                </button>
+              ) : (
+                <span className="text-[11px] text-slate-400">
+                  {t('Acha wazi kutumia bei ya kawaida', 'Leave blank to use default')}
+                </span>
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBranchPriceProduct(null)}
+                  className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  {t('Ghairi', 'Cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={bpSaving}
+                  className="min-h-[42px] px-4 rounded-xl bg-royal-900 hover:bg-royal-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {bpSaving ? '...' : t('Hifadhi Bei ya Tawi', 'Save Branch Price')}
+                </button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
 

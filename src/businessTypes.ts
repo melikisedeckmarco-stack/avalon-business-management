@@ -1,4 +1,7 @@
 import type { SyncStatus, UserAccount, UserRole } from './types.ts';
+import type { BranchPriceOverride, PriceTier } from './utils/pricing.ts';
+
+export type { BranchPriceOverride, PriceTier };
 
 export type BusinessIndustry =
   | 'PHARMACY_DLDM'
@@ -111,6 +114,8 @@ export interface Product {
   purchaseCostTzs: number;
   sellingPriceTzs: number;
   wholesalePriceTzs: number;
+  minWholesaleQty?: number;
+  branchPrices?: Record<string, BranchPriceOverride>;
   unitOfMeasure: string;
   variants: ProductVariant[];
   modifiers: ProductModifier[];
@@ -417,6 +422,7 @@ export interface PosSaleLineItem {
   unitCostTzs: number;
   modifiers: PosSaleLineModifier[];
   discountType: 'NONE' | 'PERCENT' | 'FIXED';
+  priceTier?: PriceTier;
   discountValue: number;
   discountAmountTzs: number;
   taxRatePct: number;
@@ -470,6 +476,7 @@ export interface PosSale {
   customerName: string | null;
   ticketName: string;
   status: PosSaleStatus;
+  priceTier?: PriceTier;
   items: PosSaleLineItem[];
   subtotalTzs: number;
   itemDiscountsTzs: number;
@@ -583,6 +590,7 @@ export interface QueuedPosSalePayload {
   shiftId: string | null;
   customerId: string | null;
   ticketName: string;
+  priceTier?: PriceTier;
   items: Array<{
     productId: string;
     variantId: string | null;

@@ -29,6 +29,11 @@ import type {
   Supplier,
   SupplierPayment,
 } from '../businessTypes.ts';
+import {
+  resolveEffectiveProductPrices,
+  type BranchPriceOverride,
+  type PriceTier,
+} from '../utils/pricing.ts';
 import { getDefaultPermissionsForRole } from '../data/businessDemoData.ts';
 import {
   appendMoneyAuditDirect,
@@ -542,6 +547,7 @@ function processPosSaleCore(
     shiftId?: string | null;
     customerId?: string | null;
     ticketName?: string;
+    priceTier?: PriceTier;
     items: Array<{
       productId: string;
       variantId?: string | null;
@@ -549,6 +555,7 @@ function processPosSaleCore(
       modifiers?: Array<{ id: string; name: string; priceDeltaTzs: number }>;
       discountType?: 'NONE' | 'PERCENT' | 'FIXED';
       discountValue?: number;
+      priceTier?: PriceTier;
     }>;
     receiptDiscountType?: 'NONE' | 'PERCENT' | 'FIXED';
     receiptDiscountValue?: number;
@@ -659,8 +666,17 @@ function processPosSaleCore(
       return { ok: false, status: 400, error: `Variant not found for ${product.name}.` };
     }
 
-    const basePrice = variant ? variant.priceTzs : product.sellingPriceTzs;
-    const baseCost = variant ? variant.costTzs : product.purchaseCostTzs;
+    const requestedTier: PriceTier =
+      rawItem.priceTier === 'WHOLESALE' || input.priceTier === 'WHOLESALE'
+        ? 'WHOLESALE'
+        : 'RETAIL';
+    const pricing = resolveEffectiveProductPrices(product, branch.id, variant, {
+      requestedTier,
+      quantity: qty,
+    });
+    const basePrice = pricing.unitPriceTzs;
+    const baseCost = pricing.purchaseCostTzs;
+    const appliedTier = pricing.appliedTier;
     const itemName = variant ? `${product.name} · ${variant.name}` : product.name;
     const itemSku = variant ? variant.sku : product.sku;
 
@@ -720,6 +736,7 @@ function processPosSaleCore(
       unitCostTzs: baseCost,
       modifiers: validMods,
       discountType: dType,
+      priceTier: appliedTier,
       discountValue: dVal,
       discountAmountTzs: discountAmt,
       taxRatePct: taxRate,
@@ -833,6 +850,7 @@ function processPosSaleCore(
       customerName: customer?.name || 'Walk-in Customer',
       ticketName: (input.ticketName || '').trim() || `Ticket ${receiptNumber}`,
       status: 'HELD',
+      priceTier: input.priceTier === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL',
       items: lineItems,
       subtotalTzs,
       itemDiscountsTzs,
@@ -1054,6 +1072,7 @@ function processPosSaleCore(
     customerName: customer?.name || 'Walk-in Customer',
     ticketName: (input.ticketName || '').trim() || `Receipt ${receiptNumber}`,
     status: 'COMPLETED',
+    priceTier: input.priceTier === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL',
     items: lineItems,
     subtotalTzs,
     itemDiscountsTzs,
@@ -1657,6 +1676,11 @@ export function registerBusinessRoutes(
             ? Math.round(rawExpiryAlert)
             : 30;
         const now = new Date().toISOString();
+        const rawMinWholesale = Number(body.minWholesaleQty ?? 0);
+        const minWholesaleQty =
+          Number.isFinite(rawMinWholesale) && rawMinWholesale > 0
+            ? Math.round(rawMinWholesale)
+            : undefined;
         const prod: Product = {
           id: makeId('prd'),
           businessId,
@@ -1669,6 +1693,7 @@ export function registerBusinessRoutes(
           purchaseCostTzs,
           sellingPriceTzs,
           wholesalePriceTzs,
+          ...(minWholesaleQty ? { minWholesaleQty } : {}),
           unitOfMeasure: (asStr(body.unitOfMeasure) || 'Unit').trim(),
           variants: sanitizeProductVariants(body.variants, purchaseCostTzs, sellingPriceTzs, wholesalePriceTzs),
           modifiers: sanitizeProductModifiers(body.modifiers),
@@ -1780,6 +1805,10 @@ export function registerBusinessRoutes(
         if (typeof body.categoryId === 'string') prod.categoryId = body.categoryId;
         if (typeof body.subcategory === 'string') prod.subcategory = body.subcategory.trim();
         if (typeof body.barcode === 'string') prod.barcode = body.barcode.trim();
+        const prevCost = prod.purchaseCostTzs;
+        const prevSell = prod.sellingPriceTzs;
+        const prevWholesale = prod.wholesalePriceTzs;
+        const prevUom = prod.unitOfMeasure;
         if (typeof body.unitOfMeasure === 'string') prod.unitOfMeasure = body.unitOfMeasure.trim();
         if (body.purchaseCostTzs !== undefined) {
           const v = Number(body.purchaseCostTzs);
@@ -1795,6 +1824,11 @@ export function registerBusinessRoutes(
           const v = Number(body.wholesalePriceTzs);
           if (!Number.isFinite(v) || v < 0) throw { status: 400, message: 'Invalid wholesale price.' };
           prod.wholesalePriceTzs = Math.round(v);
+        }
+        if (body.minWholesaleQty !== undefined) {
+          const v = Number(body.minWholesaleQty);
+          if (!Number.isFinite(v) || v < 0) throw { status: 400, message: 'Invalid minimum wholesale quantity.' };
+          prod.minWholesaleQty = v > 0 ? Math.round(v) : undefined;
         }
         if (body.minStockLevel !== undefined) {
           const v = Number(body.minStockLevel);
@@ -1893,6 +1927,20 @@ export function registerBusinessRoutes(
           }
         }
 
+        const priceChanges: string[] = [];
+        if (prevCost !== prod.purchaseCostTzs) {
+          priceChanges.push(`Cost ${formatTzs(prevCost)} → ${formatTzs(prod.purchaseCostTzs)}`);
+        }
+        if (prevSell !== prod.sellingPriceTzs) {
+          priceChanges.push(`Retail ${formatTzs(prevSell)} → ${formatTzs(prod.sellingPriceTzs)}`);
+        }
+        if (prevWholesale !== prod.wholesalePriceTzs) {
+          priceChanges.push(`Wholesale ${formatTzs(prevWholesale)} → ${formatTzs(prod.wholesalePriceTzs)}`);
+        }
+        if (prevUom !== prod.unitOfMeasure) {
+          priceChanges.push(`Unit ${prevUom} → ${prod.unitOfMeasure}`);
+        }
+
         appendBizAudit(state, {
           userId: user.id,
           userName: user.name,
@@ -1901,8 +1949,10 @@ export function registerBusinessRoutes(
           branchId: 'ALL',
           deviceId: user.deviceId,
           action: 'PRODUCT_UPDATED',
-          summary: `Updated product ${prod.name} (${prod.sku})${prod.archived ? ' [Archived]' : ''}`,
-          severity: 'INFO',
+          summary: `Updated product ${prod.name} (${prod.sku})${
+            priceChanges.length > 0 ? ` · ${priceChanges.join(', ')}` : ''
+          }${prod.archived ? ' [Archived]' : ''}`,
+          severity: priceChanges.length > 0 ? 'WARNING' : 'INFO',
         });
 
         saveBusinessState(state);
@@ -1912,6 +1962,139 @@ export function registerBusinessRoutes(
     } catch (err: unknown) {
       const e = err as { status?: number; message?: string };
       res.status(e.status || 400).json({ error: e.message || 'Failed to update product.' });
+    }
+  });
+
+  // Per-branch / location price override (quick market price adjustment with audit log)
+  app.put('/api/business/products/:id/branch-price', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageProducts')) {
+      res.status(403).json({ error: 'Permission denied: cannot update branch prices.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      branchId?: unknown;
+      purchaseCostTzs?: unknown;
+      sellingPriceTzs?: unknown;
+      wholesalePriceTzs?: unknown;
+      reset?: unknown;
+    };
+    const branchId = asStr(body.branchId).trim();
+    if (!branchId) {
+      res.status(400).json({ error: 'Branch/location is required.' });
+      return;
+    }
+    try {
+      const updated = withDbTransaction(() => {
+        const state = getBusinessState();
+        const prod = state.products.find((p) => p.id === req.params.id);
+        if (!prod) throw { status: 404, message: 'Product not found.' };
+        if (!canAccessBranch(user, state, prod.businessId, branchId)) {
+          logBizDenied(
+            state,
+            user,
+            prod.businessId,
+            branchId,
+            `Attempted branch price override without access to branch ${branchId}`
+          );
+          saveBusinessState(state);
+          throw { status: 403, message: 'Access denied for this branch/location.' };
+        }
+        const branch = state.branches.find(
+          (b) => b.id === branchId && b.businessId === prod.businessId
+        );
+        if (!branch) throw { status: 404, message: 'Branch not found in this business.' };
+
+        const currentMap: Record<string, BranchPriceOverride> = {
+          ...(prod.branchPrices || {}),
+        };
+        const prev = currentMap[branchId];
+        const prevSell = prev?.sellingPriceTzs ?? prod.sellingPriceTzs;
+        const prevWholesale = prev?.wholesalePriceTzs ?? prod.wholesalePriceTzs;
+        const prevCost = prev?.purchaseCostTzs ?? prod.purchaseCostTzs;
+        const now = new Date().toISOString();
+
+        if (body.reset === true) {
+          delete currentMap[branchId];
+          prod.branchPrices = Object.keys(currentMap).length > 0 ? currentMap : undefined;
+          prod.updatedAt = now;
+          appendBizAudit(state, {
+            userId: user.id,
+            userName: user.name,
+            userRole: user.role,
+            businessId: prod.businessId,
+            branchId,
+            deviceId: user.deviceId,
+            action: 'PRODUCT_UPDATED',
+            summary: `Reset branch price for ${prod.name} (${prod.sku}) at ${branch.name} back to default (${formatTzs(prod.sellingPriceTzs)} retail / ${formatTzs(prod.wholesalePriceTzs)} wholesale)`,
+            severity: 'INFO',
+          });
+          saveBusinessState(state);
+          return prod;
+        }
+
+        const nextOverride: BranchPriceOverride = {
+          updatedAt: now,
+          updatedByName: user.name,
+        };
+        if (body.sellingPriceTzs !== undefined && body.sellingPriceTzs !== null && body.sellingPriceTzs !== '') {
+          const v = Number(body.sellingPriceTzs);
+          if (!Number.isFinite(v) || v < 0) throw { status: 400, message: 'Invalid branch retail price.' };
+          nextOverride.sellingPriceTzs = Math.round(v);
+        }
+        if (body.wholesalePriceTzs !== undefined && body.wholesalePriceTzs !== null && body.wholesalePriceTzs !== '') {
+          const v = Number(body.wholesalePriceTzs);
+          if (!Number.isFinite(v) || v < 0) throw { status: 400, message: 'Invalid branch wholesale price.' };
+          nextOverride.wholesalePriceTzs = Math.round(v);
+        }
+        if (body.purchaseCostTzs !== undefined && body.purchaseCostTzs !== null && body.purchaseCostTzs !== '') {
+          const v = Number(body.purchaseCostTzs);
+          if (!Number.isFinite(v) || v < 0) throw { status: 400, message: 'Invalid branch purchase cost.' };
+          nextOverride.purchaseCostTzs = Math.round(v);
+        }
+
+        if (
+          nextOverride.sellingPriceTzs === undefined &&
+          nextOverride.wholesalePriceTzs === undefined &&
+          nextOverride.purchaseCostTzs === undefined
+        ) {
+          delete currentMap[branchId];
+        } else {
+          currentMap[branchId] = nextOverride;
+        }
+        prod.branchPrices = Object.keys(currentMap).length > 0 ? currentMap : undefined;
+        prod.updatedAt = now;
+
+        const nextSell = nextOverride.sellingPriceTzs ?? prod.sellingPriceTzs;
+        const nextWholesale = nextOverride.wholesalePriceTzs ?? prod.wholesalePriceTzs;
+        const nextCost = nextOverride.purchaseCostTzs ?? prod.purchaseCostTzs;
+        const changes: string[] = [];
+        if (prevCost !== nextCost) changes.push(`Cost ${formatTzs(prevCost)} → ${formatTzs(nextCost)}`);
+        if (prevSell !== nextSell) changes.push(`Retail ${formatTzs(prevSell)} → ${formatTzs(nextSell)}`);
+        if (prevWholesale !== nextWholesale) {
+          changes.push(`Wholesale ${formatTzs(prevWholesale)} → ${formatTzs(nextWholesale)}`);
+        }
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: prod.businessId,
+          branchId,
+          deviceId: user.deviceId,
+          action: 'PRODUCT_UPDATED',
+          summary: `Branch price override for ${prod.name} (${prod.sku}) at ${branch.name}${
+            changes.length > 0 ? ` · ${changes.join(', ')}` : ''
+          }`,
+          severity: 'WARNING',
+        });
+
+        saveBusinessState(state);
+        return prod;
+      });
+      res.json({ product: updated });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Failed to update branch price.' });
     }
   });
 
@@ -2061,6 +2244,10 @@ export function registerBusinessRoutes(
         }
       }
       if (count > 0) {
+        const pctNote =
+          body.priceAdjustmentPct !== undefined && Number.isFinite(Number(body.priceAdjustmentPct))
+            ? ` · Price adj ${Number(body.priceAdjustmentPct) >= 0 ? '+' : ''}${Number(body.priceAdjustmentPct)}%`
+            : '';
         appendBizAudit(state, {
           userId: user.id,
           userName: user.name,
@@ -2069,8 +2256,8 @@ export function registerBusinessRoutes(
           branchId: 'ALL',
           deviceId: user.deviceId,
           action: 'PRODUCT_BULK_UPDATED',
-          summary: `Bulk updated ${count} product(s)`,
-          severity: 'INFO',
+          summary: `Bulk updated ${count} product(s)${pctNote}`,
+          severity: pctNote ? 'WARNING' : 'INFO',
         });
         saveBusinessState(state);
       }
@@ -2532,6 +2719,140 @@ export function registerBusinessRoutes(
     };
   }
 
+  type CatalogMode = 'RETAIL' | 'WHOLESALE' | 'BOTH';
+
+  function roundTzsPractical(raw: number): number {
+    if (!Number.isFinite(raw) || raw <= 0) return 0;
+    if (raw < 500) return Math.max(50, Math.round(raw / 50) * 50);
+    if (raw < 5000) return Math.round(raw / 100) * 100;
+    return Math.round(raw / 500) * 500;
+  }
+
+  function adaptPresetItemForCatalogMode(
+    item: {
+      name: string;
+      sku: string;
+      categoryName: string;
+      purchaseCostTzs: number;
+      sellingPriceTzs: number;
+      wholesalePriceTzs: number;
+      unitOfMeasure: string;
+      minStockLevel: number;
+      openingQty: number;
+      minWholesaleQty?: number;
+      variants?: ProductVariant[];
+    },
+    mode: CatalogMode
+  ) {
+    if (mode === 'WHOLESALE') {
+      return { ...item, minWholesaleQty: item.minWholesaleQty ?? 1, variants: item.variants || [] };
+    }
+
+    const name = item.name;
+    let divisor = 1;
+    let retailUnit = item.unitOfMeasure;
+    let bulkLabel = '';
+    let minWsQty = 5;
+
+    const matchRules: Array<{
+      re: RegExp;
+      divisor: number;
+      unit: string;
+      bulkLabel: string;
+      minWs: number;
+    }> = [
+      { re: /\(Tin of 1000\)/i, divisor: 100, unit: 'Strip (Vidonge 10)', bulkLabel: 'Tin (Vidonge 1000)', minWs: 10 },
+      { re: /\(Strip of 10x10\)/i, divisor: 10, unit: 'Strip (Vidonge 10)', bulkLabel: 'Box (10 Strips)', minWs: 5 },
+      { re: /\(Box of 3x12\)/i, divisor: 12, unit: 'Pakiti (3)', bulkLabel: 'Box (12×3)', minWs: 4 },
+      { re: /\(Box of 200\)/i, divisor: 20, unit: 'Strip (Vidonge 10)', bulkLabel: 'Box (200)', minWs: 5 },
+      { re: /\(Box of 1000\)/i, divisor: 10, unit: 'Pakiti (100)', bulkLabel: 'Box (1000)', minWs: 5 },
+      { re: /\(Box of 100\)|\(100s\)/i, divisor: /Plaster|Syringe|Glove/i.test(name) ? 50 : 10, unit: /Glove/i.test(name) ? 'Pair (Jozi)' : /Plaster/i.test(name) ? 'Set (2 Strips)' : /Syringe/i.test(name) ? 'Set (2 pcs)' : 'Strip (Vidonge 10)', bulkLabel: 'Box (100)', minWs: 5 },
+      { re: /\(Box of 50\)/i, divisor: /BIC|Pen|Kalamu/i.test(name) ? 50 : 50, unit: /BIC|Pen|Kalamu/i.test(name) ? 'Kalamu 1 (Piece)' : /ORS|Sachet/i.test(name) ? 'Sachet' : /Chai|Tea/i.test(name) ? 'Pack (50)' : 'Piece', bulkLabel: 'Box (50)', minWs: 10 },
+      { re: /\(Box of 50 Sachets\)/i, divisor: 1, unit: 'Box (50 Sachets)', bulkLabel: '', minWs: 5 },
+      { re: /\(Box of 20 Bars\)/i, divisor: 20, unit: 'Kipande (Bar)', bulkLabel: 'Box (20 Bars)', minWs: 5 },
+      { re: /\(Box of 12\)/i, divisor: 12, unit: 'Piece', bulkLabel: 'Box (12)', minWs: 6 },
+      { re: /\(Box of 10\)/i, divisor: 10, unit: 'Roll', bulkLabel: 'Box (10)', minWs: 5 },
+      { re: /\(Dozen\)/i, divisor: 12, unit: 'Piece', bulkLabel: 'Dozen (12)', minWs: 6 },
+      { re: /\(Kitita cha 12\)/i, divisor: 12, unit: 'Roll', bulkLabel: 'Kitita (12)', minWs: 6 },
+      { re: /\(Pakiti ya 100\)/i, divisor: 10, unit: 'Fungu (10)', bulkLabel: 'Pakiti (100)', minWs: 5 },
+      { re: /\(Pakiti ya 10\)/i, divisor: 10, unit: 'Piece', bulkLabel: 'Pakiti (10)', minWs: 5 },
+      { re: /\(Pack of 100\)/i, divisor: 100, unit: 'Sheet', bulkLabel: 'Pack (100)', minWs: 20 },
+      { re: /\(Pack of 25\)/i, divisor: 25, unit: 'Piece', bulkLabel: 'Pack (25)', minWs: 5 },
+      { re: /\(Roll 100m\)/i, divisor: 100, unit: 'Mita (1m)', bulkLabel: 'Roll (100m)', minWs: 10 },
+      { re: /\(Roll 25kg\)/i, divisor: 25, unit: 'Kg', bulkLabel: 'Roll (25kg)', minWs: 5 },
+      { re: /\(Mfuko 50kg\)/i, divisor: /Cement|Saruji/i.test(name) ? 1 : 50, unit: /Cement|Saruji/i.test(name) ? 'Bag (50kg)' : 'Kg', bulkLabel: /Cement|Saruji/i.test(name) ? '' : 'Mfuko (50kg)', minWs: 5 },
+      { re: /\(Mfuko 25kg\)/i, divisor: /Gypsum/i.test(name) ? 1 : 25, unit: /Gypsum/i.test(name) ? 'Bag (25kg)' : 'Kg', bulkLabel: /Gypsum/i.test(name) ? '' : 'Mfuko (25kg)', minWs: 5 },
+      { re: /\(Bale 12x2kg\)/i, divisor: 12, unit: 'Pakiti (2kg)', bulkLabel: 'Bale (12×2kg)', minWs: 4 },
+      { re: /\(Dumu 20L\)/i, divisor: 20, unit: 'Lita (1L)', bulkLabel: 'Dumu (20L)', minWs: 5 },
+      { re: /\(Crate ya 24\)|\(Carton ya 24\)/i, divisor: 24, unit: 'Chupa / Piece', bulkLabel: 'Crate/Carton (24)', minWs: 12 },
+      { re: /\(Carton ya 12\)/i, divisor: 12, unit: 'Chupa', bulkLabel: 'Carton (12)', minWs: 6 },
+      { re: /\(Carton ya 6\)/i, divisor: 6, unit: 'Chupa', bulkLabel: 'Carton (6)', minWs: 6 },
+    ];
+
+    for (const rule of matchRules) {
+      if (rule.re.test(name) && rule.divisor > 1) {
+        divisor = rule.divisor;
+        retailUnit = rule.unit;
+        bulkLabel = rule.bulkLabel;
+        minWsQty = rule.minWs;
+        break;
+      }
+    }
+
+    if (divisor <= 1) {
+      return { ...item, minWholesaleQty: mode === 'BOTH' ? 5 : undefined, variants: item.variants || [] };
+    }
+
+    const cleanName = name
+      .replace(/\s*\((Tin of 1000|Strip of 10x10|Box of 3x12|Box of 200|Box of 1000|Box of 100|100s|Box of 50|Box of 20 Bars|Box of 12|Box of 10|Dozen|Kitita cha 12|Pakiti ya 100|Pakiti ya 10|Pack of 100|Pack of 25|Roll 100m|Roll 25kg|Mfuko 50kg|Mfuko 25kg|Bale 12x2kg|Dumu 20L|Crate ya 24|Carton ya 24|Carton ya 12|Carton ya 6)\)/gi, '')
+      .trim();
+
+    const unitCost = roundTzsPractical(item.purchaseCostTzs / divisor);
+    // Retail markup per single unit is slightly higher than bulk-per-unit to reflect real Tanzanian market practice
+    const unitRetail = Math.max(unitCost + 50, roundTzsPractical((item.sellingPriceTzs / divisor) * 1.18));
+    const unitWholesale = Math.max(
+      unitCost,
+      Math.min(unitRetail, roundTzsPractical(item.wholesalePriceTzs / divisor))
+    );
+
+    const variants: ProductVariant[] =
+      mode === 'BOTH' && bulkLabel
+        ? [
+            {
+              id: makeId('var'),
+              name: retailUnit,
+              sku: `${item.sku}-RTL`,
+              barcode: `${item.sku}-RTL`,
+              costTzs: unitCost,
+              priceTzs: unitRetail,
+              wholesalePriceTzs: unitWholesale,
+            },
+            {
+              id: makeId('var'),
+              name: bulkLabel,
+              sku: `${item.sku}-BLK`,
+              barcode: `${item.sku}-BLK`,
+              costTzs: Math.round(item.purchaseCostTzs),
+              priceTzs: Math.round(item.sellingPriceTzs),
+              wholesalePriceTzs: Math.round(item.wholesalePriceTzs),
+            },
+          ]
+        : [];
+
+    return {
+      ...item,
+      name: cleanName || name,
+      purchaseCostTzs: unitCost,
+      sellingPriceTzs: unitRetail,
+      wholesalePriceTzs: unitWholesale,
+      unitOfMeasure: retailUnit,
+      minStockLevel: Math.max(item.minStockLevel, Math.min(30, divisor)),
+      openingQty: Math.max(item.openingQty, Math.min(100, divisor * 2)),
+      minWholesaleQty: mode === 'BOTH' ? minWsQty : undefined,
+      variants,
+    };
+  }
+
   // AI Auto-Catalog Generator (Google Search Grounding with Tanzanian Presets Fallback)
   app.post('/api/business/ai-auto-catalog', requireAuth, async (req: AuthedBizRequest, res) => {
     const user = req.authUser!;
@@ -2539,7 +2860,16 @@ export function registerBusinessRoutes(
       res.status(403).json({ error: 'Permission denied: cannot generate AI catalog.' });
       return;
     }
-    const body = req.body as { businessId?: unknown; branchId?: unknown; customTopic?: unknown; prompt?: unknown };
+    const body = req.body as {
+      businessId?: unknown;
+      branchId?: unknown;
+      customTopic?: unknown;
+      prompt?: unknown;
+      catalogMode?: unknown;
+    };
+    const rawMode = asStr(body.catalogMode).trim().toUpperCase();
+    const catalogMode: CatalogMode =
+      rawMode === 'RETAIL' ? 'RETAIL' : rawMode === 'WHOLESALE' ? 'WHOLESALE' : 'BOTH';
     const businessId = user.role === 'OWNER' ? asStr(body.businessId) : user.businessId || '';
     if (!canAccessBusiness(user, businessId)) {
       res.status(403).json({ error: 'Cross-business catalog generation denied.' });
@@ -2568,6 +2898,8 @@ export function registerBusinessRoutes(
           unitOfMeasure?: string;
           minStockLevel?: number;
           openingQty?: number;
+          minWholesaleQty?: number;
+          variants?: ProductVariant[];
         }>;
       } | null = null;
 
@@ -2583,9 +2915,17 @@ export function registerBusinessRoutes(
             ? `Special Target Focus: "${customTopic}". Ensure products are tailored directly to this specification.`
             : `Industry Focus: "${biz.industry}".`;
 
-          const prompt = `You are an expert Tanzanian commerce and pharmacy specialist. Search the web for popular real-world Tanzanian retail products, medicines, hardware, or goods for:
+          const modeDirective =
+            catalogMode === 'RETAIL'
+              ? 'SELLING MODE: RETAIL ONLY (Rejareja). Every product MUST use small single/customer-facing retail units (e.g. "Piece", "Strip (Vidonge 10)", "Bottle", "Kg", "Meter (1m)", "Kalamu 1", "Sachet") — DO NOT use bulk tins of 1000, boxes of 50/100, bales, or 25kg/50kg sacks as the main unit!'
+              : catalogMode === 'WHOLESALE'
+              ? 'SELLING MODE: WHOLESALE ONLY (Jumla). Use standard Tanzanian bulk wholesale units (e.g. "Box", "Tin", "Bale", "Roll 100m", "Bag 25kg/50kg", "Carton", "Crate").'
+              : 'SELLING MODE: RETAIL & WHOLESALE (Rejareja & Jumla). The MAIN unit (sellingPriceTzs) MUST be the everyday RETAIL unit (e.g. single Pen, Strip of 10 tabs, 1 Kg, 1 Meter, 1 Bottle) with a discounted wholesalePriceTzs for volume buyers (set minWholesaleQty e.g. 5 or 10). Only use large sacks (like Cement 50kg) when items are normally sold whole.';
+
+          const prompt = `You are an expert Tanzanian commerce and pharmacy specialist. Search the web for popular real-world Tanzanian products, medicines, hardware, or goods for:
 Business Name: "${biz.name}"
 ${topicDirective}
+${modeDirective}
 Market / Location: Tanzania (Dar es Salaam, Mwanza, Arusha, Mbeya, Dodoma).
 Currency: Tanzanian Shillings (TZS).
 
@@ -2593,16 +2933,10 @@ CRITICAL REQUIREMENTS:
 1. Generate an EXTENSIVE, DEEP CATALOG OF AT LEAST 35 TO 50 REALISTIC PRODUCTS. Do not generate only 3 to 5 items!
 2. Group them into 5 to 7 logical categories with vibrant colorHex codes (e.g. #dc2626, #1849ab, #059669, #0d9488, #d97706, #7c3aed, #475569).
 3. If this relates to DLDM (Duka la Dawa Muhimu / Part II Poisons), Pharmacy, Dispensary, or Medical goods:
-   - Include genuine, TMDA-registered medicines sold widely in Tanzania:
-     * Dawa za Malaria (ALU 20/120 mseto for adult 24 tabs, children 18, 12, 6 tabs, P-Alaxin, Malafin/SP)
-     * Dawa za Maumivu & Homa (Paracetamol 500mg tins of 1000 and blisters, Panadol Extra, Cold-Cap, Hedex, Flucold, Diclofenac 50mg, Ibuprofen 400mg, Indocid 25mg, Diclopar)
-     * Antibiotics (Amoxicillin 250mg & 500mg, Ampiclox, Ciprofloxacin 500mg, Metronidazole/Flagyl 200mg & 400mg, Erythromycin 250mg, Cotrimoxazole/Septrin 480mg, Doxycycline 100mg, Azithromycin 500mg)
-     * Dawa za Minyoo & Tumbo (Albendazole 400mg chewable, Mebendazole 100mg, ORS sachets, Zinc Sulfate 20mg, Omeprazole 20mg, Antacids/Gestid, Buscopan)
-     * Kifua & Mzio (Cetirizine 10mg, Chlorpheniramine/Piriton 4mg, Salbutamol 4mg tabs & Inhaler, Benylin cough syrups)
-     * Vitamini (Multivitamin tins, Vitamin C 100mg & 500mg, Fefol iron+folic acid, Vitamin B-Complex)
-     * Vifaa Tiba & Huduma ya Kwanza (Methylated Spirit, Povidone Iodine 10%, Hydrogen Peroxide, Cotton wool 100g, Crepe bandage, Plasters, Surgical gloves, Syringes 2ml & 5ml with needles, Digital thermometer, Pregnancy test strips).
-4. For Hardware, Electrical, Stationery, Salon, or Groceries: Provide deep, authentic 35-50 Tanzanian branded items with realistic buying prices (purchaseCostTzs), selling prices (sellingPriceTzs), and wholesale prices (wholesalePriceTzs) in TZS.
-5. Provide clear units of measure (e.g. "Tin", "Box", "Blister", "Pack", "Bottle", "Piece", "Roll", "Kg", "Ream", "Tube", "Bag").
+   - Include genuine, TMDA-registered medicines sold widely in Tanzania (ALU 20/120, P-Alaxin, Malafin/SP, Paracetamol 500mg, Panadol Extra, Cold-Cap, Hedex, Diclofenac, Ibuprofen, Amoxicillin 250/500mg, Ampiclox, Ciprofloxacin, Metronidazole/Flagyl, Septrin, Doxycycline, Azithromycin, Albendazole, Mebendazole, ORS, Zinc, Omeprazole, Antacid, Cetirizine, Piriton, Salbutamol, Cough Syrup, Multivitamin, Vitamin C, Fefol, Spirit, Iodine, Cotton Wool, Bandage, Plasters, Gloves, Syringes, Thermometer, Pregnancy Test).
+   - Follow the SELLING MODE above strictly for packaging & prices (for RETAIL/BOTH, price per Strip/Dozi/Bottle/Pack — NOT Tin of 1000!).
+4. For Hardware, Electrical, Stationery, Salon, or Groceries: Provide deep, authentic 35-50 Tanzanian branded items with realistic buying prices (purchaseCostTzs), retail selling prices (sellingPriceTzs), and wholesale prices (wholesalePriceTzs) in TZS.
+5. Provide clear units of measure matching the SELLING MODE above.
 
 Return STRICTLY valid JSON conforming to the schema.`;
 
@@ -2666,7 +3000,13 @@ Return STRICTLY valid JSON conforming to the schema.`;
         }
       }
 
-      const presetData = getTanzanianPresetCatalog(biz.industry, biz.name, customTopic);
+      const rawPresetData = getTanzanianPresetCatalog(biz.industry, biz.name, customTopic);
+      const presetData = {
+        categories: rawPresetData.categories,
+        products: rawPresetData.products.map((item) =>
+          adaptPresetItemForCatalogMode(item, catalogMode)
+        ),
+      };
 
       // If AI didn't return or returned a small list (< 20 products), enrich with preset catalog
       if (!catalogData || !Array.isArray(catalogData.products) || catalogData.products.length === 0) {
@@ -2773,6 +3113,20 @@ Return STRICTLY valid JSON conforming to the schema.`;
             const rawOpenQty = Number(p.openingQty ?? 20);
             const openQty = Number.isFinite(rawOpenQty) && rawOpenQty >= 0 ? rawOpenQty : 0;
 
+            const rawMinWholesale = Number(p.minWholesaleQty ?? 0);
+            const minWholesaleQty =
+              Number.isFinite(rawMinWholesale) && rawMinWholesale > 0
+                ? Math.round(rawMinWholesale)
+                : undefined;
+            const variants = Array.isArray(p.variants)
+              ? sanitizeProductVariants(
+                  p.variants,
+                  Math.max(0, Math.round(cost)),
+                  Math.max(0, Math.round(price)),
+                  Math.max(0, Math.round(wholesale))
+                )
+              : [];
+
             const productId = `prod-${crypto.randomUUID()}`;
             const newProd: Product = {
               id: productId,
@@ -2786,8 +3140,9 @@ Return STRICTLY valid JSON conforming to the schema.`;
               purchaseCostTzs: Math.max(0, Math.round(cost)),
               sellingPriceTzs: Math.max(0, Math.round(price)),
               wholesalePriceTzs: Math.max(0, Math.round(wholesale)),
+              ...(minWholesaleQty ? { minWholesaleQty } : {}),
               unitOfMeasure: asStr(p.unitOfMeasure).trim() || 'Unit',
-              variants: [],
+              variants,
               modifiers: [],
               taxable: biz.defaultTaxRatePct > 0,
               taxRatePct: biz.defaultTaxRatePct,
@@ -2830,7 +3185,7 @@ Return STRICTLY valid JSON conforming to the schema.`;
           branchId: branchId || 'ALL',
           deviceId: user.deviceId,
           action: 'PRODUCT_CSV_IMPORTED',
-          summary: `AI Google Search Auto-Catalog added ${addedCategories} categories and ${addedProducts} products for ${biz.name}`,
+          summary: `AI Auto-Catalog (${catalogMode}) added ${addedCategories} categories and ${addedProducts} products for ${biz.name}`,
           severity: 'INFO',
         });
 
@@ -4770,6 +5125,7 @@ Return STRICTLY valid JSON conforming to the schema.`;
       shiftId?: string | null;
       customerId?: string | null;
       ticketName?: string;
+      priceTier?: PriceTier;
       items?: Array<{
         productId: string;
         variantId?: string | null;
@@ -4777,6 +5133,7 @@ Return STRICTLY valid JSON conforming to the schema.`;
         modifiers?: Array<{ id: string; name: string; priceDeltaTzs: number }>;
         discountType?: 'NONE' | 'PERCENT' | 'FIXED';
         discountValue?: number;
+        priceTier?: PriceTier;
       }>;
       receiptDiscountType?: 'NONE' | 'PERCENT' | 'FIXED';
       receiptDiscountValue?: number;
@@ -4807,6 +5164,7 @@ Return STRICTLY valid JSON conforming to the schema.`;
           shiftId: body.shiftId,
           customerId: body.customerId,
           ticketName: body.ticketName,
+          priceTier: body.priceTier === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL',
           items: body.items || [],
           receiptDiscountType: body.receiptDiscountType,
           receiptDiscountValue: body.receiptDiscountValue,
@@ -5572,6 +5930,7 @@ Return STRICTLY valid JSON conforming to the schema.`;
           shiftId: item.shiftId,
           customerId: item.customerId,
           ticketName: item.ticketName,
+          priceTier: item.priceTier === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL',
           items: item.items,
           receiptDiscountType: item.receiptDiscountType,
           receiptDiscountValue: item.receiptDiscountValue,

@@ -2302,7 +2302,7 @@ export default function App() {
   const bizRequest = useCallback(
     async <T,>(
       url: string,
-      method: 'POST' | 'PATCH' | 'DELETE',
+      method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
       body?: unknown
     ): Promise<{ ok: boolean; data?: T; error?: string }> => {
       if (isOffline) {
@@ -2335,6 +2335,7 @@ export default function App() {
     shiftId: string | null;
     customerId: string | null;
     ticketName: string;
+    priceTier?: 'RETAIL' | 'WHOLESALE';
     items: Array<{
       productId: string;
       variantId: string | null;
@@ -2383,6 +2384,7 @@ export default function App() {
         shiftId: payload.shiftId,
         customerId: payload.customerId,
         ticketName: payload.ticketName || 'Offline Sale',
+        priceTier: payload.priceTier || 'RETAIL',
         items: payload.items,
         receiptDiscountType: payload.receiptDiscountType,
         receiptDiscountValue: payload.receiptDiscountValue,
@@ -3098,6 +3100,9 @@ export default function App() {
               }
               onUpdateProduct={(id, p) =>
                 bizRequest(`/api/business/products/${id}`, 'PATCH', p)
+              }
+              onSaveBranchPrice={(id, p) =>
+                bizRequest(`/api/business/products/${id}/branch-price`, 'PUT', p)
               }
               onDeleteProduct={(id) =>
                 bizRequest(`/api/business/products/${id}`, 'DELETE')

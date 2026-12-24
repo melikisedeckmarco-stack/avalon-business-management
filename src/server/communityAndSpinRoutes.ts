@@ -8,6 +8,7 @@ import {
   type CommunityReactionType,
   type SpinTokenAmountTzs,
 } from '../communityAndSpinTypes.ts';
+import { sanitizePublicBranchPrices, type PriceTier } from '../utils/pricing.ts';
 import {
   appendMoneyAuditDirect,
   approveSpinApplicationToGroup,
@@ -2362,22 +2363,45 @@ export function registerCommunityAndSpinRoutes(
 
     const products = bizState.products
       .filter((p) => !p.archived)
-      .map((p) => ({
-        id: p.id,
-        businessId: p.businessId,
-        categoryId: p.categoryId,
-        name: p.name,
-        sku: p.sku,
-        imageUrl: p.imageUrl || undefined,
-        sellingPriceTzs: p.sellingPriceTzs,
-        unitOfMeasure: p.unitOfMeasure || 'pcs',
-        minStockLevel: p.minStockLevel ?? 0,
-        taxable: Boolean(p.taxable),
-        taxRatePct: Number(p.taxRatePct || 0),
-        trackStock: Boolean(p.trackStock),
-        variants: Array.isArray(p.variants) ? p.variants : [],
-        modifiers: Array.isArray(p.modifiers) ? p.modifiers : [],
-      }));
+      .map((p) => {
+        const publicBranchPrices = sanitizePublicBranchPrices(p.branchPrices);
+        return {
+          id: p.id,
+          businessId: p.businessId,
+          categoryId: p.categoryId,
+          name: p.name,
+          sku: p.sku,
+          imageUrl: p.imageUrl || undefined,
+          sellingPriceTzs: p.sellingPriceTzs,
+          wholesalePriceTzs:
+            Number.isFinite(Number(p.wholesalePriceTzs)) && Number(p.wholesalePriceTzs) > 0
+              ? Number(p.wholesalePriceTzs)
+              : p.sellingPriceTzs,
+          ...(p.minWholesaleQty && p.minWholesaleQty > 0
+            ? { minWholesaleQty: Math.round(p.minWholesaleQty) }
+            : {}),
+          ...(publicBranchPrices ? { branchPrices: publicBranchPrices } : {}),
+          unitOfMeasure: p.unitOfMeasure || 'pcs',
+          minStockLevel: p.minStockLevel ?? 0,
+          taxable: Boolean(p.taxable),
+          taxRatePct: Number(p.taxRatePct || 0),
+          trackStock: Boolean(p.trackStock),
+          variants: Array.isArray(p.variants)
+            ? p.variants.map((v) => ({
+                id: v.id,
+                name: v.name,
+                sku: v.sku,
+                barcode: v.barcode,
+                priceTzs: v.priceTzs,
+                wholesalePriceTzs:
+                  Number.isFinite(Number(v.wholesalePriceTzs)) && Number(v.wholesalePriceTzs) > 0
+                    ? Number(v.wholesalePriceTzs)
+                    : v.priceTzs,
+              }))
+            : [],
+          modifiers: Array.isArray(p.modifiers) ? p.modifiers : [],
+        };
+      });
 
     res.json({ businesses, branches, categories, products, inventory });
   });
@@ -2419,6 +2443,10 @@ export function registerCommunityAndSpinRoutes(
       const itemBranchName = asStr(it.branchName).trim() || undefined;
       const itemBusinessId = asStr(it.businessId).trim() || businessId;
       const itemBusinessName = asStr(it.businessName).trim() || undefined;
+      const itemPriceTier: PriceTier =
+        asStr(it.priceTier || body.priceTier).trim().toUpperCase() === 'WHOLESALE'
+          ? 'WHOLESALE'
+          : 'RETAIL';
       return {
         productId: asStr(it.productId),
         ...(variantId ? { variantId } : {}),
@@ -2431,6 +2459,7 @@ export function registerCommunityAndSpinRoutes(
         quantity,
         unitPriceTzs,
         totalPriceTzs: Math.round(quantity * unitPriceTzs),
+        priceTier: itemPriceTier,
       };
     });
 
