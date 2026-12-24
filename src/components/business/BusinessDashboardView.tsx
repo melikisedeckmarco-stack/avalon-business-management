@@ -193,6 +193,34 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
     });
   }, [bizBranches, filteredSales]);
 
+  const expiryAndCreditAlerts = useMemo(() => {
+    const todayEatIso = new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
+    let expiringOrExpiredCount = 0;
+    for (const p of state.products) {
+      if (p.businessId !== business.id || p.archived || !p.expiryDate) continue;
+      const expMs = Date.parse(`${p.expiryDate}T23:59:59Z`);
+      if (!Number.isFinite(expMs)) continue;
+      const daysLeft = Math.ceil((expMs - Date.now()) / 86400_000);
+      if (daysLeft <= (p.expiryAlertDays ?? 30)) {
+        expiringOrExpiredCount += 1;
+      }
+    }
+    const overdueDebtors = state.customers.filter(
+      (c) =>
+        c.businessId === business.id &&
+        c.creditBalanceTzs > 0 &&
+        Boolean(c.creditDueDate && c.creditDueDate < todayEatIso)
+    );
+    const totalCreditReceivable = state.customers
+      .filter((c) => c.businessId === business.id && c.creditBalanceTzs > 0)
+      .reduce((sum, c) => sum + c.creditBalanceTzs, 0);
+    return {
+      expiringOrExpiredCount,
+      overdueDebtorsCount: overdueDebtors.length,
+      totalCreditReceivable,
+    };
+  }, [state.products, state.customers, business.id]);
+
   const reportPhone = (user.phone || '').trim() || '0613601119';
   const reportEmail = (user.email || '').trim();
   const bizDigestText = [
@@ -207,6 +235,12 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
         ]
       : [`Fedha za Shift Wazi: ${formatTzs(metrics.openPosCashTzs)}`]),
     `Tahadhari za Stoo: ${metrics.outOfStockCount} Zimeisha · ${metrics.lowStockCount} Chini`,
+    ...(expiryAndCreditAlerts.expiringOrExpiredCount > 0
+      ? [`Bidhaa Zinazokaribia Ku-Expire: ${expiryAndCreditAlerts.expiringOrExpiredCount}`]
+      : []),
+    ...(expiryAndCreditAlerts.totalCreditReceivable > 0
+      ? [`Madeni ya Wateja: ${formatTzs(expiryAndCreditAlerts.totalCreditReceivable)}`]
+      : []),
   ].join('\n');
 
   return (
@@ -397,25 +431,54 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
       </div>
 
       {/* Quick Alerts */}
-      {(metrics.lowStockCount > 0 || metrics.outOfStockCount > 0) && (
+      {(metrics.lowStockCount > 0 ||
+        metrics.outOfStockCount > 0 ||
+        expiryAndCreditAlerts.expiringOrExpiredCount > 0 ||
+        expiryAndCreditAlerts.overdueDebtorsCount > 0) && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
             <span>
-              <strong>{t('Tahadhari ya Stoo:', 'Stock Alert:')}</strong>{' '}
-              {t(
-                `Bidhaa ${metrics.outOfStockCount} zimeisha na ${metrics.lowStockCount} ziko chini kwenye duka lililochaguliwa.`,
-                `${metrics.outOfStockCount} out-of-stock and ${metrics.lowStockCount} low-stock product entries in selected store view.`
-              )}
+              <strong>{t('Tahadhari za Biashara:', 'Operational Alerts:')}</strong>{' '}
+              {(metrics.lowStockCount > 0 || metrics.outOfStockCount > 0) &&
+                t(
+                  `Bidhaa ${metrics.outOfStockCount} zimeisha na ${metrics.lowStockCount} ziko chini.`,
+                  `${metrics.outOfStockCount} out-of-stock and ${metrics.lowStockCount} low-stock SKU(s).`
+                )}
+              {expiryAndCreditAlerts.expiringOrExpiredCount > 0 &&
+                ` · ${t(
+                  `Bidhaa ${expiryAndCreditAlerts.expiringOrExpiredCount} zinakaribia/zimepita muda wa matumizi (Expire).`,
+                  `${expiryAndCreditAlerts.expiringOrExpiredCount} product(s) expiring or expired.`
+                )}`}
+              {expiryAndCreditAlerts.overdueDebtorsCount > 0 &&
+                ` · ${t(
+                  `Wadaiwa ${expiryAndCreditAlerts.overdueDebtorsCount} wamechelewa kulipa (${formatTzs(expiryAndCreditAlerts.totalCreditReceivable)} jumla).`,
+                  `${expiryAndCreditAlerts.overdueDebtorsCount} overdue credit customer(s) (${formatTzs(expiryAndCreditAlerts.totalCreditReceivable)} total receivable).`
+                )}`}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('INVENTORY')}
-            className="font-semibold text-royal-900 underline cursor-pointer whitespace-nowrap"
-          >
-            {t('Kagua Stoo & Agiza →', 'Review Inventory & Restock →')}
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            {(metrics.lowStockCount > 0 ||
+              metrics.outOfStockCount > 0 ||
+              expiryAndCreditAlerts.expiringOrExpiredCount > 0) && (
+              <button
+                type="button"
+                onClick={() => onNavigate('INVENTORY')}
+                className="font-semibold text-royal-900 underline cursor-pointer whitespace-nowrap"
+              >
+                {t('Kagua Stoo & Expire →', 'Review Stock & Expiry →')}
+              </button>
+            )}
+            {expiryAndCreditAlerts.overdueDebtorsCount > 0 && (
+              <button
+                type="button"
+                onClick={() => onNavigate('CUSTOMERS')}
+                className="font-semibold text-amber-900 underline cursor-pointer whitespace-nowrap"
+              >
+                {t('Daftari la Madeni →', 'Open Credit Book →')}
+              </button>
+            )}
+          </div>
         </div>
       )}
 

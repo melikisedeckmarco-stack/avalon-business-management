@@ -50,7 +50,12 @@ import {
   issuePromoSpinToken,
   expireDueHotspotVoucherApplications,
   findStoredUserById,
+  getBusinessState,
+  getMoneyState,
+  saveBusinessState,
+  withDbTransaction,
 } from '../db/sqliteStore.ts';
+import { computeBranchBalances } from '../utils/balanceEngine.ts';
 import type {
   HotspotRouterType,
   HotspotSession,
@@ -451,7 +456,7 @@ export async function dispatchOutboxItem(item: MessageOutboxItem): Promise<Messa
 }
 
 export async function flushQueuedMessages(): Promise<{ processed: number; sent: number }> {
-  const candidates = pullQueuedMessagesForDevice(['EMAIL', 'SMS', 'WHATSAPP'], 25);
+  const candidates = pullQueuedMessagesForDevice(['EMAIL', 'SMS', 'WHATSAPP'], 15);
   let sent = 0;
   for (const item of candidates) {
     // Only auto-retry in server worker when that channel has server dispatch configured
@@ -471,8 +476,270 @@ export async function flushQueuedMessages(): Promise<{ processed: number; sent: 
   return { processed: candidates.length, sent };
 }
 
+function getEatDateAndHour(now = new Date()): {
+  dateStr: string;
+  hour: number;
+  timeStr: string;
+} {
+  // Tanzania (EAT = UTC+3) with no DST
+  const eatMs = now.getTime() + 3 * 60 * 60 * 1000;
+  const d = new Date(eatMs);
+  const dateStr = d.toISOString().slice(0, 10);
+  const hour = d.getUTCHours();
+  const min = String(d.getUTCMinutes()).padStart(2, '0');
+  const hh = String(hour).padStart(2, '0');
+  return { dateStr, hour, timeStr: `${hh}:${min} EAT` };
+}
+
+function toEatDateStr(iso: string | undefined | null): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return iso.slice(0, 10);
+  return new Date(ts + 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function fmtTzs(n: number): string {
+  return `TZS ${Math.round(n).toLocaleString('en-US')}`;
+}
+
+export function buildConsolidatedEodReportText(targetDateEat?: string): {
+  dateStr: string;
+  body: string;
+} {
+  const eat = getEatDateAndHour();
+  const dateStr = targetDateEat || eat.dateStr;
+
+  const money = getMoneyState();
+  const biz = getBusinessState();
+  const sessions = listHotspotSessions(200);
+
+  // 1. Wakala Summary
+  const wakalaConfirmedToday = money.transactions.filter(
+    (tx) => tx.status === 'CONFIRMED' && toEatDateStr(tx.createdAt) === dateStr
+  );
+  const wakalaCommissionToday = wakalaConfirmedToday.reduce(
+    (sum, tx) => sum + Number(tx.estimatedCommissionTzs || 0),
+    0
+  );
+  let totalCashInHand = 0;
+  let totalFloatTzs = 0;
+  for (const br of money.branches) {
+    const bal = computeBranchBalances(br, money.transactions, money.floatAdjustments);
+    totalCashInHand += bal.currentCashTzs;
+    totalFloatTzs += bal.totalChannelFloatTzs;
+  }
+
+  // 2. POS Business Summary
+  const posPostedToday = biz.sales.filter(
+    (s) =>
+      (s.status === 'COMPLETED' || s.status === 'PARTIAL_REFUND') &&
+      toEatDateStr(s.completedAt || s.createdAt) === dateStr
+  );
+  let posNetSalesToday = 0;
+  let posGrossProfitToday = 0;
+  let posCreditGivenToday = 0;
+  for (const s of posPostedToday) {
+    const refunded = (s.refunds || []).reduce(
+      (acc, r) => acc + Number(r.refundAmountTzs || 0),
+      0
+    );
+    const netSale = Math.max(0, Number(s.totalTzs || 0) - refunded);
+    posNetSalesToday += netSale;
+    const ratio = s.totalTzs > 0 ? netSale / s.totalTzs : 1;
+    posGrossProfitToday += Math.round(Number(s.grossProfitTzs || 0) * ratio);
+    for (const p of s.payments || []) {
+      if (p.method === 'CREDIT') posCreditGivenToday += Number(p.amountTzs || 0);
+    }
+  }
+  const posExpensesToday = biz.expenses
+    .filter((e) => (e.expenseDate || toEatDateStr(e.createdAt)) === dateStr)
+    .reduce((sum, e) => sum + Number(e.amountTzs || 0), 0);
+
+  // Debts & Stock Alerts
+  const debtors = biz.customers.filter((c) => c.creditBalanceTzs > 0);
+  const totalReceivableTzs = debtors.reduce(
+    (sum, c) => sum + Number(c.creditBalanceTzs || 0),
+    0
+  );
+  const overdueDebtors = debtors.filter(
+    (c) => c.creditDueDate && c.creditDueDate <= dateStr
+  );
+
+  let lowOrOutCount = 0;
+  let expiringOrExpiredCount = 0;
+  const invByProd = new Map<string, number>();
+  for (const inv of biz.inventory) {
+    invByProd.set(
+      inv.productId,
+      (invByProd.get(inv.productId) || 0) + Number(inv.quantityOnHand || 0)
+    );
+  }
+  const todayMs = Date.parse(`${dateStr}T00:00:00Z`);
+  for (const p of biz.products) {
+    if (p.archived) continue;
+    if (p.trackStock) {
+      const qty = invByProd.get(p.id) || 0;
+      if (qty <= p.minStockLevel) lowOrOutCount += 1;
+    }
+    if (p.expiryDate) {
+      const expMs = Date.parse(`${p.expiryDate}T00:00:00Z`);
+      const alertDays = Number(p.expiryAlertDays ?? 30);
+      if (Number.isFinite(expMs) && expMs <= todayMs + alertDays * 86_400_000) {
+        expiringOrExpiredCount += 1;
+      }
+    }
+  }
+
+  // 3. Hotspot Wi-Fi Summary
+  const hotspotToday = sessions.filter((s) => toEatDateStr(s.startedAt) === dateStr);
+  const hotspotRevToday = hotspotToday.reduce(
+    (sum, s) => sum + Number(s.amountTzs || 0),
+    0
+  );
+
+  const lines = [
+    `AVALON · RIPOTI YA KUFUNGA SIKU (${dateStr})`,
+    `Saa: ${eat.timeStr}`,
+    ``,
+    `1) WAKALA & FEDHA:`,
+    `- Miamala Leo: ${wakalaConfirmedToday.length}`,
+    `- Kamisheni Leo (Est): ${fmtTzs(wakalaCommissionToday)}`,
+    `- Cash Mkononi: ${fmtTzs(totalCashInHand)}`,
+    `- Jumla ya Float: ${fmtTzs(totalFloatTzs)}`,
+    ``,
+    `2) DUKA / POS BIASHARA:`,
+    `- Risiti Leo: ${posPostedToday.length}`,
+    `- Mauzo Halisi: ${fmtTzs(posNetSalesToday)}`,
+    `- Faida Ghafi: ${fmtTzs(posGrossProfitToday)}`,
+    `- Matumizi Leo: ${fmtTzs(posExpensesToday)}`,
+    `- Mikopo Iliyotolewa Leo: ${fmtTzs(posCreditGivenToday)}`,
+    ``,
+    `3) HOTSPOT WI-FI:`,
+    `- Vocha Leo: ${hotspotToday.length} (${fmtTzs(hotspotRevToday)})`,
+    ``,
+    `4) TAHADHARI & MADENI:`,
+    `- Madeni Yote Nje: ${fmtTzs(totalReceivableTzs)} (Wateja ${debtors.length}, Waliochelewa: ${overdueDebtors.length})`,
+    `- Stoo Chini / Imeisha: ${lowOrOutCount} bidhaa`,
+    `- Zina-Expire / Zime-Expire: ${expiringOrExpiredCount} bidhaa`,
+  ];
+
+  return { dateStr, body: lines.join('\n') };
+}
+
+export async function dispatchConsolidatedEodReport(params: {
+  channel?: 'WHATSAPP' | 'SMS' | 'BOTH';
+  recipientOverride?: string;
+  createdByUserId?: string | null;
+  createdByName?: string | null;
+}): Promise<{ dateStr: string; items: MessageOutboxItem[]; body: string }> {
+  const settings = getMessagingSettingsRow();
+  const recipient = (
+    params.recipientOverride ||
+    settings.ownerAlertPhone ||
+    settings.businessWhatsapp ||
+    settings.businessPhone ||
+    '0613601119'
+  ).trim();
+  const { dateStr, body } = buildConsolidatedEodReportText();
+  const mode = params.channel || settings.autoReceiptChannel || 'WHATSAPP';
+
+  const channels: Array<'WHATSAPP' | 'SMS'> =
+    mode === 'BOTH'
+      ? ['WHATSAPP', 'SMS']
+      : mode === 'SMS'
+      ? ['SMS']
+      : ['WHATSAPP'];
+
+  const items: MessageOutboxItem[] = [];
+  for (const ch of channels) {
+    const queued = enqueueOutboxMessage({
+      channel: ch,
+      recipient,
+      subject: `AVALON Ripoti ya Kufunga Siku (${dateStr})`,
+      body,
+      relatedEntityType: 'EOD_REPORT',
+      relatedEntityId: dateStr,
+      messageKind: 'REPORT',
+      branchId: 'ALL',
+      createdByUserId: params.createdByUserId ?? 'system-scheduler',
+      createdByName: params.createdByName ?? 'AVALON Auto-Report',
+    });
+    items.push(await dispatchOutboxItem(queued));
+  }
+  return { dateStr, items, body };
+}
+
+async function runScheduledOverdueDebtReminders(dateStrEat: string): Promise<number> {
+  const biz = getBusinessState();
+  const nowMs = Date.now();
+  const cooldownMs = 72 * 60 * 60 * 1000;
+
+  const dueDebtors = biz.customers
+    .filter((c) => {
+      if (c.creditBalanceTzs <= 0) return false;
+      if (!c.phone || c.phone.replace(/\D+/g, '').length < 9) return false;
+      if (!c.creditDueDate || c.creditDueDate > dateStrEat) return false;
+      if (c.lastCreditReminderAt) {
+        const lastMs = Date.parse(c.lastCreditReminderAt);
+        if (Number.isFinite(lastMs) && nowMs - lastMs < cooldownMs) return false;
+      }
+      return true;
+    })
+    .slice(0, 12);
+
+  if (dueDebtors.length === 0) return 0;
+
+  const bizMap = new Map(biz.businesses.map((b) => [b.id, b.name]));
+  const settings = getMessagingSettingsRow();
+  const preferWa =
+    isWhatsAppBridgeConnected() ||
+    Boolean((process.env.AVALON_WHATSAPP_WEBHOOK_URL || '').trim()) ||
+    settings.autoReceiptChannel === 'WHATSAPP';
+  const ch: MessageChannel = preferWa ? 'WHATSAPP' : 'SMS';
+
+  const remindedIds: string[] = [];
+  for (const cust of dueDebtors) {
+    const bizName = bizMap.get(cust.businessId) || 'AVALON';
+    const text = `Habari ${cust.name}, ukumbusho wa kirafiki kutoka ${bizName}: deni lako la ${fmtTzs(
+      cust.creditBalanceTzs
+    )} liliahidiwa kulipwa kufikia ${cust.creditDueDate}. Tafadhali wasiliana nasi kupitia ${
+      settings.businessPhone
+    } ili kulipa. Asante!`;
+    const queued = enqueueOutboxMessage({
+      channel: ch,
+      recipient: cust.phone,
+      subject: `Ukumbusho wa Deni · ${bizName}`,
+      body: text,
+      relatedEntityType: 'CUSTOMER_CREDIT',
+      relatedEntityId: cust.id,
+      messageKind: 'GENERAL',
+      branchId: 'ALL',
+      createdByUserId: 'system-scheduler',
+      createdByName: 'AVALON Debt Reminder',
+    });
+    await dispatchOutboxItem(queued);
+    remindedIds.push(cust.id);
+  }
+
+  if (remindedIds.length > 0) {
+    const nowIso = new Date().toISOString();
+    withDbTransaction(() => {
+      const fresh = getBusinessState();
+      const idSet = new Set(remindedIds);
+      for (const c of fresh.customers) {
+        if (idSet.has(c.id)) {
+          c.lastCreditReminderAt = nowIso;
+        }
+      }
+      saveBusinessState(fresh);
+    });
+  }
+  return remindedIds.length;
+}
+
 let hotspotExpiryTimer: ReturnType<typeof setInterval> | null = null;
 let outboxRetryTimer: ReturnType<typeof setInterval> | null = null;
+let automationTickRunning = false;
 
 export function startHotspotAndMessagingWorkers(): void {
   setWhatsAppOnConnectedHandler(() => {
@@ -493,7 +760,40 @@ export function startHotspotAndMessagingWorkers(): void {
   }
   if (!outboxRetryTimer) {
     outboxRetryTimer = setInterval(() => {
-      void flushQueuedMessages().catch(() => {});
+      if (automationTickRunning) return;
+      automationTickRunning = true;
+      void (async () => {
+        try {
+          await flushQueuedMessages();
+          const settings = getMessagingSettingsRow();
+          const eat = getEatDateAndHour();
+
+          if (
+            settings.autoEodReportEnabled &&
+            settings.ownerAlertPhone &&
+            eat.hour >= settings.autoEodReportHourEat &&
+            settings.lastEodSentDateEat !== eat.dateStr
+          ) {
+            updateMessagingSettingsRow({ lastEodSentDateEat: eat.dateStr });
+            await dispatchConsolidatedEodReport({
+              channel: settings.autoReceiptChannel === 'SMS' ? 'SMS' : settings.autoReceiptChannel === 'BOTH' ? 'BOTH' : 'WHATSAPP',
+            });
+          }
+
+          if (
+            settings.autoDebtReminderEnabled &&
+            eat.hour >= 10 &&
+            settings.lastDebtReminderDateEat !== eat.dateStr
+          ) {
+            updateMessagingSettingsRow({ lastDebtReminderDateEat: eat.dateStr });
+            await runScheduledOverdueDebtReminders(eat.dateStr);
+          }
+        } catch {
+          // Non-fatal background cycle error
+        } finally {
+          automationTickRunning = false;
+        }
+      })();
     }, 60_000);
     if (typeof outboxRetryTimer.unref === 'function') outboxRetryTimer.unref();
   }
@@ -1637,6 +1937,14 @@ export function registerHotspotAndMessagingRoutes(
       businessWhatsapp: rawSettings.businessWhatsapp,
       autoThankYouEnabled: rawSettings.autoThankYouEnabled,
       thankYouTemplate: rawSettings.thankYouTemplate,
+      autoSendPosReceiptEnabled: rawSettings.autoSendPosReceiptEnabled,
+      autoReceiptChannel: rawSettings.autoReceiptChannel,
+      autoEodReportEnabled: rawSettings.autoEodReportEnabled,
+      autoEodReportHourEat: rawSettings.autoEodReportHourEat,
+      ownerAlertPhone: rawSettings.ownerAlertPhone,
+      autoDebtReminderEnabled: rawSettings.autoDebtReminderEnabled,
+      lastEodSentDateEat: rawSettings.lastEodSentDateEat,
+      lastDebtReminderDateEat: rawSettings.lastDebtReminderDateEat,
       smsGatewayMode: rawSettings.smsGatewayMode,
       hasDeviceBridgeToken: rawSettings.hasDeviceBridgeToken || Boolean((process.env.AVALON_DEVICE_BRIDGE_TOKEN || '').trim()),
       smtpConfigured: isSmtpConfigured(),
@@ -1770,6 +2078,12 @@ export function registerHotspotAndMessagingRoutes(
       businessWhatsapp?: unknown;
       autoThankYouEnabled?: unknown;
       thankYouTemplate?: unknown;
+      autoSendPosReceiptEnabled?: unknown;
+      autoReceiptChannel?: unknown;
+      autoEodReportEnabled?: unknown;
+      autoEodReportHourEat?: unknown;
+      ownerAlertPhone?: unknown;
+      autoDebtReminderEnabled?: unknown;
       smsGatewayMode?: unknown;
     };
     const nextEmail = asStr(body.systemEmail).trim();
@@ -1783,6 +2097,17 @@ export function registerHotspotAndMessagingRoutes(
         ? modeRaw
         : undefined;
 
+    const autoChRaw = asStr(body.autoReceiptChannel).trim().toUpperCase();
+    const autoReceiptChannel: 'WHATSAPP' | 'SMS' | 'BOTH' | undefined =
+      autoChRaw === 'WHATSAPP' || autoChRaw === 'SMS' || autoChRaw === 'BOTH'
+        ? autoChRaw
+        : undefined;
+    const rawEodHour = body.autoEodReportHourEat !== undefined ? Number(body.autoEodReportHourEat) : undefined;
+    const autoEodReportHourEat =
+      typeof rawEodHour === 'number' && Number.isFinite(rawEodHour)
+        ? Math.max(0, Math.min(23, Math.floor(rawEodHour)))
+        : undefined;
+
     const updated = updateMessagingSettingsRow({
       systemEmail: nextEmail || undefined,
       businessPhone: asStr(body.businessPhone).trim() || undefined,
@@ -1790,6 +2115,19 @@ export function registerHotspotAndMessagingRoutes(
       autoThankYouEnabled:
         typeof body.autoThankYouEnabled === 'boolean' ? body.autoThankYouEnabled : undefined,
       thankYouTemplate: asStr(body.thankYouTemplate).trim() || undefined,
+      autoSendPosReceiptEnabled:
+        typeof body.autoSendPosReceiptEnabled === 'boolean'
+          ? body.autoSendPosReceiptEnabled
+          : undefined,
+      autoReceiptChannel,
+      autoEodReportEnabled:
+        typeof body.autoEodReportEnabled === 'boolean' ? body.autoEodReportEnabled : undefined,
+      autoEodReportHourEat,
+      ownerAlertPhone: asStr(body.ownerAlertPhone).trim() || undefined,
+      autoDebtReminderEnabled:
+        typeof body.autoDebtReminderEnabled === 'boolean'
+          ? body.autoDebtReminderEnabled
+          : undefined,
       smsGatewayMode,
     });
     res.json({
@@ -1799,6 +2137,14 @@ export function registerHotspotAndMessagingRoutes(
         businessWhatsapp: updated.businessWhatsapp,
         autoThankYouEnabled: updated.autoThankYouEnabled,
         thankYouTemplate: updated.thankYouTemplate,
+        autoSendPosReceiptEnabled: updated.autoSendPosReceiptEnabled,
+        autoReceiptChannel: updated.autoReceiptChannel,
+        autoEodReportEnabled: updated.autoEodReportEnabled,
+        autoEodReportHourEat: updated.autoEodReportHourEat,
+        ownerAlertPhone: updated.ownerAlertPhone,
+        autoDebtReminderEnabled: updated.autoDebtReminderEnabled,
+        lastEodSentDateEat: updated.lastEodSentDateEat,
+        lastDebtReminderDateEat: updated.lastDebtReminderDateEat,
         smsGatewayMode: updated.smsGatewayMode,
         hasDeviceBridgeToken:
           updated.hasDeviceBridgeToken || Boolean((process.env.AVALON_DEVICE_BRIDGE_TOKEN || '').trim()),
@@ -1808,6 +2154,36 @@ export function registerHotspotAndMessagingRoutes(
         whatsappBridgeConnected: isWhatsAppBridgeConnected(),
         updatedAt: updated.updatedAt,
       },
+    });
+  });
+
+  app.post('/api/messages/eod-report/send-now', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER' && user.role !== 'BUSINESS_MANAGER' && user.role !== 'MANAGER') {
+      res.status(403).json({ error: 'Owner or Manager role required to dispatch End-of-Day Z-Report.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      channel?: unknown;
+      recipient?: unknown;
+    };
+    const chRaw = asStr(body.channel).trim().toUpperCase();
+    const channel: 'WHATSAPP' | 'SMS' | 'BOTH' | undefined =
+      chRaw === 'WHATSAPP' || chRaw === 'SMS' || chRaw === 'BOTH' ? chRaw : undefined;
+    const recipientOverride = asStr(body.recipient).trim() || undefined;
+    const result = await dispatchConsolidatedEodReport({
+      channel,
+      recipientOverride,
+      createdByUserId: user.id,
+      createdByName: user.name,
+    });
+    updateMessagingSettingsRow({ lastEodSentDateEat: result.dateStr });
+    res.json({
+      ok: true,
+      dateStr: result.dateStr,
+      body: result.body,
+      items: result.items,
+      counts: getOutboxCounts(),
     });
   });
 

@@ -79,7 +79,14 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
   const [editWhatsapp, setEditWhatsapp] = useState('0613601119');
   const [editAutoThankYou, setEditAutoThankYou] = useState(true);
   const [editThankYouTpl, setEditThankYouTpl] = useState('');
+  const [editAutoSendPosReceipt, setEditAutoSendPosReceipt] = useState(true);
+  const [editAutoReceiptChannel, setEditAutoReceiptChannel] = useState<'WHATSAPP' | 'SMS' | 'BOTH'>('WHATSAPP');
+  const [editAutoEodReport, setEditAutoEodReport] = useState(false);
+  const [editAutoEodHourEat, setEditAutoEodHourEat] = useState(21);
+  const [editOwnerAlertPhone, setEditOwnerAlertPhone] = useState('0613601119');
+  const [editAutoDebtReminder, setEditAutoDebtReminder] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [sendingEodNow, setSendingEodNow] = useState(false);
   const [revealedBridgeToken, setRevealedBridgeToken] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -108,6 +115,16 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
         setEditWhatsapp(data.settings.businessWhatsapp);
         setEditAutoThankYou(data.settings.autoThankYouEnabled);
         setEditThankYouTpl(data.settings.thankYouTemplate);
+        setEditAutoSendPosReceipt(data.settings.autoSendPosReceiptEnabled ?? true);
+        setEditAutoReceiptChannel(data.settings.autoReceiptChannel || 'WHATSAPP');
+        setEditAutoEodReport(Boolean(data.settings.autoEodReportEnabled));
+        setEditAutoEodHourEat(
+          typeof data.settings.autoEodReportHourEat === 'number'
+            ? data.settings.autoEodReportHourEat
+            : 21
+        );
+        setEditOwnerAlertPhone(data.settings.ownerAlertPhone || data.settings.businessPhone || '0613601119');
+        setEditAutoDebtReminder(Boolean(data.settings.autoDebtReminderEnabled));
       }
     } catch {
       // Ignore transient network errors
@@ -223,6 +240,12 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
           businessWhatsapp: editWhatsapp.trim(),
           autoThankYouEnabled: editAutoThankYou,
           thankYouTemplate: editThankYouTpl.trim(),
+          autoSendPosReceiptEnabled: editAutoSendPosReceipt,
+          autoReceiptChannel: editAutoReceiptChannel,
+          autoEodReportEnabled: editAutoEodReport,
+          autoEodReportHourEat: editAutoEodHourEat,
+          ownerAlertPhone: editOwnerAlertPhone.trim(),
+          autoDebtReminderEnabled: editAutoDebtReminder,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -240,12 +263,50 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
       setFeedback({
         type: 'ok',
         msg: t(
-          'Mipangilio ya Email (avalonpossystem@gmail.com), Simu (0613601119), na ujumbe wa shukrani imehifadhiwa.',
-          'Email (avalonpossystem@gmail.com), Phone (0613601119), and thank-you message settings saved.'
+          'Mipangilio ya mawasiliano, utumaji otomatiki wa risiti, na ripoti ya kufunga siku imehifadhiwa.',
+          'Messaging, automatic receipt dispatch, and End-of-Day report settings saved.'
         ),
       });
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const handleSendEodNow = async () => {
+    if (!isOwner || isOffline || sendingEodNow) return;
+    setSendingEodNow(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/messages/eod-report/send-now', {
+        method: 'POST',
+        body: JSON.stringify({
+          channel: editAutoReceiptChannel,
+          recipient: editOwnerAlertPhone.trim() || editPhone.trim(),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        dateStr?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setFeedback({
+          type: 'err',
+          msg: data.error || t('Imeshindwa kutuma ripoti ya kufunga siku.', 'Failed to dispatch End-of-Day Z-Report.'),
+        });
+        return;
+      }
+      setFeedback({
+        type: 'ok',
+        msg: t(
+          `Ripoti ya Kufunga Siku (${data.dateStr || ''}) imetumwa/kuwekwa foleni kwenda ${editOwnerAlertPhone.trim() || editPhone.trim()} (${editAutoReceiptChannel}).`,
+          `End-of-Day Z-Report (${data.dateStr || ''}) sent/queued to ${editOwnerAlertPhone.trim() || editPhone.trim()} (${editAutoReceiptChannel}).`
+        ),
+      });
+      await loadState();
+      onOutboxUpdated?.();
+    } finally {
+      setSendingEodNow(false);
     }
   };
 
@@ -996,13 +1057,137 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
               />
             </div>
 
-            <button
-              type="submit"
-              disabled={savingSettings}
-              className="min-h-[42px] px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-bold cursor-pointer"
-            >
-              {savingSettings ? t('Inahifadhi...', 'Saving...') : t('Hifadhi Mipangilio', 'Save Settings')}
-            </button>
+            {/* Automatic Dispatch & Scheduler Section */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-3 text-xs">
+              <div className="font-bold text-royal-950">
+                {t('Utumaji wa Otomatiki (Auto-Send Risiti, Ripoti ya Siku & Madeni)', 'Automation (Auto Receipts, Daily Z-Report & Overdue Debts)')}
+              </div>
+
+              <label className="flex items-center gap-2 font-medium text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editAutoSendPosReceipt}
+                  onChange={(e) => setEditAutoSendPosReceipt(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                <span>
+                  {t(
+                    'Tuma risiti ya mauzo (POS) kiotomatiki mteja akijazwa namba ya simu',
+                    'Automatically dispatch POS receipt when customer phone is provided'
+                  )}
+                </span>
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {t('Njia ya Kutuma Otomatiki', 'Auto-Dispatch Channel')}
+                  </label>
+                  <select
+                    value={editAutoReceiptChannel}
+                    onChange={(e) =>
+                      setEditAutoReceiptChannel(e.target.value as 'WHATSAPP' | 'SMS' | 'BOTH')
+                    }
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+                  >
+                    <option value="WHATSAPP">WhatsApp Bridge</option>
+                    <option value="SMS">SMS (SIM Bridge / Webhook)</option>
+                    <option value="BOTH">{t('Zote Mbili (WhatsApp + SMS)', 'Both (WhatsApp + SMS)')}</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {t('Namba ya Mmiliki Kupokea Ripoti (EOD)', 'Owner Phone for Daily Report')}
+                  </label>
+                  <input
+                    type="tel"
+                    value={editOwnerAlertPhone}
+                    onChange={(e) => setEditOwnerAlertPhone(e.target.value)}
+                    placeholder="0613601119"
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white font-mono text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center pt-1">
+                <label className="flex items-center gap-2 font-medium text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editAutoEodReport}
+                    onChange={(e) => setEditAutoEodReport(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  <span>
+                    {t(
+                      'Tuma Ripoti ya Kufunga Siku (EOD Z-Report) kila siku',
+                      'Auto-send consolidated Daily EOD Z-Report'
+                    )}
+                  </span>
+                </label>
+
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-slate-600">{t('Saa (EAT):', 'Hour (EAT):')}</span>
+                  <select
+                    disabled={!editAutoEodReport}
+                    value={editAutoEodHourEat}
+                    onChange={(e) => setEditAutoEodHourEat(Number(e.target.value))}
+                    className="flex-1 h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-mono disabled:bg-slate-100"
+                  >
+                    {Array.from({ length: 24 }, (_, h) => (
+                      <option key={h} value={h}>
+                        {String(h).padStart(2, '0')}:00 EAT
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 font-medium text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editAutoDebtReminder}
+                  onChange={(e) => setEditAutoDebtReminder(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                <span>
+                  {t(
+                    'Tuma ukumbusho wa madeni yaliyochelewa kiotomatiki (mara 1 kila saa 72)',
+                    'Auto-remind overdue credit customers daily (72h cooldown per customer)'
+                  )}
+                </span>
+              </label>
+
+              {settings?.lastEodSentDateEat && (
+                <div className="text-[11px] text-slate-500">
+                  {t('Ripoti ya mwisho ya siku ilitumwa:', 'Last EOD Z-Report sent:')}{' '}
+                  <strong className="font-mono">{settings.lastEodSentDateEat}</strong>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="submit"
+                disabled={savingSettings}
+                className="min-h-[42px] px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-bold cursor-pointer"
+              >
+                {savingSettings ? t('Inahifadhi...', 'Saving...') : t('Hifadhi Mipangilio', 'Save Settings')}
+              </button>
+
+              <button
+                type="button"
+                disabled={isOffline || sendingEodNow}
+                onClick={() => void handleSendEodNow()}
+                className="min-h-[42px] px-4 rounded-xl bg-royal-900 hover:bg-royal-800 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5 text-amber-400" />
+                <span>
+                  {sendingEodNow
+                    ? t('Inatuma Ripoti...', 'Sending EOD...')
+                    : t('Tuma Ripoti ya Siku Sasa (EOD)', 'Send EOD Z-Report Now')}
+                </span>
+              </button>
+            </div>
           </form>
 
           <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">

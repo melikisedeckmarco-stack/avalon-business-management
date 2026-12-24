@@ -2305,6 +2305,8 @@ export default function App() {
     sale?: PosSale;
     queued?: boolean;
     promoSpinToken?: { promoCode: string; tokenAmountTzs: number } | null;
+    autoReceiptQueued?: boolean;
+    autoReceiptChannel?: string | null;
   }> => {
     if (!user) return { ok: false, error: 'Not signed in.' };
 
@@ -2344,6 +2346,8 @@ export default function App() {
     const res = await bizRequest<{
       sale: PosSale;
       promoSpinToken?: { promoCode: string; tokenAmountTzs: number } | null;
+      autoReceiptQueued?: boolean;
+      autoReceiptChannel?: string | null;
     }>('/api/business/sales', 'POST', {
       ...payload,
       idempotencyKey: idemKey,
@@ -2353,6 +2357,8 @@ export default function App() {
       ok: true,
       sale: res.data?.sale,
       promoSpinToken: res.data?.promoSpinToken ?? null,
+      autoReceiptQueued: Boolean(res.data?.autoReceiptQueued),
+      autoReceiptChannel: res.data?.autoReceiptChannel ?? null,
     };
   };
 
@@ -3153,9 +3159,24 @@ export default function App() {
               onCreateCustomer={(p) =>
                 bizRequest('/api/business/customers', 'POST', p)
               }
+              onUpdateCustomer={(id, p) =>
+                bizRequest(`/api/business/customers/${id}`, 'PATCH', p)
+              }
               onRepayCredit={(id, amountTzs) =>
                 bizRequest(`/api/business/customers/${id}/credit-repay`, 'POST', {
                   amountTzs,
+                })
+              }
+              onSendCreditReminder={(id, channel) =>
+                bizRequest(`/api/business/customers/${id}/credit-reminder`, 'POST', {
+                  channel,
+                })
+              }
+              onBulkCreditReminders={(businessId, channel, overdueOnly) =>
+                bizRequest('/api/business/customers/credit-reminders/bulk', 'POST', {
+                  businessId,
+                  channel,
+                  overdueOnly,
                 })
               }
             />

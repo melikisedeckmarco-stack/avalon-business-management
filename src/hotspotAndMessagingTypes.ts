@@ -127,6 +127,14 @@ export interface MessagingSettings {
   businessWhatsapp: string;
   autoThankYouEnabled: boolean;
   thankYouTemplate: string;
+  autoSendPosReceiptEnabled: boolean;
+  autoReceiptChannel: 'WHATSAPP' | 'SMS' | 'BOTH';
+  autoEodReportEnabled: boolean;
+  autoEodReportHourEat: number;
+  ownerAlertPhone: string;
+  autoDebtReminderEnabled: boolean;
+  lastEodSentDateEat?: string | null;
+  lastDebtReminderDateEat?: string | null;
   smsGatewayMode: 'ANDROID_SIM_BRIDGE' | 'WEBHOOK' | 'MANUAL';
   hasDeviceBridgeToken: boolean;
   smtpConfigured: boolean;

@@ -89,7 +89,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
     Boolean(user.permissions?.canViewCostAndProfit);
 
   const [tab, setTab] = useState<'STOCK' | 'COUNTS' | 'TRANSFERS' | 'MOVEMENTS'>('STOCK');
-  const [stockFilter, setStockFilter] = useState<'ALL' | 'LOW' | 'OUT'>('ALL');
+  const [stockFilter, setStockFilter] = useState<'ALL' | 'LOW' | 'OUT' | 'EXPIRING'>('ALL');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -140,9 +140,29 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
       priceTzs: number;
       minStock: number;
       qty: number;
+      expiryDate: string | null;
+      expiryStatus: 'NONE' | 'OK' | 'EXPIRING' | 'EXPIRED';
+      daysUntilExpiry: number | null;
     }> = [];
 
+    const classifyExpiry = (expiryDate?: string | null, alertDays = 30) => {
+      if (!expiryDate) return { expiryDate: null, expiryStatus: 'NONE' as const, daysUntilExpiry: null };
+      const expMs = Date.parse(`${expiryDate}T23:59:59Z`);
+      if (!Number.isFinite(expMs)) {
+        return { expiryDate: null, expiryStatus: 'NONE' as const, daysUntilExpiry: null };
+      }
+      const daysLeft = Math.ceil((expMs - Date.now()) / 86400_000);
+      const expiryStatus =
+        daysLeft < 0
+          ? ('EXPIRED' as const)
+          : daysLeft <= Math.max(1, alertDays)
+          ? ('EXPIRING' as const)
+          : ('OK' as const);
+      return { expiryDate, expiryStatus, daysUntilExpiry: daysLeft };
+    };
+
     for (const p of prods) {
+      const expInfo = classifyExpiry(p.expiryDate, p.expiryAlertDays ?? 30);
       if (p.variants.length > 0) {
         for (const v of p.variants) {
           const inv = state.inventory.find(
@@ -162,6 +182,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
             priceTzs: v.priceTzs,
             minStock: p.minStockLevel,
             qty: inv?.quantityOnHand ?? 0,
+            ...expInfo,
           });
         }
       } else {
@@ -182,6 +203,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
           priceTzs: p.sellingPriceTzs,
           minStock: p.minStockLevel,
           qty: inv?.quantityOnHand ?? 0,
+          ...expInfo,
         });
       }
     }
@@ -192,6 +214,11 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
     if (stockFilter === 'OUT') return stockRows.filter((r) => r.qty <= 0);
     if (stockFilter === 'LOW') {
       return stockRows.filter((r) => r.qty > 0 && r.qty <= r.minStock);
+    }
+    if (stockFilter === 'EXPIRING') {
+      return stockRows.filter(
+        (r) => r.expiryStatus === 'EXPIRING' || r.expiryStatus === 'EXPIRED'
+      );
     }
     return stockRows;
   }, [stockRows, stockFilter]);
@@ -211,6 +238,9 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
       potentialProfit: retailValue - costValue,
       lowCount: stockRows.filter((r) => r.qty > 0 && r.qty <= r.minStock).length,
       outCount: stockRows.filter((r) => r.qty <= 0).length,
+      expiringCount: stockRows.filter(
+        (r) => r.expiryStatus === 'EXPIRING' || r.expiryStatus === 'EXPIRED'
+      ).length,
     };
   }, [stockRows]);
 
@@ -404,14 +434,19 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <div className="text-xs text-slate-500 font-medium">{t('Tahadhari: Ndogo / Imeisha', 'Low / Out Alerts')}</div>
-          <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+          <div className="text-xs text-slate-500 font-medium">{t('Tahadhari: Ndogo / Imeisha / Expire', 'Low / Out / Expiry Alerts')}</div>
+          <div className="mt-1 flex flex-wrap items-baseline gap-2 tabular-nums">
             <span className="font-display text-xl font-bold text-amber-700">
               {valuation.lowCount} {t('Ndogo', 'Low')}
             </span>
             <span className="text-xs font-semibold text-red-700">
               {valuation.outCount} {t('Imeisha', 'Out')}
             </span>
+            {valuation.expiringCount > 0 && (
+              <span className="text-xs font-semibold text-rose-700">
+                · {valuation.expiringCount} {t('Expire', 'Expiring')}
+              </span>
+            )}
           </div>
         </div>
         {canViewCost && (
@@ -485,8 +520,8 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
       {tab === 'STOCK' && (
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
           <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex gap-2">
-              {(['ALL', 'LOW', 'OUT'] as const).map((f) => (
+            <div className="flex flex-wrap gap-2">
+              {(['ALL', 'LOW', 'OUT', 'EXPIRING'] as const).map((f) => (
                 <button
                   key={f}
                   type="button"
@@ -497,7 +532,13 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                       : 'bg-slate-100 text-slate-700'
                   }`}
                 >
-                  {f === 'ALL' ? t('Bidhaa Zote', 'All Items') : f === 'LOW' ? t('Stoki Ndogo', 'Low Stock') : t('Imeisha', 'Out of Stock')}
+                  {f === 'ALL'
+                    ? t('Bidhaa Zote', 'All Items')
+                    : f === 'LOW'
+                    ? t('Stoki Ndogo', 'Low Stock')
+                    : f === 'OUT'
+                    ? t('Imeisha', 'Out of Stock')
+                    : t(`Expire (${valuation.expiringCount})`, `Expiring (${valuation.expiringCount})`)}
                 </button>
               ))}
             </div>
@@ -529,7 +570,27 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                     <tr key={r.key} className="hover:bg-slate-50/70">
                       <td className="py-3 px-4">
                         <div className="font-semibold text-royal-950">{r.name}</div>
-                        <div className="text-[11px] font-mono text-slate-500">{r.sku}</div>
+                        <div className="text-[11px] font-mono text-slate-500">
+                          {r.sku}
+                          {r.expiryDate && (
+                            <span
+                              className={`ml-2 font-sans font-semibold ${
+                                r.expiryStatus === 'EXPIRED'
+                                  ? 'text-red-700'
+                                  : r.expiryStatus === 'EXPIRING'
+                                  ? 'text-amber-700'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              · Exp {r.expiryDate}
+                              {r.expiryStatus === 'EXPIRED'
+                                ? ` (${t('Imepita Muda', 'Expired')})`
+                                : r.expiryStatus === 'EXPIRING' && r.daysUntilExpiry !== null
+                                ? ` (${r.daysUntilExpiry}d)`
+                                : ''}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 px-4 text-right tabular-nums">
                         <span

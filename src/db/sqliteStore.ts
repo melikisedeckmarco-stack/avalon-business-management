@@ -2174,6 +2174,40 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied028 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('028_auto_messaging_and_eod_scheduler');
+  if (!applied028) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      const alterColumns = [
+        `ALTER TABLE messaging_settings ADD COLUMN auto_send_pos_receipt_enabled INTEGER NOT NULL DEFAULT 1`,
+        `ALTER TABLE messaging_settings ADD COLUMN auto_receipt_channel TEXT NOT NULL DEFAULT 'WHATSAPP'`,
+        `ALTER TABLE messaging_settings ADD COLUMN auto_eod_report_enabled INTEGER NOT NULL DEFAULT 1`,
+        `ALTER TABLE messaging_settings ADD COLUMN auto_eod_report_hour_eat INTEGER NOT NULL DEFAULT 21`,
+        `ALTER TABLE messaging_settings ADD COLUMN owner_alert_phone TEXT NOT NULL DEFAULT '0613601119'`,
+        `ALTER TABLE messaging_settings ADD COLUMN auto_debt_reminder_enabled INTEGER NOT NULL DEFAULT 1`,
+        `ALTER TABLE messaging_settings ADD COLUMN last_eod_sent_date_eat TEXT`,
+        `ALTER TABLE messaging_settings ADD COLUMN last_debt_reminder_date_eat TEXT`,
+      ];
+      for (const ddl of alterColumns) {
+        try {
+          db.exec(ddl);
+        } catch {
+          // Ignore if column already exists on recovered DB
+        }
+      }
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('028_auto_messaging_and_eod_scheduler', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -5564,6 +5598,14 @@ export function getMessagingSettingsRow(): {
   businessWhatsapp: string;
   autoThankYouEnabled: boolean;
   thankYouTemplate: string;
+  autoSendPosReceiptEnabled: boolean;
+  autoReceiptChannel: 'WHATSAPP' | 'SMS' | 'BOTH';
+  autoEodReportEnabled: boolean;
+  autoEodReportHourEat: number;
+  ownerAlertPhone: string;
+  autoDebtReminderEnabled: boolean;
+  lastEodSentDateEat: string | null;
+  lastDebtReminderDateEat: string | null;
   smsGatewayMode: MessagingSettings['smsGatewayMode'];
   hasDeviceBridgeToken: boolean;
   deviceBridgeTokenHash: string | null;
@@ -5579,6 +5621,14 @@ export function getMessagingSettingsRow(): {
         business_whatsapp: string;
         auto_thank_you_enabled: number;
         thank_you_template: string;
+        auto_send_pos_receipt_enabled?: number;
+        auto_receipt_channel?: string;
+        auto_eod_report_enabled?: number;
+        auto_eod_report_hour_eat?: number;
+        owner_alert_phone?: string;
+        auto_debt_reminder_enabled?: number;
+        last_eod_sent_date_eat?: string | null;
+        last_debt_reminder_date_eat?: string | null;
         sms_gateway_mode: MessagingSettings['smsGatewayMode'];
         device_bridge_token_hash: string | null;
         updated_at: string;
@@ -5593,18 +5643,48 @@ export function getMessagingSettingsRow(): {
       autoThankYouEnabled: true,
       thankYouTemplate:
         'Asante sana {customer} kwa kufanya biashara na AVALON! Risiti {ref} ya {amount} imekamilika. Kwa huduma wasiliana nasi 0613601119.',
+      autoSendPosReceiptEnabled: true,
+      autoReceiptChannel: 'WHATSAPP',
+      autoEodReportEnabled: true,
+      autoEodReportHourEat: 21,
+      ownerAlertPhone: '0613601119',
+      autoDebtReminderEnabled: true,
+      lastEodSentDateEat: null,
+      lastDebtReminderDateEat: null,
       smsGatewayMode: 'ANDROID_SIM_BRIDGE',
       hasDeviceBridgeToken: false,
       deviceBridgeTokenHash: null,
       updatedAt: nowIso,
     };
   }
+  const chRaw = (row.auto_receipt_channel || 'WHATSAPP').toUpperCase();
+  const autoReceiptChannel: 'WHATSAPP' | 'SMS' | 'BOTH' =
+    chRaw === 'SMS' || chRaw === 'BOTH' ? chRaw : 'WHATSAPP';
+  const rawHour = Number(row.auto_eod_report_hour_eat ?? 21);
   return {
     systemEmail: row.system_email,
     businessPhone: row.business_phone,
     businessWhatsapp: row.business_whatsapp,
     autoThankYouEnabled: Boolean(row.auto_thank_you_enabled),
     thankYouTemplate: row.thank_you_template,
+    autoSendPosReceiptEnabled:
+      row.auto_send_pos_receipt_enabled === undefined
+        ? true
+        : Boolean(row.auto_send_pos_receipt_enabled),
+    autoReceiptChannel,
+    autoEodReportEnabled:
+      row.auto_eod_report_enabled === undefined
+        ? true
+        : Boolean(row.auto_eod_report_enabled),
+    autoEodReportHourEat:
+      Number.isFinite(rawHour) && rawHour >= 0 && rawHour <= 23 ? Math.floor(rawHour) : 21,
+    ownerAlertPhone: (row.owner_alert_phone || row.business_whatsapp || row.business_phone || '0613601119').trim(),
+    autoDebtReminderEnabled:
+      row.auto_debt_reminder_enabled === undefined
+        ? true
+        : Boolean(row.auto_debt_reminder_enabled),
+    lastEodSentDateEat: row.last_eod_sent_date_eat || null,
+    lastDebtReminderDateEat: row.last_debt_reminder_date_eat || null,
     smsGatewayMode: row.sms_gateway_mode,
     hasDeviceBridgeToken: Boolean(row.device_bridge_token_hash),
     deviceBridgeTokenHash: row.device_bridge_token_hash,
@@ -5618,24 +5698,49 @@ export function updateMessagingSettingsRow(params: {
   businessWhatsapp?: string;
   autoThankYouEnabled?: boolean;
   thankYouTemplate?: string;
+  autoSendPosReceiptEnabled?: boolean;
+  autoReceiptChannel?: 'WHATSAPP' | 'SMS' | 'BOTH';
+  autoEodReportEnabled?: boolean;
+  autoEodReportHourEat?: number;
+  ownerAlertPhone?: string;
+  autoDebtReminderEnabled?: boolean;
+  lastEodSentDateEat?: string | null;
+  lastDebtReminderDateEat?: string | null;
   smsGatewayMode?: MessagingSettings['smsGatewayMode'];
 }) {
   return withDbTransaction(() => {
     const db = ensureDb();
     const cur = getMessagingSettingsRow();
     const nowIso = new Date().toISOString();
+    const nextHour =
+      typeof params.autoEodReportHourEat === 'number' &&
+      Number.isFinite(params.autoEodReportHourEat)
+        ? Math.max(0, Math.min(23, Math.floor(params.autoEodReportHourEat)))
+        : cur.autoEodReportHourEat;
     db.prepare(`
       INSERT INTO messaging_settings (
         id, system_email, business_phone, business_whatsapp,
-        auto_thank_you_enabled, thank_you_template, sms_gateway_mode,
-        device_bridge_token_hash, updated_at
-      ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?)
+        auto_thank_you_enabled, thank_you_template,
+        auto_send_pos_receipt_enabled, auto_receipt_channel,
+        auto_eod_report_enabled, auto_eod_report_hour_eat,
+        owner_alert_phone, auto_debt_reminder_enabled,
+        last_eod_sent_date_eat, last_debt_reminder_date_eat,
+        sms_gateway_mode, device_bridge_token_hash, updated_at
+      ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         system_email = excluded.system_email,
         business_phone = excluded.business_phone,
         business_whatsapp = excluded.business_whatsapp,
         auto_thank_you_enabled = excluded.auto_thank_you_enabled,
         thank_you_template = excluded.thank_you_template,
+        auto_send_pos_receipt_enabled = excluded.auto_send_pos_receipt_enabled,
+        auto_receipt_channel = excluded.auto_receipt_channel,
+        auto_eod_report_enabled = excluded.auto_eod_report_enabled,
+        auto_eod_report_hour_eat = excluded.auto_eod_report_hour_eat,
+        owner_alert_phone = excluded.owner_alert_phone,
+        auto_debt_reminder_enabled = excluded.auto_debt_reminder_enabled,
+        last_eod_sent_date_eat = excluded.last_eod_sent_date_eat,
+        last_debt_reminder_date_eat = excluded.last_debt_reminder_date_eat,
         sms_gateway_mode = excluded.sms_gateway_mode,
         updated_at = excluded.updated_at
     `).run(
@@ -5650,6 +5755,36 @@ export function updateMessagingSettingsRow(params: {
         ? 1
         : 0,
       params.thankYouTemplate?.trim() || cur.thankYouTemplate,
+      typeof params.autoSendPosReceiptEnabled === 'boolean'
+        ? params.autoSendPosReceiptEnabled
+          ? 1
+          : 0
+        : cur.autoSendPosReceiptEnabled
+        ? 1
+        : 0,
+      params.autoReceiptChannel || cur.autoReceiptChannel,
+      typeof params.autoEodReportEnabled === 'boolean'
+        ? params.autoEodReportEnabled
+          ? 1
+          : 0
+        : cur.autoEodReportEnabled
+        ? 1
+        : 0,
+      nextHour,
+      params.ownerAlertPhone?.trim() || cur.ownerAlertPhone,
+      typeof params.autoDebtReminderEnabled === 'boolean'
+        ? params.autoDebtReminderEnabled
+          ? 1
+          : 0
+        : cur.autoDebtReminderEnabled
+        ? 1
+        : 0,
+      params.lastEodSentDateEat !== undefined
+        ? params.lastEodSentDateEat
+        : cur.lastEodSentDateEat,
+      params.lastDebtReminderDateEat !== undefined
+        ? params.lastDebtReminderDateEat
+        : cur.lastDebtReminderDateEat,
       params.smsGatewayMode || cur.smsGatewayMode,
       cur.deviceBridgeTokenHash,
       nowIso
@@ -6879,7 +7014,7 @@ export function deleteGpsWaypoints(options?: { userId?: string; beforeIso?: stri
   return Number(res.changes || 0);
 }
 
-export function runSafeDbMaintenance(): {
+export function runSafeDbMaintenance(forceWalTruncate = false): {
   dbHealthy: boolean;
   reconnected: boolean;
   walCheckpointed: boolean;
@@ -6887,6 +7022,8 @@ export function runSafeDbMaintenance(): {
   stalePresencePruned: number;
   expiredAlarmsPruned: number;
   outboxRequeued: number;
+  sentMessagesPruned: number;
+  staleInboundSmsPruned: number;
 } {
   let reconnected = false;
   try {
@@ -6907,6 +7044,8 @@ export function runSafeDbMaintenance(): {
         stalePresencePruned: 0,
         expiredAlarmsPruned: 0,
         outboxRequeued: 0,
+        sentMessagesPruned: 0,
+        staleInboundSmsPruned: 0,
       };
     }
   }
@@ -6914,7 +7053,11 @@ export function runSafeDbMaintenance(): {
   const db = ensureDb();
   let walCheckpointed = false;
   try {
-    db.exec('PRAGMA wal_checkpoint(PASSIVE);');
+    const dbPath = resolveDbPath();
+    const walPath = `${dbPath}-wal`;
+    const walBytes = fs.existsSync(walPath) ? fs.statSync(walPath).size : 0;
+    const mode = forceWalTruncate || walBytes > 8 * 1024 * 1024 ? 'TRUNCATE' : 'PASSIVE';
+    db.exec(`PRAGMA wal_checkpoint(${mode});`);
     walCheckpointed = true;
   } catch {
     walCheckpointed = false;
@@ -6923,12 +7066,16 @@ export function runSafeDbMaintenance(): {
   const nowMs = Date.now();
   const sevenDaysAgoMs = nowMs - 7 * 24 * 3600_000;
   const oneDayAgoIso = new Date(nowMs - 24 * 3600_000).toISOString();
+  const thirtyDaysAgoIso = new Date(nowMs - 30 * 24 * 3600_000).toISOString();
+  const fortyFiveDaysAgoIso = new Date(nowMs - 45 * 24 * 3600_000).toISOString();
   const nowIso = new Date(nowMs).toISOString();
 
   let expiredAuthSessionsPruned = 0;
   let stalePresencePruned = 0;
   let expiredAlarmsPruned = 0;
   let outboxRequeued = 0;
+  let sentMessagesPruned = 0;
+  let staleInboundSmsPruned = 0;
 
   try {
     const authRes = db
@@ -6973,6 +7120,31 @@ export function runSafeDbMaintenance(): {
     // Non-fatal
   }
 
+  try {
+    const oldSentRes = db
+      .prepare(
+        `DELETE FROM message_outbox
+         WHERE status = 'SENT'
+           AND created_at < ?`
+      )
+      .run(thirtyDaysAgoIso);
+    sentMessagesPruned = Number(oldSentRes.changes || 0);
+  } catch {
+    // Non-fatal
+  }
+
+  try {
+    const oldInboundRes = db
+      .prepare(
+        `DELETE FROM sms_inbound
+         WHERE received_at < ?`
+      )
+      .run(fortyFiveDaysAgoIso);
+    staleInboundSmsPruned = Number(oldInboundRes.changes || 0);
+  } catch {
+    // Non-fatal
+  }
+
   return {
     dbHealthy: true,
     reconnected,
@@ -6981,6 +7153,8 @@ export function runSafeDbMaintenance(): {
     stalePresencePruned,
     expiredAlarmsPruned,
     outboxRequeued,
+    sentMessagesPruned,
+    staleInboundSmsPruned,
   };
 }
 

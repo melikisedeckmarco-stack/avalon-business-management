@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
@@ -38,6 +39,7 @@ import {
   resolveDbPath,
   restoreCloudWorkspaceSnapshot,
   revokeAuthSessionBySid,
+  runSafeDbMaintenance,
   saveBusinessState,
   saveMoneyState,
   saveWebAuthnChallenge,
@@ -4556,6 +4558,64 @@ async function startServer() {
     res.json(filterStateForUser(user, money));
   });
 
+  const collectServerResourceStats = () => {
+    const mem = process.memoryUsage();
+    const rssMb = Math.round(mem.rss / (1024 * 1024));
+    const heapUsedMb = Math.round(mem.heapUsed / (1024 * 1024));
+    const heapTotalMb = Math.round(mem.heapTotal / (1024 * 1024));
+    const systemFreeMb = Math.round(os.freemem() / (1024 * 1024));
+    const systemTotalMb = Math.round(os.totalmem() / (1024 * 1024));
+    const swapRiskHigh = rssMb > Math.max(320, Math.round(systemTotalMb * 0.72)) || systemFreeMb < 75;
+
+    const dbPath = resolveDbPath();
+    const walPath = `${dbPath}-wal`;
+    const dbSizeKb = fs.existsSync(dbPath) ? Math.round(fs.statSync(dbPath).size / 1024) : 0;
+    const walSizeKb = fs.existsSync(walPath) ? Math.round(fs.statSync(walPath).size / 1024) : 0;
+
+    let backupsSizeKb = 0;
+    let backupCount = 0;
+    try {
+      const bDir = resolveBackupDir();
+      if (fs.existsSync(bDir)) {
+        for (const name of fs.readdirSync(bDir)) {
+          const full = path.join(bDir, name);
+          try {
+            const st = fs.statSync(full);
+            if (st.isFile()) {
+              backupsSizeKb += Math.round(st.size / 1024);
+              if (name.endsWith('.sqlite') || name.endsWith('.sqlite.enc')) {
+                backupCount += 1;
+              }
+            }
+          } catch {
+            // Ignore transient file read error
+          }
+        }
+      }
+    } catch {
+      // Ignore unconfigured backup dir in read-only probe
+    }
+
+    return {
+      uptimeSeconds: Math.round(process.uptime()),
+      nodeVersion: process.version,
+      memory: {
+        rssMb,
+        heapUsedMb,
+        heapTotalMb,
+        systemFreeMb,
+        systemTotalMb,
+        swapRiskHigh,
+      },
+      storage: {
+        dbSizeKb,
+        walSizeKb,
+        backupsSizeKb,
+        backupCount,
+      },
+    };
+  };
+
   // Admin: Database Integrity, Encrypted Backups & Log Archival (Owner / Auditor)
   app.get('/api/admin/db-health', requireAuth, (req: AuthedRequest, res) => {
     const user = req.authUser!;
@@ -4570,6 +4630,31 @@ async function startServer() {
       foreignKeyViolations: report.foreignKeyViolations,
       appliedMigrations: report.appliedMigrations,
       tableCounts: report.tableCounts,
+      server: collectServerResourceStats(),
+    });
+  });
+
+  app.post('/api/admin/db-cleanup', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can trigger database cleanup.' });
+      return;
+    }
+    const maintenance = runSafeDbMaintenance(true);
+    appendMoneyAuditDirect({
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      branchId: 'ALL',
+      deviceId: user.deviceId,
+      action: 'BRANCH_UPDATED',
+      summary: `Owner ran DB & server cleanup (WAL=${maintenance.walCheckpointed}, pruned sent=${maintenance.sentMessagesPruned}, sms=${maintenance.staleInboundSmsPruned}, sessions=${maintenance.expiredAuthSessionsPruned})`,
+      severity: 'INFO',
+    });
+    res.json({
+      ok: true,
+      maintenance,
+      server: collectServerResourceStats(),
     });
   });
 

@@ -147,6 +147,29 @@ interface RestoreTestResult {
   tableCounts: Record<string, number>;
 }
 
+interface DbHealthResponse {
+  journalMode: string;
+  integrityCheck: string;
+  foreignKeyViolations: number;
+  server?: {
+    uptimeSeconds: number;
+    memory: {
+      rssMb: number;
+      heapUsedMb: number;
+      heapTotalMb: number;
+      systemFreeMb: number;
+      systemTotalMb: number;
+      swapRiskHigh: boolean;
+    };
+    storage: {
+      dbSizeKb: number;
+      walSizeKb: number;
+      backupsSizeKb: number;
+      backupCount: number;
+    };
+  };
+}
+
 interface CloudSyncStatus {
   status: 'DISCONNECTED' | 'SYNCING' | 'SYNCED' | 'ERROR';
   email: string | null;
@@ -299,8 +322,10 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   const [confirmDeleteStaffId, setConfirmDeleteStaffId] = useState<string | null>(null);
   const [confirmPurgeDemo, setConfirmPurgeDemo] = useState(false);
 
-  // Backups & Restore Test
+  // Backups, Server Health & Restore Test
   const [backupSummary, setBackupSummary] = useState<BackupSummaryResponse | null>(null);
+  const [serverHealth, setServerHealth] = useState<DbHealthResponse | null>(null);
+  const [cleaningServer, setCleaningServer] = useState(false);
   const [restoreTestResult, setRestoreTestResult] = useState<RestoreTestResult | null>(null);
   const [freshStartConfirm, setFreshStartConfirm] = useState<'NONE' | 'SELECT'>('NONE');
   const modalBodyRef = useRef<HTMLDivElement | null>(null);
@@ -408,10 +433,17 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     if (!isOwner) return;
     setLoading(true);
     try {
-      const res = await authFetch('/api/admin/backups');
-      if (res.ok) {
-        const data = (await res.json()) as BackupSummaryResponse;
+      const [bakRes, healthRes] = await Promise.all([
+        authFetch('/api/admin/backups'),
+        authFetch('/api/admin/db-health').catch(() => null),
+      ]);
+      if (bakRes.ok) {
+        const data = (await bakRes.json()) as BackupSummaryResponse;
         setBackupSummary(data);
+      }
+      if (healthRes && healthRes.ok) {
+        const healthData = (await healthRes.json()) as DbHealthResponse;
+        setServerHealth(healthData);
       }
     } finally {
       setLoading(false);
@@ -1312,6 +1344,55 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
       });
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleRunServerCleanup = async () => {
+    if (!isOwner || cleaningServer) return;
+    setCleaningServer(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/admin/db-cleanup', { method: 'POST' });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        maintenance?: {
+          walCheckpointed?: boolean;
+          sentMessagesPruned?: number;
+          staleInboundSmsPruned?: number;
+          expiredAuthSessionsPruned?: number;
+        };
+        server?: DbHealthResponse['server'];
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setFeedback({
+          type: 'err',
+          text: data.error || t('Usafishaji wa seva umeshindikana.', 'Server cleanup failed.'),
+        });
+        return;
+      }
+      if (data.server) {
+        setServerHealth((prev) =>
+          prev
+            ? { ...prev, server: data.server }
+            : {
+                journalMode: 'wal',
+                integrityCheck: 'ok',
+                foreignKeyViolations: 0,
+                server: data.server,
+              }
+        );
+      }
+      const m = data.maintenance;
+      setFeedback({
+        type: 'ok',
+        text: t(
+          `Seva imesafishwa salama: WAL imepunguzwa, jumbe za zamani ${m?.sentMessagesPruned ?? 0} na SMS ${m?.staleInboundSmsPruned ?? 0} zimefutwa.`,
+          `Server cleanup complete: WAL truncated, pruned ${m?.sentMessagesPruned ?? 0} old sent messages & ${m?.staleInboundSmsPruned ?? 0} old SMS.`
+        ),
+      });
+    } finally {
+      setCleaningServer(false);
     }
   };
 
@@ -2916,6 +2997,53 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
           {/* TAB 4: BACKUPS & DISASTER RECOVERY (OWNER ONLY) */}
           {tab === 'BACKUPS' && isOwner && (
             <div className="space-y-4 text-xs">
+              {serverHealth?.server && (
+                <div
+                  className={`p-4 rounded-2xl border space-y-2.5 ${
+                    serverHealth.server.memory.swapRiskHigh
+                      ? 'bg-amber-50 border-amber-300 text-amber-950'
+                      : 'bg-slate-50 border-slate-200 text-royal-950'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-display font-bold text-sm flex items-center gap-1.5">
+                        <Database className="w-4 h-4 text-royal-800" />
+                        <span>{t('Afya ya Seva (RAM & Disk Guard)', 'Server Health (RAM & Disk Guard)')}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-600 mt-0.5 tabular-nums">
+                        RAM App: <strong>{serverHealth.server.memory.rssMb} MB</strong> ·{' '}
+                        Free OS RAM: <strong>{serverHealth.server.memory.systemFreeMb} / {serverHealth.server.memory.systemTotalMb} MB</strong> ·{' '}
+                        DB: <strong>{serverHealth.server.storage.dbSizeKb} KB</strong> ·{' '}
+                        WAL: <strong>{serverHealth.server.storage.walSizeKb} KB</strong> ·{' '}
+                        Backups: <strong>{serverHealth.server.storage.backupsSizeKb} KB</strong>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={cleaningServer}
+                      onClick={() => void handleRunServerCleanup()}
+                      className="min-h-[36px] px-3.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-royal-950 font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${cleaningServer ? 'animate-spin' : ''}`} />
+                      <span>
+                        {cleaningServer
+                          ? t('Inasafisha...', 'Cleaning...')
+                          : t('Safisha Kumbukumbu & WAL', 'Prune Logs & Truncate WAL')}
+                      </span>
+                    </button>
+                  </div>
+                  {serverHealth.server.memory.swapRiskHigh && (
+                    <div className="text-[11px] font-semibold text-amber-900">
+                      {t(
+                        'Tahadhari: RAM iliyo wazi iko chini. Epuka kuwasha WhatsApp Web + AI + Export kubwa kwa sekunde moja, au safisha WAL hapo juu.',
+                        'Warning: Free server RAM is low. Avoid concurrent WhatsApp bridge reconnect + heavy exports, or run WAL cleanup above.'
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="font-display font-bold text-sm text-royal-950">

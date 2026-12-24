@@ -119,6 +119,8 @@ export interface Product {
   trackStock: boolean;
   minStockLevel: number;
   preferredSupplierId: string | null;
+  expiryDate?: string | null;
+  expiryAlertDays?: number;
   archived: boolean;
   createdAt: string;
   updatedAt: string;
@@ -305,6 +307,8 @@ export interface Customer {
   allowCreditSales: boolean;
   creditLimitTzs: number;
   creditBalanceTzs: number;
+  creditDueDate?: string | null;
+  lastCreditReminderAt?: string | null;
   discountPct: number;
   createdAt: string;
 }
@@ -492,6 +496,9 @@ export type BusinessAuditAction =
   | 'PO_RECEIVED'
   | 'SUPPLIER_PAYMENT_RECORDED'
   | 'CUSTOMER_CREATED'
+  | 'CUSTOMER_UPDATED'
+  | 'CUSTOMER_CREDIT_REPAID'
+  | 'CUSTOMER_CREDIT_REMINDER_SENT'
   | 'POS_SALE_COMPLETED'
   | 'POS_TICKET_HELD'
   | 'POS_TICKET_CANCELLED'

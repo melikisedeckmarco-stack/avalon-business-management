@@ -71,14 +71,16 @@ interface ProductsCatalogViewProps {
       unitOfMeasure?: string;
       minStockLevel?: number;
       openingQty?: number;
+      expiryDate?: string | null;
+      expiryAlertDays?: number;
     }>;
   }) => Promise<{ ok: boolean; importedCount?: number; error?: string }>;
   onAiAutoCatalog?: (payload: { businessId: string; branchId: string; customTopic?: string }) => Promise<{ ok: boolean; addedCategories?: number; addedProducts?: number; error?: string }>;
 }
 
-const SAMPLE_CSV = `name,sku,barcode,category,purchaseCostTzs,sellingPriceTzs,wholesalePriceTzs,unitOfMeasure,minStockLevel,openingQty
-Zinc Sulfate 20mg Blister,DLDM-ZNC-20,620100009101,Essential Medicines,1500,2500,2100,Pack,15,40
-Hand Sanitizer 500ml,DLDM-SAN-500,620100009102,OTC & First Aid,4500,7500,6500,Bottle,10,24`;
+const SAMPLE_CSV = `name,sku,barcode,category,purchaseCostTzs,sellingPriceTzs,wholesalePriceTzs,unitOfMeasure,minStockLevel,openingQty,expiryDate,expiryAlertDays
+Zinc Sulfate 20mg Blister,DLDM-ZNC-20,620100009101,Essential Medicines,1500,2500,2100,Pack,15,40,2027-06-30,30
+Hand Sanitizer 500ml,DLDM-SAN-500,620100009102,OTC & First Aid,4500,7500,6500,Bottle,10,24,,30`;
 
 export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   user,
@@ -139,6 +141,8 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   const [pTaxRate, setPTaxRate] = useState(String(business.defaultTaxRatePct));
   const [pTrackStock, setPTrackStock] = useState(true);
   const [pMinStock, setPMinStock] = useState('5');
+  const [pExpiryDate, setPExpiryDate] = useState('');
+  const [pExpiryAlertDays, setPExpiryAlertDays] = useState('30');
   const [pSupplierId, setPSupplierId] = useState('');
   const [pOpeningBranchId, setPOpeningBranchId] = useState(branches[0]?.id || '');
   const [pOpeningQty, setPOpeningQty] = useState('0');
@@ -279,6 +283,8 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     setPTaxRate(String(business.defaultTaxRatePct));
     setPTrackStock(true);
     setPMinStock('5');
+    setPExpiryDate('');
+    setPExpiryAlertDays('30');
     setPSupplierId(bizSuppliers[0]?.id || '');
     setPOpeningBranchId(
       selectedBranchId !== 'ALL' ? selectedBranchId : branches[0]?.id || ''
@@ -305,6 +311,8 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     setPTaxRate(String(prod.taxRatePct));
     setPTrackStock(prod.trackStock);
     setPMinStock(String(prod.minStockLevel));
+    setPExpiryDate(prod.expiryDate || '');
+    setPExpiryAlertDays(String(prod.expiryAlertDays ?? 30));
     setPSupplierId(prod.preferredSupplierId || '');
     setPVariants(prod.variants);
     setPModifiers(prod.modifiers);
@@ -360,6 +368,10 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
       taxRatePct: pTaxable && Number.isFinite(Number(pTaxRate)) ? Number(pTaxRate || 0) : 0,
       trackStock: pTrackStock,
       minStockLevel: safeMinStock,
+      expiryDate: pExpiryDate.trim() || null,
+      expiryAlertDays: Number.isFinite(Number(pExpiryAlertDays))
+        ? Math.max(1, Math.min(365, Math.floor(Number(pExpiryAlertDays || 30))))
+        : 30,
       preferredSupplierId: pSupplierId || null,
       variants: pVariants,
       modifiers: pModifiers,
@@ -602,6 +614,8 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
       unitOfMeasure?: string;
       minStockLevel?: number;
       openingQty?: number;
+      expiryDate?: string | null;
+      expiryAlertDays?: number;
     }> = [];
 
     for (let i = 1; i < lines.length; i++) {
@@ -610,6 +624,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
       const sku = cols[idx('sku')] || '';
       const sellingPriceTzs = safeCsvNum(cols[idx('sellingpricetzs')], 0);
       if (!name || !sku) continue;
+      const rawExp = (cols[idx('expirydate')] || '').trim();
       out.push({
         name,
         sku,
@@ -621,6 +636,8 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
         unitOfMeasure: cols[idx('unitofmeasure')] || 'Unit',
         minStockLevel: safeCsvNum(cols[idx('minstocklevel')], 5),
         openingQty: safeCsvNum(cols[idx('openingqty')], 0),
+        expiryDate: /^\d{4}-\d{2}-\d{2}$/.test(rawExp) ? rawExp : null,
+        expiryAlertDays: safeCsvNum(cols[idx('expiryalertdays')], 30),
       });
     }
     return out;
@@ -669,6 +686,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
       'Track Stock',
       'Min Stock Alert',
       'Stock In Scope',
+      'Expiry Date',
       'Status',
     ];
     const rows = bizProducts.map((p) => [
@@ -684,6 +702,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
       p.trackStock ? 'Yes' : 'Service',
       p.minStockLevel,
       p.trackStock ? getProductStockInScope(p) : '-',
+      p.expiryDate || '-',
       p.archived ? 'Archived' : 'Active',
     ]);
     exportGenericCsv(headers, rows, `${business.code.toLowerCase()}-products`);
@@ -1068,6 +1087,28 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                             {p.modifiers.length > 0 ? `${p.modifiers.length} mod` : ''}
                           </div>
                         )}
+                        {p.expiryDate && (() => {
+                          const expMs = Date.parse(`${p.expiryDate}T23:59:59Z`);
+                          const daysLeft = Number.isFinite(expMs)
+                            ? Math.ceil((expMs - Date.now()) / 86400_000)
+                            : null;
+                          const alertDays = p.expiryAlertDays ?? 30;
+                          if (daysLeft !== null && daysLeft < 0) {
+                            return (
+                              <div className="text-red-700 font-bold">
+                                Exp: {p.expiryDate} ({t('Imepita Muda', 'Expired')})
+                              </div>
+                            );
+                          }
+                          if (daysLeft !== null && daysLeft <= alertDays) {
+                            return (
+                              <div className="text-amber-700 font-semibold">
+                                Exp: {p.expiryDate} ({daysLeft}d)
+                              </div>
+                            );
+                          }
+                          return <div className="text-slate-500">Exp: {p.expiryDate}</div>;
+                        })()}
                       </td>
                       {canManage && (
                         <td className="py-3 px-4 text-right whitespace-nowrap">
@@ -1447,6 +1488,34 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                     value={pTaxRate}
                     onChange={(e) => setPTaxRate(e.target.value)}
                     className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono disabled:bg-slate-100"
+                  />
+                </div>
+              </div>
+
+              <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {t('Tarehe ya Mwisho wa Matumizi (Expiry Date - Hiari)', 'Expiry Date (Optional)')}
+                  </label>
+                  <input
+                    type="date"
+                    value={pExpiryDate}
+                    onChange={(e) => setPExpiryDate(e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg border border-slate-200 text-xs bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {t('Tahadhari Siku Kabla ya Ku-Expire', 'Expiry Alert Window (Days)')}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    disabled={!pExpiryDate}
+                    value={pExpiryAlertDays}
+                    onChange={(e) => setPExpiryAlertDays(e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg border border-slate-200 text-xs font-mono bg-white disabled:bg-slate-100"
                   />
                 </div>
               </div>

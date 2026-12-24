@@ -97,6 +97,8 @@ interface PosTerminalViewProps {
     sale?: PosSale;
     queued?: boolean;
     promoSpinToken?: { promoCode: string; tokenAmountTzs: number } | null;
+    autoReceiptQueued?: boolean;
+    autoReceiptChannel?: string | null;
   }>;
   onCancelHeldTicket: (saleId: string, reason: string) => Promise<{ ok: boolean; error?: string }>;
   onRefundSale: (
@@ -974,14 +976,22 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
       setReceiptCustomerPhone(matchedCust?.phone || cleanWalkInPhone || '');
       setReceiptCustomerEmail(matchedCust?.email || '');
       setReceiptPromoToken(res.promoSpinToken ?? null);
-      setReceiptSendNotice(null);
+      const autoNotice = res.autoReceiptQueued
+        ? `Risiti imetumwa/kuwekwa foleni kiotomatiki (${res.autoReceiptChannel || 'WHATSAPP'}).`
+        : null;
+      setReceiptSendNotice(
+        autoNotice ? { type: 'ok', text: autoNotice } : null
+      );
       setReceiptModalSale(res.sale);
       const promoNotice = res.promoSpinToken
         ? ` | Promo Spin Token: ${res.promoSpinToken.promoCode} (${formatTzs(res.promoSpinToken.tokenAmountTzs)})`
         : '';
+      const autoTail = res.autoReceiptQueued
+        ? ` · Auto-Receipt (${res.autoReceiptChannel || 'WHATSAPP'})`
+        : '';
       setFeedback({
         type: 'ok',
-        text: `Receipt ${res.sale.receiptNumber} completed (${formatTzs(res.sale.totalTzs)}).${promoNotice}`,
+        text: `Receipt ${res.sale.receiptNumber} completed (${formatTzs(res.sale.totalTzs)}).${promoNotice}${autoTail}`,
       });
     }
   };

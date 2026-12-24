@@ -31,8 +31,10 @@ import type {
 import { getDefaultPermissionsForRole } from '../data/businessDemoData.ts';
 import {
   appendMoneyAuditDirect,
+  enqueueOutboxMessage,
   findStoredUserById,
   getBusinessState,
+  getMessagingSettingsRow,
   getStoredUsers,
   issuePromoSpinToken,
   saveBusinessState,
@@ -40,6 +42,7 @@ import {
   withDbTransaction,
 } from '../db/sqliteStore.ts';
 import { revokeAllUserSessions } from './authSecurity.ts';
+import { dispatchOutboxItem } from './hotspotAndMessagingRoutes.ts';
 import type { BusinessPermissionSet, UserAccount, UserRole } from '../types.ts';
 import { containsSensitiveSecretPattern, formatTzs } from '../utils/formatters.ts';
 
@@ -57,6 +60,19 @@ function makeId(prefix: string): string {
 
 function normCode(val: unknown): string {
   return asStr(val).trim().toUpperCase().replace(/\s+/g, '');
+}
+
+function normalizeOptionalIsoDate(val: unknown): string | null {
+  const s = asStr(val).trim().slice(0, 10);
+  if (!s) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    throw { status: 400, message: 'Tarehe lazima iwe katika muundo wa YYYY-MM-DD.' };
+  }
+  const ts = Date.parse(`${s}T00:00:00Z`);
+  if (!Number.isFinite(ts)) {
+    throw { status: 400, message: 'Tarehe iliyoingizwa si sahihi.' };
+  }
+  return s;
 }
 
 const BIZ_PERMISSION_KEYS: Array<keyof BusinessPermissionSet> = [
@@ -1628,6 +1644,12 @@ export function registerBusinessRoutes(
         if (!Number.isFinite(rawTax) || rawTax < 0 || rawTax > 30) {
           throw { status: 400, message: 'Product tax rate must be 0%–30%.' };
         }
+        const expiryDate = normalizeOptionalIsoDate(body.expiryDate);
+        const rawExpiryAlert = Number(body.expiryAlertDays ?? 30);
+        const expiryAlertDays =
+          Number.isFinite(rawExpiryAlert) && rawExpiryAlert >= 1 && rawExpiryAlert <= 365
+            ? Math.round(rawExpiryAlert)
+            : 30;
         const now = new Date().toISOString();
         const prod: Product = {
           id: makeId('prd'),
@@ -1649,6 +1671,8 @@ export function registerBusinessRoutes(
           trackStock: body.trackStock ?? true,
           minStockLevel: Math.round(rawMinStock),
           preferredSupplierId: body.preferredSupplierId || null,
+          expiryDate,
+          expiryAlertDays,
           archived: false,
           createdAt: now,
           updatedAt: now,
@@ -1778,6 +1802,16 @@ export function registerBusinessRoutes(
           prod.taxRatePct = v;
         }
         if (typeof body.trackStock === 'boolean') prod.trackStock = body.trackStock;
+        if (body.expiryDate !== undefined) {
+          prod.expiryDate = normalizeOptionalIsoDate(body.expiryDate);
+        }
+        if (body.expiryAlertDays !== undefined) {
+          const d = Number(body.expiryAlertDays);
+          if (!Number.isFinite(d) || d < 1 || d > 365) {
+            throw { status: 400, message: 'Expiry alert days must be 1–365.' };
+          }
+          prod.expiryAlertDays = Math.round(d);
+        }
         if (typeof body.archived === 'boolean') prod.archived = body.archived;
         if (Array.isArray(body.variants)) {
           prod.variants = sanitizeProductVariants(
@@ -2130,6 +2164,8 @@ export function registerBusinessRoutes(
 
           const price = Math.round(rawPrice);
           const cost = Math.round(rawCost);
+          const rawExpStr = asStr((r as { expiryDate?: unknown }).expiryDate).trim().slice(0, 10);
+          const safeExpiry = /^\d{4}-\d{2}-\d{2}$/.test(rawExpStr) ? rawExpStr : null;
           const prod: Product = {
             id: makeId('prd'),
             businessId,
@@ -2150,6 +2186,8 @@ export function registerBusinessRoutes(
             trackStock: true,
             minStockLevel: Math.round(rawMin),
             preferredSupplierId: null,
+            expiryDate: safeExpiry,
+            expiryAlertDays: 30,
             archived: false,
             createdAt: now,
             updatedAt: now,
@@ -3644,6 +3682,15 @@ Return STRICTLY valid JSON conforming to the schema.`;
     const canAuthorizeCredit =
       user.role === 'OWNER' || user.role === 'BUSINESS_MANAGER' || user.role === 'MANAGER';
 
+    let creditDueDate: string | null = null;
+    try {
+      creditDueDate = normalizeOptionalIsoDate(body.creditDueDate);
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Invalid credit due date.' });
+      return;
+    }
+
     const customer = withDbTransaction(() => {
       const state = getBusinessState();
       const created: Customer = {
@@ -3659,6 +3706,8 @@ Return STRICTLY valid JSON conforming to the schema.`;
         allowCreditSales: canAuthorizeCredit ? Boolean(body.allowCreditSales) : false,
         creditLimitTzs: canAuthorizeCredit ? Math.round(rawLimit) : 0,
         creditBalanceTzs: 0,
+        creditDueDate: canAuthorizeCredit && body.allowCreditSales ? creditDueDate : null,
+        lastCreditReminderAt: null,
         discountPct: rawDisc,
         createdAt: new Date().toISOString(),
       };
@@ -3682,6 +3731,70 @@ Return STRICTLY valid JSON conforming to the schema.`;
     res.status(201).json({ customer });
   });
 
+  app.patch('/api/business/customers/:id', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageCustomers')) {
+      res.status(403).json({ error: 'Permission denied: cannot edit customers.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Partial<Customer>;
+    const canAuthorizeCredit =
+      user.role === 'OWNER' || user.role === 'BUSINESS_MANAGER' || user.role === 'MANAGER';
+    try {
+      const customer = withDbTransaction(() => {
+        const state = getBusinessState();
+        const found = state.customers.find((c) => c.id === req.params.id);
+        if (!found) throw { status: 404, message: 'Customer not found.' };
+        if (!canAccessBusiness(user, found.businessId)) {
+          throw { status: 403, message: 'Cross-business customer access denied.' };
+        }
+        if (typeof body.name === 'string' && body.name.trim()) found.name = body.name.trim();
+        if (typeof body.phone === 'string') found.phone = body.phone.trim();
+        if (typeof body.email === 'string') found.email = body.email.trim();
+        if (typeof body.notes === 'string') found.notes = body.notes.trim();
+        if (body.discountPct !== undefined) {
+          const d = Number(body.discountPct);
+          if (!Number.isFinite(d) || d < 0 || d > 50) {
+            throw { status: 400, message: 'Discount must be 0%–50%.' };
+          }
+          found.discountPct = d;
+        }
+        if (body.creditDueDate !== undefined) {
+          found.creditDueDate = normalizeOptionalIsoDate(body.creditDueDate);
+        }
+        if (canAuthorizeCredit) {
+          if (typeof body.allowCreditSales === 'boolean') {
+            found.allowCreditSales = body.allowCreditSales;
+          }
+          if (body.creditLimitTzs !== undefined) {
+            const lim = Number(body.creditLimitTzs);
+            if (!Number.isFinite(lim) || lim < 0) {
+              throw { status: 400, message: 'Credit limit must be >= 0.' };
+            }
+            found.creditLimitTzs = Math.round(lim);
+          }
+        }
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: found.businessId,
+          branchId: user.branchId || 'ALL',
+          deviceId: user.deviceId,
+          action: 'CUSTOMER_UPDATED',
+          summary: `Updated customer ${found.name}${found.creditDueDate ? ` (Due: ${found.creditDueDate})` : ''}`,
+          severity: 'INFO',
+        });
+        saveBusinessState(state);
+        return found;
+      });
+      res.json({ customer });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Could not update customer.' });
+    }
+  });
+
   app.post('/api/business/customers/:id/credit-repay', requireAuth, (req: AuthedBizRequest, res) => {
     const user = req.authUser!;
     if (!hasBizPerm(user, 'canManageCustomers')) {
@@ -3694,20 +3807,198 @@ Return STRICTLY valid JSON conforming to the schema.`;
       return;
     }
     try {
-      const customer = withDbTransaction(() => {
+      const { customer, businessName } = withDbTransaction(() => {
         const state = getBusinessState();
         const found = state.customers.find((c) => c.id === req.params.id);
         if (!found) throw { status: 404, message: 'Customer not found.' };
         if (!canAccessBusiness(user, found.businessId)) throw { status: 403, message: 'Cross-business access denied.' };
+        const bizName = state.businesses.find((b) => b.id === found.businessId)?.name || 'AVALON';
         found.creditBalanceTzs = Math.max(0, found.creditBalanceTzs - amountTzs);
+        if (found.creditBalanceTzs === 0) {
+          found.creditDueDate = null;
+        }
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: found.businessId,
+          branchId: user.branchId || 'ALL',
+          deviceId: user.deviceId,
+          action: 'CUSTOMER_CREDIT_REPAID',
+          summary: `Credit repayment ${formatTzs(amountTzs)} by ${found.name} (Remaining: ${formatTzs(found.creditBalanceTzs)})`,
+          severity: 'INFO',
+        });
         saveBusinessState(state);
-        return found;
+        return { customer: found, businessName: bizName };
       });
+
+      const settings = getMessagingSettingsRow();
+      if (settings.autoSendPosReceiptEnabled && customer.phone && customer.phone.replace(/\D+/g, '').length >= 9) {
+        const ch = settings.autoReceiptChannel === 'SMS' ? 'SMS' : 'WHATSAPP';
+        const msgText = `Asante ${customer.name}! Malipo yako ya mkopo wa ${formatTzs(amountTzs)} katika ${businessName} yamepokelewa. Salio lililobaki: ${formatTzs(customer.creditBalanceTzs)}.`;
+        void (async () => {
+          const queued = enqueueOutboxMessage({
+            channel: ch,
+            recipient: customer.phone,
+            subject: `Risiti ya Malipo ya Deni · ${businessName}`,
+            body: msgText,
+            relatedEntityType: 'CUSTOMER_CREDIT_REPAY',
+            relatedEntityId: customer.id,
+            messageKind: 'RECEIPT',
+            branchId: user.branchId || null,
+            createdByUserId: user.id,
+            createdByName: user.name,
+          });
+          await dispatchOutboxItem(queued);
+        })().catch(() => {});
+      }
+
       res.json({ customer });
     } catch (err: unknown) {
       const e = err as { status?: number; message?: string };
       res.status(e.status || 400).json({ error: e.message || 'Credit repayment failed.' });
     }
+  });
+
+  app.post('/api/business/customers/:id/credit-reminder', requireAuth, async (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageCustomers')) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      channel?: unknown;
+      customMessage?: unknown;
+    };
+    const chRaw = asStr(body.channel).trim().toUpperCase();
+    const channel: 'WHATSAPP' | 'SMS' = chRaw === 'SMS' ? 'SMS' : 'WHATSAPP';
+    try {
+      const { customer, businessName } = withDbTransaction(() => {
+        const state = getBusinessState();
+        const found = state.customers.find((c) => c.id === req.params.id);
+        if (!found) throw { status: 404, message: 'Customer not found.' };
+        if (!canAccessBusiness(user, found.businessId)) throw { status: 403, message: 'Cross-business access denied.' };
+        if (found.creditBalanceTzs <= 0) throw { status: 400, message: 'Mteja huyu hana deni linalodaiwa.' };
+        if (!found.phone || found.phone.replace(/\D+/g, '').length < 9) {
+          throw { status: 400, message: 'Mteja hana namba sahihi ya simu.' };
+        }
+        const bizName = state.businesses.find((b) => b.id === found.businessId)?.name || 'AVALON';
+        found.lastCreditReminderAt = new Date().toISOString();
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: found.businessId,
+          branchId: user.branchId || 'ALL',
+          deviceId: user.deviceId,
+          action: 'CUSTOMER_CREDIT_REMINDER_SENT',
+          summary: `Sent ${channel} debt reminder to ${found.name} (${formatTzs(found.creditBalanceTzs)})`,
+          severity: 'INFO',
+        });
+        saveBusinessState(state);
+        return { customer: found, businessName: bizName };
+      });
+
+      const settings = getMessagingSettingsRow();
+      const dueNote = customer.creditDueDate ? ` (ahadi: ${customer.creditDueDate})` : '';
+      const text =
+        asStr(body.customMessage).trim() ||
+        `Habari ${customer.name}, huu ni ukumbusho wa kirafiki kutoka ${businessName}: una salio la deni la ${formatTzs(customer.creditBalanceTzs)}${dueNote}. Tafadhali wasiliana nasi kupitia ${settings.businessPhone} kukamilisha malipo. Asante!`;
+      const queued = enqueueOutboxMessage({
+        channel,
+        recipient: customer.phone,
+        subject: `Ukumbusho wa Deni · ${businessName}`,
+        body: text,
+        relatedEntityType: 'CUSTOMER_CREDIT',
+        relatedEntityId: customer.id,
+        messageKind: 'GENERAL',
+        branchId: user.branchId || null,
+        createdByUserId: user.id,
+        createdByName: user.name,
+      });
+      const dispatched = await dispatchOutboxItem(queued);
+      res.json({ ok: true, customer, message: dispatched });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Could not send credit reminder.' });
+    }
+  });
+
+  app.post('/api/business/customers/credit-reminders/bulk', requireAuth, async (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER' && user.role !== 'BUSINESS_MANAGER' && user.role !== 'MANAGER') {
+      res.status(403).json({ error: 'Only Owner or Manager can send bulk debt reminders.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      businessId?: unknown;
+      channel?: unknown;
+      overdueOnly?: unknown;
+    };
+    const businessId = user.role === 'OWNER' ? asStr(body.businessId).trim() : user.businessId || '';
+    if (!businessId || !canAccessBusiness(user, businessId)) {
+      res.status(403).json({ error: 'Business access denied.' });
+      return;
+    }
+    const chRaw = asStr(body.channel).trim().toUpperCase();
+    const channel: 'WHATSAPP' | 'SMS' = chRaw === 'SMS' ? 'SMS' : 'WHATSAPP';
+    const overdueOnly = body.overdueOnly !== false;
+    const todayEat = new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const settings = getMessagingSettingsRow();
+
+    const targets = withDbTransaction(() => {
+      const state = getBusinessState();
+      const bizName = state.businesses.find((b) => b.id === businessId)?.name || 'AVALON';
+      const nowIso = new Date().toISOString();
+      const picked: Array<{ customer: Customer; bizName: string }> = [];
+      for (const c of state.customers) {
+        if (c.businessId !== businessId || c.creditBalanceTzs <= 0) continue;
+        if (!c.phone || c.phone.replace(/\D+/g, '').length < 9) continue;
+        if (overdueOnly && (!c.creditDueDate || c.creditDueDate > todayEat)) continue;
+        if (picked.length >= 25) break;
+        c.lastCreditReminderAt = nowIso;
+        picked.push({ customer: { ...c }, bizName });
+      }
+      if (picked.length > 0) {
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId,
+          branchId: user.branchId || 'ALL',
+          deviceId: user.deviceId,
+          action: 'CUSTOMER_CREDIT_REMINDER_SENT',
+          summary: `Sent bulk ${channel} debt reminders to ${picked.length} customer(s)`,
+          severity: 'INFO',
+        });
+        saveBusinessState(state);
+      }
+      return picked;
+    });
+
+    let sentCount = 0;
+    for (const item of targets) {
+      const dueNote = item.customer.creditDueDate ? ` (ahadi: ${item.customer.creditDueDate})` : '';
+      const text = `Habari ${item.customer.name}, ukumbusho kutoka ${item.bizName}: deni lako ni ${formatTzs(item.customer.creditBalanceTzs)}${dueNote}. Wasiliana nasi ${settings.businessPhone} kukamilisha malipo. Asante!`;
+      const queued = enqueueOutboxMessage({
+        channel,
+        recipient: item.customer.phone,
+        subject: `Ukumbusho wa Deni · ${item.bizName}`,
+        body: text,
+        relatedEntityType: 'CUSTOMER_CREDIT',
+        relatedEntityId: item.customer.id,
+        messageKind: 'GENERAL',
+        branchId: user.branchId || null,
+        createdByUserId: user.id,
+        createdByName: user.name,
+      });
+      const dispatched = await dispatchOutboxItem(queued);
+      if (dispatched.status === 'SENT' || dispatched.status === 'QUEUED') {
+        sentCount += 1;
+      }
+    }
+
+    res.json({ ok: true, count: targets.length, dispatchedCount: sentCount });
   });
 
   // 12. POS Cash Shifts (Strictly separated from Money Services vault/floats!)
@@ -4425,7 +4716,9 @@ Return STRICTLY valid JSON conforming to the schema.`;
           (result.sale.customerId
             ? state.customers.find((c) => c.id === result.sale.customerId)?.phone || ''
             : '');
-        return { ok: true as const, sale: result.sale, customerPhone: custPhone };
+        const bizName = state.businesses.find((b) => b.id === businessId)?.name || 'AVALON';
+        const branchName = state.branches.find((b) => b.id === branchId)?.name || '';
+        return { ok: true as const, sale: result.sale, customerPhone: custPhone, bizName, branchName };
       });
       if (!outcome.ok) {
         res.status(outcome.status).json({ error: outcome.error });
@@ -4457,7 +4750,71 @@ Return STRICTLY valid JSON conforming to the schema.`;
         });
       }
 
-      res.status(201).json({ sale: outcome.sale, promoSpinToken });
+      const msgSettings = getMessagingSettingsRow();
+      const autoReceiptWillSend = Boolean(
+        outcome.sale.status === 'COMPLETED' &&
+          outcome.customerPhone &&
+          outcome.customerPhone.replace(/\D+/g, '').length >= 9 &&
+          msgSettings.autoSendPosReceiptEnabled
+      );
+
+      res.status(201).json({
+        sale: outcome.sale,
+        promoSpinToken,
+        autoReceiptQueued: autoReceiptWillSend,
+        autoReceiptChannel: autoReceiptWillSend ? msgSettings.autoReceiptChannel : null,
+      });
+
+      if (autoReceiptWillSend) {
+        const s = outcome.sale;
+        const phone = outcome.customerPhone;
+        const channels: Array<'WHATSAPP' | 'SMS'> =
+          msgSettings.autoReceiptChannel === 'BOTH'
+            ? ['WHATSAPP', 'SMS']
+            : msgSettings.autoReceiptChannel === 'SMS'
+            ? ['SMS']
+            : ['WHATSAPP'];
+        const itemSummary = s.items
+          .slice(0, 8)
+          .map((i) => `- ${i.productName} x${i.quantity}: ${formatTzs(i.lineTotalTzs)}`)
+          .join('\n');
+        const receiptBody = [
+          `RISITI YA AVALON · ${outcome.bizName}${outcome.branchName ? ` (${outcome.branchName})` : ''}`,
+          `Risiti: ${s.receiptNumber}`,
+          itemSummary,
+          s.items.length > 8 ? `...na bidhaa nyingine ${s.items.length - 8}` : '',
+          `Jumla: ${formatTzs(s.totalTzs)}`,
+          promoSpinToken
+            ? `Zawadi ya Spin: Tumia kodi ${promoSpinToken.promoCode} (thamani ${formatTzs(promoSpinToken.tokenAmountTzs)})`
+            : '',
+          msgSettings.autoThankYouEnabled
+            ? msgSettings.thankYouTemplate
+                .replace(/\{customer\}/gi, s.customerName || 'Mteja Mpendwa')
+                .replace(/\{ref\}/gi, s.receiptNumber)
+                .replace(/\{amount\}/gi, formatTzs(s.totalTzs))
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        void (async () => {
+          for (const ch of channels) {
+            const queued = enqueueOutboxMessage({
+              channel: ch,
+              recipient: phone,
+              subject: `Risiti ${s.receiptNumber} · ${outcome.bizName}`,
+              body: receiptBody,
+              relatedEntityType: 'POS_SALE',
+              relatedEntityId: s.id,
+              messageKind: 'RECEIPT',
+              branchId: branchId || null,
+              createdByUserId: user.id,
+              createdByName: user.name,
+            });
+            await dispatchOutboxItem(queued);
+          }
+        })().catch(() => {});
+      }
     } catch (err: unknown) {
       const e = err as { status?: number; message?: string };
       res.status(e.status || 400).json({ error: e.message || 'POS sale failed.' });
