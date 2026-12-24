@@ -6,6 +6,8 @@ import {
   ClipboardCheck,
   History,
   Package,
+  ScanBarcode,
+  Search,
   Sliders,
   Truck,
   X,
@@ -19,6 +21,7 @@ import type {
 import type { UserAccount } from '../../types.ts';
 import { formatDateTime, formatTzs } from '../../utils/formatters.ts';
 import { useLanguage } from '../../i18n.tsx';
+import { CameraBarcodeModal } from './CameraBarcodeModal.tsx';
 
 interface InventoryControlViewProps {
   user: UserAccount;
@@ -90,6 +93,8 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
 
   const [tab, setTab] = useState<'STOCK' | 'COUNTS' | 'TRANSFERS' | 'MOVEMENTS'>('STOCK');
   const [stockFilter, setStockFilter] = useState<'ALL' | 'LOW' | 'OUT' | 'EXPIRING'>('ALL');
+  const [stockSearch, setStockSearch] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -135,6 +140,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
       variantId: string | null;
       name: string;
       sku: string;
+      barcode: string;
       uom: string;
       costTzs: number;
       priceTzs: number;
@@ -177,6 +183,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
             variantId: v.id,
             name: `${p.name} · ${v.name}`,
             sku: v.sku,
+            barcode: v.barcode || p.barcode || '',
             uom: p.unitOfMeasure,
             costTzs: v.costTzs,
             priceTzs: v.priceTzs,
@@ -198,6 +205,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
           variantId: null,
           name: p.name,
           sku: p.sku,
+          barcode: p.barcode || '',
           uom: p.unitOfMeasure,
           costTzs: p.purchaseCostTzs,
           priceTzs: p.sellingPriceTzs,
@@ -211,17 +219,24 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
   }, [state.products, state.inventory, business.id, effectiveBranchId]);
 
   const filteredStockRows = useMemo(() => {
-    if (stockFilter === 'OUT') return stockRows.filter((r) => r.qty <= 0);
-    if (stockFilter === 'LOW') {
-      return stockRows.filter((r) => r.qty > 0 && r.qty <= r.minStock);
-    }
-    if (stockFilter === 'EXPIRING') {
-      return stockRows.filter(
-        (r) => r.expiryStatus === 'EXPIRING' || r.expiryStatus === 'EXPIRED'
-      );
-    }
-    return stockRows;
-  }, [stockRows, stockFilter]);
+    const q = stockSearch.trim().toLowerCase();
+    return stockRows.filter((r) => {
+      if (stockFilter === 'OUT' && r.qty > 0) return false;
+      if (stockFilter === 'LOW' && (r.qty <= 0 || r.qty > r.minStock)) return false;
+      if (stockFilter === 'EXPIRING' && r.expiryStatus !== 'EXPIRING' && r.expiryStatus !== 'EXPIRED') {
+        return false;
+      }
+      if (
+        q &&
+        !r.name.toLowerCase().includes(q) &&
+        !r.sku.toLowerCase().includes(q) &&
+        !r.barcode.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [stockRows, stockFilter, stockSearch]);
 
   const valuation = useMemo(() => {
     let costValue = 0;
@@ -548,6 +563,27 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
                 {business.allowNegativeStock ? t('Inaruhusiwa', 'Allowed') : t('Imezuiwa', 'Blocked')}
               </strong>
             </span>
+          </div>
+
+          <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/60 flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={stockSearch}
+                onChange={(e) => setStockSearch(e.target.value)}
+                placeholder={t('Tafuta bidhaa, SKU, au barcode...', 'Search item, SKU, or barcode...')}
+                className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 bg-white text-xs"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setScannerOpen(true)}
+              className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-royal-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <ScanBarcode className="w-4 h-4" />
+              <span>{t('Skana Barcode', 'Scan Barcode')}</span>
+            </button>
           </div>
 
           <div className="overflow-x-auto">
@@ -1110,6 +1146,25 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
           </form>
         </div>
       )}
+
+      <CameraBarcodeModal
+        open={scannerOpen}
+        title={t('Skana Barcode Kwenye Stoo', 'Scan Stock Barcode')}
+        onDetected={(code) => {
+          setStockSearch(code);
+          const clean = code.trim().toLowerCase();
+          const matched = stockRows.find(
+            (r) => r.barcode.toLowerCase() === clean || r.sku.toLowerCase() === clean
+          );
+          if (matched) {
+            setFeedback({
+              type: 'ok',
+              text: `${matched.name} · ${t('Iliyopo:', 'On hand:')} ${matched.qty} ${matched.uom}`,
+            });
+          }
+        }}
+        onClose={() => setScannerOpen(false)}
+      />
     </div>
   );
 };

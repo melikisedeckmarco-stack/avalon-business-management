@@ -12,6 +12,7 @@ import {
   PackagePlus,
   RefreshCw,
   RotateCcw,
+  ScanBarcode,
   Search,
   ShieldCheck,
   Sparkles,
@@ -33,6 +34,7 @@ import { formatTzs } from '../../utils/formatters.ts';
 import { exportGenericCsv } from '../../utils/storage.ts';
 import { SuccessNoticeBanner } from '../SuccessNoticeBanner';
 import { ConfirmDeleteModal } from '../ConfirmDeleteModal';
+import { CameraBarcodeModal } from './CameraBarcodeModal.tsx';
 
 interface ProductsCatalogViewProps {
   user: UserAccount;
@@ -167,6 +169,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   const [isAiGeneratingCatalog, setIsAiGeneratingCatalog] = useState(false);
   const [showAiModal, setShowAiModal] = useState(false);
   const [aiTopic, setAiTopic] = useState('');
+  const [scannerMode, setScannerMode] = useState<'SEARCH' | 'FORM' | null>(null);
 
   const handleAiAutoCatalogSubmit = async (customTopic?: string) => {
     if (!onAiAutoCatalog) return;
@@ -834,15 +837,26 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
       {/* Search, Category Filter & Bulk Bar */}
       <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
         <div className="flex flex-col md:flex-row gap-3">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search product name, SKU, or barcode..."
-              className="w-full h-11 pl-10 pr-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-royal-700"
-            />
+          <div className="flex flex-1 gap-2">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search product name, SKU, or barcode..."
+                className="w-full h-11 pl-10 pr-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-royal-700"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setScannerMode('SEARCH')}
+              className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-royal-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+              title={t('Skana barcode kutafuta bidhaa', 'Scan barcode to search')}
+            >
+              <ScanBarcode className="w-4 h-4" />
+              <span>{t('Skana', 'Scan')}</span>
+            </button>
           </div>
           <select
             aria-label="Filter by category"
@@ -1317,9 +1331,19 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Barcode (EAN / UPC / Custom)
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Barcode (EAN / UPC / Custom)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setScannerMode('FORM')}
+                    className="text-[11px] text-royal-700 hover:text-royal-900 font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <ScanBarcode className="w-3.5 h-3.5" />
+                    <span>{t('Skana kwa Kamera', 'Camera Scan')}</span>
+                  </button>
+                </div>
                 <input
                   type="text"
                   value={pBarcode}
@@ -2278,6 +2302,24 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
         isDeleting={isDeletingProduct}
         onCancel={() => setConfirmBulkDeleteOpen(false)}
         onConfirm={() => void handleBulkDeleteProductsConfirm()}
+      />
+
+      <CameraBarcodeModal
+        open={scannerMode !== null}
+        title={
+          scannerMode === 'FORM'
+            ? t('Skana Barcode ya Bidhaa', 'Scan Product Barcode')
+            : t('Tafuta Bidhaa kwa Barcode', 'Scan Barcode to Search')
+        }
+        onDetected={(code) => {
+          if (scannerMode === 'FORM') {
+            setPBarcode(code);
+            if (!pSku.trim()) setPSku(code.toUpperCase());
+          } else {
+            setSearch(code);
+          }
+        }}
+        onClose={() => setScannerMode(null)}
       />
     </div>
   );

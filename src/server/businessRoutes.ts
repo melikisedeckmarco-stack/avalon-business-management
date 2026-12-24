@@ -3812,6 +3812,8 @@ Return STRICTLY valid JSON conforming to the schema.`;
       method?: unknown;
       reference?: unknown;
       notes?: unknown;
+      branchId?: unknown;
+      shiftId?: unknown;
     };
     const amountTzs = Math.round(Number(body.amountTzs));
     if (!Number.isFinite(amountTzs) || amountTzs <= 0) {
@@ -3823,9 +3825,11 @@ Return STRICTLY valid JSON conforming to the schema.`;
       rawMethod === 'BANK' || rawMethod === 'MOBILE_MONEY' ? rawMethod : 'CASH';
     const reference = asStr(body.reference).trim();
     const notes = asStr(body.notes).trim();
+    const requestedBranchId = asStr(body.branchId).trim();
+    const requestedShiftId = asStr(body.shiftId).trim();
 
     try {
-      const { customer, repayment, businessName } = withDbTransaction(() => {
+      const { customer, repayment, businessName, linkedShiftId, linkedShiftUpdated } = withDbTransaction(() => {
         const state = getBusinessState();
         const found = state.customers.find((c) => c.id === req.params.id);
         if (!found) throw { status: 404, message: 'Customer not found.' };
@@ -3842,6 +3846,7 @@ Return STRICTLY valid JSON conforming to the schema.`;
         if (paidInFull) {
           found.creditDueDate = null;
         }
+        const nowIso = new Date().toISOString();
         const repaymentRecord: CustomerCreditRepayment = {
           id: `crep-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
           businessId: found.businessId,
@@ -3856,9 +3861,56 @@ Return STRICTLY valid JSON conforming to the schema.`;
           paidInFull,
           recordedByUserId: user.id,
           recordedByName: user.name,
-          createdAt: new Date().toISOString(),
+          createdAt: nowIso,
         };
         state.creditRepayments = [repaymentRecord, ...(state.creditRepayments || [])].slice(0, 500);
+
+        let updatedShiftId: string | null = null;
+        if (method === 'CASH') {
+          const openBizShifts = state.shifts.filter(
+            (s) => s.businessId === found.businessId && s.status === 'OPEN'
+          );
+          let targetShift = requestedShiftId
+            ? openBizShifts.find((s) => s.id === requestedShiftId)
+            : undefined;
+          if (!targetShift && requestedBranchId && requestedBranchId !== 'ALL') {
+            targetShift =
+              openBizShifts.find(
+                (s) => s.branchId === requestedBranchId && s.openedByUserId === user.id
+              ) || openBizShifts.find((s) => s.branchId === requestedBranchId);
+          }
+          if (!targetShift && user.branchId && user.branchId !== 'ALL') {
+            targetShift =
+              openBizShifts.find(
+                (s) => s.branchId === user.branchId && s.openedByUserId === user.id
+              ) || openBizShifts.find((s) => s.branchId === user.branchId);
+          }
+          if (!targetShift) {
+            targetShift =
+              openBizShifts.find((s) => s.openedByUserId === user.id) ||
+              (openBizShifts.length === 1 ? openBizShifts[0] : undefined);
+          }
+
+          if (targetShift) {
+            targetShift.movements.unshift({
+              id: makeId('smv'),
+              type: 'CASH_IN',
+              amountTzs: appliedAmountTzs,
+              reason: `Malipo ya Deni: ${found.name}${paidInFull ? ' (Kamili)' : ''}`,
+              recordedByName: user.name,
+              createdAt: nowIso,
+            });
+            targetShift.cashInTotalTzs += appliedAmountTzs;
+            targetShift.expectedCashTzs =
+              targetShift.openingCashTzs +
+              targetShift.cashInTotalTzs -
+              targetShift.cashOutTotalTzs +
+              targetShift.cashSalesTzs -
+              targetShift.cashRefundsTzs;
+            updatedShiftId = targetShift.id;
+          }
+        }
+
         appendBizAudit(state, {
           userId: user.id,
           userName: user.name,
@@ -3867,11 +3919,17 @@ Return STRICTLY valid JSON conforming to the schema.`;
           branchId: user.branchId || 'ALL',
           deviceId: user.deviceId,
           action: 'CUSTOMER_CREDIT_REPAID',
-          summary: `Credit repayment ${formatTzs(appliedAmountTzs)} (${method}${reference ? ` · ${reference}` : ''}) by ${found.name} — ${paidInFull ? 'PAID IN FULL' : `Remaining: ${formatTzs(balanceAfterTzs)}`}`,
+          summary: `Credit repayment ${formatTzs(appliedAmountTzs)} (${method}${reference ? ` · ${reference}` : ''}) by ${found.name} — ${paidInFull ? 'PAID IN FULL' : `Remaining: ${formatTzs(balanceAfterTzs)}`}${updatedShiftId ? ' · Synced to POS cash drawer' : ''}`,
           severity: 'INFO',
         });
         saveBusinessState(state);
-        return { customer: found, repayment: repaymentRecord, businessName: bizName };
+        return {
+          customer: found,
+          repayment: repaymentRecord,
+          businessName: bizName,
+          linkedShiftId: updatedShiftId,
+          linkedShiftUpdated: Boolean(updatedShiftId),
+        };
       });
 
       const settings = getMessagingSettingsRow();
@@ -3898,7 +3956,13 @@ Return STRICTLY valid JSON conforming to the schema.`;
         })().catch(() => {});
       }
 
-      res.json({ customer, repayment, paidInFull: repayment.paidInFull });
+      res.json({
+        customer,
+        repayment,
+        paidInFull: repayment.paidInFull,
+        linkedShiftId,
+        linkedShiftUpdated,
+      });
     } catch (err: unknown) {
       const e = err as { status?: number; message?: string };
       res.status(e.status || 400).json({ error: e.message || 'Credit repayment failed.' });

@@ -34,6 +34,7 @@ type ReportTab =
   | 'TAX_REFUNDS'
   | 'PROFIT_COGS'
   | 'INVENTORY'
+  | 'STOCK_VELOCITY'
   | 'OPERATIONS';
 
 export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
@@ -68,6 +69,7 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
   }, [bizRepUiKey, reportTab]);
   const [preset, setPreset] = useState<'TODAY' | '7D' | '30D' | 'ALL' | 'CUSTOM'>('30D');
   const [profitGranularity, setProfitGranularity] = useState<'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY'>('DAILY');
+  const [velocityFilter, setVelocityFilter] = useState<'ALL' | 'FAST' | 'SLOW_30' | 'DEAD_60'>('ALL');
   const [sendingZReport, setSendingZReport] = useState(false);
   const [zReportNotice, setZReportNotice] = useState<{
     type: 'ok' | 'err';
@@ -326,6 +328,128 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
     return [...map.values()].sort((a, b) => b.totalTzs - a.totalTzs);
   }, [salesInScope]);
 
+  // Fast-Moving vs Slow-Moving / Dead Stock (30 & 60 days)
+  const stockVelocityRows = useMemo(() => {
+    const nowMs = Date.now();
+    const cut30Ms = nowMs - 30 * 86_400_000;
+    const cut60Ms = nowMs - 60 * 86_400_000;
+
+    const invByProduct = new Map<string, number>();
+    for (const inv of state.inventory) {
+      if (inv.businessId !== business.id) continue;
+      if (selectedBranchId !== 'ALL' && inv.branchId !== selectedBranchId) continue;
+      invByProduct.set(
+        inv.productId,
+        (invByProduct.get(inv.productId) || 0) + Number(inv.quantityOnHand || 0)
+      );
+    }
+
+    const salesStats = new Map<
+      string,
+      { sold30d: number; sold60d: number; rev30d: number; cogs30d: number; lastSaleMs: number | null }
+    >();
+    for (const s of allSalesInScope) {
+      const ts = Date.parse(s.completedAt || s.createdAt);
+      if (!Number.isFinite(ts)) continue;
+      for (const li of s.items) {
+        const netQty = Math.max(0, li.quantity - li.refundedQty);
+        if (netQty <= 0) continue;
+        const prev = salesStats.get(li.productId) || {
+          sold30d: 0,
+          sold60d: 0,
+          rev30d: 0,
+          cogs30d: 0,
+          lastSaleMs: null,
+        };
+        if (prev.lastSaleMs === null || ts > prev.lastSaleMs) {
+          prev.lastSaleMs = ts;
+        }
+        if (ts >= cut60Ms) {
+          prev.sold60d += netQty;
+        }
+        if (ts >= cut30Ms) {
+          prev.sold30d += netQty;
+          prev.rev30d += Math.round((li.lineTotalTzs / li.quantity) * netQty);
+          prev.cogs30d += Math.round(li.unitCostTzs * netQty);
+        }
+        salesStats.set(li.productId, prev);
+      }
+    }
+
+    return state.products
+      .filter((p) => p.businessId === business.id && !p.archived)
+      .map((p) => {
+        const onHandQty = invByProduct.get(p.id) || 0;
+        const st = salesStats.get(p.id) || {
+          sold30d: 0,
+          sold60d: 0,
+          rev30d: 0,
+          cogs30d: 0,
+          lastSaleMs: null,
+        };
+        const profit30d = st.rev30d - st.cogs30d;
+        const lockedCapitalTzs = Math.round(Math.max(0, onHandQty) * p.purchaseCostTzs);
+        const daysSinceLastSale =
+          st.lastSaleMs !== null ? Math.max(0, Math.floor((nowMs - st.lastSaleMs) / 86_400_000)) : null;
+
+        let velocityStatus: 'FAST' | 'NORMAL' | 'SLOW_30' | 'DEAD_60' = 'NORMAL';
+        if (st.sold30d >= 5) {
+          velocityStatus = 'FAST';
+        } else if (onHandQty > 0 && st.sold60d === 0) {
+          velocityStatus = 'DEAD_60';
+        } else if (onHandQty > 0 && st.sold30d === 0) {
+          velocityStatus = 'SLOW_30';
+        } else if (st.sold30d > 0) {
+          velocityStatus = 'FAST';
+        }
+
+        return {
+          productId: p.id,
+          name: p.name,
+          sku: p.sku,
+          uom: p.unitOfMeasure,
+          onHandQty,
+          sold30d: st.sold30d,
+          sold60d: st.sold60d,
+          rev30d: st.rev30d,
+          profit30d,
+          lockedCapitalTzs,
+          daysSinceLastSale,
+          velocityStatus,
+        };
+      });
+  }, [state.products, state.inventory, allSalesInScope, business.id, selectedBranchId]);
+
+  const velocitySummary = useMemo(() => {
+    const fastRows = stockVelocityRows.filter((r) => r.sold30d > 0);
+    const slow30Rows = stockVelocityRows.filter((r) => r.onHandQty > 0 && r.sold30d === 0 && r.sold60d > 0);
+    const dead60Rows = stockVelocityRows.filter((r) => r.onHandQty > 0 && r.sold60d === 0);
+    return {
+      fastCount: fastRows.length,
+      fastRev30d: fastRows.reduce((s, r) => s + r.rev30d, 0),
+      slow30Count: slow30Rows.length,
+      slow30Capital: slow30Rows.reduce((s, r) => s + r.lockedCapitalTzs, 0),
+      dead60Count: dead60Rows.length,
+      dead60Capital: dead60Rows.reduce((s, r) => s + r.lockedCapitalTzs, 0),
+    };
+  }, [stockVelocityRows]);
+
+  const visibleVelocityRows = useMemo(() => {
+    const filtered = stockVelocityRows.filter((r) => {
+      if (velocityFilter === 'FAST') return r.sold30d > 0;
+      if (velocityFilter === 'SLOW_30') return r.onHandQty > 0 && r.sold30d === 0;
+      if (velocityFilter === 'DEAD_60') return r.onHandQty > 0 && r.sold60d === 0;
+      return true;
+    });
+    return [...filtered].sort((a, b) => {
+      if (velocityFilter === 'SLOW_30' || velocityFilter === 'DEAD_60') {
+        return b.lockedCapitalTzs - a.lockedCapitalTzs;
+      }
+      if (b.sold30d !== a.sold30d) return b.sold30d - a.sold30d;
+      return b.lockedCapitalTzs - a.lockedCapitalTzs;
+    });
+  }, [stockVelocityRows, velocityFilter]);
+
   const handleExportCurrentCsv = () => {
     if (!canExport) return;
     let headers: string[] = [];
@@ -368,6 +492,29 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
     } else if (reportTab === 'BY_PAYMENT') {
       headers = ['Payment Method', 'Entries', 'Amount Tendered (TZS)'];
       rows = byPaymentRows.map((r) => [r.method, r.count, r.totalTzs]);
+    } else if (reportTab === 'STOCK_VELOCITY') {
+      headers = [
+        'SKU',
+        'Bidhaa',
+        'Stoo Iliyopo',
+        'Iliuzwa (30d)',
+        'Iliuzwa (60d)',
+        'Mapato (30d)',
+        ...(canViewCost ? ['Faida (30d)', 'Mtaji Uliolala (TZS)'] : []),
+        'Siku Bila Mauzo',
+        'Hali ya Mzunguko',
+      ];
+      rows = visibleVelocityRows.map((r) => [
+        r.sku,
+        r.name,
+        r.onHandQty,
+        r.sold30d,
+        r.sold60d,
+        r.rev30d,
+        ...(canViewCost ? [r.profit30d, r.lockedCapitalTzs] : []),
+        r.daysSinceLastSale !== null ? r.daysSinceLastSale : 'Haijauzwa',
+        r.velocityStatus,
+      ]);
     } else {
       headers = [
         'Receipt #',
@@ -469,7 +616,8 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
     { id: 'TAX_REFUNDS', label: t('7. Punguzo/Kodi/Marejesho', '7. Discounts/Tax/Refunds') },
     { id: 'PROFIT_COGS', label: t('8. Faida Ghafi & Gharama', '8. Gross Profit & COGS'), hide: !canViewCost },
     { id: 'INVENTORY', label: t('9. Thamani ya Stoo', '9. Inventory Valuation') },
-    { id: 'OPERATIONS', label: t('10. PO, Wateja & Zamu', '10. POs, Customers & Shifts') },
+    { id: 'STOCK_VELOCITY', label: t('10. Mzunguko (Fast vs Slow)', '10. Fast vs Slow Stock') },
+    { id: 'OPERATIONS', label: t('11. PO, Wateja & Zamu', '11. POs, Customers & Shifts') },
   ];
 
   return (
@@ -1099,6 +1247,130 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
                         <td className="py-2 px-4 text-right font-mono">{m.balanceAfter}</td>
                       </tr>
                     ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {reportTab === 'STOCK_VELOCITY' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 tabular-nums">
+            <div className="bg-white border border-slate-200 rounded-2xl p-4">
+              <div className="text-xs text-slate-500">
+                {t('Zinazokimbia Sana (Siku 30)', 'Fast-Moving (Last 30d)')}
+              </div>
+              <div className="mt-1 font-display text-lg font-bold text-emerald-700">
+                {velocitySummary.fastCount} {t('bidhaa', 'items')} · {formatTzs(velocitySummary.fastRev30d)}
+              </div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-2xl p-4">
+              <div className="text-xs text-slate-500">
+                {t('Zilizosimama Siku 30–60', 'Slow Stock (30–60d Unsold)')}
+              </div>
+              <div className="mt-1 font-display text-lg font-bold text-amber-800">
+                {velocitySummary.slow30Count} {t('bidhaa', 'items')}
+                {canViewCost ? ` · ${formatTzs(velocitySummary.slow30Capital)}` : ''}
+              </div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-2xl p-4">
+              <div className="text-xs text-slate-500">
+                {t('Mtaji Uliolala (60+ Siku / Haijauzwa)', 'Dead Stock (60+ Days Unsold)')}
+              </div>
+              <div className="mt-1 font-display text-lg font-bold text-red-700">
+                {velocitySummary.dead60Count} {t('bidhaa', 'items')}
+                {canViewCost ? ` · ${formatTzs(velocitySummary.dead60Capital)}` : ''}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-xl w-fit no-print">
+            {([
+              ['ALL', t(`Bidhaa Zote (${stockVelocityRows.length})`, `All (${stockVelocityRows.length})`)],
+              ['FAST', t(`Zinazokimbia (${velocitySummary.fastCount})`, `Fast-Moving (${velocitySummary.fastCount})`)],
+              ['SLOW_30', t('Hazijauzwa 30+ Siku', 'Unsold 30+ Days')],
+              ['DEAD_60', t(`Mtaji Uliolala 60+ (${velocitySummary.dead60Count})`, `Dead Stock 60+ (${velocitySummary.dead60Count})`)],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setVelocityFilter(key)}
+                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                  velocityFilter === key ? 'bg-white text-royal-950 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs tabular-nums">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
+                    <th className="py-3 px-4">{t('Bidhaa', 'Product')}</th>
+                    <th className="py-3 px-4 text-right">{t('Stoo', 'On Hand')}</th>
+                    <th className="py-3 px-4 text-right">{t('Iliuzwa (30d)', 'Sold 30d')}</th>
+                    <th className="py-3 px-4 text-right">{t('Iliuzwa (60d)', 'Sold 60d')}</th>
+                    <th className="py-3 px-4 text-right">{t('Mapato (30d)', 'Revenue 30d')}</th>
+                    {canViewCost && <th className="py-3 px-4 text-right">{t('Faida (30d)', 'Profit 30d')}</th>}
+                    {canViewCost && <th className="py-3 px-4 text-right">{t('Mtaji Uliolala', 'Locked Capital')}</th>}
+                    <th className="py-3 px-4">{t('Mzunguko', 'Velocity')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {visibleVelocityRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={canViewCost ? 8 : 6} className="py-8 text-center text-slate-500">
+                        {t('Hakuna bidhaa zinazolingana na kichujio hiki.', 'No products match this velocity filter.')}
+                      </td>
+                    </tr>
+                  ) : (
+                    visibleVelocityRows.slice(0, 120).map((r) => (
+                      <tr key={r.productId} className="hover:bg-slate-50/70">
+                        <td className="py-2.5 px-4">
+                          <div className="font-semibold text-royal-950">{r.name}</div>
+                          <div className="text-[11px] font-mono text-slate-500">
+                            {r.sku} ·{' '}
+                            {r.daysSinceLastSale !== null
+                              ? t(`Imepita siku ${r.daysSinceLastSale}`, `${r.daysSinceLastSale}d since sale`)
+                              : t('Haijauzwa bado', 'Never sold')}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono">
+                          {r.onHandQty} {r.uom}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-700">
+                          {r.sold30d}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono text-slate-600">{r.sold60d}</td>
+                        <td className="py-2.5 px-4 text-right font-mono">{formatTzs(r.rev30d)}</td>
+                        {canViewCost && (
+                          <td className="py-2.5 px-4 text-right font-mono font-semibold text-emerald-700">
+                            {formatTzs(r.profit30d)}
+                          </td>
+                        )}
+                        {canViewCost && (
+                          <td className="py-2.5 px-4 text-right font-mono font-semibold text-amber-800">
+                            {formatTzs(r.lockedCapitalTzs)}
+                          </td>
+                        )}
+                        <td className="py-2.5 px-4 whitespace-nowrap font-bold text-[11px]">
+                          {r.velocityStatus === 'DEAD_60' ? (
+                            <span className="text-red-700">{t('DEAD STOCK (60d+)', 'DEAD STOCK (60d+)')}</span>
+                          ) : r.velocityStatus === 'SLOW_30' ? (
+                            <span className="text-amber-800">{t('INAKAA SANA (30d+)', 'SLOW (30d+)')}</span>
+                          ) : r.velocityStatus === 'FAST' ? (
+                            <span className="text-emerald-700">{t('INAKIMBIA SANA', 'FAST-MOVING')}</span>
+                          ) : (
+                            <span className="text-slate-500">{t('KAWAIDA', 'NORMAL')}</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>

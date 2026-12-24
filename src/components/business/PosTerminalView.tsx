@@ -49,6 +49,11 @@ import type {
   DirectMessagePayload,
   DirectMessageResult,
 } from '../../utils/messagingClient.ts';
+import {
+  printPosSaleThermalReceipt,
+  type ThermalPaperWidth,
+} from '../../utils/thermalReceipt.ts';
+import { SmsPaymentPasteBox } from './SmsPaymentPasteBox.tsx';
 
 interface CartLine {
   key: string;
@@ -400,6 +405,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
     type: 'ok' | 'err';
     text: string;
   } | null>(null);
+  const [thermalWidth, setThermalWidth] = useState<ThermalPaperWidth>(80);
 
   // Refund Modal
   const [refundTarget, setRefundTarget] = useState<PosSale | null>(null);
@@ -2477,6 +2483,63 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
               </span>
             </div>
 
+            <SmsPaymentPasteBox
+              compact
+              onApply={(parsed) => {
+                const smsAmount = parsed.amountTzs && parsed.amountTzs > 0 ? parsed.amountTzs : cartTotals.totalTzs;
+                setPaymentSplits((prev) => {
+                  const existingIdx = prev.findIndex(
+                    (s) => s.method === 'MOBILE_MONEY' || s.method === 'BANK'
+                  );
+                  if (existingIdx >= 0) {
+                    return prev.map((p, i) =>
+                      i === existingIdx
+                        ? {
+                            ...p,
+                            method: parsed.method,
+                            amountTzs: smsAmount,
+                            reference: parsed.reference || p.reference,
+                          }
+                        : p
+                    );
+                  }
+                  if (prev.length === 1 && prev[0].method === 'CASH') {
+                    if (smsAmount >= cartTotals.totalTzs) {
+                      return [
+                        {
+                          method: parsed.method,
+                          amountTzs: smsAmount,
+                          reference: parsed.reference,
+                        },
+                      ];
+                    }
+                    return [
+                      {
+                        method: parsed.method,
+                        amountTzs: smsAmount,
+                        reference: parsed.reference,
+                      },
+                      {
+                        method: 'CASH',
+                        amountTzs: Math.max(0, cartTotals.totalTzs - smsAmount),
+                      },
+                    ];
+                  }
+                  return [
+                    ...prev,
+                    {
+                      method: parsed.method,
+                      amountTzs: smsAmount,
+                      reference: parsed.reference,
+                    },
+                  ];
+                });
+                if (parsed.customerPhone && !receiptCustomerPhone) {
+                  setReceiptCustomerPhone(parsed.customerPhone);
+                }
+              }}
+            />
+
             <div className="space-y-2.5 max-h-[240px] overflow-y-auto">
               {paymentSplits.map((split, idx) => (
                 <div
@@ -2893,6 +2956,28 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                     </button>
                   </div>
 
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg text-[11px] font-semibold">
+                      {([58, 80] as const).map((w) => (
+                        <button
+                          key={w}
+                          type="button"
+                          onClick={() => setThermalWidth(w)}
+                          className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                            thermalWidth === w
+                              ? 'bg-white text-royal-950 shadow-xs'
+                              : 'text-slate-600'
+                          }`}
+                        >
+                          {w}mm
+                        </button>
+                      ))}
+                    </div>
+                    <span className="text-[11px] text-slate-500">
+                      {t('Karatasi ya Thermal Printer', 'Thermal Printer Width')}
+                    </span>
+                  </div>
+
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
@@ -2904,11 +2989,19 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => window.print()}
+                      onClick={() =>
+                        printPosSaleThermalReceipt({
+                          business,
+                          branch: branches.find((b) => b.id === receiptModalSale.branchId),
+                          sale: receiptModalSale,
+                          promoToken: receiptPromoToken,
+                          widthMm: thermalWidth,
+                        })
+                      }
                       className="min-h-[44px] px-3 rounded-xl bg-royal-900 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <Printer className="w-4 h-4 text-amber-400" />
-                      <span>Print Receipt</span>
+                      <span>{t(`Chapisha ${thermalWidth}mm`, `Print ${thermalWidth}mm`)}</span>
                     </button>
                   </div>
                 </div>

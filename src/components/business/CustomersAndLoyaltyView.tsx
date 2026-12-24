@@ -9,6 +9,7 @@ import {
   Download,
   Edit3,
   MessageCircle,
+  Printer,
   Receipt,
   Search,
   Smartphone,
@@ -25,6 +26,11 @@ import type {
 import type { UserAccount } from '../../types.ts';
 import { formatDateTime, formatTzs } from '../../utils/formatters.ts';
 import { exportGenericCsv } from '../../utils/storage.ts';
+import {
+  printCreditRepaymentThermalReceipt,
+  type ThermalPaperWidth,
+} from '../../utils/thermalReceipt.ts';
+import { SmsPaymentPasteBox } from './SmsPaymentPasteBox.tsx';
 import { useLanguage } from '../../i18n.tsx';
 
 type RepaymentMethod = 'CASH' | 'BANK' | 'MOBILE_MONEY';
@@ -65,6 +71,8 @@ interface CustomersAndLoyaltyViewProps {
       method?: RepaymentMethod;
       reference?: string;
       notes?: string;
+      branchId?: string;
+      shiftId?: string;
     }
   ) => Promise<{
     ok: boolean;
@@ -72,6 +80,7 @@ interface CustomersAndLoyaltyViewProps {
     customer?: Customer;
     repayment?: CustomerCreditRepayment;
     paidInFull?: boolean;
+    linkedShiftUpdated?: boolean;
   }>;
   onSendCreditReminder?: (
     customerId: string,
@@ -127,7 +136,12 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
 
   const [sendingReminderKey, setSendingReminderKey] = useState<string | null>(null);
   const [bulkSending, setBulkSending] = useState<'WHATSAPP' | 'SMS' | null>(null);
-  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+    repayment?: CustomerCreditRepayment;
+  } | null>(null);
+  const [thermalWidth, setThermalWidth] = useState<ThermalPaperWidth>(80);
 
   // Create Form
   const [cName, setCName] = useState('');
@@ -358,6 +372,18 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
     }
   };
 
+  const openCashShift = useMemo(() => {
+    const openShifts = state.shifts.filter(
+      (s) => s.businessId === business.id && s.status === 'OPEN'
+    );
+    return (
+      openShifts.find((s) => s.openedByUserId === user.id) ||
+      (user.branchId ? openShifts.find((s) => s.branchId === user.branchId) : undefined) ||
+      openShifts[0] ||
+      null
+    );
+  }, [state.shifts, business.id, user.id, user.branchId]);
+
   const openRepayModal = (c: Customer) => {
     setRepayTarget(c);
     setRepayAmount(String(c.creditBalanceTzs));
@@ -387,6 +413,9 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
         method: repayMethod,
         reference: repayReference.trim(),
         notes: repayNotes.trim(),
+        ...(repayMethod === 'CASH' && openCashShift
+          ? { branchId: openCashShift.branchId, shiftId: openCashShift.id }
+          : {}),
       });
       if (!res.ok) {
         setFeedback({
@@ -402,6 +431,9 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
         res.customer?.creditBalanceTzs ??
         Math.max(0, beforeBalance - applied);
       const isPaidInFull = Boolean(res.paidInFull ?? afterBalance === 0);
+      const shiftTail = res.linkedShiftUpdated
+        ? t(' · Imeongezwa kwenye droo ya zamu ya POS.', ' · Added to open POS cash drawer.')
+        : '';
 
       setRepayTarget(null);
       setRepayAmount('');
@@ -409,14 +441,15 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
       setRepayNotes('');
       setFeedback({
         type: 'ok',
+        repayment: res.repayment,
         text: isPaidInFull
           ? t(
-              `${targetName} amekamilisha deni lote (${formatTzs(applied)})! Hali: AMELIPA KAMILI (Salio: TZS 0).`,
-              `${targetName} has paid off the entire debt (${formatTzs(applied)})! Status: PAID IN FULL (Balance: TZS 0).`
+              `${targetName} amekamilisha deni lote (${formatTzs(applied)})! Hali: AMELIPA KAMILI (Salio: TZS 0).${shiftTail}`,
+              `${targetName} has paid off the entire debt (${formatTzs(applied)})! Status: PAID IN FULL (Balance: TZS 0).${shiftTail}`
             )
           : t(
-              `Malipo ya ${formatTzs(applied)} yamerekodiwa kwa ${targetName}. Salio lililobaki ni ${formatTzs(afterBalance)}.`,
-              `Repayment of ${formatTzs(applied)} recorded for ${targetName}. Remaining balance: ${formatTzs(afterBalance)}.`
+              `Malipo ya ${formatTzs(applied)} yamerekodiwa kwa ${targetName}. Salio lililobaki ni ${formatTzs(afterBalance)}.${shiftTail}`,
+              `Repayment of ${formatTzs(applied)} recorded for ${targetName}. Remaining balance: ${formatTzs(afterBalance)}.${shiftTail}`
             ),
       });
     } finally {
@@ -581,16 +614,56 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
 
       {feedback && (
         <div
-          className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-3 ${
+          className={`px-4 py-3 rounded-xl border text-xs font-medium flex flex-wrap items-center justify-between gap-3 ${
             feedback.type === 'ok'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
               : 'bg-red-50 border-red-200 text-red-800'
           }`}
         >
           <span>{feedback.text}</span>
-          <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer shrink-0">
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {feedback.repayment && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    printCreditRepaymentThermalReceipt({
+                      business,
+                      customer: allBizCustomers.find(
+                        (c) => c.id === feedback.repayment?.customerId
+                      ),
+                      repayment: feedback.repayment!,
+                      widthMm: 58,
+                    })
+                  }
+                  className="px-2.5 py-1.5 rounded-lg bg-white border border-emerald-300 text-emerald-900 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer hover:bg-emerald-100"
+                >
+                  <Printer className="w-3 h-3" />
+                  <span>58mm</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    printCreditRepaymentThermalReceipt({
+                      business,
+                      customer: allBizCustomers.find(
+                        (c) => c.id === feedback.repayment?.customerId
+                      ),
+                      repayment: feedback.repayment!,
+                      widthMm: 80,
+                    })
+                  }
+                  className="px-2.5 py-1.5 rounded-lg bg-royal-900 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Printer className="w-3 h-3 text-amber-300" />
+                  <span>80mm</span>
+                </button>
+              </>
+            )}
+            <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -658,14 +731,30 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
         )}
 
         {tab === 'CREDIT_BOOK' && creditSubTab === 'PAYMENTS' && visibleRepayments.length > 0 && (
-          <button
-            type="button"
-            onClick={handleExportRepaymentsCsv}
-            className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-royal-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{t('Pakua CSV ya Malipo', 'Export Repayments CSV')}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg text-[11px] font-semibold">
+              {([58, 80] as const).map((w) => (
+                <button
+                  key={w}
+                  type="button"
+                  onClick={() => setThermalWidth(w)}
+                  className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                    thermalWidth === w ? 'bg-white text-royal-950 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  {w}mm
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={handleExportRepaymentsCsv}
+              className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-royal-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{t('Pakua CSV ya Malipo', 'Export Repayments CSV')}</span>
+            </button>
+          </div>
         )}
       </div>
 
@@ -750,6 +839,7 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                     <th className="py-3 px-4 text-right">{t('Salio Kabla → Baada', 'Balance Before → After')}</th>
                     <th className="py-3 px-4">{t('Hali', 'Status')}</th>
                     <th className="py-3 px-4">{t('Aliyepokea', 'Recorded By')}</th>
+                    <th className="py-3 px-4 text-right">{t('Risiti', 'Print')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs tabular-nums">
@@ -805,6 +895,23 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                           </span>
                         </td>
                         <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{r.recordedByName}</td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              printCreditRepaymentThermalReceipt({
+                                business,
+                                customer: matchedCustomer,
+                                repayment: r,
+                                widthMm: thermalWidth,
+                              })
+                            }
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-[11px] font-semibold text-royal-900 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Printer className="w-3 h-3" />
+                            <span>{thermalWidth}mm</span>
+                          </button>
+                        </td>
                       </tr>
                     );
                   })}
@@ -843,7 +950,21 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                     <span className="font-mono">
                       {formatTzs(r.balanceBeforeTzs)} → {formatTzs(r.balanceAfterTzs)}
                     </span>
-                    <span>{r.recordedByName}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        printCreditRepaymentThermalReceipt({
+                          business,
+                          customer: allBizCustomers.find((c) => c.id === r.customerId),
+                          repayment: r,
+                          widthMm: thermalWidth,
+                        })
+                      }
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-royal-900 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Printer className="w-3 h-3" />
+                      <span>{thermalWidth}mm</span>
+                    </button>
                   </div>
                 </div>
               ))}
@@ -1393,7 +1514,32 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                   </button>
                 ))}
               </div>
+              {repayMethod === 'CASH' && openCashShift && (
+                <div className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                  {t(
+                    'Malipo ya taslimu yataingizwa moja kwa moja kwenye droo ya zamu ya POS iliyowazi.',
+                    'Cash repayment will automatically sync to the open POS cash shift drawer.'
+                  )}
+                </div>
+              )}
             </div>
+
+            <SmsPaymentPasteBox
+              compact
+              onApply={(parsed) => {
+                setRepayMethod(parsed.method);
+                if (parsed.amountTzs && parsed.amountTzs > 0) {
+                  const bounded = Math.min(parsed.amountTzs, repayTarget.creditBalanceTzs);
+                  setRepayAmount(String(bounded));
+                }
+                if (parsed.reference) {
+                  setRepayReference(parsed.reference);
+                }
+                if (parsed.customerPhone && !repayNotes.trim()) {
+                  setRepayNotes(`${parsed.providerLabel} · ${parsed.customerPhone}`);
+                }
+              }}
+            />
 
             <input
               type="text"
@@ -1549,12 +1695,29 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                       {formatDateTime(r.createdAt)} · {formatMethodLabel(r.method)}
                       {r.reference ? ` · ${r.reference}` : ''}
                     </div>
-                    <div className="flex items-center justify-between text-[11px] text-slate-500">
+                    <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
                       <span className="font-mono">
                         {t('Salio:', 'Balance:')} {formatTzs(r.balanceBeforeTzs)} →{' '}
                         {formatTzs(r.balanceAfterTzs)}
                       </span>
-                      <span>{r.recordedByName}</span>
+                      <div className="flex items-center gap-2">
+                        <span>{r.recordedByName}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            printCreditRepaymentThermalReceipt({
+                              business,
+                              customer: inspectCustomer,
+                              repayment: r,
+                              widthMm: thermalWidth,
+                            })
+                          }
+                          className="px-2 py-1 rounded border border-slate-200 text-royal-900 font-semibold inline-flex items-center gap-1 cursor-pointer hover:bg-slate-50"
+                        >
+                          <Printer className="w-3 h-3" />
+                          <span>{thermalWidth}mm</span>
+                        </button>
+                      </div>
                     </div>
                     {r.notes && <div className="text-[11px] text-slate-500">{r.notes}</div>}
                   </div>

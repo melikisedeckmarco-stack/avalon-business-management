@@ -555,6 +555,17 @@ export function buildConsolidatedEodReportText(targetDateEat?: string): {
     .filter((e) => (e.expenseDate || toEatDateStr(e.createdAt)) === dateStr)
     .reduce((sum, e) => sum + Number(e.amountTzs || 0), 0);
 
+  const creditRepaidToday = (biz.creditRepayments || []).filter(
+    (r) => toEatDateStr(r.createdAt) === dateStr
+  );
+  const creditCollectedCashToday = creditRepaidToday
+    .filter((r) => r.method === 'CASH')
+    .reduce((sum, r) => sum + Number(r.amountTzs || 0), 0);
+  const creditCollectedDigitalToday = creditRepaidToday
+    .filter((r) => r.method !== 'CASH')
+    .reduce((sum, r) => sum + Number(r.amountTzs || 0), 0);
+  const creditCollectedTotalToday = creditCollectedCashToday + creditCollectedDigitalToday;
+
   // Debts & Stock Alerts
   const debtors = biz.customers.filter((c) => c.creditBalanceTzs > 0);
   const totalReceivableTzs = debtors.reduce(
@@ -613,6 +624,7 @@ export function buildConsolidatedEodReportText(targetDateEat?: string): {
     `- Faida Ghafi: ${fmtTzs(posGrossProfitToday)}`,
     `- Matumizi Leo: ${fmtTzs(posExpensesToday)}`,
     `- Mikopo Iliyotolewa Leo: ${fmtTzs(posCreditGivenToday)}`,
+    `- Madeni Yaliyokusanywa Leo: ${fmtTzs(creditCollectedTotalToday)} (Cash: ${fmtTzs(creditCollectedCashToday)}, Simu/Benki: ${fmtTzs(creditCollectedDigitalToday)})`,
     ``,
     `3) HOTSPOT WI-FI:`,
     `- Vocha Leo: ${hotspotToday.length} (${fmtTzs(hotspotRevToday)})`,

@@ -3170,6 +3170,7 @@ export default function App() {
                   customer?: Customer;
                   repayment?: CustomerCreditRepayment;
                   paidInFull?: boolean;
+                  linkedShiftUpdated?: boolean;
                 }>(`/api/business/customers/${id}/credit-repay`, 'POST', payload);
                 return {
                   ok: res.ok,
@@ -3177,6 +3178,7 @@ export default function App() {
                   customer: res.data?.customer,
                   repayment: res.data?.repayment,
                   paidInFull: res.data?.paidInFull,
+                  linkedShiftUpdated: res.data?.linkedShiftUpdated,
                 };
               }}
               onSendCreditReminder={(id, channel) =>
