@@ -49,6 +49,8 @@ import type {
   Business,
   BusinessAppState,
   BusinessRoute,
+  Customer,
+  CustomerCreditRepayment,
   PosSale,
   QueuedPosSalePayload,
   StockTransfer,
@@ -118,6 +120,7 @@ const EMPTY_BUSINESS_STATE: BusinessAppState = {
   purchaseOrders: [],
   supplierPayments: [],
   customers: [],
+  creditRepayments: [],
   shifts: [],
   attendance: [],
   expenses: [],
@@ -3162,11 +3165,20 @@ export default function App() {
               onUpdateCustomer={(id, p) =>
                 bizRequest(`/api/business/customers/${id}`, 'PATCH', p)
               }
-              onRepayCredit={(id, amountTzs) =>
-                bizRequest(`/api/business/customers/${id}/credit-repay`, 'POST', {
-                  amountTzs,
-                })
-              }
+              onRepayCredit={async (id, payload) => {
+                const res = await bizRequest<{
+                  customer?: Customer;
+                  repayment?: CustomerCreditRepayment;
+                  paidInFull?: boolean;
+                }>(`/api/business/customers/${id}/credit-repay`, 'POST', payload);
+                return {
+                  ok: res.ok,
+                  error: res.error,
+                  customer: res.data?.customer,
+                  repayment: res.data?.repayment,
+                  paidInFull: res.data?.paidInFull,
+                };
+              }}
               onSendCreditReminder={(id, channel) =>
                 bizRequest(`/api/business/customers/${id}/credit-reminder`, 'POST', {
                   channel,

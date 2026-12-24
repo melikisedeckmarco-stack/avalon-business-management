@@ -4,7 +4,9 @@ import {
   Award,
   Bell,
   Calendar,
+  CheckCircle2,
   CreditCard,
+  Download,
   Edit3,
   MessageCircle,
   Receipt,
@@ -14,10 +16,19 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { Business, BusinessAppState, Customer } from '../../businessTypes.ts';
+import type {
+  Business,
+  BusinessAppState,
+  Customer,
+  CustomerCreditRepayment,
+} from '../../businessTypes.ts';
 import type { UserAccount } from '../../types.ts';
 import { formatDateTime, formatTzs } from '../../utils/formatters.ts';
+import { exportGenericCsv } from '../../utils/storage.ts';
 import { useLanguage } from '../../i18n.tsx';
+
+type RepaymentMethod = 'CASH' | 'BANK' | 'MOBILE_MONEY';
+type CreditBookSubTab = 'UNPAID' | 'PAID' | 'PAYMENTS';
 
 interface CustomersAndLoyaltyViewProps {
   user: UserAccount;
@@ -47,7 +58,21 @@ interface CustomersAndLoyaltyViewProps {
       creditDueDate?: string | null;
     }
   ) => Promise<{ ok: boolean; error?: string }>;
-  onRepayCredit: (customerId: string, amountTzs: number) => Promise<{ ok: boolean; error?: string }>;
+  onRepayCredit: (
+    customerId: string,
+    payload: {
+      amountTzs: number;
+      method?: RepaymentMethod;
+      reference?: string;
+      notes?: string;
+    }
+  ) => Promise<{
+    ok: boolean;
+    error?: string;
+    customer?: Customer;
+    repayment?: CustomerCreditRepayment;
+    paidInFull?: boolean;
+  }>;
   onSendCreditReminder?: (
     customerId: string,
     channel: 'WHATSAPP' | 'SMS'
@@ -85,12 +110,21 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
     user.role === 'OWNER' || user.role === 'BUSINESS_MANAGER' || user.role === 'MANAGER';
 
   const [tab, setTab] = useState<'ALL' | 'CREDIT_BOOK'>('ALL');
+  const [creditSubTab, setCreditSubTab] = useState<CreditBookSubTab>('UNPAID');
   const [search, setSearch] = useState('');
   const [showCreate, setShowCreate] = useState(false);
   const [editTarget, setEditTarget] = useState<Customer | null>(null);
   const [inspectCustomer, setInspectCustomer] = useState<Customer | null>(null);
+  const [inspectTab, setInspectTab] = useState<'SALES' | 'REPAYMENTS'>('SALES');
+
+  // Repay Credit Modal State
   const [repayTarget, setRepayTarget] = useState<Customer | null>(null);
   const [repayAmount, setRepayAmount] = useState('');
+  const [repayMethod, setRepayMethod] = useState<RepaymentMethod>('CASH');
+  const [repayReference, setRepayReference] = useState('');
+  const [repayNotes, setRepayNotes] = useState('');
+  const [submittingRepay, setSubmittingRepay] = useState(false);
+
   const [sendingReminderKey, setSendingReminderKey] = useState<string | null>(null);
   const [bulkSending, setBulkSending] = useState<'WHATSAPP' | 'SMS' | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -119,15 +153,76 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
   const todayEatIso = getEatTodayIso(0);
   const soonEatIso = getEatTodayIso(3);
 
+  const formatMethodLabel = (method: RepaymentMethod): string => {
+    if (method === 'MOBILE_MONEY') return t('Simu (M-Pesa/Tigo)', 'Mobile Money');
+    if (method === 'BANK') return t('Benki', 'Bank');
+    return t('Taslimu (Cash)', 'Cash');
+  };
+
   const allBizCustomers = useMemo(
     () => state.customers.filter((c) => c.businessId === business.id),
     [state.customers, business.id]
   );
 
+  const bizRepayments = useMemo(
+    () =>
+      (state.creditRepayments || [])
+        .filter((r) => r.businessId === business.id)
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')),
+    [state.creditRepayments, business.id]
+  );
+
+  const repaymentMetaByCustId = useMemo(() => {
+    const grouped: Record<string, CustomerCreditRepayment[]> = {};
+    const totalByCust: Record<string, number> = {};
+    const lastByCust: Record<string, CustomerCreditRepayment> = {};
+    for (const r of bizRepayments) {
+      if (!grouped[r.customerId]) {
+        grouped[r.customerId] = [];
+        lastByCust[r.customerId] = r;
+      }
+      grouped[r.customerId].push(r);
+      totalByCust[r.customerId] = (totalByCust[r.customerId] || 0) + r.amountTzs;
+    }
+    return { grouped, totalByCust, lastByCust };
+  }, [bizRepayments]);
+
+  const debtors = useMemo(
+    () => allBizCustomers.filter((c) => c.creditBalanceTzs > 0),
+    [allBizCustomers]
+  );
+
+  const paidCustomers = useMemo(
+    () =>
+      allBizCustomers
+        .filter(
+          (c) =>
+            c.creditBalanceTzs <= 0 &&
+            Boolean(repaymentMetaByCustId.grouped[c.id]?.length)
+        )
+        .sort((a, b) => {
+          const aTime = repaymentMetaByCustId.lastByCust[a.id]?.createdAt || '';
+          const bTime = repaymentMetaByCustId.lastByCust[b.id]?.createdAt || '';
+          return bTime.localeCompare(aTime);
+        }),
+    [allBizCustomers, repaymentMetaByCustId]
+  );
+
+  const overdueDebtors = useMemo(
+    () => debtors.filter((c) => Boolean(c.creditDueDate && c.creditDueDate < todayEatIso)),
+    [debtors, todayEatIso]
+  );
+
   const visibleCustomers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const list = allBizCustomers.filter((c) => {
-      if (tab === 'CREDIT_BOOK' && c.creditBalanceTzs <= 0) return false;
+    const base =
+      tab === 'CREDIT_BOOK'
+        ? creditSubTab === 'PAID'
+          ? paidCustomers
+          : debtors
+        : allBizCustomers;
+
+    const list = base.filter((c) => {
       if (
         q &&
         !c.name.toLowerCase().includes(q) &&
@@ -137,7 +232,8 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
       }
       return true;
     });
-    if (tab === 'CREDIT_BOOK') {
+
+    if (tab === 'CREDIT_BOOK' && creditSubTab === 'UNPAID') {
       return [...list].sort((a, b) => {
         const aOver = a.creditDueDate && a.creditDueDate < todayEatIso ? 1 : 0;
         const bOver = b.creditDueDate && b.creditDueDate < todayEatIso ? 1 : 0;
@@ -146,19 +242,23 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
       });
     }
     return list;
-  }, [allBizCustomers, tab, search, todayEatIso]);
+  }, [allBizCustomers, debtors, paidCustomers, tab, creditSubTab, search, todayEatIso]);
 
-  const debtors = useMemo(
-    () => allBizCustomers.filter((c) => c.creditBalanceTzs > 0),
-    [allBizCustomers]
-  );
-  const overdueDebtors = useMemo(
-    () => debtors.filter((c) => Boolean(c.creditDueDate && c.creditDueDate < todayEatIso)),
-    [debtors, todayEatIso]
-  );
+  const visibleRepayments = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return bizRepayments;
+    return bizRepayments.filter(
+      (r) =>
+        r.customerName.toLowerCase().includes(q) ||
+        r.reference.toLowerCase().includes(q) ||
+        r.notes.toLowerCase().includes(q) ||
+        r.recordedByName.toLowerCase().includes(q)
+    );
+  }, [bizRepayments, search]);
 
   const totalPoints = allBizCustomers.reduce((acc, c) => acc + c.loyaltyPoints, 0);
   const totalCreditReceivable = debtors.reduce((acc, c) => acc + c.creditBalanceTzs, 0);
+  const totalRepaidAllTime = bizRepayments.reduce((acc, r) => acc + r.amountTzs, 0);
 
   const customerHistory = useMemo(() => {
     if (!inspectCustomer) return [];
@@ -166,6 +266,11 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
       (s) => s.businessId === business.id && s.customerId === inspectCustomer.id
     );
   }, [inspectCustomer, state.sales, business.id]);
+
+  const inspectCustomerRepayments = useMemo(() => {
+    if (!inspectCustomer) return [];
+    return repaymentMetaByCustId.grouped[inspectCustomer.id] || [];
+  }, [inspectCustomer, repaymentMetaByCustId]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -184,7 +289,10 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
           : null,
     });
     if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || t('Imeshindwa kusajili mteja.', 'Could not register customer.') });
+      setFeedback({
+        type: 'err',
+        text: res.error || t('Imeshindwa kusajili mteja.', 'Could not register customer.'),
+      });
       return;
     }
     setShowCreate(false);
@@ -231,27 +339,89 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
           : {}),
       });
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || t('Imeshindwa kusasisha mteja.', 'Failed to update customer.') });
+        setFeedback({
+          type: 'err',
+          text: res.error || t('Imeshindwa kusasisha mteja.', 'Failed to update customer.'),
+        });
         return;
       }
       setEditTarget(null);
-      setFeedback({ type: 'ok', text: t('Taarifa za mteja na masharti ya mkopo zimehifadhiwa.', 'Customer details and credit terms saved.') });
+      setFeedback({
+        type: 'ok',
+        text: t(
+          'Taarifa za mteja na masharti ya mkopo zimehifadhiwa.',
+          'Customer details and credit terms saved.'
+        ),
+      });
     } finally {
       setSavingEdit(false);
     }
   };
 
+  const openRepayModal = (c: Customer) => {
+    setRepayTarget(c);
+    setRepayAmount(String(c.creditBalanceTzs));
+    setRepayMethod('CASH');
+    setRepayReference('');
+    setRepayNotes('');
+  };
+
   const handleRepay = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!repayTarget) return;
-    const res = await onRepayCredit(repayTarget.id, Number(repayAmount));
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || t('Malipo yameshindikana.', 'Repayment failed.') });
+    if (!repayTarget || submittingRepay) return;
+    const numericAmount = Number(repayAmount);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      setFeedback({
+        type: 'err',
+        text: t('Weka kiasi sahihi cha malipo.', 'Enter a valid repayment amount.'),
+      });
       return;
     }
-    setRepayTarget(null);
-    setRepayAmount('');
-    setFeedback({ type: 'ok', text: t('Salio la mkopo wa mteja limepunguzwa.', 'Customer credit balance reduced.') });
+
+    setSubmittingRepay(true);
+    try {
+      const targetName = repayTarget.name;
+      const beforeBalance = repayTarget.creditBalanceTzs;
+      const res = await onRepayCredit(repayTarget.id, {
+        amountTzs: numericAmount,
+        method: repayMethod,
+        reference: repayReference.trim(),
+        notes: repayNotes.trim(),
+      });
+      if (!res.ok) {
+        setFeedback({
+          type: 'err',
+          text: res.error || t('Malipo yameshindikana.', 'Repayment failed.'),
+        });
+        return;
+      }
+
+      const applied = res.repayment?.amountTzs ?? Math.min(numericAmount, beforeBalance);
+      const afterBalance =
+        res.repayment?.balanceAfterTzs ??
+        res.customer?.creditBalanceTzs ??
+        Math.max(0, beforeBalance - applied);
+      const isPaidInFull = Boolean(res.paidInFull ?? afterBalance === 0);
+
+      setRepayTarget(null);
+      setRepayAmount('');
+      setRepayReference('');
+      setRepayNotes('');
+      setFeedback({
+        type: 'ok',
+        text: isPaidInFull
+          ? t(
+              `${targetName} amekamilisha deni lote (${formatTzs(applied)})! Hali: AMELIPA KAMILI (Salio: TZS 0).`,
+              `${targetName} has paid off the entire debt (${formatTzs(applied)})! Status: PAID IN FULL (Balance: TZS 0).`
+            )
+          : t(
+              `Malipo ya ${formatTzs(applied)} yamerekodiwa kwa ${targetName}. Salio lililobaki ni ${formatTzs(afterBalance)}.`,
+              `Repayment of ${formatTzs(applied)} recorded for ${targetName}. Remaining balance: ${formatTzs(afterBalance)}.`
+            ),
+      });
+    } finally {
+      setSubmittingRepay(false);
+    }
   };
 
   const handleSingleReminder = async (c: Customer, channel: 'WHATSAPP' | 'SMS') => {
@@ -262,7 +432,10 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
     try {
       const res = await onSendCreditReminder(c.id, channel);
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || t('Imeshindwa kutuma ukumbusho wa deni.', 'Could not send debt reminder.') });
+        setFeedback({
+          type: 'err',
+          text: res.error || t('Imeshindwa kutuma ukumbusho wa deni.', 'Could not send debt reminder.'),
+        });
         return;
       }
       setFeedback({
@@ -284,7 +457,10 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
     try {
       const res = await onBulkCreditReminders(business.id, channel, overdueOnly);
       if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || t('Imeshindwa kutuma vikumbusho vya jumla.', 'Failed to dispatch bulk reminders.') });
+        setFeedback({
+          type: 'err',
+          text: res.error || t('Imeshindwa kutuma vikumbusho vya jumla.', 'Failed to dispatch bulk reminders.'),
+        });
         return;
       }
       setFeedback({
@@ -299,6 +475,39 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
     }
   };
 
+  const handleExportRepaymentsCsv = () => {
+    const headers = [
+      'Tarehe',
+      'Mteja',
+      'Kiasi Alicholipa (TZS)',
+      'Njia ya Malipo',
+      'Kumbukumbu',
+      'Salio Kabla (TZS)',
+      'Salio Baada (TZS)',
+      'Hali ya Deni',
+      'Maelezo',
+      'Aliyepokea',
+    ];
+    const rows = visibleRepayments.map((r) => [
+      formatDateTime(r.createdAt),
+      r.customerName,
+      r.amountTzs,
+      formatMethodLabel(r.method),
+      r.reference || '',
+      r.balanceBeforeTzs,
+      r.balanceAfterTzs,
+      r.paidInFull ? 'AMELIPA KAMILI' : 'MALIPO YA SEHEMU',
+      r.notes || '',
+      r.recordedByName,
+    ]);
+    exportGenericCsv(headers, rows, `daftari-madeni-malipo-${business.code.toLowerCase()}`);
+  };
+
+  const parsedRepayNum = Number(repayAmount);
+  const projectedBalance = repayTarget
+    ? Math.max(0, repayTarget.creditBalanceTzs - (Number.isFinite(parsedRepayNum) ? Math.max(0, parsedRepayNum) : 0))
+    : 0;
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -308,8 +517,8 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
           </h1>
           <p className="text-xs sm:text-sm text-slate-600">
             {t(
-              `Wasifu wa wateja, pointi za uaminifu (${business.loyaltyEarnTzsPerPoint.toLocaleString()} TZS = pointi 1), tarehe za ahadi za mkopo, na vikumbusho vya WhatsApp/SMS.`,
-              `Customer profiles, loyalty points (${business.loyaltyEarnTzsPerPoint.toLocaleString()} TZS = 1 pt), credit due dates, and WhatsApp/SMS debt reminders.`
+              `Wasifu wa wateja, pointi za uaminifu (${business.loyaltyEarnTzsPerPoint.toLocaleString()} TZS = pointi 1), tarehe za ahadi za mkopo, historia ya malipo na vikumbusho vya WhatsApp/SMS.`,
+              `Customer profiles, loyalty points (${business.loyaltyEarnTzsPerPoint.toLocaleString()} TZS = 1 pt), credit due dates, repayment ledger, and WhatsApp/SMS debt reminders.`
             )}
           </p>
         </div>
@@ -351,12 +560,19 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
           <div className="mt-1 font-display text-xl font-bold text-amber-800 tabular-nums">
             {formatTzs(totalCreditReceivable)}
           </div>
-          <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-            {debtors.length} {t('wadaiwa', 'debtors')}
+          <div className="text-[11px] text-slate-600 mt-0.5 tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            <span>
+              {debtors.length} {t('wadaiwa', 'debtors')}
+            </span>
             {overdueDebtors.length > 0 && (
               <span className="text-red-700 font-semibold">
-                {' · '}
-                {overdueDebtors.length} {t('wamechelewa', 'overdue')}
+                · {overdueDebtors.length} {t('wamechelewa', 'overdue')}
+              </span>
+            )}
+            {bizRepayments.length > 0 && (
+              <span className="text-emerald-800 font-medium">
+                · {t('Yamekusanywa:', 'Collected:')} {formatTzs(totalRepaidAllTime)} ({paidCustomers.length}{' '}
+                {t('wamemaliza', 'settled')})
               </span>
             )}
           </div>
@@ -365,20 +581,20 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
 
       {feedback && (
         <div
-          className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between ${
+          className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-3 ${
             feedback.type === 'ok'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
               : 'bg-red-50 border-red-200 text-red-800'
           }`}
         >
           <span>{feedback.text}</span>
-          <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer">
+          <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer shrink-0">
             <X className="w-4 h-4" />
           </button>
         </div>
       )}
 
-      {/* Tabs + Bulk Credit Reminders */}
+      {/* Primary Tabs + Bulk Credit Reminders */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
         <div className="flex flex-wrap gap-2">
           <button
@@ -408,7 +624,7 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
           </button>
         </div>
 
-        {tab === 'CREDIT_BOOK' && canAuthorizeCredit && onBulkCreditReminders && debtors.length > 0 && (
+        {tab === 'CREDIT_BOOK' && creditSubTab === 'UNPAID' && canAuthorizeCredit && onBulkCreditReminders && debtors.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -440,7 +656,57 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
             </button>
           </div>
         )}
+
+        {tab === 'CREDIT_BOOK' && creditSubTab === 'PAYMENTS' && visibleRepayments.length > 0 && (
+          <button
+            type="button"
+            onClick={handleExportRepaymentsCsv}
+            className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-royal-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{t('Pakua CSV ya Malipo', 'Export Repayments CSV')}</span>
+          </button>
+        )}
       </div>
+
+      {/* Credit Book Sub-Tabs */}
+      {tab === 'CREDIT_BOOK' && (
+        <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-xl w-fit">
+          <button
+            type="button"
+            onClick={() => setCreditSubTab('UNPAID')}
+            className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+              creditSubTab === 'UNPAID'
+                ? 'bg-white text-royal-950 shadow-sm'
+                : 'text-slate-600 hover:text-royal-950'
+            }`}
+          >
+            {t(`Wanaodaiwa Sasa (${debtors.length})`, `Unpaid Debtors (${debtors.length})`)}
+          </button>
+          <button
+            type="button"
+            onClick={() => setCreditSubTab('PAID')}
+            className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+              creditSubTab === 'PAID'
+                ? 'bg-white text-emerald-800 shadow-sm'
+                : 'text-slate-600 hover:text-royal-950'
+            }`}
+          >
+            {t(`Waliolipa Kamili (${paidCustomers.length})`, `Settled / Paid (${paidCustomers.length})`)}
+          </button>
+          <button
+            type="button"
+            onClick={() => setCreditSubTab('PAYMENTS')}
+            className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+              creditSubTab === 'PAYMENTS'
+                ? 'bg-white text-royal-950 shadow-sm'
+                : 'text-slate-600 hover:text-royal-950'
+            }`}
+          >
+            {t(`Historia ya Malipo (${bizRepayments.length})`, `Repayment Ledger (${bizRepayments.length})`)}
+          </button>
+        </div>
+      )}
 
       {/* Search */}
       <div className="relative">
@@ -449,16 +715,147 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder={t('Tafuta mteja kwa jina au simu...', 'Search customer by name or phone...')}
+          placeholder={
+            tab === 'CREDIT_BOOK' && creditSubTab === 'PAYMENTS'
+              ? t(
+                  'Tafuta malipo kwa jina la mteja, kumbukumbu au aliyepokea...',
+                  'Search repayments by customer, reference or staff...'
+                )
+              : t('Tafuta mteja kwa jina au simu...', 'Search customer by name or phone...')
+          }
           className="w-full h-11 pl-10 pr-3 rounded-xl border border-slate-200 bg-white text-sm"
         />
       </div>
 
-      {/* Customer Cards */}
-      {visibleCustomers.length === 0 ? (
+      {/* Content Area: Repayment Ledger Table vs Customer Cards */}
+      {tab === 'CREDIT_BOOK' && creditSubTab === 'PAYMENTS' ? (
+        visibleRepayments.length === 0 ? (
+          <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-xs text-slate-500">
+            {t(
+              'Hakuna malipo ya madeni yaliyorekodiwa bado.',
+              'No credit repayments have been recorded yet.'
+            )}
+          </div>
+        ) : (
+          <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                    <th className="py-3 px-4">{t('Tarehe', 'Date')}</th>
+                    <th className="py-3 px-4">{t('Mteja', 'Customer')}</th>
+                    <th className="py-3 px-4 text-right">{t('Alicholipa', 'Paid Amount')}</th>
+                    <th className="py-3 px-4">{t('Njia & Kumbukumbu', 'Method & Ref')}</th>
+                    <th className="py-3 px-4 text-right">{t('Salio Kabla → Baada', 'Balance Before → After')}</th>
+                    <th className="py-3 px-4">{t('Hali', 'Status')}</th>
+                    <th className="py-3 px-4">{t('Aliyepokea', 'Recorded By')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs tabular-nums">
+                  {visibleRepayments.map((r) => {
+                    const matchedCustomer = allBizCustomers.find((c) => c.id === r.customerId);
+                    return (
+                      <tr key={r.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
+                          {formatDateTime(r.createdAt)}
+                        </td>
+                        <td className="py-3 px-4 font-semibold text-royal-950">
+                          {matchedCustomer ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInspectCustomer(matchedCustomer);
+                                setInspectTab('REPAYMENTS');
+                              }}
+                              className="hover:underline text-left cursor-pointer"
+                            >
+                              {r.customerName}
+                            </button>
+                          ) : (
+                            r.customerName
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono font-bold text-emerald-800 whitespace-nowrap">
+                          {formatTzs(r.amountTzs)}
+                        </td>
+                        <td className="py-3 px-4 text-slate-600">
+                          <div className="font-medium text-royal-950">{formatMethodLabel(r.method)}</div>
+                          {(r.reference || r.notes) && (
+                            <div className="text-[11px] text-slate-500 truncate max-w-[200px]">
+                              {[r.reference, r.notes].filter(Boolean).join(' · ')}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono text-slate-700 whitespace-nowrap">
+                          {formatTzs(r.balanceBeforeTzs)} →{' '}
+                          <span className={r.balanceAfterTzs === 0 ? 'text-emerald-700 font-bold' : 'text-amber-800 font-semibold'}>
+                            {formatTzs(r.balanceAfterTzs)}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <span
+                            className={`text-[11px] font-bold ${
+                              r.paidInFull ? 'text-emerald-700' : 'text-amber-800'
+                            }`}
+                          >
+                            {r.paidInFull
+                              ? t('AMELIPA KAMILI', 'PAID IN FULL')
+                              : t('MALIPO YA SEHEMU', 'PARTIAL PAYMENT')}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{r.recordedByName}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile List */}
+            <div className="md:hidden divide-y divide-slate-100">
+              {visibleRepayments.map((r) => (
+                <div key={r.id} className="p-4 space-y-1.5 text-xs tabular-nums">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="font-semibold text-royal-950">{r.customerName}</div>
+                      <div className="text-[11px] text-slate-500">{formatDateTime(r.createdAt)}</div>
+                    </div>
+                    <div className="text-right">
+                      <div className="font-mono font-bold text-emerald-800">{formatTzs(r.amountTzs)}</div>
+                      <div
+                        className={`text-[11px] font-bold ${
+                          r.paidInFull ? 'text-emerald-700' : 'text-amber-800'
+                        }`}
+                      >
+                        {r.paidInFull
+                          ? t('AMELIPA KAMILI', 'PAID IN FULL')
+                          : t('MALIPO YA SEHEMU', 'PARTIAL PAYMENT')}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-slate-600">
+                    {formatMethodLabel(r.method)}
+                    {r.reference ? ` · ${r.reference}` : ''}
+                    {r.notes ? ` · ${r.notes}` : ''}
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
+                    <span className="font-mono">
+                      {formatTzs(r.balanceBeforeTzs)} → {formatTzs(r.balanceAfterTzs)}
+                    </span>
+                    <span>{r.recordedByName}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )
+      ) : visibleCustomers.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-xs text-slate-500">
-          {tab === 'CREDIT_BOOK'
+          {tab === 'CREDIT_BOOK' && creditSubTab === 'UNPAID'
             ? t('Hakuna mteja mwenye deni la mkopo kwa sasa.', 'No customers currently have an outstanding credit balance.')
+            : tab === 'CREDIT_BOOK' && creditSubTab === 'PAID'
+            ? t('Hakuna mteja aliyekamilisha malipo ya deni bado.', 'No customers have completed credit repayments yet.')
             : t('Hakuna mteja anayelingana na utafutaji huu.', 'No customers match this search.')}
         </div>
       ) : (
@@ -471,6 +868,9 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
               !isOverdue &&
               Boolean(c.creditDueDate && c.creditDueDate <= soonEatIso);
             const hasValidPhone = (c.phone || '').replace(/\D+/g, '').length >= 9;
+            const lastRepayment = repaymentMetaByCustId.lastByCust[c.id];
+            const totalRepaid = repaymentMetaByCustId.totalByCust[c.id] || 0;
+            const isSettled = !hasDebt && Boolean(lastRepayment);
 
             return (
               <div
@@ -480,6 +880,8 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                     ? 'border-red-300 bg-red-50/20'
                     : isDueSoon
                     ? 'border-amber-300'
+                    : isSettled && tab === 'CREDIT_BOOK'
+                    ? 'border-emerald-200 bg-emerald-50/15'
                     : 'border-slate-200'
                 }`}
               >
@@ -499,19 +901,25 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                           <span>{t('Ahadi Karibu', 'Due Soon')}</span>
                         </span>
                       )}
+                      {isSettled && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>{t('AMELIPA DENI', 'PAID IN FULL')}</span>
+                        </span>
+                      )}
                     </div>
-                    <div className="text-xs text-slate-600">
+                    <div className="text-xs text-slate-600 mt-0.5">
                       {c.phone || t('Hakuna simu', 'No phone')} {c.email ? `· ${c.email}` : ''}
                     </div>
                     {c.notes && <p className="text-[11px] text-slate-500 mt-1">{c.notes}</p>}
                   </div>
-                  <div className="text-right">
-                    <span className="text-xs font-mono font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900">
+                  <div className="text-right tabular-nums">
+                    <span className="text-xs font-mono font-bold text-amber-900">
                       {c.loyaltyPoints} {t('pt', 'pts')}
                     </span>
                     {c.discountPct > 0 && (
-                      <div className="text-[11px] text-emerald-700 font-semibold mt-1">
-                        {t(`Punguzo la Mwanachama ${c.discountPct}%`, `${c.discountPct}% Member Discount`)}
+                      <div className="text-[11px] text-emerald-700 font-semibold mt-0.5">
+                        {t(`Punguzo ${c.discountPct}%`, `${c.discountPct}% Discount`)}
                       </div>
                     )}
                   </div>
@@ -530,25 +938,54 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                   </div>
                   <div>
                     <div className="text-[10px] text-slate-500">{t('Deni la Mkopo', 'Credit Owed')}</div>
-                    <div className={`font-mono font-semibold ${isOverdue ? 'text-red-700' : 'text-amber-800'}`}>
-                      {c.allowCreditSales || c.creditBalanceTzs > 0
+                    <div
+                      className={`font-mono font-semibold ${
+                        isOverdue
+                          ? 'text-red-700'
+                          : isSettled
+                          ? 'text-emerald-700'
+                          : hasDebt
+                          ? 'text-amber-800'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      {isSettled
+                        ? t('TZS 0 · Amelipa', 'TZS 0 · Paid')
+                        : c.allowCreditSales || c.creditBalanceTzs > 0
                         ? formatTzs(c.creditBalanceTzs)
                         : t('Imezimwa', 'Disabled')}
                     </div>
                   </div>
                 </div>
 
-                {(c.creditDueDate || c.lastCreditReminderAt) && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 px-1">
-                    {c.creditDueDate && (
-                      <span className={isOverdue ? 'text-red-700 font-semibold' : ''}>
-                        {t('Ahadi ya Kulipa:', 'Due Date:')} <strong className="font-mono">{c.creditDueDate}</strong>
-                      </span>
+                {(c.creditDueDate || c.lastCreditReminderAt || lastRepayment) && (
+                  <div className="space-y-1 text-[11px] text-slate-600 px-1 tabular-nums">
+                    {(c.creditDueDate || c.lastCreditReminderAt) && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        {c.creditDueDate && (
+                          <span className={isOverdue ? 'text-red-700 font-semibold' : ''}>
+                            {t('Ahadi ya Kulipa:', 'Due Date:')}{' '}
+                            <strong className="font-mono">{c.creditDueDate}</strong>
+                          </span>
+                        )}
+                        {c.lastCreditReminderAt && (
+                          <span className="text-slate-500">
+                            {t('Ukumbusho wa Mwisho:', 'Last Reminded:')}{' '}
+                            {formatDateTime(c.lastCreditReminderAt)}
+                          </span>
+                        )}
+                      </div>
                     )}
-                    {c.lastCreditReminderAt && (
-                      <span className="text-slate-500">
-                        {t('Ukumbusho wa Mwisho:', 'Last Reminded:')} {formatDateTime(c.lastCreditReminderAt)}
-                      </span>
+                    {lastRepayment && (
+                      <div className="text-emerald-800">
+                        {hasDebt
+                          ? t('Malipo ya sehemu ya mwisho:', 'Last partial payment:')
+                          : t('Malipo ya mwisho:', 'Last settlement:')}{' '}
+                        <strong className="font-mono">{formatTzs(lastRepayment.amountTzs)}</strong>{' '}
+                        ({formatDateTime(lastRepayment.createdAt)}) ·{' '}
+                        {t('Jumla aliyolipa:', 'Total repaid:')}{' '}
+                        <strong className="font-mono">{formatTzs(totalRepaid)}</strong>
+                      </div>
                     )}
                   </div>
                 )}
@@ -557,7 +994,12 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setInspectCustomer(c)}
+                      onClick={() => {
+                        setInspectCustomer(c);
+                        setInspectTab(
+                          tab === 'CREDIT_BOOK' && lastRepayment ? 'REPAYMENTS' : 'SALES'
+                        );
+                      }}
                       className="min-h-[40px] px-3 rounded-xl border border-slate-200 text-xs font-semibold text-royal-900 inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Receipt className="w-3.5 h-3.5" />
@@ -604,10 +1046,7 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                     {canManage && hasDebt && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setRepayTarget(c);
-                          setRepayAmount(String(c.creditBalanceTzs));
-                        }}
+                        onClick={() => openRepayModal(c)}
                         className="min-h-[40px] px-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
                       >
                         {t('Lipa Mkopo', 'Repay Credit')}
@@ -629,7 +1068,9 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
             className="bg-white rounded-2xl border border-slate-200 w-full max-w-md p-6 space-y-3.5"
           >
             <div className="flex items-center justify-between">
-              <h2 className="font-display text-lg font-bold text-royal-950">{t('Sajili Mteja', 'Register Customer')}</h2>
+              <h2 className="font-display text-lg font-bold text-royal-950">
+                {t('Sajili Mteja', 'Register Customer')}
+              </h2>
               <button type="button" onClick={() => setShowCreate(false)} className="cursor-pointer">
                 <X className="w-5 h-5 text-slate-400" />
               </button>
@@ -857,30 +1298,119 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
         </div>
       )}
 
-      {/* Credit Repayment Modal */}
+      {/* Upgraded Credit Repayment Modal */}
       {repayTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 overflow-y-auto">
           <form
             onSubmit={handleRepay}
-            className="bg-white rounded-2xl border border-slate-200 w-full max-w-sm p-6 space-y-4"
+            className="bg-white rounded-2xl border border-slate-200 w-full max-w-md p-6 space-y-4"
           >
-            <h2 className="font-display text-lg font-bold text-royal-950">
-              {t('Lipa Mkopo', 'Repay Credit')} · {repayTarget.name}
-            </h2>
-            <p className="text-xs text-slate-600">
-              {t('Salio la Mkopo Sasa:', 'Current Credit Balance:')}{' '}
-              <strong>{formatTzs(repayTarget.creditBalanceTzs)}</strong>
-            </p>
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold text-royal-950">
+                {t('Lipa Mkopo', 'Repay Credit')} · {repayTarget.name}
+              </h2>
+              <button type="button" onClick={() => setRepayTarget(null)} className="cursor-pointer">
+                <X className="w-5 h-5 text-slate-400" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-xs tabular-nums">
+              <span className="text-slate-600">{t('Salio la Mkopo Sasa:', 'Current Credit Balance:')}</span>
+              <strong className="font-mono text-sm text-amber-800">
+                {formatTzs(repayTarget.creditBalanceTzs)}
+              </strong>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-700">
+                  {t('Kiasi Anacholipa (TZS)', 'Payment Amount (TZS)')}
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setRepayAmount(String(repayTarget.creditBalanceTzs))}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800 cursor-pointer hover:bg-emerald-100"
+                  >
+                    {t('Lipa Yote', 'Pay Full')}
+                  </button>
+                  {repayTarget.creditBalanceTzs > 1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRepayAmount(String(Math.max(1, Math.round(repayTarget.creditBalanceTzs / 2))))
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700 cursor-pointer hover:bg-slate-200"
+                    >
+                      {t('Nusu (50%)', 'Half (50%)')}
+                    </button>
+                  )}
+                </div>
+              </div>
+              <input
+                type="number"
+                min={1}
+                max={repayTarget.creditBalanceTzs}
+                required
+                value={repayAmount}
+                onChange={(e) => setRepayAmount(e.target.value)}
+                className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono"
+              />
+              {Number.isFinite(parsedRepayNum) && parsedRepayNum > 0 && (
+                <div
+                  className={`text-[11px] font-semibold tabular-nums ${
+                    projectedBalance === 0 ? 'text-emerald-700' : 'text-amber-800'
+                  }`}
+                >
+                  {projectedBalance === 0
+                    ? t('Hali baada ya malipo: AMELIPA DENI LOTE (Salio TZS 0)', 'After payment: PAID IN FULL (Balance TZS 0)')
+                    : t(`Salio litakalobaki: ${formatTzs(projectedBalance)}`, `Remaining balance after payment: ${formatTzs(projectedBalance)}`)}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                {t('Njia ya Malipo', 'Payment Method')}
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {(['CASH', 'MOBILE_MONEY', 'BANK'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setRepayMethod(m)}
+                    className={`min-h-[40px] px-2 rounded-xl border text-xs font-semibold cursor-pointer ${
+                      repayMethod === m
+                        ? 'bg-royal-900 border-royal-900 text-white'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {m === 'CASH'
+                      ? t('Taslimu', 'Cash')
+                      : m === 'MOBILE_MONEY'
+                      ? t('Simu', 'Mobile')
+                      : t('Benki', 'Bank')}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <input
-              type="number"
-              min={1}
-              max={repayTarget.creditBalanceTzs}
-              required
-              value={repayAmount}
-              onChange={(e) => setRepayAmount(e.target.value)}
-              className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono"
+              type="text"
+              value={repayReference}
+              onChange={(e) => setRepayReference(e.target.value)}
+              placeholder={t('Kumbukumbu / Risiti ya Simu/Benki (hiari)', 'Receipt / Transaction Reference (optional)')}
+              className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
             />
-            <div className="flex justify-end gap-2">
+            <input
+              type="text"
+              value={repayNotes}
+              onChange={(e) => setRepayNotes(e.target.value)}
+              placeholder={t('Maelezo ya malipo (hiari)', 'Payment notes (optional)')}
+              className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
+            />
+
+            <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => setRepayTarget(null)}
@@ -890,54 +1420,143 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] px-5 rounded-xl bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                disabled={submittingRepay}
+                className="min-h-[44px] px-5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
               >
-                {t('Thibitisha Malipo', 'Confirm Repayment')}
+                {submittingRepay
+                  ? t('Inarekodi...', 'Recording...')
+                  : t('Thibitisha Malipo', 'Confirm Repayment')}
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Customer Purchase History Modal */}
+      {/* Customer History Modal (POS Receipts + Credit Repayments) */}
       {inspectCustomer && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-lg p-6 space-y-4 max-h-[85vh] overflow-y-auto">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-lg font-bold text-royal-950">
-                {t('Historia ya Manunuzi', 'Purchase History')} · {inspectCustomer.name}
-              </h2>
+          <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-xl p-6 space-y-4 max-h-[85vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display text-lg font-bold text-royal-950">
+                  {t('Historia ya Mteja', 'Customer History')} · {inspectCustomer.name}
+                </h2>
+                <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                  {t('Deni la Sasa:', 'Current Debt:')}{' '}
+                  <strong className={inspectCustomer.creditBalanceTzs > 0 ? 'text-amber-800' : 'text-emerald-700'}>
+                    {formatTzs(inspectCustomer.creditBalanceTzs)}
+                  </strong>
+                  {' · '}
+                  {t('Jumla Aliyolipa Madeni:', 'Total Credit Repaid:')}{' '}
+                  <strong className="text-royal-950">
+                    {formatTzs(repaymentMetaByCustId.totalByCust[inspectCustomer.id] || 0)}
+                  </strong>
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setInspectCustomer(null)}
-                className="cursor-pointer"
+                className="cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5 text-slate-400" />
               </button>
             </div>
 
-            {customerHistory.length === 0 ? (
+            <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl w-fit">
+              <button
+                type="button"
+                onClick={() => setInspectTab('SALES')}
+                className={`min-h-[36px] px-3.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                  inspectTab === 'SALES' ? 'bg-white text-royal-950 shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                {t(`Manunuzi POS (${customerHistory.length})`, `POS Purchases (${customerHistory.length})`)}
+              </button>
+              <button
+                type="button"
+                onClick={() => setInspectTab('REPAYMENTS')}
+                className={`min-h-[36px] px-3.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                  inspectTab === 'REPAYMENTS' ? 'bg-white text-royal-950 shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                {t(
+                  `Malipo ya Madeni (${inspectCustomerRepayments.length})`,
+                  `Credit Repayments (${inspectCustomerRepayments.length})`
+                )}
+              </button>
+            </div>
+
+            {inspectTab === 'SALES' ? (
+              customerHistory.length === 0 ? (
+                <p className="text-xs text-slate-500 py-6 text-center">
+                  {t(
+                    'Hakuna risiti za POS zilizokamilika kwa mteja huyu bado.',
+                    'No completed POS receipts for this customer yet.'
+                  )}
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {customerHistory.map((s) => (
+                    <div
+                      key={s.id}
+                      className="p-3 rounded-xl border border-slate-200 flex items-center justify-between text-xs"
+                    >
+                      <div>
+                        <div className="font-mono font-bold text-royal-950">
+                          {s.receiptNumber} · {s.status}
+                        </div>
+                        <div className="text-slate-500">
+                          {formatDateTime(s.completedAt || s.createdAt)} · {s.items.length}{' '}
+                          {t('bidhaa', 'item(s)')}
+                        </div>
+                      </div>
+                      <div className="text-right font-mono font-bold text-royal-950 tabular-nums">
+                        {formatTzs(s.totalTzs)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : inspectCustomerRepayments.length === 0 ? (
               <p className="text-xs text-slate-500 py-6 text-center">
-                {t('Hakuna risiti za POS zilizokamilika kwa mteja huyu bado.', 'No completed POS receipts for this customer yet.')}
+                {t(
+                  'Hakuna malipo ya mkopo yaliyorekodiwa kwa mteja huyu bado.',
+                  'No credit repayments have been recorded for this customer yet.'
+                )}
               </p>
             ) : (
               <div className="space-y-2.5">
-                {customerHistory.map((s) => (
+                {inspectCustomerRepayments.map((r) => (
                   <div
-                    key={s.id}
-                    className="p-3 rounded-xl border border-slate-200 flex items-center justify-between text-xs"
+                    key={r.id}
+                    className="p-3 rounded-xl border border-slate-200 space-y-1 text-xs tabular-nums"
                   >
-                    <div>
-                      <div className="font-mono font-bold text-royal-950">
-                        {s.receiptNumber} · {s.status}
-                      </div>
-                      <div className="text-slate-500">
-                        {formatDateTime(s.completedAt || s.createdAt)} · {s.items.length} {t('bidhaa', 'item(s)')}
-                      </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`font-bold ${
+                          r.paidInFull ? 'text-emerald-700' : 'text-amber-800'
+                        }`}
+                      >
+                        {r.paidInFull
+                          ? t('AMELIPA KAMILI', 'PAID IN FULL')
+                          : t('MALIPO YA SEHEMU', 'PARTIAL PAYMENT')}
+                      </span>
+                      <span className="font-mono font-bold text-emerald-800">
+                        +{formatTzs(r.amountTzs)}
+                      </span>
                     </div>
-                    <div className="text-right font-mono font-bold text-royal-950 tabular-nums">
-                      {formatTzs(s.totalTzs)}
+                    <div className="text-slate-600">
+                      {formatDateTime(r.createdAt)} · {formatMethodLabel(r.method)}
+                      {r.reference ? ` · ${r.reference}` : ''}
                     </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-500">
+                      <span className="font-mono">
+                        {t('Salio:', 'Balance:')} {formatTzs(r.balanceBeforeTzs)} →{' '}
+                        {formatTzs(r.balanceAfterTzs)}
+                      </span>
+                      <span>{r.recordedByName}</span>
+                    </div>
+                    {r.notes && <div className="text-[11px] text-slate-500">{r.notes}</div>}
                   </div>
                 ))}
               </div>

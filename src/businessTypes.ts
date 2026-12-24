@@ -313,6 +313,23 @@ export interface Customer {
   createdAt: string;
 }
 
+export interface CustomerCreditRepayment {
+  id: string;
+  businessId: string;
+  customerId: string;
+  customerName: string;
+  amountTzs: number;
+  balanceBeforeTzs: number;
+  balanceAfterTzs: number;
+  method: 'CASH' | 'BANK' | 'MOBILE_MONEY';
+  reference: string;
+  notes: string;
+  paidInFull: boolean;
+  recordedByUserId: string;
+  recordedByName: string;
+  createdAt: string;
+}
+
 export interface PosShiftMovement {
   id: string;
   type: 'CASH_IN' | 'CASH_OUT';
@@ -546,6 +563,7 @@ export interface BusinessAppState {
   purchaseOrders: PurchaseOrder[];
   supplierPayments: SupplierPayment[];
   customers: Customer[];
+  creditRepayments?: CustomerCreditRepayment[];
   shifts: PosShift[];
   attendance: EmployeeAttendance[];
   expenses: BusinessExpense[];

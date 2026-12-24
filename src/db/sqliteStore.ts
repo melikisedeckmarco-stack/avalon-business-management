@@ -11,6 +11,7 @@ import type {
   BusinessBranch,
   BusinessExpense,
   Customer,
+  CustomerCreditRepayment,
   EmployeeAttendance,
   PaymentMethodPos,
   PosSale,
@@ -540,6 +541,14 @@ function runMigrations(db: DatabaseSync): void {
         id TEXT PRIMARY KEY,
         business_id TEXT NOT NULL,
         name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS biz_credit_repayments (
+        id TEXT PRIMARY KEY,
+        business_id TEXT NOT NULL,
+        customer_id TEXT NOT NULL,
         created_at TEXT NOT NULL,
         payload_json TEXT NOT NULL
       );
@@ -2208,6 +2217,34 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied029 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('029_customer_credit_repayments');
+  if (!applied029) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS biz_credit_repayments (
+          id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL,
+          customer_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          payload_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_biz_credit_repay_biz_created
+          ON biz_credit_repayments (business_id, created_at DESC);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('029_customer_credit_repayments', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -2381,6 +2418,7 @@ function clearBusinessTablesForDemoReset(db: DatabaseSync): void {
     DELETE FROM biz_purchase_orders;
     DELETE FROM biz_supplier_payments;
     DELETE FROM biz_customers;
+    DELETE FROM biz_credit_repayments;
     DELETE FROM biz_shifts;
     DELETE FROM biz_attendance;
     DELETE FROM biz_expenses;
@@ -2832,6 +2870,23 @@ function writeBusinessStateToDb(
         payload_json = excluded.payload_json
     `,
     buildUpsertParams: (c, json) => [c.id, c.businessId, c.name, c.createdAt, json],
+  });
+
+  syncTableIncremental({
+    db,
+    tableName: 'biz_credit_repayments',
+    items: state.creditRepayments ?? [],
+    getId: (r) => r.id,
+    upsertSql: `
+      INSERT INTO biz_credit_repayments (id, business_id, customer_id, created_at, payload_json)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        business_id = excluded.business_id,
+        customer_id = excluded.customer_id,
+        created_at = excluded.created_at,
+        payload_json = excluded.payload_json
+    `,
+    buildUpsertParams: (r, json) => [r.id, r.businessId, r.customerId, r.createdAt, json],
   });
 
   syncTableIncremental({
@@ -4154,6 +4209,10 @@ export function getBusinessState(): BusinessAppState {
       db,
       `SELECT payload_json FROM biz_customers ORDER BY name ASC`
     ),
+    creditRepayments: parseRows<CustomerCreditRepayment>(
+      db,
+      `SELECT payload_json FROM biz_credit_repayments ORDER BY created_at DESC LIMIT 500`
+    ),
     shifts: parseRows<PosShift>(
       db,
       `SELECT payload_json FROM biz_shifts ORDER BY opened_at DESC`
@@ -4307,6 +4366,7 @@ export function purgeDemoSeedData(actorUserId: string): {
         'biz_purchase_orders',
         'biz_supplier_payments',
         'biz_customers',
+        'biz_credit_repayments',
         'biz_shifts',
         'biz_attendance',
         'biz_expenses',
@@ -4409,6 +4469,7 @@ function executeFreshStartOnDb(
         'biz_purchase_orders',
         'biz_supplier_payments',
         'biz_customers',
+        'biz_credit_repayments',
         'biz_shifts',
         'biz_attendance',
         'biz_expenses',
@@ -4474,6 +4535,7 @@ function executeFreshStartOnDb(
     db.prepare(`DELETE FROM biz_stock_counts`).run();
     db.prepare(`DELETE FROM biz_purchase_orders`).run();
     db.prepare(`DELETE FROM biz_supplier_payments`).run();
+    db.prepare(`DELETE FROM biz_credit_repayments`).run();
     db.prepare(`DELETE FROM biz_shifts`).run();
     db.prepare(`DELETE FROM biz_attendance`).run();
     db.prepare(`DELETE FROM biz_expenses`).run();

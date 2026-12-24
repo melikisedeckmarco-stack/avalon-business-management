@@ -10,6 +10,7 @@ import type {
   BusinessExpense,
   BusinessIndustry,
   Customer,
+  CustomerCreditRepayment,
   EmployeeAttendance,
   PaymentMethodPos,
   PosPaymentSplit,
@@ -323,6 +324,7 @@ export function filterBusinessStateForUser(
       purchaseOrders: [],
       supplierPayments: [],
       customers: [],
+      creditRepayments: [],
       shifts: [],
       attendance: [],
       expenses: [],
@@ -400,6 +402,7 @@ export function filterBusinessStateForUser(
       (sp) => allowedBizIds.has(sp.businessId) && (isBizMgr || allowedBranches.has(sp.branchId))
     ),
     customers: full.customers.filter((c) => allowedBizIds.has(c.businessId)),
+    creditRepayments: (full.creditRepayments || []).filter((r) => allowedBizIds.has(r.businessId)),
     shifts: full.shifts.filter(
       (s) => allowedBizIds.has(s.businessId) && (isBizMgr || allowedBranches.has(s.branchId))
     ),
@@ -1471,6 +1474,9 @@ export function registerBusinessRoutes(
           (sp) => sp.businessId !== businessId
         );
         state.customers = state.customers.filter((cust) => cust.businessId !== businessId);
+        state.creditRepayments = (state.creditRepayments || []).filter(
+          (rep) => rep.businessId !== businessId
+        );
         state.shifts = state.shifts.filter((sh) => sh.businessId !== businessId);
         state.attendance = state.attendance.filter((a) => a.businessId !== businessId);
         state.expenses = state.expenses.filter((exp) => exp.businessId !== businessId);
@@ -3801,22 +3807,58 @@ Return STRICTLY valid JSON conforming to the schema.`;
       res.status(403).json({ error: 'Permission denied.' });
       return;
     }
-    const amountTzs = Math.round(Number((req.body as { amountTzs?: number }).amountTzs));
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      amountTzs?: number;
+      method?: unknown;
+      reference?: unknown;
+      notes?: unknown;
+    };
+    const amountTzs = Math.round(Number(body.amountTzs));
     if (!Number.isFinite(amountTzs) || amountTzs <= 0) {
       res.status(400).json({ error: 'Repayment amount must be positive.' });
       return;
     }
+    const rawMethod = asStr(body.method).trim().toUpperCase();
+    const method: CustomerCreditRepayment['method'] =
+      rawMethod === 'BANK' || rawMethod === 'MOBILE_MONEY' ? rawMethod : 'CASH';
+    const reference = asStr(body.reference).trim();
+    const notes = asStr(body.notes).trim();
+
     try {
-      const { customer, businessName } = withDbTransaction(() => {
+      const { customer, repayment, businessName } = withDbTransaction(() => {
         const state = getBusinessState();
         const found = state.customers.find((c) => c.id === req.params.id);
         if (!found) throw { status: 404, message: 'Customer not found.' };
         if (!canAccessBusiness(user, found.businessId)) throw { status: 403, message: 'Cross-business access denied.' };
+        if (found.creditBalanceTzs <= 0) {
+          throw { status: 400, message: 'Mteja huyu hana deni linalodaiwa.' };
+        }
         const bizName = state.businesses.find((b) => b.id === found.businessId)?.name || 'AVALON';
-        found.creditBalanceTzs = Math.max(0, found.creditBalanceTzs - amountTzs);
-        if (found.creditBalanceTzs === 0) {
+        const balanceBeforeTzs = found.creditBalanceTzs;
+        const appliedAmountTzs = Math.min(amountTzs, balanceBeforeTzs);
+        const balanceAfterTzs = Math.max(0, balanceBeforeTzs - appliedAmountTzs);
+        const paidInFull = balanceAfterTzs === 0;
+        found.creditBalanceTzs = balanceAfterTzs;
+        if (paidInFull) {
           found.creditDueDate = null;
         }
+        const repaymentRecord: CustomerCreditRepayment = {
+          id: `crep-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+          businessId: found.businessId,
+          customerId: found.id,
+          customerName: found.name,
+          amountTzs: appliedAmountTzs,
+          balanceBeforeTzs,
+          balanceAfterTzs,
+          method,
+          reference,
+          notes,
+          paidInFull,
+          recordedByUserId: user.id,
+          recordedByName: user.name,
+          createdAt: new Date().toISOString(),
+        };
+        state.creditRepayments = [repaymentRecord, ...(state.creditRepayments || [])].slice(0, 500);
         appendBizAudit(state, {
           userId: user.id,
           userName: user.name,
@@ -3825,17 +3867,20 @@ Return STRICTLY valid JSON conforming to the schema.`;
           branchId: user.branchId || 'ALL',
           deviceId: user.deviceId,
           action: 'CUSTOMER_CREDIT_REPAID',
-          summary: `Credit repayment ${formatTzs(amountTzs)} by ${found.name} (Remaining: ${formatTzs(found.creditBalanceTzs)})`,
+          summary: `Credit repayment ${formatTzs(appliedAmountTzs)} (${method}${reference ? ` · ${reference}` : ''}) by ${found.name} — ${paidInFull ? 'PAID IN FULL' : `Remaining: ${formatTzs(balanceAfterTzs)}`}`,
           severity: 'INFO',
         });
         saveBusinessState(state);
-        return { customer: found, businessName: bizName };
+        return { customer: found, repayment: repaymentRecord, businessName: bizName };
       });
 
       const settings = getMessagingSettingsRow();
       if (settings.autoSendPosReceiptEnabled && customer.phone && customer.phone.replace(/\D+/g, '').length >= 9) {
         const ch = settings.autoReceiptChannel === 'SMS' ? 'SMS' : 'WHATSAPP';
-        const msgText = `Asante ${customer.name}! Malipo yako ya mkopo wa ${formatTzs(amountTzs)} katika ${businessName} yamepokelewa. Salio lililobaki: ${formatTzs(customer.creditBalanceTzs)}.`;
+        const statusTail = repayment.paidInFull
+          ? 'Deni lote LIMEKAMILIKA (Salio: TZS 0).'
+          : `Salio lililobaki: ${formatTzs(customer.creditBalanceTzs)}.`;
+        const msgText = `Asante ${customer.name}! Malipo yako ya mkopo wa ${formatTzs(repayment.amountTzs)} katika ${businessName} yamepokelewa. ${statusTail}`;
         void (async () => {
           const queued = enqueueOutboxMessage({
             channel: ch,
@@ -3853,7 +3898,7 @@ Return STRICTLY valid JSON conforming to the schema.`;
         })().catch(() => {});
       }
 
-      res.json({ customer });
+      res.json({ customer, repayment, paidInFull: repayment.paidInFull });
     } catch (err: unknown) {
       const e = err as { status?: number; message?: string };
       res.status(e.status || 400).json({ error: e.message || 'Credit repayment failed.' });

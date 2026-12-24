@@ -266,6 +266,7 @@ export async function loadCloudVaultFromFirestore(
     purchaseOrders: [],
     supplierPayments: [],
     customers: [],
+    creditRepayments: [],
     shifts: [],
     attendance: [],
     expenses: [],
@@ -319,6 +320,10 @@ export async function loadCloudVaultFromFirestore(
         break;
       case 'CUSTOMER':
         businessState.customers.push(raw.payload as never);
+        break;
+      case 'CREDIT_REPAYMENT':
+        if (!businessState.creditRepayments) businessState.creditRepayments = [];
+        businessState.creditRepayments.push(raw.payload as never);
         break;
       case 'SHIFT':
         businessState.shifts.push(raw.payload as never);
@@ -561,6 +566,7 @@ export async function syncCloudVaultToFirestore(params: {
     { recordType: 'PURCHASE_ORDER', items: (exportPayload.businessState.purchaseOrders || []).slice(0, 200) },
     { recordType: 'SUPPLIER_PAYMENT', items: (exportPayload.businessState.supplierPayments || []).slice(0, 200) },
     { recordType: 'CUSTOMER', items: exportPayload.businessState.customers || [] },
+    { recordType: 'CREDIT_REPAYMENT', items: (exportPayload.businessState.creditRepayments || []).slice(0, 300) },
     { recordType: 'SHIFT', items: (exportPayload.businessState.shifts || []).slice(0, 200) },
     { recordType: 'ATTENDANCE', items: (exportPayload.businessState.attendance || []).slice(0, 200) },
     { recordType: 'EXPENSE', items: (exportPayload.businessState.expenses || []).slice(0, 250) },
