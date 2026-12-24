@@ -17,6 +17,7 @@ import {
   CreditCard,
   Search,
   Calculator,
+  Check,
 } from 'lucide-react';
 import { formatTzs } from '../utils/formatters';
 import { useLanguage } from '../i18n';
@@ -375,16 +376,21 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
   const openDoseModalForProduct = (product: ProductItem) => {
     const defaultVariant = product.variants[0] || null;
     const unitPrice = defaultVariant ? defaultVariant.priceTzs : product.sellingPriceTzs;
+    const existing = cart.find(
+      (c) => c.product.id === product.id && (c.variant?.id || null) === (defaultVariant?.id || null)
+    );
+    const initQty = existing ? existing.quantity : 1;
     setDoseModal({
       product,
       variant: defaultVariant,
-      modifiers: [],
-      unitPrice,
-      initialQty: 1,
+      modifiers: existing?.modifiers || [],
+      lineKey: existing?.key,
+      unitPrice: existing ? existing.unitPriceTzs : unitPrice,
+      initialQty: initQty,
     });
     setDoseMode('BY_QTY');
-    setDoseQtyInput('1');
-    setDoseAmountInput(String(Math.round(unitPrice)));
+    setDoseQtyInput(String(initQty));
+    setDoseAmountInput(String(Math.round(initQty * (existing ? existing.unitPriceTzs : unitPrice))));
   };
 
   const openDoseModalForCartLine = (line: CartLineItem) => {
@@ -793,7 +799,7 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                       Hakuna bidhaa zilizopatikana kwenye duka hili kwa kigezo ulichochagua.
                     </div>
                   ) : (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3 pt-2">
                       {filteredProducts.map((prod) => {
                         const hasInventoryRows = inventory.some(
                           (inv) => inv.branchId === selectedBranchId && inv.productId === prod.id
@@ -849,20 +855,32 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                                 handleProductClick(prod);
                               }
                             }}
-                            className={`relative text-left bg-white border rounded-2xl p-3 flex flex-col justify-between gap-2.5 min-h-[144px] transition-all shadow-xs ${
+                            className={`relative text-left border rounded-2xl p-3 flex flex-col justify-between gap-2.5 min-h-[144px] transition-all shadow-xs ${
                               isOut
-                                ? 'border-red-200/80 bg-slate-50/70 opacity-70 cursor-not-allowed'
+                                ? inCartQty > 0
+                                  ? 'border-red-400 ring-1 ring-red-500/20 bg-red-50/20 opacity-85 cursor-not-allowed'
+                                  : 'border-red-200/80 bg-slate-50/70 opacity-70 cursor-not-allowed'
                                 : inCartQty > 0
-                                ? 'border-[#071942] ring-1 ring-[#071942]/30 hover:shadow-md active:scale-[0.99] cursor-pointer'
-                                : 'border-slate-200 hover:border-[#071942] hover:shadow-md active:scale-[0.99] cursor-pointer'
+                                ? 'border-red-500 ring-2 ring-red-500/25 bg-red-50/20 hover:border-red-600 hover:shadow-md active:scale-[0.99] cursor-pointer'
+                                : 'bg-white border-slate-200 hover:border-[#071942] hover:shadow-md active:scale-[0.99] cursor-pointer'
                             }`}
                           >
+                            {inCartQty > 0 && (
+                              <span
+                                aria-label="Tayari ipo kikosini"
+                                title="Bidhaa hii tayari umeichagua kikosini"
+                                className="absolute -top-2 -right-2 z-10 w-6 h-6 rounded-full bg-red-600 text-white flex items-center justify-center shadow-md ring-2 ring-white pointer-events-none"
+                              >
+                                <Check className="w-3.5 h-3.5 stroke-[3]" />
+                              </span>
+                            )}
                             <div>
                               <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-slate-500">
                                 <span className="truncate">{prod.sku || 'BIDHAA'}</span>
                                 {inCartQty > 0 ? (
-                                  <span className="font-bold text-emerald-700 tabular-nums">
-                                    Kikapu: ×{Number(inCartQty.toFixed(2))}
+                                  <span className="inline-flex items-center gap-0.5 font-sans font-extrabold text-red-600 tabular-nums pr-3 shrink-0">
+                                    <Check className="w-3 h-3 stroke-[3] shrink-0" />
+                                    <span>Kikosini: ×{Number(inCartQty.toFixed(2))}</span>
                                   </span>
                                 ) : prod.taxable ? (
                                   <span className="text-[#071942] font-semibold">
@@ -1403,6 +1421,13 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                 <div className="grid grid-cols-1 gap-2">
                   {pickerProduct.variants.map((v) => {
                     const qty = getBranchQty(pickerProduct.id, v.id);
+                    const inCartVar = cart
+                      .filter(
+                        (item) =>
+                          item.product.id === pickerProduct.id &&
+                          (item.variant?.id || null) === v.id
+                      )
+                      .reduce((sum, item) => sum + item.quantity, 0);
                     const hasInv = inventory.some(
                       (inv) =>
                         inv.branchId === selectedBranchId &&
@@ -1416,12 +1441,26 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                         onClick={() => setPickerVariantId(v.id)}
                         className={`p-3 rounded-xl border text-left text-xs flex items-center justify-between cursor-pointer ${
                           pickerVariantId === v.id
-                            ? 'border-[#071942] bg-blue-50/70'
+                            ? inCartVar > 0
+                              ? 'border-red-500 bg-red-50/40 ring-1 ring-red-500/20'
+                              : 'border-[#071942] bg-blue-50/70'
+                            : inCartVar > 0
+                            ? 'border-red-300 bg-red-50/20 hover:bg-red-50/40'
                             : 'border-slate-200 hover:bg-slate-50'
                         }`}
                       >
                         <div>
-                          <div className="font-bold text-[#071942]">{v.name}</div>
+                          <div className="font-bold text-[#071942] flex items-center gap-2 flex-wrap">
+                            <span>{v.name}</span>
+                            {inCartVar > 0 && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-red-600 tabular-nums">
+                                <span className="w-4 h-4 rounded-full bg-red-600 text-white inline-flex items-center justify-center">
+                                  <Check className="w-2.5 h-2.5 stroke-[3]" />
+                                </span>
+                                <span>Kikosini ×{Number(inCartVar.toFixed(2))}</span>
+                              </span>
+                            )}
+                          </div>
                           <div className="text-slate-500 font-mono">
                             {v.sku}
                             {hasInv ? ` · Stoki: ${qty}` : ''}

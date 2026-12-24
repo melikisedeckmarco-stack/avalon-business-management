@@ -3,6 +3,7 @@ import { SuccessNoticeBanner } from '../SuccessNoticeBanner';
 import {
   Calculator,
   Camera,
+  Check,
   CheckCircle2,
   ClipboardCheck,
   Clock,
@@ -1365,7 +1366,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
             </div>
 
             {/* Product Grid */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3 pt-2">
               {filteredProducts.map((prod) => {
                 const onHandQty = getProductOnHandQty(prod);
                 const inCartQty = cartQtyMaps.byProduct[prod.id] || 0;
@@ -1409,20 +1410,37 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                         handleProductClick(prod);
                       }
                     }}
-                    className={`text-left bg-white border rounded-2xl p-3.5 flex flex-col justify-between gap-2.5 min-h-[144px] transition-all ${
+                    className={`relative text-left border rounded-2xl p-3.5 flex flex-col justify-between gap-2.5 min-h-[144px] transition-all ${
                       isOut
-                        ? 'border-red-200/80 bg-slate-50/70 opacity-70 cursor-not-allowed'
+                        ? inCartQty > 0
+                          ? 'border-red-400 ring-1 ring-red-500/20 bg-red-50/20 opacity-85 cursor-not-allowed'
+                          : 'border-red-200/80 bg-slate-50/70 opacity-70 cursor-not-allowed'
                         : inCartQty > 0
-                        ? 'border-royal-800 ring-1 ring-royal-700/20 hover:border-royal-900 active:scale-[0.99] cursor-pointer shadow-xs'
-                        : 'border-slate-200 hover:border-royal-700 active:scale-[0.99] cursor-pointer'
+                        ? 'border-red-500 ring-2 ring-red-500/25 bg-red-50/20 hover:border-red-600 active:scale-[0.99] cursor-pointer shadow-xs'
+                        : 'bg-white border-slate-200 hover:border-royal-700 active:scale-[0.99] cursor-pointer'
                     }`}
                   >
+                    {inCartQty > 0 && (
+                      <span
+                        aria-label={t('Tayari ipo kikosini', 'Already in cart')}
+                        title={t(
+                          'Bidhaa hii tayari umeichagua kikosini',
+                          'Already selected into ticket'
+                        )}
+                        className="absolute -top-2 -right-2 z-10 w-6 h-6 rounded-full bg-red-600 text-white flex items-center justify-center shadow-md ring-2 ring-white pointer-events-none"
+                      >
+                        <Check className="w-3.5 h-3.5 stroke-[3]" />
+                      </span>
+                    )}
                     <div>
                       <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-slate-500">
                         <span className="truncate">{prod.sku}</span>
                         {inCartQty > 0 ? (
-                          <span className="font-bold text-royal-900 tabular-nums">
-                            {t('Unauza:', 'Selling:')} {inCartQty}
+                          <span className="inline-flex items-center gap-0.5 font-sans font-extrabold text-red-600 tabular-nums pr-3 shrink-0">
+                            <Check className="w-3 h-3 stroke-[3] shrink-0" />
+                            <span>
+                              {t('Kikosini:', 'In cart:')} ×{Number(inCartQty.toFixed(2))}
+                            </span>
                           </span>
                         ) : prod.taxable ? (
                           <span className="text-royal-800 font-semibold">
@@ -2132,14 +2150,35 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                         onClick={() => setPickerVariantId(v.id)}
                         className={`p-3 rounded-xl border text-left text-xs flex items-center justify-between transition-colors ${
                           varOut
-                            ? 'border-slate-200 bg-slate-50 opacity-55 cursor-not-allowed'
+                            ? inCartVar > 0
+                              ? 'border-red-300 bg-red-50/25 opacity-75 cursor-not-allowed'
+                              : 'border-slate-200 bg-slate-50 opacity-55 cursor-not-allowed'
                             : pickerVariantId === v.id
-                            ? 'border-royal-800 bg-blue-50/70 cursor-pointer'
+                            ? inCartVar > 0
+                              ? 'border-red-500 bg-red-50/40 ring-1 ring-red-500/20 cursor-pointer'
+                              : 'border-royal-800 bg-blue-50/70 cursor-pointer'
+                            : inCartVar > 0
+                            ? 'border-red-300 bg-red-50/20 hover:border-red-400 cursor-pointer'
                             : 'border-slate-200 hover:border-slate-300 cursor-pointer'
                         }`}
                       >
                         <div>
-                          <div className="font-bold text-royal-950">{v.name}</div>
+                          <div className="font-bold text-royal-950 flex items-center gap-2 flex-wrap">
+                            <span>{v.name}</span>
+                            {inCartVar > 0 && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-red-600 tabular-nums">
+                                <span className="w-4 h-4 rounded-full bg-red-600 text-white inline-flex items-center justify-center">
+                                  <Check className="w-2.5 h-2.5 stroke-[3]" />
+                                </span>
+                                <span>
+                                  {t(
+                                    `Kikosini ×${Number(inCartVar.toFixed(2))}`,
+                                    `In cart ×${Number(inCartVar.toFixed(2))}`
+                                  )}
+                                </span>
+                              </span>
+                            )}
+                          </div>
                           <div className="text-slate-500 font-mono tabular-nums">
                             {v.sku} ·{' '}
                             {pickerProduct.trackStock ? (
@@ -2153,7 +2192,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                                 }`}
                               >
                                 {t('Stoki iliyobaki:', 'Stock left:')} {remainingVar}
-                                {inCartVar > 0 ? ` (${inCartVar} tiketi)` : ''}
+                                {inCartVar > 0 ? ` (${inCartVar} kikosini)` : ''}
                               </span>
                             ) : (
                               t('Haipimwi', 'Untracked')
