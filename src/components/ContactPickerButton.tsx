@@ -304,6 +304,9 @@ export const ContactPickerButton: React.FC<ContactPickerButtonProps> = ({
   const [newName, setNewName] = useState('');
   const [newPhone, setNewPhone] = useState('');
   const [newEmail, setNewEmail] = useState('');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [deletingBulk, setDeletingBulk] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -558,12 +561,57 @@ export const ContactPickerButton: React.FC<ContactPickerButtonProps> = ({
         return;
       }
       setContacts((prev) => prev.filter((c) => c.id !== item.id));
+      setSelectedIds((prev) => prev.filter((id) => id !== item.id));
       setTotalSaved((prev) => Math.max(0, prev - 1));
     } catch {
       setNotice({
         type: 'err',
         text: t('Hitilafu ya mtandao wakati wa kufuta.', 'Network error while deleting.'),
       });
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (!canDelete || selectedVisibleDeletableIds.length === 0) return;
+    setDeletingBulk(true);
+    setNotice(null);
+    try {
+      const res = await authFetch('/api/messages/contacts/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({ ids: selectedVisibleDeletableIds }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        deletedCount?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        setNotice({
+          type: 'err',
+          text: data.error || t('Imeshindikana kufuta contacts.', 'Failed to delete selected contacts.'),
+        });
+        return;
+      }
+      const deletedSet = new Set(selectedVisibleDeletableIds);
+      setContacts((prev) => prev.filter((c) => !deletedSet.has(c.id)));
+      setSelectedIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+      const removed = Number(data.deletedCount ?? selectedVisibleDeletableIds.length);
+      setTotalSaved((prev) => {
+        const next = Math.max(0, prev - removed);
+        onContactsChanged?.(next);
+        return next;
+      });
+      setConfirmBulkDelete(false);
+      setNotice({
+        type: 'ok',
+        text: t(`Contacts ${removed} zimefutwa.`, `Deleted ${removed} contact(s).`),
+      });
+    } catch {
+      setNotice({
+        type: 'err',
+        text: t('Hitilafu ya mtandao wakati wa kufuta.', 'Network error while deleting.'),
+      });
+    } finally {
+      setDeletingBulk(false);
     }
   };
 
@@ -594,6 +642,17 @@ export const ContactPickerButton: React.FC<ContactPickerButtonProps> = ({
     }
     return contacts;
   }, [contacts, preferredChannel]);
+
+  const deletableVisibleIds = useMemo(
+    () => (canDelete ? visibleContacts.filter((c) => c.deletable).map((c) => c.id) : []),
+    [canDelete, visibleContacts]
+  );
+  const selectedVisibleDeletableIds = useMemo(() => {
+    const allowed = new Set(deletableVisibleIds);
+    return selectedIds.filter((id) => allowed.has(id));
+  }, [deletableVisibleIds, selectedIds]);
+  const allDeletableSelected =
+    deletableVisibleIds.length > 0 && selectedVisibleDeletableIds.length === deletableVisibleIds.length;
 
   return (
     <>
@@ -784,6 +843,72 @@ export const ContactPickerButton: React.FC<ContactPickerButtonProps> = ({
                   {notice.text}
                 </div>
               )}
+              {canDelete && deletableVisibleIds.length > 0 && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <label className="inline-flex items-center gap-2 font-bold text-royal-950 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={allDeletableSelected}
+                      onChange={() => {
+                        setConfirmBulkDelete(false);
+                        setSelectedIds(allDeletableSelected ? [] : deletableVisibleIds);
+                      }}
+                      className="w-4 h-4 accent-royal-900 rounded cursor-pointer"
+                    />
+                    <span>
+                      {allDeletableSelected
+                        ? t(`Ondoa Alama (${deletableVisibleIds.length})`, `Unmark (${deletableVisibleIds.length})`)
+                        : t(`Mark Zilizohifadhiwa (${deletableVisibleIds.length})`, `Mark Saved (${deletableVisibleIds.length})`)}
+                    </span>
+                  </label>
+                  {selectedVisibleDeletableIds.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {confirmBulkDelete ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={deletingBulk}
+                            onClick={() => void handleBulkDelete()}
+                            className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {deletingBulk
+                              ? t('Inafuta...', 'Deleting...')
+                              : t(`Thibitisha Futa (${selectedVisibleDeletableIds.length})`, `Confirm Delete (${selectedVisibleDeletableIds.length})`)}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingBulk}
+                            onClick={() => setConfirmBulkDelete(false)}
+                            className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-slate-700 text-[11px] font-semibold cursor-pointer"
+                          >
+                            {t('Ghairi', 'Cancel')}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedIds([])}
+                            className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-slate-700 text-[11px] font-semibold cursor-pointer"
+                          >
+                            {t('Ondoa', 'Clear')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmBulkDelete(true)}
+                            className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>
+                              {t(`Futa (${selectedVisibleDeletableIds.length})`, `Delete (${selectedVisibleDeletableIds.length})`)}
+                            </span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Contact list */}
@@ -808,6 +933,7 @@ export const ContactPickerButton: React.FC<ContactPickerButtonProps> = ({
               ) : (
                 visibleContacts.map((item) => {
                   const badge = sourceBadge(item.source);
+                  const isContactSelected = selectedVisibleDeletableIds.includes(item.id);
                   const rowContent = (
                     <>
                       <div className="min-w-0 flex-1">
@@ -842,8 +968,25 @@ export const ContactPickerButton: React.FC<ContactPickerButtonProps> = ({
                   return (
                     <div
                       key={item.id}
-                      className="flex items-center gap-2 px-4 py-2.5 hover:bg-slate-50 transition-colors"
+                      className={`flex items-center gap-2 px-4 py-2.5 transition-colors ${
+                        isContactSelected ? 'bg-amber-50/70' : 'hover:bg-slate-50'
+                      }`}
                     >
+                      {item.deletable && canDelete && (
+                        <input
+                          type="checkbox"
+                          aria-label={`Mark ${item.name}`}
+                          checked={isContactSelected}
+                          onChange={() =>
+                            setSelectedIds((prev) =>
+                              prev.includes(item.id)
+                                ? prev.filter((x) => x !== item.id)
+                                : [...prev, item.id]
+                            )
+                          }
+                          className="w-4 h-4 accent-royal-900 rounded cursor-pointer shrink-0"
+                        />
+                      )}
                       {onSelect ? (
                         <button
                           type="button"

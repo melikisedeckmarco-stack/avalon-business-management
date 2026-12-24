@@ -208,6 +208,14 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
     id: string;
     label: string;
   } | null>(null);
+  const [pendingBulkDelete, setPendingBulkDelete] = useState<{
+    kind: 'SESSION' | 'PLAN' | 'APPLICATION';
+    ids: string[];
+    label: string;
+  } | null>(null);
+  const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([]);
+  const [selectedAppIds, setSelectedAppIds] = useState<string[]>([]);
+  const [selectedPlanIds, setSelectedPlanIds] = useState<string[]>([]);
   const [deletingItem, setDeletingItem] = useState(false);
   const [printVoucher, setPrintVoucher] = useState<HotspotSession | null>(null);
 
@@ -447,10 +455,13 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       }
       if (pendingDelete.kind === 'SESSION') {
         setSessions((prev) => prev.filter((s) => s.id !== pendingDelete.id));
+        setSelectedSessionIds((prev) => prev.filter((id) => id !== pendingDelete.id));
       } else if (pendingDelete.kind === 'PLAN') {
         setPlans((prev) => prev.filter((p) => p.id !== pendingDelete.id));
+        setSelectedPlanIds((prev) => prev.filter((id) => id !== pendingDelete.id));
       } else if (pendingDelete.kind === 'APPLICATION') {
         setApplications((prev) => prev.filter((a) => a.id !== pendingDelete.id));
+        setSelectedAppIds((prev) => prev.filter((id) => id !== pendingDelete.id));
       } else {
         setRouters((prev) => prev.filter((r) => r.id !== pendingDelete.id));
       }
@@ -462,6 +473,55 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
         ),
       });
       setPendingDelete(null);
+    } finally {
+      setDeletingItem(false);
+    }
+  };
+
+  const handleConfirmBulkDelete = async () => {
+    if (!canDelete || isOffline || !pendingBulkDelete || pendingBulkDelete.ids.length === 0) return;
+    setDeletingItem(true);
+    try {
+      const endpoint =
+        pendingBulkDelete.kind === 'SESSION'
+          ? '/api/hotspot/sessions/bulk-delete'
+          : pendingBulkDelete.kind === 'APPLICATION'
+          ? '/api/hotspot/applications/bulk-delete'
+          : '/api/hotspot/plans/bulk-delete';
+      const res = await authFetch(endpoint, {
+        method: 'POST',
+        body: JSON.stringify({ ids: pendingBulkDelete.ids }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        deletedCount?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        setFeedback({
+          type: 'err',
+          msg: data.error || t('Imeshindikana kufuta rekodi zilizochaguliwa.', 'Could not delete selected records.'),
+        });
+        return;
+      }
+      const deletedSet = new Set(pendingBulkDelete.ids);
+      if (pendingBulkDelete.kind === 'SESSION') {
+        setSessions((prev) => prev.filter((s) => !deletedSet.has(s.id)));
+        setSelectedSessionIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+      } else if (pendingBulkDelete.kind === 'APPLICATION') {
+        setApplications((prev) => prev.filter((a) => !deletedSet.has(a.id)));
+        setSelectedAppIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+      } else {
+        setPlans((prev) => prev.filter((p) => !deletedSet.has(p.id)));
+        setSelectedPlanIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+      }
+      setFeedback({
+        type: 'ok',
+        msg: t(
+          `Rekodi ${data.deletedCount ?? pendingBulkDelete.ids.length} zimefutwa kabisa kwa pamoja.`,
+          `Permanently deleted ${data.deletedCount ?? pendingBulkDelete.ids.length} selected record(s).`
+        ),
+      });
+      setPendingBulkDelete(null);
     } finally {
       setDeletingItem(false);
     }
@@ -485,6 +545,37 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       );
     });
   }, [applications, appSearch]);
+
+  const visibleAppIds = useMemo(() => filteredApplications.map((a) => a.id), [filteredApplications]);
+  const selectedVisibleAppIds = useMemo(() => {
+    const allowed = new Set(visibleAppIds);
+    return selectedAppIds.filter((id) => allowed.has(id));
+  }, [selectedAppIds, visibleAppIds]);
+  const allAppsMarked =
+    visibleAppIds.length > 0 && selectedVisibleAppIds.length === visibleAppIds.length;
+
+  const visibleSessionIds = useMemo(() => visibleSessions.map((s) => s.id), [visibleSessions]);
+  const selectedVisibleSessionIds = useMemo(() => {
+    const allowed = new Set(visibleSessionIds);
+    return selectedSessionIds.filter((id) => allowed.has(id));
+  }, [selectedSessionIds, visibleSessionIds]);
+  const allSessionsMarked =
+    visibleSessionIds.length > 0 && selectedVisibleSessionIds.length === visibleSessionIds.length;
+  const expiredOrRevokedSessionIds = useMemo(
+    () =>
+      visibleSessions
+        .filter((s) => s.status !== 'ACTIVE' || Date.parse(s.expiresAt) <= nowMs)
+        .map((s) => s.id),
+    [visibleSessions, nowMs]
+  );
+
+  const visiblePlanIds = useMemo(() => plans.map((p) => p.id), [plans]);
+  const selectedVisiblePlanIds = useMemo(() => {
+    const allowed = new Set(visiblePlanIds);
+    return selectedPlanIds.filter((id) => allowed.has(id));
+  }, [plans, selectedPlanIds, visiblePlanIds]);
+  const allPlansMarked =
+    visiblePlanIds.length > 0 && selectedVisiblePlanIds.length === visiblePlanIds.length;
 
   const handleApproveApplication = async (appItem: HotspotVoucherApplication) => {
     if (!canTransact || isOffline) return;
@@ -1020,6 +1111,57 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
               />
             </div>
 
+            {canDelete && !isOffline && filteredApplications.length > 0 && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <label className="inline-flex items-center gap-2 font-bold text-royal-950 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={allAppsMarked}
+                    onChange={() =>
+                      setSelectedAppIds(allAppsMarked ? [] : visibleAppIds)
+                    }
+                    className="w-4 h-4 accent-royal-900 rounded cursor-pointer"
+                  />
+                  <span>
+                    {allAppsMarked
+                      ? t(`Ondoa Alama Zote (${visibleAppIds.length})`, `Unmark All (${visibleAppIds.length})`)
+                      : t(`Mark Maombi Yote (${visibleAppIds.length})`, `Mark All (${visibleAppIds.length})`)}
+                  </span>
+                </label>
+                {selectedVisibleAppIds.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-amber-900 bg-amber-100 px-2 py-0.5 rounded-md tabular-nums">
+                      {t(`Zimechaguliwa: ${selectedVisibleAppIds.length}`, `Selected: ${selectedVisibleAppIds.length}`)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAppIds([])}
+                      className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                    >
+                      {t('Ondoa Alama', 'Clear')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingBulkDelete({
+                          kind: 'APPLICATION',
+                          ids: selectedVisibleAppIds,
+                          label: t(
+                            `Maombi ${selectedVisibleAppIds.length} ya vocha yaliyochaguliwa`,
+                            `${selectedVisibleAppIds.length} selected voucher application(s)`
+                          ),
+                        })
+                      }
+                      className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{t(`Futa Zilizochaguliwa (${selectedVisibleAppIds.length})`, `Delete Selected (${selectedVisibleAppIds.length})`)}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             {filteredApplications.length === 0 ? (
               <div className="py-10 text-center text-xs text-slate-500">
                 {t(
@@ -1031,11 +1173,14 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                 {filteredApplications.map((appItem) => {
                   const isPending = appItem.status === 'PENDING';
+                  const isAppSelected = selectedVisibleAppIds.includes(appItem.id);
                   return (
                     <div
                       key={appItem.id}
-                      className={`rounded-2xl border p-4 space-y-3 ${
-                        isPending
+                      className={`rounded-2xl border p-4 space-y-3 transition-colors ${
+                        isAppSelected
+                          ? 'border-amber-400 bg-amber-50/90 shadow-xs'
+                          : isPending
                           ? 'border-amber-300 bg-amber-50/60 shadow-xs'
                           : appItem.status === 'APPROVED'
                             ? 'border-emerald-200 bg-emerald-50/30'
@@ -1045,6 +1190,21 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <div className="flex items-center gap-2">
+                            {canDelete && !isOffline && (
+                              <input
+                                type="checkbox"
+                                aria-label={`Mark ${appItem.applicationCode}`}
+                                checked={isAppSelected}
+                                onChange={() =>
+                                  setSelectedAppIds((prev) =>
+                                    prev.includes(appItem.id)
+                                      ? prev.filter((id) => id !== appItem.id)
+                                      : [...prev, appItem.id]
+                                  )
+                                }
+                                className="w-4 h-4 accent-royal-900 rounded cursor-pointer shrink-0"
+                              />
+                            )}
                             <span className="font-mono text-xs font-extrabold px-2 py-0.5 rounded bg-royal-900 text-amber-400">
                               {appItem.applicationCode}
                             </span>
@@ -1375,6 +1535,71 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
               </div>
             </div>
 
+            {canDelete && !isOffline && visibleSessions.length > 0 && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-2 font-bold text-royal-950 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={allSessionsMarked}
+                      onChange={() =>
+                        setSelectedSessionIds(allSessionsMarked ? [] : visibleSessionIds)
+                      }
+                      className="w-4 h-4 accent-royal-900 rounded cursor-pointer"
+                    />
+                    <span>
+                      {allSessionsMarked
+                        ? t(`Ondoa Alama Zote (${visibleSessionIds.length})`, `Unmark All (${visibleSessionIds.length})`)
+                        : t(`Mark Zote (${visibleSessionIds.length})`, `Mark All (${visibleSessionIds.length})`)}
+                    </span>
+                  </label>
+                  {statusFilter === 'ALL' && expiredOrRevokedSessionIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSessionIds(expiredOrRevokedSessionIds)}
+                      className="px-2.5 py-1 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-bold cursor-pointer"
+                    >
+                      {t(
+                        `Mark Zilizokwisha (${expiredOrRevokedSessionIds.length})`,
+                        `Mark Expired/Revoked (${expiredOrRevokedSessionIds.length})`
+                      )}
+                    </button>
+                  )}
+                </div>
+                {selectedVisibleSessionIds.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-amber-900 bg-amber-100 px-2 py-0.5 rounded-md tabular-nums">
+                      {t(`Zimechaguliwa: ${selectedVisibleSessionIds.length}`, `Selected: ${selectedVisibleSessionIds.length}`)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSessionIds([])}
+                      className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                    >
+                      {t('Ondoa Alama', 'Clear')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingBulkDelete({
+                          kind: 'SESSION',
+                          ids: selectedVisibleSessionIds,
+                          label: t(
+                            `Rekodi ${selectedVisibleSessionIds.length} za Hotspot zilizochaguliwa`,
+                            `${selectedVisibleSessionIds.length} selected hotspot session(s)`
+                          ),
+                        })
+                      }
+                      className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{t(`Futa Zilizochaguliwa (${selectedVisibleSessionIds.length})`, `Delete Selected (${selectedVisibleSessionIds.length})`)}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             {visibleSessions.length === 0 ? (
               <div className="py-10 text-center text-xs text-slate-500">
                 {t('Hakuna wateja wa Hotspot katika kundi hili bado. Toa voucher ya kwanza upande wa kushoto.', 'No Hotspot sessions in this filter yet. Issue your first voucher on the left.')}
@@ -1384,13 +1609,31 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                 {visibleSessions.map((s) => {
                   const cd = formatCountdown(s.expiresAt, nowMs);
                   const isExpiredNow = s.status !== 'ACTIVE' || cd.remainingMs <= 0;
+                  const isSessionSelected = selectedVisibleSessionIds.includes(s.id);
                   return (
                     <div
                       key={s.id}
-                      className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      className={`py-3.5 px-2 -mx-2 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                        isSessionSelected ? 'bg-amber-50/70' : ''
+                      }`}
                     >
                       <div className="space-y-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
+                          {canDelete && !isOffline && (
+                            <input
+                              type="checkbox"
+                              aria-label={`Mark ${s.voucherCode}`}
+                              checked={isSessionSelected}
+                              onChange={() =>
+                                setSelectedSessionIds((prev) =>
+                                  prev.includes(s.id)
+                                    ? prev.filter((id) => id !== s.id)
+                                    : [...prev, s.id]
+                                )
+                              }
+                              className="w-4 h-4 accent-royal-900 rounded cursor-pointer shrink-0"
+                            />
+                          )}
                           <span className="font-mono text-xs font-bold text-royal-950 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded">
                             {s.voucherCode}
                           </span>
@@ -1527,13 +1770,67 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
               </h2>
             </div>
 
+            {canDelete && !isOffline && plans.length > 1 && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <label className="inline-flex items-center gap-2 font-bold text-royal-950 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={allPlansMarked}
+                    onChange={() => setSelectedPlanIds(allPlansMarked ? [] : visiblePlanIds)}
+                    className="w-4 h-4 accent-royal-900 rounded cursor-pointer"
+                  />
+                  <span>
+                    {allPlansMarked
+                      ? t(`Ondoa Alama (${plans.length})`, `Unmark (${plans.length})`)
+                      : t(`Mark Vifurushi (${plans.length})`, `Mark Plans (${plans.length})`)}
+                  </span>
+                </label>
+                {selectedVisiblePlanIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPendingBulkDelete({
+                        kind: 'PLAN',
+                        ids: selectedVisiblePlanIds,
+                        label: t(
+                          `Vifurushi ${selectedVisiblePlanIds.length} vya Hotspot vilivyochaguliwa`,
+                          `${selectedVisiblePlanIds.length} selected hotspot plan(s)`
+                        ),
+                      })
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>{t(`Futa (${selectedVisiblePlanIds.length})`, `Delete (${selectedVisiblePlanIds.length})`)}</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="divide-y divide-slate-100">
               {plans.map((p) => (
-                <div key={p.id} className="py-2.5 flex items-center justify-between text-xs">
-                  <div>
-                    <div className="font-bold text-royal-950">{p.name}</div>
-                    <div className="text-slate-500">
-                      {t(`Dakika ${p.durationMinutes} · Kasi ${p.speedLimitMbps} Mbps`, `${p.durationMinutes} min · Speed ${p.speedLimitMbps} Mbps`)}
+                <div key={p.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {canDelete && !isOffline && plans.length > 1 && (
+                      <input
+                        type="checkbox"
+                        aria-label={`Mark ${p.name}`}
+                        checked={selectedVisiblePlanIds.includes(p.id)}
+                        onChange={() =>
+                          setSelectedPlanIds((prev) =>
+                            prev.includes(p.id)
+                              ? prev.filter((id) => id !== p.id)
+                              : [...prev, p.id]
+                          )
+                        }
+                        className="w-4 h-4 accent-royal-900 rounded cursor-pointer shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="font-bold text-royal-950 truncate">{p.name}</div>
+                      <div className="text-slate-500">
+                        {t(`Dakika ${p.durationMinutes} · Kasi ${p.speedLimitMbps} Mbps`, `${p.durationMinutes} min · Speed ${p.speedLimitMbps} Mbps`)}
+                      </div>
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -1901,11 +2198,20 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       )}
 
       <ConfirmDeleteModal
-        isOpen={Boolean(pendingDelete)}
-        itemLabel={pendingDelete?.label || ''}
+        isOpen={Boolean(pendingDelete) || Boolean(pendingBulkDelete)}
+        itemLabel={pendingBulkDelete?.label || pendingDelete?.label || ''}
         isDeleting={deletingItem}
-        onCancel={() => setPendingDelete(null)}
-        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => {
+          setPendingDelete(null);
+          setPendingBulkDelete(null);
+        }}
+        onConfirm={() => {
+          if (pendingBulkDelete) {
+            void handleConfirmBulkDelete();
+          } else {
+            void handleConfirmDelete();
+          }
+        }}
       />
 
       {scriptModalRouter && (

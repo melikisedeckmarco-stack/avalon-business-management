@@ -3774,6 +3774,68 @@ async function startServer() {
     }
   });
 
+  app.post('/api/transactions/bulk-delete', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      withDbTransaction(() => {
+        const state = getMoneyState();
+        logPermissionDenied(
+          state,
+          user,
+          user.branchId || 'ALL',
+          'Attempted bulk permanent deletion of transactions'
+        );
+        saveMoneyState(state);
+      });
+      res.status(403).json({
+        error: 'Ni Owner pekee anayeweza kufuta miamala kwa jumla.',
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { ids?: unknown };
+    const rawIds = Array.isArray(body.ids) ? body.ids : [];
+    const idSet = new Set(
+      rawIds
+        .filter((x): x is string => typeof x === 'string' && x.trim().length > 0 && x.length <= 120)
+        .map((x) => x.trim())
+        .slice(0, 500)
+    );
+    if (idSet.size === 0) {
+      res.status(400).json({ error: 'Chagua muamala angalau mmoja wa kufuta.' });
+      return;
+    }
+
+    try {
+      const result = withDbTransaction(() => {
+        const state = getMoneyState();
+        const targets = state.transactions.filter((t) => idSet.has(t.id));
+        if (targets.length === 0) {
+          throw { status: 404, message: 'Hakuna muamala uliopatikana wa kufuta.' };
+        }
+        const removedSet = new Set(targets.map((t) => t.id));
+        state.transactions = state.transactions.filter((t) => !removedSet.has(t.id));
+        const sampleRefs = targets.slice(0, 5).map((t) => t.reference).join(', ');
+        appendMoneyAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          branchId: 'ALL',
+          deviceId: user.deviceId,
+          action: 'TRANSACTION_REVERSED',
+          summary: `Owner bulk-deleted ${targets.length} transaction(s) (${sampleRefs}${targets.length > 5 ? ', ...' : ''})`,
+          severity: 'WARNING',
+        });
+        saveMoneyState(state);
+        return { deletedIds: targets.map((t) => t.id) };
+      });
+      res.json({ ok: true, deletedCount: result.deletedIds.length, deletedIds: result.deletedIds });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Bulk transaction deletion failed.' });
+    }
+  });
+
   // Float / Vault adjustments (Owner & Manager only)
   app.post('/api/floats/adjust', requireAuth, (req: AuthedRequest, res) => {
     const user = req.authUser!;

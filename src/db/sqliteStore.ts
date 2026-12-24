@@ -5479,6 +5479,33 @@ export function deleteHotspotVoucherApplication(applicationId: string): boolean 
   return Number(res.changes || 0) > 0;
 }
 
+function cleanBulkIds(rawIds: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawIds) {
+    if (typeof raw !== 'string') continue;
+    const id = raw.trim();
+    if (!id || id.length > 120 || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= 500) break;
+  }
+  return out;
+}
+
+export function deleteHotspotVoucherApplicationsBulk(applicationIds: string[]): number {
+  const ids = cleanBulkIds(applicationIds);
+  if (ids.length === 0) return 0;
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const ph = ids.map(() => '?').join(',');
+    const res = db
+      .prepare(`DELETE FROM hotspot_voucher_applications WHERE id IN (${ph})`)
+      .run(...ids);
+    return Number(res.changes || 0);
+  });
+}
+
 export function findHotspotSessionByVoucher(voucherCode: string): HotspotSession | null {
   expireDueHotspotSessions();
   const cleanCode = voucherCode.trim().toUpperCase();
@@ -6625,6 +6652,17 @@ export function deleteSavedContact(id: string): boolean {
   return Number(res.changes || 0) > 0;
 }
 
+export function deleteSavedContactsBulk(contactIds: string[]): number {
+  const ids = cleanBulkIds(contactIds);
+  if (ids.length === 0) return 0;
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const ph = ids.map(() => '?').join(',');
+    const res = db.prepare(`DELETE FROM app_contacts WHERE id IN (${ph})`).run(...ids);
+    return Number(res.changes || 0);
+  });
+}
+
 export function listUnifiedContacts(
   query = '',
   limit = 120
@@ -6773,10 +6811,32 @@ export function deleteHotspotSession(sessionId: string): boolean {
   return Number(res.changes || 0) > 0;
 }
 
+export function deleteHotspotSessionsBulk(sessionIds: string[]): number {
+  const ids = cleanBulkIds(sessionIds);
+  if (ids.length === 0) return 0;
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const ph = ids.map(() => '?').join(',');
+    const res = db.prepare(`DELETE FROM hotspot_sessions WHERE id IN (${ph})`).run(...ids);
+    return Number(res.changes || 0);
+  });
+}
+
 export function deleteHotspotPlan(planId: string): boolean {
   const db = ensureDb();
   const res = db.prepare(`DELETE FROM hotspot_plans WHERE id = ?`).run(planId);
   return Number(res.changes || 0) > 0;
+}
+
+export function deleteHotspotPlansBulk(planIds: string[]): number {
+  const ids = cleanBulkIds(planIds);
+  if (ids.length === 0) return 0;
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const ph = ids.map(() => '?').join(',');
+    const res = db.prepare(`DELETE FROM hotspot_plans WHERE id IN (${ph})`).run(...ids);
+    return Number(res.changes || 0);
+  });
 }
 
 export function deleteHotspotRouter(routerId: string): boolean {
@@ -6789,6 +6849,17 @@ export function deleteOutboxMessage(messageId: string): boolean {
   const db = ensureDb();
   const res = db.prepare(`DELETE FROM message_outbox WHERE id = ?`).run(messageId);
   return Number(res.changes || 0) > 0;
+}
+
+export function deleteOutboxMessagesBulk(messageIds: string[]): number {
+  const ids = cleanBulkIds(messageIds);
+  if (ids.length === 0) return 0;
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const ph = ids.map(() => '?').join(',');
+    const res = db.prepare(`DELETE FROM message_outbox WHERE id IN (${ph})`).run(...ids);
+    return Number(res.changes || 0);
+  });
 }
 
 export function deleteGpsWaypoints(options?: { userId?: string; beforeIso?: string }): number {
@@ -7179,6 +7250,18 @@ export function deleteCommunityPost(postId: string): boolean {
     ).run(postId);
     const res = db.prepare(`DELETE FROM community_posts WHERE id = ?`).run(postId);
     return Number(res.changes || 0) > 0;
+  });
+}
+
+export function deleteCommunityPostsBulk(postIds: string[]): number {
+  const ids = cleanBulkIds(postIds);
+  if (ids.length === 0) return 0;
+  return withDbTransaction(() => {
+    let deleted = 0;
+    for (const id of ids) {
+      if (deleteCommunityPost(id)) deleted += 1;
+    }
+    return deleted;
   });
 }
 
@@ -9298,6 +9381,55 @@ export function deleteCompletedSpinGroups(options?: { onlyPaid?: boolean }): {
       deletedGroups: rows.length,
       deletedEntries,
     };
+  });
+}
+
+export function deleteSpinGroupsBulk(
+  groupIds: string[],
+  allowUnpaidCompleted: boolean
+): {
+  deletedIds: string[];
+  deletedLabels: string[];
+  skippedCount: number;
+} {
+  const ids = cleanBulkIds(groupIds);
+  if (ids.length === 0) return { deletedIds: [], deletedLabels: [], skippedCount: 0 };
+  completeDueSpinGroups();
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const deletedIds: string[] = [];
+    const deletedLabels: string[] = [];
+    let skippedCount = 0;
+    for (const gid of ids) {
+      const row = db
+        .prepare(`SELECT * FROM spin_groups WHERE id = ?`)
+        .get(gid) as Parameters<typeof mapSpinGroupRow>[0] | undefined;
+      if (!row) continue;
+      if (row.status === 'SPINNING' || row.status === 'READY') {
+        skippedCount += 1;
+        continue;
+      }
+      if (row.status === 'COMPLETED' && !row.payout_paid && !allowUnpaidCompleted) {
+        skippedCount += 1;
+        continue;
+      }
+      const entriesRow = db
+        .prepare(`SELECT COUNT(*) AS cnt FROM spin_group_entries WHERE group_id = ?`)
+        .get(gid) as { cnt?: number } | undefined;
+      const entryCount = Number(entriesRow?.cnt || 0);
+      if (row.status === 'OPEN' && entryCount > 0) {
+        skippedCount += 1;
+        continue;
+      }
+      if (row.status === 'COMPLETED') {
+        db.prepare(`DELETE FROM spin_applications WHERE group_id = ?`).run(gid);
+      }
+      db.prepare(`DELETE FROM spin_group_entries WHERE group_id = ?`).run(gid);
+      db.prepare(`DELETE FROM spin_groups WHERE id = ?`).run(gid);
+      deletedIds.push(gid);
+      deletedLabels.push(row.group_label);
+    }
+    return { deletedIds, deletedLabels, skippedCount };
   });
 }
 
@@ -11556,6 +11688,36 @@ export function deleteCustomerOrder(orderId: string, userRole: string): boolean 
   });
 }
 
+export function deleteCustomerOrdersBulk(
+  orderIds: string[],
+  userRole: string
+): { deletedIds: string[]; skippedProcessedCount: number } {
+  const ids = cleanBulkIds(orderIds);
+  if (ids.length === 0) return { deletedIds: [], skippedProcessedCount: 0 };
+  const isOwner = userRole.toUpperCase() === 'OWNER';
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const ph = ids.map(() => '?').join(',');
+    const rows = db
+      .prepare(`SELECT id, status FROM biz_customer_orders WHERE id IN (${ph})`)
+      .all(...ids) as Array<{ id: string; status: string }>;
+    const deletableIds: string[] = [];
+    let skippedProcessedCount = 0;
+    for (const r of rows) {
+      if (!isOwner && r.status === 'PROCESSED') {
+        skippedProcessedCount += 1;
+        continue;
+      }
+      deletableIds.push(r.id);
+    }
+    if (deletableIds.length > 0) {
+      const delPh = deletableIds.map(() => '?').join(',');
+      db.prepare(`DELETE FROM biz_customer_orders WHERE id IN (${delPh})`).run(...deletableIds);
+    }
+    return { deletedIds: deletableIds, skippedProcessedCount };
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Wakala Agency SIM Routing & 6-Channel SMS Auto-Capture Inbox
 // (M-Pesa, HaloPesa, Tigo Pesa / Mixx by Yas, Airtel Money, NMB, CRDB)
@@ -11690,6 +11852,17 @@ export function deleteWakalaSimRoute(id: string): boolean {
   const db = ensureDb();
   const res = db.prepare(`DELETE FROM wakala_sim_routes WHERE id = ?`).run(id);
   return Number(res.changes || 0) > 0;
+}
+
+export function deleteWakalaSimRoutesBulk(routeIds: string[]): number {
+  const ids = cleanBulkIds(routeIds);
+  if (ids.length === 0) return 0;
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const ph = ids.map(() => '?').join(',');
+    const res = db.prepare(`DELETE FROM wakala_sim_routes WHERE id IN (${ph})`).run(...ids);
+    return Number(res.changes || 0);
+  });
 }
 
 export function listWakalaSmsInbox(opts?: {

@@ -1912,6 +1912,60 @@ export function registerBusinessRoutes(
     }
   });
 
+  app.post('/api/business/products/bulk-delete', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta bidhaa kwa jumla.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      businessId?: unknown;
+      productIds?: unknown;
+    };
+    const businessId = typeof body.businessId === 'string' ? body.businessId.trim() : '';
+    if (!businessId || !canAccessBusiness(user, businessId)) {
+      res.status(403).json({ error: 'Cross-business bulk delete denied.' });
+      return;
+    }
+    const ids = new Set(
+      (Array.isArray(body.productIds) ? body.productIds : [])
+        .filter((x): x is string => typeof x === 'string' && x.trim().length > 0 && x.length <= 120)
+        .map((x) => x.trim())
+        .slice(0, 500)
+    );
+    if (ids.size === 0) {
+      res.status(400).json({ error: 'Chagua angalau bidhaa moja ya kufuta.' });
+      return;
+    }
+
+    const result = withDbTransaction(() => {
+      const state = getBusinessState();
+      const targets = state.products.filter((p) => p.businessId === businessId && ids.has(p.id));
+      if (targets.length === 0) {
+        return { deletedIds: [] as string[] };
+      }
+      const removeSet = new Set(targets.map((p) => p.id));
+      state.products = state.products.filter((p) => !removeSet.has(p.id));
+      state.inventory = state.inventory.filter((inv) => !removeSet.has(inv.productId));
+      const sampleNames = targets.slice(0, 5).map((p) => p.name).join(', ');
+      appendBizAudit(state, {
+        userId: user.id,
+        userName: user.name,
+        userRole: user.role,
+        businessId,
+        branchId: 'ALL',
+        deviceId: user.deviceId,
+        action: 'PRODUCT_UPDATED',
+        summary: `Owner bulk-deleted ${targets.length} product(s): ${sampleNames}${targets.length > 5 ? ', ...' : ''}`,
+        severity: 'WARNING',
+      });
+      saveBusinessState(state);
+      return { deletedIds: targets.map((p) => p.id) };
+    });
+
+    res.json({ ok: true, deletedCount: result.deletedIds.length, deletedIds: result.deletedIds });
+  });
+
   app.post('/api/business/products/bulk', requireAuth, (req: AuthedBizRequest, res) => {
     const user = req.authUser!;
     if (!hasBizPerm(user, 'canManageProducts')) {

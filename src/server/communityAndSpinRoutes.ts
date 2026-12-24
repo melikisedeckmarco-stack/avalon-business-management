@@ -23,8 +23,10 @@ import {
   createSpinApplication,
   deleteCommunityComment,
   deleteCommunityPost,
+  deleteCommunityPostsBulk,
   deleteCompletedSpinGroups,
   deleteSpinGroup,
+  deleteSpinGroupsBulk,
   enqueueOutboxMessage,
   findPromoSpinTokenByCode,
   getAdminSpinState,
@@ -56,6 +58,7 @@ import {
   listCustomerOrders,
   updateCustomerOrderStatus,
   deleteCustomerOrder,
+  deleteCustomerOrdersBulk,
   purgeExpiredAcceptedCustomerOrders,
   trackCustomerOrderByCode,
   listOrderPaymentEvents,
@@ -64,6 +67,7 @@ import {
   listWakalaSimRoutes,
   upsertWakalaSimRoute,
   deleteWakalaSimRoute,
+  deleteWakalaSimRoutesBulk,
   listWakalaSmsInbox,
   ingestWakalaSms,
   approveAndPostWakalaSms,
@@ -497,6 +501,39 @@ export function registerCommunityAndSpinRoutes(
       serverTime: new Date().toISOString(),
     });
     res.json({ ok: true });
+  });
+
+  app.post('/api/community/posts/bulk-delete', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Auditor accounts are strictly read-only.' });
+      return;
+    }
+    const ids = Array.isArray((req.body as { ids?: unknown })?.ids)
+      ? ((req.body as { ids: unknown[] }).ids.filter((x): x is string => typeof x === 'string'))
+      : [];
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Chagua angalau ujumbe mmoja.' });
+      return;
+    }
+    const deletedCount = deleteCommunityPostsBulk(ids);
+    if (deletedCount > 0) {
+      appendMoneyAuditDirect({
+        userId: actor.id,
+        userName: actor.name,
+        userRole: actor.role,
+        branchId: actor.branchId || 'ALL',
+        deviceId: req.authDeviceId || actor.deviceId,
+        action: 'DELETE_COMMUNITY_POST',
+        summary: `Bulk removed ${deletedCount} community post(s)`,
+        severity: 'WARNING',
+      });
+      broadcastLiveEvent({
+        type: 'community:updated',
+        serverTime: new Date().toISOString(),
+      });
+    }
+    res.json({ ok: true, deletedCount });
   });
 
   app.delete('/api/community/comments/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -1945,6 +1982,46 @@ export function registerCommunityAndSpinRoutes(
     }
   });
 
+  app.post('/api/spin/groups/bulk-delete', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Auditor accounts are strictly read-only.' });
+      return;
+    }
+    const ids = Array.isArray((req.body as { ids?: unknown })?.ids)
+      ? ((req.body as { ids: unknown[] }).ids.filter((x): x is string => typeof x === 'string'))
+      : [];
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Chagua kundi angalau moja la kufuta.' });
+      return;
+    }
+    const allowUnpaidCompleted =
+      actor.role === 'OWNER' || actor.role === 'MANAGER' || actor.role === 'BUSINESS_MANAGER';
+    const result = deleteSpinGroupsBulk(ids, allowUnpaidCompleted);
+    if (result.deletedIds.length > 0) {
+      appendMoneyAuditDirect({
+        userId: actor.id,
+        userName: actor.name,
+        userRole: actor.role,
+        branchId: actor.branchId || 'ALL',
+        deviceId: req.authDeviceId || actor.deviceId,
+        action: 'SPIN_PAYOUT_COMPLETED',
+        summary: `Bulk deleted ${result.deletedIds.length} spin group(s): ${result.deletedLabels.slice(0, 5).join(', ')}`,
+        severity: 'WARNING',
+      });
+      broadcastLiveEvent({
+        type: 'spin:updated',
+        serverTime: new Date().toISOString(),
+      });
+    }
+    res.json({
+      ok: true,
+      deletedCount: result.deletedIds.length,
+      deletedIds: result.deletedIds,
+      skippedCount: result.skippedCount,
+    });
+  });
+
   // -------------------------------------------------------------------------
   // STAFF 20-ANIMAL SPIN MANAGEMENT
   // -------------------------------------------------------------------------
@@ -2475,6 +2552,45 @@ export function registerCommunityAndSpinRoutes(
     }
   });
 
+  app.post('/api/business/customer-orders/bulk-delete', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    const ids = Array.isArray((req.body as { ids?: unknown })?.ids)
+      ? ((req.body as { ids: unknown[] }).ids.filter((x): x is string => typeof x === 'string'))
+      : [];
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Chagua oda angalau moja ya kufuta.' });
+      return;
+    }
+    try {
+      const result = deleteCustomerOrdersBulk(ids, actor.role);
+      if (result.deletedIds.length > 0) {
+        appendMoneyAuditDirect({
+          userId: actor.id,
+          userName: actor.name,
+          userRole: actor.role,
+          branchId: actor.branchId || 'ALL',
+          deviceId: req.authDeviceId || actor.deviceId,
+          action: 'BRANCH_UPDATED',
+          summary: `Bulk deleted ${result.deletedIds.length} customer order(s)`,
+          severity: 'WARNING',
+        });
+        broadcastLiveEvent({
+          type: 'order:deleted',
+          orderId: result.deletedIds[0],
+          serverTime: new Date().toISOString(),
+        });
+      }
+      res.json({
+        ok: true,
+        deletedCount: result.deletedIds.length,
+        deletedIds: result.deletedIds,
+        skippedProcessedCount: result.skippedProcessedCount,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Imeshindwa kufuta oda.' });
+    }
+  });
+
   // -------------------------------------------------------------------------
   // Wakala 6-Channel SIM Routing & Auto-Capture Management Endpoints
   // -------------------------------------------------------------------------
@@ -2603,6 +2719,23 @@ export function registerCommunityAndSpinRoutes(
       return;
     }
     res.json({ ok: true });
+  });
+
+  app.post('/api/wakala/sim-routes/bulk-delete', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER' && actor.role !== 'MANAGER') {
+      res.status(403).json({ error: 'Owner au Manager pekee ndiye anayeweza kufuta laini.' });
+      return;
+    }
+    const ids = Array.isArray((req.body as { ids?: unknown })?.ids)
+      ? ((req.body as { ids: unknown[] }).ids.filter((x): x is string => typeof x === 'string'))
+      : [];
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Chagua laini angalau moja ya kufuta.' });
+      return;
+    }
+    const deletedCount = deleteWakalaSimRoutesBulk(ids);
+    res.json({ ok: true, deletedCount });
   });
 
   app.post('/api/wakala/sms-inbox/:id/post', requireAuth, (req: AuthedRequest, res) => {

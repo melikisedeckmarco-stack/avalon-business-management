@@ -1934,6 +1934,31 @@ export default function App() {
     }
   };
 
+  const handleBulkDeleteTransactions = async (
+    txIds: string[]
+  ): Promise<{ ok: boolean; deletedCount?: number; error?: string }> => {
+    if (isOffline) {
+      return { ok: false, error: 'Kufuta miamala kunahitaji intaneti (online).' };
+    }
+    try {
+      const res = await authFetch('/api/transactions/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({ ids: txIds }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        deletedCount?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Bulk delete rejected.' };
+      }
+      await refreshServerState();
+      return { ok: true, deletedCount: data.deletedCount };
+    } catch {
+      return { ok: false, error: 'Network error deleting transactions.' };
+    }
+  };
+
   const handleAdjustFloat = async (payload: {
     branchId: string;
     target: ProviderId | 'CASH_VAULT';
@@ -2844,6 +2869,9 @@ export default function App() {
               onEditNote={handleEditNote}
               onReverseTransaction={handleReverseTransaction}
               onDeleteTransaction={user.role === 'OWNER' ? handleDeleteTransaction : undefined}
+              onBulkDeleteTransactions={
+                user.role === 'OWNER' ? handleBulkDeleteTransactions : undefined
+              }
               onRetrySyncFailed={handleRetrySyncFailed}
               onExportAudit={(count) => handleExportAudit(count, 'Ledger')}
             />
@@ -3013,6 +3041,22 @@ export default function App() {
               }
               onDeleteProduct={(id) =>
                 bizRequest(`/api/business/products/${id}`, 'DELETE')
+              }
+              onBulkDeleteProducts={
+                user.role === 'OWNER'
+                  ? async (p) => {
+                      const res = await bizRequest<{ deletedCount: number }>(
+                        '/api/business/products/bulk-delete',
+                        'POST',
+                        p
+                      );
+                      return {
+                        ok: res.ok,
+                        deletedCount: res.data?.deletedCount,
+                        error: res.error,
+                      };
+                    }
+                  : undefined
               }
               onBulkUpdateProducts={async (p) => {
                 const res = await bizRequest<{ updatedCount: number }>(

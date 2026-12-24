@@ -304,6 +304,8 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
 
   const [pendingDeleteMsg, setPendingDeleteMsg] = useState<MessageOutboxItem | null>(null);
   const [deletingMsg, setDeletingMsg] = useState(false);
+  const [selectedMsgIds, setSelectedMsgIds] = useState<string[]>([]);
+  const [confirmBulkDeleteMsgs, setConfirmBulkDeleteMsgs] = useState(false);
 
   const handleConfirmDeleteMsg = async () => {
     if (!isOwner || isOffline || !pendingDeleteMsg) return;
@@ -321,6 +323,7 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
         return;
       }
       setMessages((prev) => prev.filter((m) => m.id !== pendingDeleteMsg.id));
+      setSelectedMsgIds((prev) => prev.filter((id) => id !== pendingDeleteMsg.id));
       setFeedback({
         type: 'ok',
         msg: t('Ujumbe umefutwa kwenye foleni.', 'Message deleted from outbox.'),
@@ -335,6 +338,58 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
   const filteredMessages = messages.filter((m) =>
     statusFilter === 'ALL' ? true : m.status === statusFilter
   );
+
+  const filteredMsgIdSet = new Set(filteredMessages.map((m) => m.id));
+  const selectedVisibleMsgIds = selectedMsgIds.filter((id) => filteredMsgIdSet.has(id));
+  const allVisibleMsgsSelected =
+    filteredMessages.length > 0 && selectedVisibleMsgIds.length === filteredMessages.length;
+  const sentVisibleIds = filteredMessages.filter((m) => m.status === 'SENT').map((m) => m.id);
+
+  const toggleMsgSelected = (id: string) => {
+    setSelectedMsgIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleConfirmBulkDeleteMsgs = async () => {
+    if (!isOwner || isOffline || selectedVisibleMsgIds.length === 0) return;
+    setDeletingMsg(true);
+    try {
+      const res = await authFetch('/api/messages/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({ ids: selectedVisibleMsgIds }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        deletedCount?: number;
+        counts?: { QUEUED: number; SENT: number; FAILED: number; TOTAL: number };
+        error?: string;
+      };
+      if (!res.ok) {
+        setFeedback({
+          type: 'err',
+          msg: data.error || t('Imeshindikana kufuta jumbe zilizochaguliwa.', 'Could not delete selected messages.'),
+        });
+        return;
+      }
+      const deletedSet = new Set(selectedVisibleMsgIds);
+      setMessages((prev) => prev.filter((m) => !deletedSet.has(m.id)));
+      setSelectedMsgIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+      if (data.counts) {
+        setCounts(data.counts);
+      }
+      setConfirmBulkDeleteMsgs(false);
+      setFeedback({
+        type: 'ok',
+        msg: t(
+          `Jumbe ${data.deletedCount ?? selectedVisibleMsgIds.length} zimefutwa kwa pamoja.`,
+          `Deleted ${data.deletedCount ?? selectedVisibleMsgIds.length} selected message(s).`
+        ),
+      });
+      onOutboxUpdated?.();
+    } finally {
+      setDeletingMsg(false);
+    }
+  };
 
   const originUrl = typeof window !== 'undefined' ? window.location.origin : '';
 
@@ -679,16 +734,94 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
             </div>
           )}
 
+          {isOwner && !isOffline && filteredMessages.length > 0 && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-2 font-bold text-royal-950 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={allVisibleMsgsSelected}
+                    onChange={() =>
+                      setSelectedMsgIds(
+                        allVisibleMsgsSelected ? [] : filteredMessages.map((m) => m.id)
+                      )
+                    }
+                    className="w-4 h-4 accent-royal-900 rounded cursor-pointer"
+                  />
+                  <span>
+                    {allVisibleMsgsSelected
+                      ? t(`Ondoa Alama Zote (${filteredMessages.length})`, `Unmark All (${filteredMessages.length})`)
+                      : t(`Mark Zote (${filteredMessages.length})`, `Mark All (${filteredMessages.length})`)}
+                  </span>
+                </label>
+
+                {statusFilter === 'ALL' && sentVisibleIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMsgIds(sentVisibleIds)}
+                    className="px-2.5 py-1 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold cursor-pointer"
+                  >
+                    {t(`Mark Zilizotumwa (${sentVisibleIds.length})`, `Mark Sent (${sentVisibleIds.length})`)}
+                  </button>
+                )}
+              </div>
+
+              {selectedVisibleMsgIds.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-bold text-amber-900 bg-amber-100 px-2 py-0.5 rounded-md tabular-nums">
+                    {t(`Zimechaguliwa: ${selectedVisibleMsgIds.length}`, `Selected: ${selectedVisibleMsgIds.length}`)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMsgIds([])}
+                    className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                  >
+                    {t('Ondoa Alama', 'Clear')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmBulkDeleteMsgs(true)}
+                    className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>
+                      {t(
+                        `Futa Zilizochaguliwa (${selectedVisibleMsgIds.length})`,
+                        `Delete Selected (${selectedVisibleMsgIds.length})`
+                      )}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {filteredMessages.length === 0 ? (
             <div className="py-10 text-center text-xs text-slate-500">
               {t('Hakuna jumbe kwenye foleni hii bado.', 'No messages in this queue yet.')}
             </div>
           ) : (
             <div className="divide-y divide-slate-100 max-h-[540px] overflow-y-auto pr-1">
-              {filteredMessages.map((m) => (
-                <div key={m.id} className="py-3 space-y-1.5 text-xs">
+              {filteredMessages.map((m) => {
+                const isMsgSelected = selectedVisibleMsgIds.includes(m.id);
+                return (
+                <div
+                  key={m.id}
+                  className={`py-3 px-2 -mx-2 rounded-lg space-y-1.5 text-xs transition-colors ${
+                    isMsgSelected ? 'bg-amber-50/70' : ''
+                  }`}
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
+                      {isOwner && !isOffline && (
+                        <input
+                          type="checkbox"
+                          aria-label={`Mark ${m.recipient}`}
+                          checked={isMsgSelected}
+                          onChange={() => toggleMsgSelected(m.id)}
+                          className="w-4 h-4 accent-royal-900 rounded cursor-pointer shrink-0"
+                        />
+                      )}
                       <span className="font-mono font-bold px-2 py-0.5 rounded bg-slate-100 text-royal-950">
                         {m.channel}
                       </span>
@@ -776,7 +909,8 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
                     </div>
                   )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
@@ -1021,15 +1155,29 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
       )}
 
       <ConfirmDeleteModal
-        isOpen={Boolean(pendingDeleteMsg)}
+        isOpen={Boolean(pendingDeleteMsg) || confirmBulkDeleteMsgs}
         itemLabel={
-          pendingDeleteMsg
+          confirmBulkDeleteMsgs
+            ? t(
+                `Jumbe ${selectedVisibleMsgIds.length} zilizochaguliwa kwenye Outbox`,
+                `${selectedVisibleMsgIds.length} selected outbox message(s)`
+              )
+            : pendingDeleteMsg
             ? `${pendingDeleteMsg.channel} -> ${pendingDeleteMsg.recipient}`
             : ''
         }
         isDeleting={deletingMsg}
-        onCancel={() => setPendingDeleteMsg(null)}
-        onConfirm={() => void handleConfirmDeleteMsg()}
+        onCancel={() => {
+          setPendingDeleteMsg(null);
+          setConfirmBulkDeleteMsgs(false);
+        }}
+        onConfirm={() => {
+          if (confirmBulkDeleteMsgs) {
+            void handleConfirmBulkDeleteMsgs();
+          } else {
+            void handleConfirmDeleteMsg();
+          }
+        }}
       />
 
       {showBridgePinModal && (

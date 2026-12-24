@@ -96,6 +96,8 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
   const [newGroupTier, setNewGroupTier] = useState<SpinTokenAmountTzs>(500);
   const [confirmDeleteGroupId, setConfirmDeleteGroupId] = useState<string | null>(null);
   const [confirmClearCompleted, setConfirmClearCompleted] = useState(false);
+  const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
+  const [confirmBulkDeleteGroups, setConfirmBulkDeleteGroups] = useState(false);
 
   // 20-animal Walk-in direct add
   const [walkInAnimalName, setWalkInAnimalName] = useState('');
@@ -381,12 +383,51 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
         return;
       }
       setConfirmDeleteGroupId(null);
+      setSelectedGroupIds((prev) => prev.filter((id) => id !== groupId));
       if (selectedGroupId === groupId) {
         setSelectedGroupId('');
       }
       setFeedback({
         kind: 'ok',
         text: `${data.deletedGroupLabel || 'Kundi'} limefutwa.`,
+      });
+      await loadState();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleBulkDeleteGroups = async (idsToDelete: string[]) => {
+    if (isReadOnly || idsToDelete.length === 0) return;
+    setBusyId('bulk-del-groups');
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/spin/groups/bulk-delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: idsToDelete }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        deletedCount?: number;
+        deletedIds?: string[];
+        error?: string;
+      };
+      if (!res.ok) {
+        setFeedback({ kind: 'err', text: data.error || 'Imeshindwa kufuta makundi yaliyochaguliwa.' });
+        return;
+      }
+      const deletedSet = new Set(data.deletedIds || idsToDelete);
+      setSelectedGroupIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+      setConfirmBulkDeleteGroups(false);
+      if (selectedGroupId && deletedSet.has(selectedGroupId)) {
+        setSelectedGroupId('');
+      }
+      setFeedback({
+        kind: 'ok',
+        text: t(
+          `Makundi ${data.deletedCount ?? deletedSet.size} yaliyochaguliwa yamefutwa.`,
+          `Deleted ${data.deletedCount ?? deletedSet.size} selected group(s).`
+        ),
       });
       await loadState();
     } finally {
@@ -1412,7 +1453,32 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                   ? (openCountsByTier.get(activeFilterTier) || 0) >= 2
                   : mergeableTiers.length > 0;
 
-                if (!canMergeCurrent && (!canEditSettings || paidCompletedCount === 0)) {
+                const filteredListForMark = (adminState?.allGroups || []).filter((g) => {
+                  if (groupFilterCode === 'ALL') return true;
+                  const gCode = g.groupCode || getSpinGroupTierCode(g.tokenAmountTzs);
+                  return gCode === groupFilterCode;
+                });
+                const deletableVisibleGroupIds = !isReadOnly
+                  ? filteredListForMark
+                      .filter(
+                        (g) =>
+                          (g.status === 'OPEN' && g.entries.length === 0) ||
+                          (g.status === 'COMPLETED' && (g.payoutPaid || canEditSettings))
+                      )
+                      .map((g) => g.id)
+                  : [];
+                const selectedVisibleGroupIds = selectedGroupIds.filter((id) =>
+                  deletableVisibleGroupIds.includes(id)
+                );
+                const allDeletableGroupsMarked =
+                  deletableVisibleGroupIds.length > 0 &&
+                  selectedVisibleGroupIds.length === deletableVisibleGroupIds.length;
+
+                if (
+                  !canMergeCurrent &&
+                  (!canEditSettings || paidCompletedCount === 0) &&
+                  deletableVisibleGroupIds.length === 0
+                ) {
                   return null;
                 }
 
@@ -1475,6 +1541,55 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                         </button>
                       )
                     )}
+
+                    {deletableVisibleGroupIds.length > 0 && (
+                      <div className="inline-flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmBulkDeleteGroups(false);
+                            setSelectedGroupIds(
+                              allDeletableGroupsMarked ? [] : deletableVisibleGroupIds
+                            );
+                          }}
+                          className="h-8 px-2.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-royal-950 text-[11px] font-bold cursor-pointer"
+                        >
+                          {allDeletableGroupsMarked
+                            ? t(`Ondoa Alama (${deletableVisibleGroupIds.length})`, `Unmark (${deletableVisibleGroupIds.length})`)
+                            : t(`Mark Zinazofutika (${deletableVisibleGroupIds.length})`, `Mark Deletable (${deletableVisibleGroupIds.length})`)}
+                        </button>
+                        {selectedVisibleGroupIds.length > 0 && (
+                          confirmBulkDeleteGroups ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busyId === 'bulk-del-groups'}
+                                onClick={() => void handleBulkDeleteGroups(selectedVisibleGroupIds)}
+                                className="h-8 px-2.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-[11px] font-extrabold cursor-pointer disabled:opacity-50"
+                              >
+                                {t(`Thibitisha Futa (${selectedVisibleGroupIds.length})`, `Confirm (${selectedVisibleGroupIds.length})`)}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmBulkDeleteGroups(false)}
+                                className="h-8 px-2 rounded-lg border border-slate-300 text-slate-700 text-[11px] font-bold cursor-pointer"
+                              >
+                                {t('Ghairi', 'Cancel')}
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmBulkDeleteGroups(true)}
+                              className="h-8 px-2.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>{t(`Futa (${selectedVisibleGroupIds.length})`, `Delete (${selectedVisibleGroupIds.length})`)}</span>
+                            </button>
+                          )
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })()}
@@ -1499,18 +1614,37 @@ export const SpinLotteryAdminView: React.FC<SpinLotteryAdminViewProps> = ({
                         ((g.status === 'OPEN' && g.entries.length === 0) ||
                           (g.status === 'COMPLETED' && (g.payoutPaid || canEditSettings)));
                       const confirmingDel = confirmDeleteGroupId === g.id;
+                      const isMarkedForDelete = canDeleteThis && selectedGroupIds.includes(g.id);
                       return (
                         <div
                           key={g.id}
                           onClick={() => setSelectedGroupId(g.id)}
                           className={`rounded-xl border p-3 cursor-pointer transition-colors space-y-2 ${
-                            isSelected
+                            isMarkedForDelete
+                              ? 'bg-amber-50 border-amber-400'
+                              : isSelected
                               ? 'bg-blue-50 border-royal-900'
                               : 'bg-white border-slate-200 hover:bg-slate-50'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2 text-xs">
                             <div className="flex items-center gap-1.5 font-extrabold text-royal-950">
+                              {canDeleteThis && (
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Mark ${g.groupLabel}`}
+                                  checked={isMarkedForDelete}
+                                  onClick={(ev) => ev.stopPropagation()}
+                                  onChange={() =>
+                                    setSelectedGroupIds((prev) =>
+                                      prev.includes(g.id)
+                                        ? prev.filter((id) => id !== g.id)
+                                        : [...prev, g.id]
+                                    )
+                                  }
+                                  className="w-3.5 h-3.5 accent-royal-900 rounded cursor-pointer shrink-0"
+                                />
+                              )}
                               <span className="px-1.5 py-0.5 rounded bg-royal-950 text-amber-400 font-mono text-[10px]">
                                 {gCode}
                               </span>

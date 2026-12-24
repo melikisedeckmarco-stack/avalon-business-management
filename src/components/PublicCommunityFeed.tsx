@@ -149,6 +149,9 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
   const [emojiBursts, setEmojiBursts] = useState<EmojiBurst[]>([]);
   const [freshPostIds, setFreshPostIds] = useState<Record<string, boolean>>({});
   const [freshCommentIds, setFreshCommentIds] = useState<Record<string, boolean>>({});
+  const [selectedPostIds, setSelectedPostIds] = useState<string[]>([]);
+  const [confirmBulkDeletePosts, setConfirmBulkDeletePosts] = useState(false);
+  const [deletingBulkPosts, setDeletingBulkPosts] = useState(false);
   const postTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const burstSeqRef = useRef(0);
   const timersRef = useRef<number[]>([]);
@@ -497,6 +500,26 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
     }
   };
 
+  const handleBulkDeletePosts = async () => {
+    if (!canModerate || !staffAuthFetch || selectedVisiblePostIds.length === 0) return;
+    setDeletingBulkPosts(true);
+    try {
+      const res = await staffAuthFetch('/api/community/posts/bulk-delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: selectedVisiblePostIds }),
+      });
+      if (res.ok) {
+        const deletedSet = new Set(selectedVisiblePostIds);
+        setPosts((prev) => prev.filter((p) => !deletedSet.has(p.id)));
+        setSelectedPostIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+        setConfirmBulkDeletePosts(false);
+      }
+    } finally {
+      setDeletingBulkPosts(false);
+    }
+  };
+
   const totalCommentsCount = useMemo(
     () => posts.reduce((acc, p) => acc + p.comments.length, 0),
     [posts]
@@ -538,6 +561,14 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
     ? filteredPosts
     : filteredPosts.slice(0, DEFAULT_VISIBLE);
   const hiddenCount = Math.max(0, filteredPosts.length - visiblePosts.length);
+
+  const visiblePostIdSet = useMemo(() => new Set(visiblePosts.map((p) => p.id)), [visiblePosts]);
+  const selectedVisiblePostIds = useMemo(
+    () => selectedPostIds.filter((id) => visiblePostIdSet.has(id)),
+    [selectedPostIds, visiblePostIdSet]
+  );
+  const allVisiblePostsMarked =
+    visiblePosts.length > 0 && selectedVisiblePostIds.length === visiblePosts.length;
 
   const fullWallContent = (
     <section
@@ -830,6 +861,76 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
             </div>
           ) : (
             <>
+              {canModerate && staffAuthFetch && visiblePosts.length > 0 && (
+                <div className="px-4 sm:px-5 py-2 bg-slate-50 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <label className="inline-flex items-center gap-2 font-bold text-[#071942] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={allVisiblePostsMarked}
+                      onChange={() => {
+                        setConfirmBulkDeletePosts(false);
+                        setSelectedPostIds(
+                          allVisiblePostsMarked ? [] : visiblePosts.map((p) => p.id)
+                        );
+                      }}
+                      className="w-4 h-4 accent-[#071942] rounded cursor-pointer"
+                    />
+                    <span>
+                      {allVisiblePostsMarked
+                        ? t(`Ondoa Alama Zote (${visiblePosts.length})`, `Unmark All (${visiblePosts.length})`)
+                        : t(`Mark Jumbe Zote (${visiblePosts.length})`, `Mark All (${visiblePosts.length})`)}
+                    </span>
+                  </label>
+
+                  {selectedVisiblePostIds.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {confirmBulkDeletePosts ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={deletingBulkPosts}
+                            onClick={() => void handleBulkDeletePosts()}
+                            className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {deletingBulkPosts
+                              ? t('Inafuta...', 'Deleting...')
+                              : t(`Thibitisha Futa (${selectedVisiblePostIds.length})`, `Confirm (${selectedVisiblePostIds.length})`)}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingBulkPosts}
+                            onClick={() => setConfirmBulkDeletePosts(false)}
+                            className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-slate-700 text-[11px] font-semibold cursor-pointer"
+                          >
+                            {t('Ghairi', 'Cancel')}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPostIds([])}
+                            className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-slate-700 text-[11px] font-semibold cursor-pointer"
+                          >
+                            {t('Ondoa Alama', 'Clear')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmBulkDeletePosts(true)}
+                            className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>
+                              {t(`Futa Zilizochaguliwa (${selectedVisiblePostIds.length})`, `Delete Selected (${selectedVisiblePostIds.length})`)}
+                            </span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="divide-y divide-slate-100 max-h-[540px] overflow-y-auto">
                 {visiblePosts.map((post) => {
                   const isExpanded =
@@ -838,17 +939,38 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
                   const visibleComments = isExpanded
                     ? post.comments
                     : post.comments.slice(-2);
+                  const isPostMarked =
+                    canModerate && staffAuthFetch && selectedVisiblePostIds.includes(post.id);
 
                   return (
                     <article
                       key={post.id}
-                      className={`px-4 sm:px-5 py-4 space-y-2.5 transition-colors hover:bg-slate-50/40 ${
-                        freshPostIds[post.id] ? 'community-item-pop bg-amber-50/30' : ''
+                      className={`px-4 sm:px-5 py-4 space-y-2.5 transition-colors ${
+                        isPostMarked
+                          ? 'bg-amber-50/70'
+                          : freshPostIds[post.id]
+                          ? 'community-item-pop bg-amber-50/30'
+                          : 'hover:bg-slate-50/40'
                       }`}
                     >
                       {/* Post Header */}
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
+                          {canModerate && staffAuthFetch && (
+                            <input
+                              type="checkbox"
+                              aria-label={`Mark post ${post.authorName}`}
+                              checked={Boolean(isPostMarked)}
+                              onChange={() =>
+                                setSelectedPostIds((prev) =>
+                                  prev.includes(post.id)
+                                    ? prev.filter((id) => id !== post.id)
+                                    : [...prev, post.id]
+                                )
+                              }
+                              className="w-4 h-4 accent-[#071942] rounded cursor-pointer shrink-0"
+                            />
+                          )}
                           <div className="w-9 h-9 rounded-full bg-[#071942] text-amber-300 font-display font-bold text-xs flex items-center justify-center shrink-0">
                             {getInitials(post.authorName)}
                           </div>

@@ -50,6 +50,9 @@ interface LedgerViewProps {
     reason: string
   ) => Promise<{ ok: boolean; error?: string }>;
   onDeleteTransaction?: (txId: string) => Promise<{ ok: boolean; error?: string }>;
+  onBulkDeleteTransactions?: (
+    txIds: string[]
+  ) => Promise<{ ok: boolean; deletedCount?: number; error?: string }>;
   onRetrySyncFailed: (txId: string) => Promise<{ ok: boolean; error?: string }>;
   onExportAudit: (count: number) => void;
 }
@@ -64,6 +67,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   onEditNote,
   onReverseTransaction,
   onDeleteTransaction,
+  onBulkDeleteTransactions,
   onRetrySyncFailed,
   onExportAudit,
 }) => {
@@ -107,9 +111,12 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   const [reversalReason, setReversalReason] = useState('');
   const [pendingDeleteTx, setPendingDeleteTx] = useState<Transaction | null>(null);
   const [deletingTx, setDeletingTx] = useState(false);
+  const [selectedTxIds, setSelectedTxIds] = useState<string[]>([]);
+  const [confirmBulkDeleteTx, setConfirmBulkDeleteTx] = useState(false);
 
   const isOwner = user.role === 'OWNER';
   const isManagerOrOwner = user.role === 'OWNER' || user.role === 'MANAGER';
+  const canBulkDeleteLedger = isOwner && Boolean(onBulkDeleteTransactions) && !isOffline;
 
   const handleConfirmDeleteTx = async () => {
     if (!isOwner || !onDeleteTransaction || !pendingDeleteTx) return;
@@ -201,6 +208,57 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     (acc, tx) => acc + (tx.confirmedProfitTzs ?? 0),
     0
   );
+
+  const deletableFilteredTxIds = useMemo(
+    () =>
+      canBulkDeleteLedger
+        ? filtered.filter((tx) => tx.syncStatus === 'SYNCED').map((tx) => tx.id)
+        : [],
+    [canBulkDeleteLedger, filtered]
+  );
+
+  const selectedVisibleTxIds = useMemo(() => {
+    const allowed = new Set(deletableFilteredTxIds);
+    return selectedTxIds.filter((id) => allowed.has(id));
+  }, [deletableFilteredTxIds, selectedTxIds]);
+
+  const allDeletableTxSelected =
+    deletableFilteredTxIds.length > 0 &&
+    selectedVisibleTxIds.length === deletableFilteredTxIds.length;
+
+  const toggleTxSelected = (txId: string) => {
+    setSelectedTxIds((prev) =>
+      prev.includes(txId) ? prev.filter((id) => id !== txId) : [...prev, txId]
+    );
+  };
+
+  const handleConfirmBulkDeleteTx = async () => {
+    if (!canBulkDeleteLedger || !onBulkDeleteTransactions || selectedVisibleTxIds.length === 0) {
+      return;
+    }
+    setDeletingTx(true);
+    try {
+      const res = await onBulkDeleteTransactions(selectedVisibleTxIds);
+      if (res.ok) {
+        const count = res.deletedCount ?? selectedVisibleTxIds.length;
+        setSelectedTxIds((prev) => prev.filter((id) => !selectedVisibleTxIds.includes(id)));
+        setConfirmBulkDeleteTx(false);
+        setActionSuccess(
+          t(
+            `Miamala ${count} imefutwa kabisa kwa pamoja.`,
+            `Deleted ${count} selected transaction(s).`
+          )
+        );
+        setActionError(null);
+      } else {
+        setActionError(
+          res.error || t('Imeshindikana kufuta miamala iliyochaguliwa.', 'Could not delete selected transactions.')
+        );
+      }
+    } finally {
+      setDeletingTx(false);
+    }
+  };
 
   const handleExport = () => {
     exportTransactionsCsv(filtered, branchNameMap, 'avalon-money-ledger');
@@ -510,6 +568,53 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
       )}
 
       {/* Mobile Cards + Desktop Table */}
+      {canBulkDeleteLedger && deletableFilteredTxIds.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <label className="inline-flex items-center gap-2 font-bold text-royal-950 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={allDeletableTxSelected}
+              onChange={() =>
+                setSelectedTxIds(allDeletableTxSelected ? [] : deletableFilteredTxIds)
+              }
+              className="w-4 h-4 accent-royal-900 rounded cursor-pointer"
+            />
+            <span>
+              {allDeletableTxSelected
+                ? t(`Ondoa Alama Zote (${deletableFilteredTxIds.length})`, `Unmark All (${deletableFilteredTxIds.length})`)
+                : t(`Mark Zote (${deletableFilteredTxIds.length})`, `Mark All (${deletableFilteredTxIds.length})`)}
+            </span>
+          </label>
+          {selectedVisibleTxIds.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-amber-900 bg-amber-100 px-2 py-0.5 rounded-md tabular-nums">
+                {t(`Zimechaguliwa: ${selectedVisibleTxIds.length}`, `Selected: ${selectedVisibleTxIds.length}`)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedTxIds([])}
+                className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-semibold cursor-pointer"
+              >
+                {t('Ondoa Alama', 'Clear')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmBulkDeleteTx(true)}
+                className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>
+                  {t(
+                    `Futa Zilizochaguliwa (${selectedVisibleTxIds.length})`,
+                    `Delete Selected (${selectedVisibleTxIds.length})`
+                  )}
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {filtered.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-600">
           {t('Hakuna miamala inayolingana na vichujio vya sasa.', 'No matching transactions found for the current filters.')}
@@ -517,14 +622,31 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
       ) : (
         <>
           <div className="lg:hidden space-y-2.5">
-            {filtered.map((tx) => (
+            {filtered.map((tx) => {
+              const canMarkTx = canBulkDeleteLedger && tx.syncStatus === 'SYNCED';
+              const isTxSelected = selectedVisibleTxIds.includes(tx.id);
+              return (
               <div
                 key={tx.id}
-                className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2"
+                className={`border rounded-2xl p-4 space-y-2 transition-colors ${
+                  isTxSelected
+                    ? 'bg-amber-50/70 border-amber-300'
+                    : 'bg-white border-slate-200'
+                }`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-bold text-royal-950">
+                  <div className="flex items-start gap-2.5">
+                    {canMarkTx && (
+                      <input
+                        type="checkbox"
+                        aria-label={`Mark ${tx.reference}`}
+                        checked={isTxSelected}
+                        onChange={() => toggleTxSelected(tx.id)}
+                        className="mt-1 w-4 h-4 accent-royal-900 rounded cursor-pointer shrink-0"
+                      />
+                    )}
+                    <div>
+                      <div className="text-sm font-bold text-royal-950">
                       {PROVIDER_NAMES[tx.provider]}
                       {tx.destinationProvider
                         ? ` → ${PROVIDER_NAMES[tx.destinationProvider]}`
@@ -557,6 +679,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                         {getSyncLabel(tx.syncStatus)}
                       </span>
                     </div>
+                  </div>
                   </div>
                   <div className="text-right">
                     <div
@@ -659,7 +782,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                   <span>{formatDateTime(tx.createdAt)}</span>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
 
           <div className="hidden lg:block bg-white border border-slate-200 rounded-2xl overflow-hidden">
@@ -667,6 +791,21 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                    {canBulkDeleteLedger && (
+                      <th className="py-3 px-3 w-10">
+                        <input
+                          type="checkbox"
+                          aria-label={t('Mark miamala yote', 'Mark all transactions')}
+                          checked={allDeletableTxSelected}
+                          onChange={() =>
+                            setSelectedTxIds(
+                              allDeletableTxSelected ? [] : deletableFilteredTxIds
+                            )
+                          }
+                          className="w-4 h-4 accent-royal-900 rounded cursor-pointer"
+                        />
+                      </th>
+                    )}
                     <th className="py-3 px-4">{t('Muda', 'Time')}</th>
                     <th className="py-3 px-4">{t('Kumbukumbu', 'Reference')}</th>
                     <th className="py-3 px-4">{t('Tawi', 'Branch')}</th>
@@ -679,8 +818,27 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
-                  {filtered.map((tx) => (
-                    <tr key={tx.id} className="hover:bg-slate-50/70">
+                  {filtered.map((tx) => {
+                    const canMarkTx = canBulkDeleteLedger && tx.syncStatus === 'SYNCED';
+                    const isTxSelected = selectedVisibleTxIds.includes(tx.id);
+                    return (
+                    <tr
+                      key={tx.id}
+                      className={isTxSelected ? 'bg-amber-50/70' : 'hover:bg-slate-50/70'}
+                    >
+                      {canBulkDeleteLedger && (
+                        <td className="py-3 px-3">
+                          {canMarkTx && (
+                            <input
+                              type="checkbox"
+                              aria-label={`Mark ${tx.reference}`}
+                              checked={isTxSelected}
+                              onChange={() => toggleTxSelected(tx.id)}
+                              className="w-4 h-4 accent-royal-900 rounded cursor-pointer"
+                            />
+                          )}
+                        </td>
+                      )}
                       <td className="py-3 px-4 text-xs text-slate-500 whitespace-nowrap font-mono tabular-nums">
                         {formatDateTime(tx.createdAt)}
                       </td>
@@ -825,7 +983,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -833,15 +992,29 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         </>
       )}
       <ConfirmDeleteModal
-        isOpen={Boolean(pendingDeleteTx)}
+        isOpen={Boolean(pendingDeleteTx) || confirmBulkDeleteTx}
         itemLabel={
-          pendingDeleteTx
+          confirmBulkDeleteTx
+            ? t(
+                `Miamala ${selectedVisibleTxIds.length} iliyochaguliwa`,
+                `${selectedVisibleTxIds.length} selected transaction(s)`
+              )
+            : pendingDeleteTx
             ? `${pendingDeleteTx.reference} (${formatTzs(pendingDeleteTx.amountTzs)})`
             : ''
         }
         isDeleting={deletingTx}
-        onCancel={() => setPendingDeleteTx(null)}
-        onConfirm={() => void handleConfirmDeleteTx()}
+        onCancel={() => {
+          setPendingDeleteTx(null);
+          setConfirmBulkDeleteTx(false);
+        }}
+        onConfirm={() => {
+          if (confirmBulkDeleteTx) {
+            void handleConfirmBulkDeleteTx();
+          } else {
+            void handleConfirmDeleteTx();
+          }
+        }}
       />
     </div>
   );

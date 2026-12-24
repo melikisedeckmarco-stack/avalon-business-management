@@ -32,6 +32,7 @@ import type { UserAccount } from '../../types.ts';
 import { formatTzs } from '../../utils/formatters.ts';
 import { exportGenericCsv } from '../../utils/storage.ts';
 import { SuccessNoticeBanner } from '../SuccessNoticeBanner';
+import { ConfirmDeleteModal } from '../ConfirmDeleteModal';
 
 interface ProductsCatalogViewProps {
   user: UserAccount;
@@ -44,6 +45,10 @@ interface ProductsCatalogViewProps {
   onCreateProduct: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
   onUpdateProduct: (productId: string, payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
   onDeleteProduct?: (productId: string) => Promise<{ ok: boolean; error?: string }>;
+  onBulkDeleteProducts?: (payload: {
+    businessId: string;
+    productIds: string[];
+  }) => Promise<{ ok: boolean; deletedCount?: number; error?: string }>;
   onBulkUpdateProducts: (payload: {
     businessId: string;
     productIds: string[];
@@ -86,6 +91,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   onCreateProduct,
   onUpdateProduct,
   onDeleteProduct,
+  onBulkDeleteProducts,
   onBulkUpdateProducts,
   onImportCsvProducts,
   onAiAutoCatalog,
@@ -107,6 +113,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [productToDelete, setProductToDelete] = useState<Product | null>(null);
   const [isDeletingProduct, setIsDeletingProduct] = useState(false);
+  const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
   const [confirmDeleteCatId, setConfirmDeleteCatId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
@@ -477,6 +484,36 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     setFeedback({
       type: 'ok',
       text: t(`Bidhaa "${prod.name}" imefutwa kabisa kwenye mfumo na SKU (${prod.sku}) ipo huru.`, `Product "${prod.name}" permanently deleted and SKU (${prod.sku}) released.`),
+    });
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleBulkDeleteProductsConfirm = async () => {
+    if (user.role !== 'OWNER' || !onBulkDeleteProducts || selectedIds.length === 0) return;
+    setIsDeletingProduct(true);
+    setFeedback(null);
+    const count = selectedIds.length;
+    const res = await onBulkDeleteProducts({
+      businessId: business.id,
+      productIds: selectedIds,
+    });
+    setIsDeletingProduct(false);
+    setConfirmBulkDeleteOpen(false);
+    if (!res.ok) {
+      setFeedback({
+        type: 'err',
+        text: res.error || t('Imeshindikana kufuta bidhaa zilizochaguliwa.', 'Could not delete selected products.'),
+      });
+      if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    setSelectedIds([]);
+    setFeedback({
+      type: 'ok',
+      text: t(
+        `Bidhaa ${res.deletedCount ?? count} zimefutwa kabisa kwenye mfumo.`,
+        `Permanently deleted ${res.deletedCount ?? count} product(s).`
+      ),
     });
     if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -875,23 +912,33 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
         {canManage && selectedIds.length > 0 && (
           <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-amber-950">
-              {selectedIds.length} product(s) selected for bulk edit
+              {t(`Bidhaa ${selectedIds.length} zimechaguliwa`, `${selectedIds.length} product(s) selected`)}
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setShowBulkModal(true)}
                 className="min-h-[36px] px-3 rounded-lg bg-royal-900 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
                 <CheckSquare className="w-3.5 h-3.5 text-amber-400" />
-                <span>Bulk Edit Selected</span>
+                <span>{t('Hariri Pamoja (Bulk Edit)', 'Bulk Edit Selected')}</span>
               </button>
+              {user.role === 'OWNER' && onBulkDeleteProducts && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmBulkDeleteOpen(true)}
+                  className="min-h-[36px] px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{t(`Futa Zilizochaguliwa (${selectedIds.length})`, `Delete Selected (${selectedIds.length})`)}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setSelectedIds([])}
                 className="min-h-[36px] px-2.5 rounded-lg border border-amber-300 text-xs font-medium text-amber-900 cursor-pointer"
               >
-                Clear
+                {t('Ondoa Alama', 'Clear')}
               </button>
             </div>
           </div>
@@ -2152,6 +2199,17 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
           </div>
         </div>
       )}
+
+      <ConfirmDeleteModal
+        isOpen={confirmBulkDeleteOpen}
+        itemLabel={t(
+          `Bidhaa ${selectedIds.length} zilizochaguliwa`,
+          `${selectedIds.length} selected product(s)`
+        )}
+        isDeleting={isDeletingProduct}
+        onCancel={() => setConfirmBulkDeleteOpen(false)}
+        onConfirm={() => void handleBulkDeleteProductsConfirm()}
+      />
     </div>
   );
 };

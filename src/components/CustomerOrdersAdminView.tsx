@@ -106,6 +106,9 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
+  const [confirmBulkDeleteOrders, setConfirmBulkDeleteOrders] = useState(false);
+  const [deletingBulkOrders, setDeletingBulkOrders] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const [showSmsPanel, setShowSmsPanel] = useState<boolean>(false);
@@ -129,6 +132,15 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
     statusFilter === 'ALL'
       ? orders
       : orders.filter((o) => o.status === statusFilter);
+  const deletableVisibleOrderIds = filteredOrders
+    .filter((o) => isOwner || o.status !== 'PROCESSED')
+    .map((o) => o.id);
+  const selectedVisibleOrderIds = selectedOrderIds.filter((id) =>
+    deletableVisibleOrderIds.includes(id)
+  );
+  const allDeletableOrdersMarked =
+    deletableVisibleOrderIds.length > 0 &&
+    selectedVisibleOrderIds.length === deletableVisibleOrderIds.length;
   const countByStatus = (st: CustomerOrder['status']) =>
     orders.filter((o) => o.status === st).length;
 
@@ -348,6 +360,7 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Imeshindwa kufuta oda.');
       setOrders((prev) => prev.filter((o) => o.id !== orderId));
+      setSelectedOrderIds((prev) => prev.filter((id) => id !== orderId));
       setConfirmDeleteId(null);
       setSuccessMsg(`Oda #${orderId} imefutwa kikamilifu.`);
       onOrdersChanged?.();
@@ -355,6 +368,38 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
       setError(err instanceof Error ? err.message : 'Hitilafu imetokea.');
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleBulkDeleteOrders = async () => {
+    if (selectedVisibleOrderIds.length === 0) return;
+    setDeletingBulkOrders(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await authFetch('/api/business/customer-orders/bulk-delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: selectedVisibleOrderIds }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        deletedIds?: string[];
+        deletedCount?: number;
+        error?: string;
+      };
+      if (!res.ok) throw new Error(data.error || 'Imeshindwa kufuta oda zilizochaguliwa.');
+      const deletedSet = new Set(data.deletedIds || selectedVisibleOrderIds);
+      setOrders((prev) => prev.filter((o) => !deletedSet.has(o.id)));
+      setSelectedOrderIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+      setConfirmBulkDeleteOrders(false);
+      setSuccessMsg(
+        `Oda ${data.deletedCount ?? deletedSet.size} zilizochaguliwa zimefutwa kikamilifu.`
+      );
+      onOrdersChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Hitilafu imetokea.');
+    } finally {
+      setDeletingBulkOrders(false);
     }
   };
 
@@ -672,6 +717,78 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
         ))}
       </div>
 
+      {/* Bulk Select / Delete Bar */}
+      {deletableVisibleOrderIds.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs shadow-xs">
+          <label className="inline-flex items-center gap-2 font-bold text-[#071942] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={allDeletableOrdersMarked}
+              onChange={() => {
+                setConfirmBulkDeleteOrders(false);
+                setSelectedOrderIds(
+                  allDeletableOrdersMarked ? [] : deletableVisibleOrderIds
+                );
+              }}
+              className="w-4 h-4 accent-[#071942] rounded cursor-pointer"
+            />
+            <span>
+              {allDeletableOrdersMarked
+                ? `Ondoa Alama Zote (${deletableVisibleOrderIds.length})`
+                : `Mark Zote Zinazofutika (${deletableVisibleOrderIds.length})`}
+            </span>
+          </label>
+
+          {selectedVisibleOrderIds.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-amber-900 bg-amber-100 px-2.5 py-0.5 rounded-md tabular-nums">
+                Zimechaguliwa: {selectedVisibleOrderIds.length}
+              </span>
+              {confirmBulkDeleteOrders ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={deletingBulkOrders}
+                    onClick={() => void handleBulkDeleteOrders()}
+                    className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {deletingBulkOrders
+                      ? 'Inafuta...'
+                      : `Thibitisha Futa (${selectedVisibleOrderIds.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingBulkOrders}
+                    onClick={() => setConfirmBulkDeleteOrders(false)}
+                    className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+                  >
+                    Ghairi
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedOrderIds([])}
+                    className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold cursor-pointer"
+                  >
+                    Ondoa Alama
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmBulkDeleteOrders(true)}
+                    className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Futa Zilizochaguliwa ({selectedVisibleOrderIds.length})</span>
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Orders List */}
       {loading && orders.length === 0 ? (
         <div className="py-16 text-center text-slate-500 font-medium">Inapakia oda za wateja...</div>
@@ -690,15 +807,36 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
           {filteredOrders.map((order) => {
             const isBusy = busyId === order.id;
             const isPaid = order.paymentStatus === 'PAID';
+            const canDeleteOrder = isOwner || order.status !== 'PROCESSED';
+            const isOrderSelected = selectedVisibleOrderIds.includes(order.id);
             return (
               <div
                 key={order.id}
-                className={`bg-white rounded-2xl border p-5 shadow-sm transition-all space-y-4 ${
-                  isPaid ? 'border-emerald-300' : 'border-slate-200 hover:border-slate-300'
+                className={`rounded-2xl border p-5 shadow-sm transition-all space-y-4 ${
+                  isOrderSelected
+                    ? 'bg-amber-50/60 border-amber-400'
+                    : isPaid
+                    ? 'bg-white border-emerald-300'
+                    : 'bg-white border-slate-200 hover:border-slate-300'
                 }`}
               >
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
                   <div className="flex flex-wrap items-center gap-2.5">
+                    {canDeleteOrder && (
+                      <input
+                        type="checkbox"
+                        aria-label={`Mark oda ${order.trackingCode || order.id}`}
+                        checked={isOrderSelected}
+                        onChange={() =>
+                          setSelectedOrderIds((prev) =>
+                            prev.includes(order.id)
+                              ? prev.filter((x) => x !== order.id)
+                              : [...prev, order.id]
+                          )
+                        }
+                        className="w-4 h-4 accent-[#071942] rounded cursor-pointer shrink-0"
+                      />
+                    )}
                     <span className="font-display font-extrabold text-sm text-[#071942] bg-blue-50 px-3 py-1 rounded-lg border border-blue-100">
                       {order.trackingCode ? `${order.trackingCode}` : `#${order.id}`}
                     </span>

@@ -27,10 +27,14 @@ import {
   verifyDeviceBridgeToken,
   verifyHotspotRouterToken,
   deleteHotspotSession,
+  deleteHotspotSessionsBulk,
   deleteHotspotPlan,
+  deleteHotspotPlansBulk,
   deleteHotspotRouter,
   deleteOutboxMessage,
+  deleteOutboxMessagesBulk,
   deleteSavedContact,
+  deleteSavedContactsBulk,
   enqueueOutboxMessage,
   listUnifiedContacts,
   upsertContactsBatch,
@@ -39,6 +43,7 @@ import {
   approveHotspotVoucherApplication,
   rejectHotspotVoucherApplication,
   deleteHotspotVoucherApplication,
+  deleteHotspotVoucherApplicationsBulk,
   findHotspotVoucherApplicationByCode,
   findHotspotSessionByVoucher,
   findPromoSpinTokenBySource,
@@ -834,6 +839,35 @@ export function registerHotspotAndMessagingRoutes(
     res.json({ ok: true, deletedId: id });
   });
 
+  app.post('/api/hotspot/sessions/bulk-delete', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta rekodi za Hotspot kwa jumla.' });
+      return;
+    }
+    const ids = Array.isArray((req.body as { ids?: unknown })?.ids)
+      ? ((req.body as { ids: unknown[] }).ids.filter((x): x is string => typeof x === 'string'))
+      : [];
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Chagua rekodi angalau moja ya kufuta.' });
+      return;
+    }
+    const deletedCount = deleteHotspotSessionsBulk(ids);
+    if (deletedCount > 0) {
+      appendMoneyAuditDirect({
+        userId: user.id,
+        userName: user.name,
+        userRole: user.role,
+        branchId: 'ALL',
+        deviceId: user.deviceId,
+        action: 'TRANSACTION_REVERSED',
+        summary: `Owner bulk-deleted ${deletedCount} hotspot session(s)`,
+        severity: 'WARNING',
+      });
+    }
+    res.json({ ok: true, deletedCount });
+  });
+
   app.delete('/api/hotspot/plans/:id', requireAuth, (req: AuthedRequest, res) => {
     const user = req.authUser!;
     if (user.role !== 'OWNER') {
@@ -857,6 +891,35 @@ export function registerHotspotAndMessagingRoutes(
       severity: 'WARNING',
     });
     res.json({ ok: true, deletedId: id });
+  });
+
+  app.post('/api/hotspot/plans/bulk-delete', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta vifurushi kwa jumla.' });
+      return;
+    }
+    const ids = Array.isArray((req.body as { ids?: unknown })?.ids)
+      ? ((req.body as { ids: unknown[] }).ids.filter((x): x is string => typeof x === 'string'))
+      : [];
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Chagua kifurushi angalau kimoja.' });
+      return;
+    }
+    const deletedCount = deleteHotspotPlansBulk(ids);
+    if (deletedCount > 0) {
+      appendMoneyAuditDirect({
+        userId: user.id,
+        userName: user.name,
+        userRole: user.role,
+        branchId: 'ALL',
+        deviceId: user.deviceId,
+        action: 'BRANCH_UPDATED',
+        summary: `Owner bulk-deleted ${deletedCount} hotspot plan(s)`,
+        severity: 'WARNING',
+      });
+    }
+    res.json({ ok: true, deletedCount });
   });
 
   app.delete('/api/hotspot/routers/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -1224,6 +1287,35 @@ export function registerHotspotAndMessagingRoutes(
       return;
     }
     res.json({ ok: true, deletedId: id });
+  });
+
+  app.post('/api/hotspot/applications/bulk-delete', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta maombi ya vocha kwa jumla.' });
+      return;
+    }
+    const ids = Array.isArray((req.body as { ids?: unknown })?.ids)
+      ? ((req.body as { ids: unknown[] }).ids.filter((x): x is string => typeof x === 'string'))
+      : [];
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Chagua ombi angalau moja la kufuta.' });
+      return;
+    }
+    const deletedCount = deleteHotspotVoucherApplicationsBulk(ids);
+    if (deletedCount > 0) {
+      appendMoneyAuditDirect({
+        userId: user.id,
+        userName: user.name,
+        userRole: user.role,
+        branchId: 'ALL',
+        deviceId: user.deviceId,
+        action: 'BRANCH_UPDATED',
+        summary: `Owner bulk-deleted ${deletedCount} hotspot voucher application(s)`,
+        severity: 'WARNING',
+      });
+    }
+    res.json({ ok: true, deletedCount });
   });
 
   // =========================================================================
@@ -1637,6 +1729,35 @@ export function registerHotspotAndMessagingRoutes(
     res.json({ ok: true, deletedId: id });
   });
 
+  app.post('/api/messages/contacts/bulk-delete', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta contacts kwa jumla.' });
+      return;
+    }
+    const ids = Array.isArray((req.body as { ids?: unknown })?.ids)
+      ? ((req.body as { ids: unknown[] }).ids.filter((x): x is string => typeof x === 'string'))
+      : [];
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Chagua angalau contact moja ya kufuta.' });
+      return;
+    }
+    const deletedCount = deleteSavedContactsBulk(ids);
+    if (deletedCount > 0) {
+      appendMoneyAuditDirect({
+        userId: user.id,
+        userName: user.name,
+        userRole: user.role,
+        branchId: 'ALL',
+        deviceId: user.deviceId,
+        action: 'BRANCH_UPDATED',
+        summary: `Owner bulk-deleted ${deletedCount} saved contact(s)`,
+        severity: 'WARNING',
+      });
+    }
+    res.json({ ok: true, deletedCount });
+  });
+
   app.patch('/api/messages/settings', requireAuth, (req: AuthedRequest, res) => {
     const user = req.authUser!;
     if (user.role !== 'OWNER') {
@@ -1955,6 +2076,36 @@ export function registerHotspotAndMessagingRoutes(
       severity: 'WARNING',
     });
     res.json({ ok: true, deletedId: id });
+  });
+
+  app.post('/api/messages/bulk-delete', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufuta rekodi za ujumbe kwa jumla.' });
+      return;
+    }
+    const ids = Array.isArray((req.body as { ids?: unknown })?.ids)
+      ? ((req.body as { ids: unknown[] }).ids.filter((x): x is string => typeof x === 'string'))
+      : [];
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Chagua ujumbe angalau mmoja wa kufuta.' });
+      return;
+    }
+    const deletedCount = deleteOutboxMessagesBulk(ids);
+    if (deletedCount > 0) {
+      appendMoneyAuditDirect({
+        userId: user.id,
+        userName: user.name,
+        userRole: user.role,
+        branchId: 'ALL',
+        deviceId: user.deviceId,
+        action: 'BRANCH_UPDATED',
+        summary: `Owner bulk-deleted ${deletedCount} outbox message(s)`,
+        severity: 'WARNING',
+      });
+    }
+    const counts = getOutboxCounts();
+    res.json({ ok: true, deletedCount, counts });
   });
 
   // =========================================================================
