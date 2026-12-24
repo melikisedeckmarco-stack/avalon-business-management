@@ -104,8 +104,8 @@ export const AvalonAnthemControl: React.FC<AvalonAnthemControlProps> = ({
                 </h3>
                 <p className="text-[11px] text-blue-100/85">
                   {t(
-                    'Mdundo wa Acoustic Pop · Furaha & Msukumo (Bila Maneno · Instrumental)',
-                    'Upbeat Acoustic-Pop Instrumental Beat (Zero Vocals)'
+                    'Wimbo Rasmi wa AVALON · Msukumo wa Biashara (Instrumental)',
+                    'Official AVALON Corporate Instrumental Anthem'
                   )}
                 </p>
               </div>
@@ -176,7 +176,7 @@ export const AvalonAnthemControl: React.FC<AvalonAnthemControlProps> = ({
             className="min-h-[36px] px-3 rounded-xl border border-amber-400/50 bg-white/10 hover:bg-white/15 text-amber-200 font-bold text-[11px] inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>{t('Pakua Anthem (.WAV) ya Matangazo', 'Download .WAV for Ads')}</span>
+            <span>{t('Pakua Anthem (.MP3) ya Matangazo', 'Download .MP3 for Ads')}</span>
           </button>
         </div>
 
@@ -213,7 +213,7 @@ export const AvalonAnthemControl: React.FC<AvalonAnthemControlProps> = ({
                   AVALON ANTHEM
                 </div>
                 <div className="text-[10px] text-blue-200 truncate">
-                  {t('Acoustic Pop Beat · Bila Maneno', 'Acoustic-Pop Beat · No Vocals')}
+                  {t('Wimbo Rasmi (Instrumental)', 'Official Instrumental')}
                 </div>
               </div>
             </div>
@@ -274,11 +274,11 @@ export const AvalonAnthemControl: React.FC<AvalonAnthemControlProps> = ({
               type="button"
               disabled={state.isPreparing}
               onClick={() => void avalonAnthem.downloadWav()}
-              title={t('Pakua (.WAV)', 'Download (.WAV)')}
+              title={t('Pakua (.MP3)', 'Download (.MP3)')}
               className="min-h-[34px] px-2.5 rounded-xl border border-amber-400/50 bg-white/10 hover:bg-white/20 text-amber-200 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>WAV</span>
+              <span>MP3</span>
             </button>
           </div>
         </div>
