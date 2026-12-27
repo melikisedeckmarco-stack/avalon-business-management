@@ -64,6 +64,10 @@ export interface DirectMessagePayload {
   customerName?: string;
   amountLabel?: string;
   receiptRef?: string;
+  // Optional WhatsApp receipt attachment (PNG image or PDF document)
+  mediaBase64?: string;
+  mediaMimeType?: 'image/png' | 'image/jpeg' | 'application/pdf';
+  mediaFileName?: string;
 }
 
 export interface DirectMessageResult {
@@ -134,6 +138,7 @@ export async function sendDirectMessage(
     const data = (await res.json().catch(() => ({}))) as {
       message?: MessageOutboxItem;
       thankYouMessage?: MessageOutboxItem | null;
+      mediaSent?: boolean;
       error?: string;
     };
     if (!res.ok || !data.message) {
@@ -153,10 +158,13 @@ export async function sendDirectMessage(
           ? ' + ujumbe wa asante umetumwa.'
           : ' + ujumbe wa asante upo foleni.'
         : '';
+      const mediaSuffix = data.mediaSent
+        ? ` (${payload.mediaMimeType === 'application/pdf' ? 'PDF' : 'Picha PNG'} yenye Muhuri wa AVALON)`
+        : '';
       return {
         ok: true,
         mode: 'SENT',
-        notice: `${payload.channel} imetumwa moja kwa moja kwa ${recipient}${tySuffix}`,
+        notice: `${payload.channel}${mediaSuffix} imetumwa moja kwa moja kwa ${recipient}${tySuffix}`,
         serverItem: data.message,
         thankYouItem: data.thankYouMessage,
       };

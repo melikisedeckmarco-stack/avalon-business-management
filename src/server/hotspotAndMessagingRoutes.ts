@@ -72,9 +72,11 @@ import {
   disconnectWhatsAppBridge,
   getWhatsAppBridgeStatus,
   isWhatsAppBridgeConnected,
+  sendWhatsAppMediaViaBridge,
   sendWhatsAppTextViaBridge,
   setWhatsAppOnConnectedHandler,
   startWhatsAppBridge,
+  type WhatsAppMediaAttachment,
 } from './whatsappBridge.ts';
 
 interface AuthedRequest extends express.Request {
@@ -188,7 +190,10 @@ function getMailTransporter(defaultUserEmail: string): Transporter | null {
   return cachedTransporter;
 }
 
-export async function dispatchOutboxItem(item: MessageOutboxItem): Promise<MessageOutboxItem> {
+export async function dispatchOutboxItem(
+  item: MessageOutboxItem,
+  media?: WhatsAppMediaAttachment | null
+): Promise<MessageOutboxItem> {
   const settings = getMessagingSettingsRow();
 
   if (item.channel === 'EMAIL') {
@@ -374,7 +379,9 @@ export async function dispatchOutboxItem(item: MessageOutboxItem): Promise<Messa
 
   // WHATSAPP
   if (isWhatsAppBridgeConnected()) {
-    const waRes = await sendWhatsAppTextViaBridge(item.recipient, item.body);
+    const waRes = media
+      ? await sendWhatsAppMediaViaBridge(item.recipient, item.body, media)
+      : await sendWhatsAppTextViaBridge(item.recipient, item.body);
     if (waRes.ok) {
       return (
         updateOutboxMessageStatus({
@@ -1942,6 +1949,9 @@ export function registerHotspotAndMessagingRoutes(
   // =========================================================================
 
   app.get('/api/messages/state', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const isOwner = user.role === 'OWNER';
+    const isMgr = user.role === 'MANAGER' || user.role === 'BUSINESS_MANAGER';
     const rawSettings = getMessagingSettingsRow();
     const settings: MessagingSettings = {
       systemEmail: rawSettings.systemEmail,
@@ -1953,27 +1963,54 @@ export function registerHotspotAndMessagingRoutes(
       autoReceiptChannel: rawSettings.autoReceiptChannel,
       autoEodReportEnabled: rawSettings.autoEodReportEnabled,
       autoEodReportHourEat: rawSettings.autoEodReportHourEat,
-      ownerAlertPhone: rawSettings.ownerAlertPhone,
+      ownerAlertPhone: isOwner ? rawSettings.ownerAlertPhone : '',
       autoDebtReminderEnabled: rawSettings.autoDebtReminderEnabled,
       lastEodSentDateEat: rawSettings.lastEodSentDateEat,
       lastDebtReminderDateEat: rawSettings.lastDebtReminderDateEat,
       smsGatewayMode: rawSettings.smsGatewayMode,
-      hasDeviceBridgeToken: rawSettings.hasDeviceBridgeToken || Boolean((process.env.AVALON_DEVICE_BRIDGE_TOKEN || '').trim()),
-      smtpConfigured: isSmtpConfigured(),
-      smsWebhookConfigured: Boolean((process.env.AVALON_SMS_WEBHOOK_URL || '').trim()),
-      whatsappWebhookConfigured: Boolean((process.env.AVALON_WHATSAPP_WEBHOOK_URL || '').trim()),
+      hasDeviceBridgeToken: isOwner
+        ? rawSettings.hasDeviceBridgeToken || Boolean((process.env.AVALON_DEVICE_BRIDGE_TOKEN || '').trim())
+        : false,
+      smtpConfigured: isOwner ? isSmtpConfigured() : false,
+      smsWebhookConfigured: isOwner ? Boolean((process.env.AVALON_SMS_WEBHOOK_URL || '').trim()) : false,
+      whatsappWebhookConfigured: isOwner
+        ? Boolean((process.env.AVALON_WHATSAPP_WEBHOOK_URL || '').trim())
+        : false,
       whatsappBridgeConnected: isWhatsAppBridgeConnected(),
       updatedAt: rawSettings.updatedAt,
     };
     const channelFilter = asStr(req.query.channel).trim().toUpperCase() as MessageChannel | '';
-    const messages = listOutboxMessages({
+    const allMessages = listOutboxMessages({
       ...(channelFilter === 'EMAIL' || channelFilter === 'SMS' || channelFilter === 'WHATSAPP'
         ? { channel: channelFilter }
         : {}),
       limit: 150,
     });
-    const counts = getOutboxCounts();
-    res.json({ settings, messages, counts });
+    const scopedMessages = isOwner
+      ? allMessages
+      : allMessages.filter((m) => {
+          if (m.messageKind === 'REPORT') return false;
+          if (user.role === 'AUDITOR') return true;
+          if (isMgr) {
+            return (
+              m.createdByUserId === user.id ||
+              (user.branchId && m.branchId === user.branchId)
+            );
+          }
+          return m.createdByUserId === user.id || (user.branchId && m.branchId === user.branchId);
+        });
+    const counts = isOwner
+      ? getOutboxCounts()
+      : scopedMessages.reduce(
+          (acc, m) => {
+            if (m.status === 'QUEUED') acc.queued += 1;
+            else if (m.status === 'SENT') acc.sent += 1;
+            else if (m.status === 'FAILED') acc.failed += 1;
+            return acc;
+          },
+          { queued: 0, sent: 0, failed: 0 }
+        );
+    res.json({ settings, messages: scopedMessages, counts });
   });
 
   app.get('/api/messages/contacts', requireAuth, (req: AuthedRequest, res) => {
@@ -2303,6 +2340,9 @@ export function registerHotspotAndMessagingRoutes(
       customerName?: unknown;
       amountLabel?: unknown;
       receiptRef?: unknown;
+      mediaBase64?: unknown;
+      mediaMimeType?: unknown;
+      mediaFileName?: unknown;
     };
 
     const channel = asStr(body.channel).trim().toUpperCase() as MessageChannel;
@@ -2319,6 +2359,32 @@ export function registerHotspotAndMessagingRoutes(
     if (channel === 'EMAIL' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
       res.status(400).json({ error: 'Anwani ya barua pepe si sahihi.' });
       return;
+    }
+
+    let mediaAttachment: WhatsAppMediaAttachment | null = null;
+    if (channel === 'WHATSAPP' && body.mediaBase64) {
+      const mimeRaw = asStr(body.mediaMimeType).trim().toLowerCase();
+      if (mimeRaw !== 'image/png' && mimeRaw !== 'image/jpeg' && mimeRaw !== 'application/pdf') {
+        res.status(400).json({ error: 'Aina ya faili hairuhusiwi (PNG, JPEG au PDF pekee).' });
+        return;
+      }
+      const cleanB64 = asStr(body.mediaBase64)
+        .replace(/^data:[^;]+;base64,/, '')
+        .replace(/\s+/g, '');
+      if (!cleanB64 || !/^[A-Za-z0-9+/=]+$/.test(cleanB64)) {
+        res.status(400).json({ error: 'Data ya picha/PDF si sahihi.' });
+        return;
+      }
+      // Approximate decoded size limit: 2.5 MB
+      if (Math.floor((cleanB64.length * 3) / 4) > 2.5 * 1024 * 1024) {
+        res.status(400).json({ error: 'Ukubwa wa faili ya risiti unazidi 2.5MB.' });
+        return;
+      }
+      mediaAttachment = {
+        base64: cleanB64,
+        mimeType: mimeRaw,
+        fileName: asStr(body.mediaFileName).trim() || (mimeRaw === 'application/pdf' ? 'AVALON-Receipt.pdf' : 'AVALON-Receipt.png'),
+      };
     }
 
     const kindRaw = asStr(body.messageKind).trim().toUpperCase();
@@ -2342,7 +2408,10 @@ export function registerHotspotAndMessagingRoutes(
       createdByUserId: user.id,
       createdByName: user.name,
     });
-    const dispatched = await dispatchOutboxItem(queued);
+    const dispatched = await dispatchOutboxItem(queued, mediaAttachment);
+    const mediaSent = Boolean(
+      mediaAttachment && channel === 'WHATSAPP' && dispatched.status === 'SENT' && isWhatsAppBridgeConnected()
+    );
 
     let thankYouMessage: MessageOutboxItem | null = null;
     const settings = getMessagingSettingsRow();
@@ -2366,7 +2435,7 @@ export function registerHotspotAndMessagingRoutes(
       thankYouMessage = await dispatchOutboxItem(tyQueued);
     }
 
-    res.status(201).json({ message: dispatched, thankYouMessage });
+    res.status(201).json({ message: dispatched, thankYouMessage, mediaSent });
   });
 
   // Bulk flush offline browser outbox items when phone comes back online
@@ -2404,10 +2473,33 @@ export function registerHotspotAndMessagingRoutes(
     res.json({ synced: results.length, messages: results });
   });
 
-  app.post('/api/messages/retry-all', requireAuth, async (_req: AuthedRequest, res) => {
+  app.post('/api/messages/retry-all', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER' && user.role !== 'MANAGER' && user.role !== 'BUSINESS_MANAGER') {
+      res.status(403).json({ error: 'Huna ruhusa ya kutuma upya foleni yote ya ujumbe.' });
+      return;
+    }
     const summary = await flushQueuedMessages();
-    const messages = listOutboxMessages({ limit: 150 });
-    const counts = getOutboxCounts();
+    const isOwner = user.role === 'OWNER';
+    const allMessages = listOutboxMessages({ limit: 150 });
+    const messages = isOwner
+      ? allMessages
+      : allMessages.filter(
+          (m) =>
+            m.messageKind !== 'REPORT' &&
+            (m.createdByUserId === user.id || (user.branchId && m.branchId === user.branchId))
+        );
+    const counts = isOwner
+      ? getOutboxCounts()
+      : messages.reduce(
+          (acc, m) => {
+            if (m.status === 'QUEUED') acc.queued += 1;
+            else if (m.status === 'SENT') acc.sent += 1;
+            else if (m.status === 'FAILED') acc.failed += 1;
+            return acc;
+          },
+          { queued: 0, sent: 0, failed: 0 }
+        );
     res.json({ ...summary, messages, counts });
   });
 
@@ -2417,8 +2509,23 @@ export function registerHotspotAndMessagingRoutes(
       res.status(403).json({ error: 'Auditor accounts are read-only.' });
       return;
     }
+    const targetId = asStr(req.params.id);
+    const existing = listOutboxMessages({ limit: 300 }).find((m) => m.id === targetId);
+    if (!existing) {
+      res.status(404).json({ error: 'Ujumbe haukupatikana.' });
+      return;
+    }
+    if (
+      user.role !== 'OWNER' &&
+      (existing.messageKind === 'REPORT' ||
+        (existing.createdByUserId !== user.id &&
+          (!user.branchId || existing.branchId !== user.branchId)))
+    ) {
+      res.status(403).json({ error: 'Huna ruhusa ya kubadili ujumbe huu.' });
+      return;
+    }
     const updated = updateOutboxMessageStatus({
-      id: asStr(req.params.id),
+      id: targetId,
       status: 'SENT',
       incrementAttempt: true,
       lastError: null,
@@ -2431,10 +2538,23 @@ export function registerHotspotAndMessagingRoutes(
   });
 
   app.post('/api/messages/:id/retry', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Auditor accounts are read-only.' });
+      return;
+    }
     const messages = listOutboxMessages({ limit: 300 });
     const item = messages.find((m) => m.id === asStr(req.params.id));
     if (!item) {
       res.status(404).json({ error: 'Ujumbe haukupatikana.' });
+      return;
+    }
+    if (
+      user.role !== 'OWNER' &&
+      (item.messageKind === 'REPORT' ||
+        (item.createdByUserId !== user.id && (!user.branchId || item.branchId !== user.branchId)))
+    ) {
+      res.status(403).json({ error: 'Huna ruhusa ya kutuma upya ujumbe huu.' });
       return;
     }
     const updated = await dispatchOutboxItem(item);

@@ -477,3 +477,142 @@ export async function sendWhatsAppTextViaBridge(
   sendChain = run.catch(() => {});
   return run;
 }
+
+export interface WhatsAppMediaAttachment {
+  base64: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'application/pdf';
+  fileName: string;
+}
+
+const ALLOWED_MEDIA_MIMES = new Set(['image/png', 'image/jpeg', 'application/pdf']);
+const MAX_MEDIA_BYTES = 2_600_000; // ~2.5 MB decoded cap
+
+function sanitizeMediaFileName(raw: string, mimeType: string): string {
+  const ext =
+    mimeType === 'application/pdf' ? '.pdf' : mimeType === 'image/jpeg' ? '.jpg' : '.png';
+  const cleaned = String(raw || 'AVALON-RISITI')
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/\.+/g, '.')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  if (!cleaned) return `AVALON-RISITI${ext}`;
+  return cleaned.toLowerCase().endsWith(ext) ? cleaned : `${cleaned}${ext}`;
+}
+
+export async function sendWhatsAppMediaViaBridge(
+  rawPhone: string,
+  caption: string,
+  media: WhatsAppMediaAttachment
+): Promise<{ ok: true; messageId: string } | { ok: false; error: string; retryable: boolean }> {
+  const digits = normalizeTzPhoneDigits(rawPhone);
+  if (!digits || digits.length < 9 || digits.length > 15) {
+    return {
+      ok: false,
+      error: `Namba ya WhatsApp si sahihi: ${rawPhone}`,
+      retryable: false,
+    };
+  }
+  if (!ALLOWED_MEDIA_MIMES.has(media.mimeType)) {
+    return { ok: false, error: 'Aina ya faili hairuhusiwi (PNG, JPG au PDF pekee).', retryable: false };
+  }
+  const cleanB64 = String(media.base64 || '')
+    .replace(/^data:[^;]+;base64,/, '')
+    .replace(/\s+/g, '');
+  if (!cleanB64 || !/^[A-Za-z0-9+/=]+$/.test(cleanB64)) {
+    return { ok: false, error: 'Data ya picha/PDF si sahihi.', retryable: false };
+  }
+  const buffer = Buffer.from(cleanB64, 'base64');
+  if (buffer.length === 0 || buffer.length > MAX_MEDIA_BYTES) {
+    return { ok: false, error: 'Ukubwa wa picha/PDF unazidi kikomo (2.5MB).', retryable: false };
+  }
+  const safeFileName = sanitizeMediaFileName(media.fileName, media.mimeType);
+  const cleanCaption = caption.trim().slice(0, 1000);
+
+  const run = sendChain.then(async (): Promise<
+    { ok: true; messageId: string } | { ok: false; error: string; retryable: boolean }
+  > => {
+    if (!sock || bridgeState !== 'CONNECTED') {
+      return {
+        ok: false,
+        error: 'WhatsApp haijaunganishwa (Scan QR kwanza).',
+        retryable: true,
+      };
+    }
+
+    const now = Date.now();
+    pruneSentTimestamps(now);
+    const oneMinAgo = now - 60_000;
+    const recentMinuteCount = sentTimestamps.filter((ts) => ts > oneMinAgo).length;
+    if (recentMinuteCount >= MAX_PER_MINUTE || sentTimestamps.length >= MAX_PER_HOUR) {
+      return {
+        ok: false,
+        error: 'Kikomo cha usalama cha kutuma kimefikiwa. Jaribu tena baada ya dakika chache.',
+        retryable: true,
+      };
+    }
+
+    const elapsed = now - lastSendFinishedAt;
+    if (lastSendFinishedAt > 0 && elapsed < MIN_SEND_GAP_MS) {
+      const waitMs = MIN_SEND_GAP_MS - elapsed + Math.floor(Math.random() * 1400);
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+
+    const active = sock;
+    if (!active || bridgeState !== 'CONNECTED') {
+      return {
+        ok: false,
+        error: 'WhatsApp imekatika ghafla.',
+        retryable: true,
+      };
+    }
+
+    try {
+      let targetJid = `${digits}@s.whatsapp.net`;
+      try {
+        const lookup = await active.onWhatsApp(digits);
+        if (Array.isArray(lookup) && lookup.length > 0) {
+          if (!lookup[0].exists) {
+            return {
+              ok: false,
+              error: `Namba +${digits} haisomeki kuwa na WhatsApp.`,
+              retryable: false,
+            };
+          }
+          if (lookup[0].jid) targetJid = lookup[0].jid;
+        }
+      } catch {
+        // Proceed with standard JID if lookup transiently fails
+      }
+
+      const content =
+        media.mimeType === 'application/pdf'
+          ? {
+              document: buffer,
+              mimetype: 'application/pdf',
+              fileName: safeFileName,
+              caption: cleanCaption,
+            }
+          : {
+              image: buffer,
+              mimetype: media.mimeType,
+              caption: cleanCaption,
+            };
+
+      const sent = await active.sendMessage(targetJid, content);
+      lastSendFinishedAt = Date.now();
+      sentTimestamps.push(lastSendFinishedAt);
+      lastSentAt = new Date(lastSendFinishedAt).toISOString();
+      return { ok: true, messageId: sent?.key?.id || '' };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Hitilafu ya kutuma picha/PDF WhatsApp.';
+      return {
+        ok: false,
+        error: msg.slice(0, 180),
+        retryable: true,
+      };
+    }
+  });
+
+  sendChain = run.catch(() => {});
+  return run;
+}

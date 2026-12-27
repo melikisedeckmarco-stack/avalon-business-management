@@ -1,4 +1,4 @@
-import React, { useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import {
   Check,
   Copy,
@@ -6,6 +6,7 @@ import {
   Eye,
   EyeOff,
   FileCode2,
+  Loader2,
   Lock,
   RotateCcw,
   ShieldCheck,
@@ -14,15 +15,10 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../i18n';
 import {
-  SEAL_FULL_AUTH_STRING,
-  SEAL_HEX_SIGNATURE,
-  SEAL_INNER_TICK_COUNT,
-  SEAL_OUTER_NOTCH_COUNT,
-  SEAL_REGISTRY_SERIAL,
-  SEAL_STAR_COUNT,
   buildAvalonSealSvgMarkup,
   downloadAvalonSealPng,
   downloadAvalonSealSvg,
+  type OwnerSealSecretPayload,
   type SealVariant,
 } from '../utils/avalonSeal';
 
@@ -31,6 +27,11 @@ interface AvalonOfficialSealProps {
   size?: number;
   rotateDeg?: number;
   className?: string;
+  ownerPrivateMark?: {
+    registrySerial: string;
+    hexSignature: string;
+    integrityTag: string;
+  } | null;
 }
 
 export const AvalonOfficialSeal: React.FC<AvalonOfficialSealProps> = ({
@@ -38,6 +39,7 @@ export const AvalonOfficialSeal: React.FC<AvalonOfficialSealProps> = ({
   size = 180,
   rotateDeg = 0,
   className = '',
+  ownerPrivateMark = null,
 }) => {
   const reactId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const markup = useMemo(
@@ -47,8 +49,9 @@ export const AvalonOfficialSeal: React.FC<AvalonOfficialSealProps> = ({
         size,
         rotateDeg,
         idPrefix: `av-seal-${reactId}-${variant}`,
+        ownerPrivateMark,
       }),
-    [reactId, rotateDeg, size, variant]
+    [ownerPrivateMark, reactId, rotateDeg, size, variant]
   );
 
   return (
@@ -64,34 +67,74 @@ interface AvalonSealModalProps {
   isOpen: boolean;
   onClose: () => void;
   canRevealHiddenKey?: boolean;
+  authFetch?: (url: string, options?: RequestInit) => Promise<Response>;
 }
 
 export const AvalonSealModal: React.FC<AvalonSealModalProps> = ({
   isOpen,
   onClose,
   canRevealHiddenKey = false,
+  authFetch,
 }) => {
   const { t } = useLanguage();
   const [variant, setVariant] = useState<SealVariant>('gold_navy');
-  const [paperMode, setPaperMode] = useState<'paper' | 'navy'>('paper');
+  const [paperMode, setPaperMode] = useState<'paper' | 'navy'>('navy');
   const [tilted, setTilted] = useState(false);
+  const [edition, setEdition] = useState<'public' | 'owner'>('public');
   const [downloadingPng, setDownloadingPng] = useState(false);
   const [downloadingSvg, setDownloadingSvg] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [showKeyDetails, setShowKeyDetails] = useState(false);
+  const [ownerSecret, setOwnerSecret] = useState<OwnerSealSecretPayload | null>(null);
+  const [loadingSecret, setLoadingSecret] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen || !canRevealHiddenKey || ownerSecret) return;
+    let cancelled = false;
+    setLoadingSecret(true);
+    const fetcher = authFetch ?? ((url: string, opts?: RequestInit) => fetch(url, { ...opts, credentials: 'include' }));
+    void fetcher('/api/owner/seal-secret')
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as OwnerSealSecretPayload;
+      })
+      .then((data) => {
+        if (!cancelled && data && data.registrySerial) {
+          setOwnerSecret(data);
+        }
+      })
+      .catch(() => {
+        // Keep clean public seal if secret route unavailable
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSecret(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authFetch, canRevealHiddenKey, isOpen, ownerSecret]);
 
   if (!isOpen) return null;
 
   const rotateDeg = tilted ? -12 : 0;
+  const activePrivateMark =
+    canRevealHiddenKey && edition === 'owner' && ownerSecret
+      ? {
+          registrySerial: ownerSecret.registrySerial,
+          hexSignature: ownerSecret.hexSignature,
+          integrityTag: ownerSecret.integrityTag,
+        }
+      : null;
 
   const handleCopyAuth = async () => {
+    if (!ownerSecret) return;
     try {
-      await navigator.clipboard.writeText(SEAL_FULL_AUTH_STRING);
+      await navigator.clipboard.writeText(ownerSecret.authCode);
       setCopiedCode(true);
       window.setTimeout(() => setCopiedCode(false), 2000);
     } catch {
-      setFeedback(SEAL_FULL_AUTH_STRING);
+      setFeedback(ownerSecret.authCode);
     }
   };
 
@@ -99,7 +142,7 @@ export const AvalonSealModal: React.FC<AvalonSealModalProps> = ({
     setDownloadingPng(true);
     setFeedback(null);
     try {
-      await downloadAvalonSealPng(variant, rotateDeg, 1024);
+      await downloadAvalonSealPng(variant, rotateDeg, 1024, activePrivateMark);
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : t('Imeshindwa kupakua PNG.', 'Failed to download PNG.'));
     } finally {
@@ -111,7 +154,7 @@ export const AvalonSealModal: React.FC<AvalonSealModalProps> = ({
     setDownloadingSvg(true);
     setFeedback(null);
     try {
-      await downloadAvalonSealSvg(variant, rotateDeg);
+      await downloadAvalonSealSvg(variant, rotateDeg, activePrivateMark);
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : t('Imeshindwa kupakua SVG.', 'Failed to download SVG.'));
     } finally {
@@ -131,7 +174,6 @@ export const AvalonSealModal: React.FC<AvalonSealModalProps> = ({
         className="w-full max-w-lg rounded-3xl bg-white border border-slate-200 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="bg-gradient-to-r from-[#071942] via-[#0c265f] to-[#071942] text-white px-5 py-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-amber-400 text-[#071942] flex items-center justify-center shrink-0 shadow-sm">
@@ -141,8 +183,10 @@ export const AvalonSealModal: React.FC<AvalonSealModalProps> = ({
               <h2 className="font-display font-extrabold text-base text-amber-300 tracking-wide truncate">
                 {t('MUHURI RASMI WA AVALON', 'AVALON OFFICIAL SEAL')}
               </h2>
-              <p className="text-[11px] text-blue-100/85 truncate font-mono">
-                {SEAL_REGISTRY_SERIAL}
+              <p className="text-[11px] text-blue-100/85 truncate">
+                {canRevealHiddenKey
+                  ? t('Paneli ya Siri ya Mmiliki (Owner Only)', 'Private Owner Seal Studio')
+                  : t('Muhuri wa Hati & Risiti', 'Official Document Seal')}
               </p>
             </div>
           </div>
@@ -156,9 +200,7 @@ export const AvalonSealModal: React.FC<AvalonSealModalProps> = ({
           </button>
         </div>
 
-        {/* Scrollable Body */}
         <div className="p-5 space-y-4 overflow-y-auto">
-          {/* Preview Stage */}
           <div
             className={`relative rounded-2xl border p-6 flex items-center justify-center transition-colors ${
               paperMode === 'paper'
@@ -170,6 +212,7 @@ export const AvalonSealModal: React.FC<AvalonSealModalProps> = ({
               variant={variant}
               size={224}
               rotateDeg={rotateDeg}
+              ownerPrivateMark={activePrivateMark}
               className="drop-shadow-lg transition-transform duration-300"
             />
             <button
@@ -189,7 +232,39 @@ export const AvalonSealModal: React.FC<AvalonSealModalProps> = ({
             </button>
           </div>
 
-          {/* Style Switcher */}
+          {canRevealHiddenKey && ownerSecret && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                {t('Toleo la Muhuri', 'Seal Edition')}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEdition('public')}
+                  className={`min-h-[38px] px-3 rounded-xl border text-xs font-bold cursor-pointer ${
+                    edition === 'public'
+                      ? 'bg-[#071942] text-amber-300 border-amber-400'
+                      : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                  }`}
+                >
+                  {t('Toleo la Umma (Bila Code)', 'Public Seal (No Code)')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEdition('owner')}
+                  className={`min-h-[38px] px-3 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                    edition === 'owner'
+                      ? 'bg-[#071942] text-amber-300 border-amber-400'
+                      : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                  }`}
+                >
+                  <Lock className="w-3 h-3" />
+                  <span>{t('Toleo la Owner (Siri)', 'Owner Private Edition')}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
               {t('Aina ya Muhuri', 'Stamp Style')}
@@ -222,7 +297,6 @@ export const AvalonSealModal: React.FC<AvalonSealModalProps> = ({
             </div>
           </div>
 
-          {/* Downloads */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <button
               type="button"
@@ -244,60 +318,68 @@ export const AvalonSealModal: React.FC<AvalonSealModalProps> = ({
             </button>
           </div>
 
-          {/* Discreet Verification / Hidden Key Panel (Owner only reveals structural breakdown) */}
-          <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 space-y-2.5 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0" />
-                <span className="font-bold text-[#071942] truncate">
-                  {t('Code ya Uhalisi (Registry Seal)', 'Authenticity Registry Code')}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleCopyAuth()}
-                className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 hover:bg-amber-100 text-[11px] font-bold text-[#071942] inline-flex items-center gap-1 cursor-pointer shrink-0"
-              >
-                {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedCode ? t('Imenakiliwa', 'Copied') : t('Nakili', 'Copy')}</span>
-              </button>
-            </div>
-
-            <div className="font-mono text-xs font-extrabold text-[#071942] bg-white rounded-xl border border-amber-200/80 px-3 py-2 text-center tracking-wider">
-              {SEAL_FULL_AUTH_STRING}
-            </div>
-
-            {canRevealHiddenKey && (
-              <div className="pt-1 border-t border-amber-200/70">
-                <button
-                  type="button"
-                  onClick={() => setShowKeyDetails((prev) => !prev)}
-                  className="text-[11px] font-bold text-amber-900 hover:text-[#071942] inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  {showKeyDetails ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  <Lock className="w-3 h-3 opacity-70" />
-                  <span>
-                    {showKeyDetails
-                      ? t('Ficha Alama ya Siri ya Mmiliki', 'Hide Owner Secret Key Details')
-                      : t('Onyesha Alama ya Siri ya Mmiliki', 'Reveal Owner Secret Key Details')}
+          {canRevealHiddenKey && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span className="font-bold text-[#071942] truncate">
+                    {t('Code ya Siri ya Mmiliki (Owner Only)', 'Owner-Only Seal Registry Key')}
                   </span>
-                </button>
-                {showKeyDetails && (
-                  <div className="mt-2 rounded-xl bg-[#071942] text-blue-100 p-3 space-y-1 text-[11px] leading-relaxed">
-                    <div className="font-mono text-amber-300 font-bold">
-                      {SEAL_REGISTRY_SERIAL} &nbsp;|&nbsp; HEX: {SEAL_HEX_SIGNATURE}
-                    </div>
-                    <p>
-                      {t(
-                        `Imefichwa ndani ya muhuri kama namba ya usajili: 13 (siku), 06 (Juni), MCMXCIX (1999). Kwenye umbo la duara pia imechongwa na: milia ${SEAL_OUTER_NOTCH_COUNT} ya nje, nukta ${SEAL_INNER_TICK_COUNT} za ndani, na nyota ${SEAL_STAR_COUNT} za pembeni.`,
-                        `Encoded discreetly as registry serial: 13 (day), 06 (June), MCMXCIX (1999). Geometrically embedded via ${SEAL_OUTER_NOTCH_COUNT} outer notches, ${SEAL_INNER_TICK_COUNT} inner studs, and ${SEAL_STAR_COUNT} side micro-stars.`
-                      )}
-                    </p>
-                  </div>
+                </div>
+                {ownerSecret && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyAuth()}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 hover:bg-amber-100 text-[11px] font-bold text-[#071942] inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedCode ? t('Imenakiliwa', 'Copied') : t('Nakili', 'Copy')}</span>
+                  </button>
                 )}
               </div>
-            )}
-          </div>
+
+              {loadingSecret ? (
+                <div className="flex items-center justify-center gap-2 py-2 text-[11px] text-amber-800 font-medium">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>{t('Inahakiki ruhusa ya Owner...', 'Verifying Owner access...')}</span>
+                </div>
+              ) : ownerSecret ? (
+                <>
+                  <div className="font-mono text-xs font-extrabold text-[#071942] bg-white rounded-xl border border-amber-200/80 px-3 py-2 text-center tracking-wider">
+                    {showKeyDetails ? ownerSecret.authCode : '••••-••••-•••••••-••••'}
+                  </div>
+                  <div className="pt-1 border-t border-amber-200/70">
+                    <button
+                      type="button"
+                      onClick={() => setShowKeyDetails((prev) => !prev)}
+                      className="text-[11px] font-bold text-amber-900 hover:text-[#071942] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {showKeyDetails ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      <Lock className="w-3 h-3 opacity-70" />
+                      <span>
+                        {showKeyDetails
+                          ? t('Ficha Code ya Siri', 'Hide Secret Key Details')
+                          : t('Onyesha Code ya Siri', 'Reveal Secret Key Details')}
+                      </span>
+                    </button>
+                    {showKeyDetails && (
+                      <div className="mt-2 rounded-xl bg-[#071942] text-blue-100 p-3 space-y-1 text-[11px] leading-relaxed">
+                        <div className="font-mono text-amber-300 font-bold">
+                          {ownerSecret.registrySerial} &nbsp;|&nbsp; HEX: {ownerSecret.hexSignature}
+                        </div>
+                        <p>{t(ownerSecret.noteSw, ownerSecret.noteEn)}</p>
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <div className="text-[11px] text-amber-900/80">
+                  {t('Code hii inapatikana kwa akaunti ya Owner pekee.', 'This code is restricted to the Owner account.')}
+                </div>
+              )}
+            </div>
+          )}
 
           {feedback && (
             <div className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 font-medium">
@@ -307,8 +389,8 @@ export const AvalonSealModal: React.FC<AvalonSealModalProps> = ({
 
           <p className="text-[11px] text-slate-500 leading-relaxed">
             {t(
-              'Tumia PNG kwenye barua za PDF/Word, ankara na risiti za kidijitali. Tumia SVG unapopeleka kuchonga muhuri halisi wa mpira au kuchapa kwa ukubwa wowote bila kupoteza ubora.',
-              'Use transparent PNG on PDF/Word letters, invoices, and digital documents. Use vector SVG for rubber-stamp engraving or crisp large-format printing.'
+              'Risiti za wateja na tovuti ya umma zinatumia toleo safi la muhuri bila code ya siri. Code ya siri inaonekana na kupakuliwa na Owner pekee.',
+              'Customer receipts and public pages always use the clean seal without the private registry code. Only the Owner can view or export the private marked edition.'
             )}
           </p>
         </div>

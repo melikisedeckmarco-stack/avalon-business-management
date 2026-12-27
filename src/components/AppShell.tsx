@@ -91,6 +91,7 @@ interface AppShellProps {
   playbookModalOpen?: boolean;
   onOpenPlaybookModal?: () => void;
   onClosePlaybookModal?: () => void;
+  authFetch?: (url: string, options?: RequestInit) => Promise<Response>;
   children: React.ReactNode;
 }
 
@@ -300,6 +301,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   playbookModalOpen,
   onOpenPlaybookModal,
   onClosePlaybookModal,
+  authFetch,
   children,
 }) => {
   const { lang, t } = useLanguage();
@@ -800,17 +802,19 @@ export const AppShell: React.FC<AppShellProps> = ({
               </span>
               <span className="font-mono text-[10px] text-amber-300/80 shrink-0">PDF</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setSealModalOpen(true)}
-              className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-medium text-amber-200/95 hover:bg-white/10 hover:text-amber-200 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <Stamp className="w-4 h-4 text-amber-300 shrink-0" />
-                <span className="truncate">{t('Muhuri wa AVALON', 'AVALON Official Seal')}</span>
-              </span>
-              <span className="font-mono text-[10px] text-amber-300/80 shrink-0">SEAL</span>
-            </button>
+            {user.role === 'OWNER' && (
+              <button
+                type="button"
+                onClick={() => setSealModalOpen(true)}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-medium text-amber-200/95 hover:bg-white/10 hover:text-amber-200 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Stamp className="w-4 h-4 text-amber-300 shrink-0" />
+                  <span className="truncate">{t('Muhuri wa AVALON', 'AVALON Official Seal')}</span>
+                </span>
+                <span className="font-mono text-[10px] text-amber-300/80 shrink-0">SEAL</span>
+              </button>
+            )}
           </div>
 
           {activeModule === 'OWNER_CONSOLIDATED' && businesses.length > 0 && (
@@ -1566,20 +1570,22 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <span className="text-[11px] font-semibold text-amber-700">PDF</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    setSealModalOpen(true);
-                  }}
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-amber-300/80 text-xs font-bold text-royal-950 flex items-center justify-between gap-2 cursor-pointer"
-                >
-                  <span className="flex items-center gap-2">
-                    <Stamp className="w-4 h-4 text-amber-700" />
-                    <span>{t('Muhuri Rasmi wa AVALON', 'AVALON Official Seal')}</span>
-                  </span>
-                  <span className="text-[11px] font-semibold text-amber-700">PNG / SVG</span>
-                </button>
+                {user.role === 'OWNER' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setSealModalOpen(true);
+                    }}
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-amber-300/80 text-xs font-bold text-royal-950 flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Stamp className="w-4 h-4 text-amber-700" />
+                      <span>{t('Muhuri Rasmi wa AVALON', 'AVALON Official Seal')}</span>
+                    </span>
+                    <span className="text-[11px] font-semibold text-amber-700">PNG / SVG</span>
+                  </button>
+                )}
 
                 {onOpenAdmin && (
                   <button
@@ -1672,11 +1678,14 @@ export const AppShell: React.FC<AppShellProps> = ({
         isOpen={showPlaybookModal}
         onClose={closePlaybookModal}
       />
-      <AvalonSealModal
-        isOpen={sealModalOpen}
-        onClose={() => setSealModalOpen(false)}
-        canRevealHiddenKey={user.role === 'OWNER'}
-      />
+      {user.role === 'OWNER' && (
+        <AvalonSealModal
+          isOpen={sealModalOpen}
+          onClose={() => setSealModalOpen(false)}
+          canRevealHiddenKey={user.role === 'OWNER'}
+          authFetch={authFetch}
+        />
+      )}
     </div>
   );
 };

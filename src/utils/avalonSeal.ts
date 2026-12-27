@@ -2,32 +2,26 @@ import avalonEagleLogo from '../assets/avalon-eagle.png';
 
 export type SealVariant = 'gold_navy' | 'royal_blue' | 'crimson_red';
 
-// Encoded hidden founder mark embedded into AVALON's official seal geometry & inscriptions:
-//   Day 13   -> 13  / Hex 0D
-//   June (6) -> 06  / Roman VI / Hex 06
-//   Year 1999 -> MCMXCIX / Hex 07CF
-// Looks like a prestigious institutional registry mark to outsiders.
-export const SEAL_REGISTRY_SERIAL = 'AV·1306·MCMXCIX';
-export const SEAL_HEX_SIGNATURE = '0D·06·07CF';
-export const SEAL_COMPACT_CODE = '130699';
-export const AVALON_RECEIPT_SEAL_LINE = `★ AVALON OFFICIAL SEAL · ${SEAL_REGISTRY_SERIAL} ★`;
+// Public-facing receipt seal line (no private registry code exposed publicly or to staff)
+export const AVALON_RECEIPT_SEAL_LINE = '★ AVALON INVESTMENT · OFFICIAL SEAL ★';
 
-// Structural micro-counts woven directly into the SVG ring design
-export const SEAL_OUTER_NOTCH_COUNT = 99; // 99 fine guilloché ticks around perimeter ('99)
-export const SEAL_INNER_TICK_COUNT = 13; // 13 prominent radial bezel ticks (day 13)
-export const SEAL_STAR_COUNT = 6; // 6 sovereign micro-stars (June = month 06)
-
-function computeIntegrityTag(seed: string): string {
-  let h = 2166136261 >>> 0;
-  for (let i = 0; i < seed.length; i += 1) {
-    h ^= seed.charCodeAt(i);
-    h = Math.imul(h, 16777619) >>> 0;
-  }
-  return (h & 0xffff).toString(16).toUpperCase().padStart(4, '0');
+// Owner-only payload fetched exclusively from authenticated Owner backend route
+export interface OwnerSealSecretPayload {
+  registrySerial: string;
+  hexSignature: string;
+  integrityTag: string;
+  authCode: string;
+  outerNotches: number;
+  innerStuds: number;
+  sideStars: number;
+  noteSw: string;
+  noteEn: string;
 }
 
-export const SEAL_INTEGRITY_TAG = computeIntegrityTag('AVALON:13-06-1999');
-export const SEAL_FULL_AUTH_STRING = `AV-1306-MCMXCIX-${SEAL_INTEGRITY_TAG}`;
+// Clean sovereign ring geometry counts (no plain-text date strings in client code)
+const OUTER_RING_TICKS = 99;
+const INNER_RING_STUDS = 13;
+const FLANK_STAR_COUNT = 6;
 
 export interface SealThemePalette {
   outerRing: string;
@@ -38,7 +32,6 @@ export interface SealThemePalette {
   notchColor: string;
   starColor: string;
   centerBg: string;
-  eagleFilter: string;
 }
 
 export const SEAL_THEMES: Record<SealVariant, SealThemePalette> = {
@@ -51,7 +44,6 @@ export const SEAL_THEMES: Record<SealVariant, SealThemePalette> = {
     notchColor: '#fbbf24',
     starColor: '#fbbf24',
     centerBg: '#04102b',
-    eagleFilter: 'none',
   },
   royal_blue: {
     outerRing: '#1d4ed8',
@@ -62,7 +54,6 @@ export const SEAL_THEMES: Record<SealVariant, SealThemePalette> = {
     notchColor: '#1e40af',
     starColor: '#1d4ed8',
     centerBg: 'transparent',
-    eagleFilter: 'grayscale(1) sepia(1) hue-rotate(192deg) saturate(3.2) contrast(1.15)',
   },
   crimson_red: {
     outerRing: '#b91c1c',
@@ -73,7 +64,6 @@ export const SEAL_THEMES: Record<SealVariant, SealThemePalette> = {
     notchColor: '#991b1b',
     starColor: '#b91c1c',
     centerBg: 'transparent',
-    eagleFilter: 'grayscale(1) sepia(1) hue-rotate(312deg) saturate(3.4) contrast(1.12)',
   },
 };
 
@@ -83,6 +73,21 @@ export interface BuildSealSvgOptions {
   rotateDeg?: number;
   eagleHref?: string;
   idPrefix?: string;
+  // Strictly optional & only passed by the authenticated Owner when exporting Private Edition
+  ownerPrivateMark?: {
+    registrySerial: string;
+    hexSignature: string;
+    integrityTag: string;
+  } | null;
+}
+
+function escapeXml(value: string): string {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function buildRadialTicksMarkup(
@@ -110,9 +115,8 @@ function buildRadialTicksMarkup(
 }
 
 function buildSixStarsMarkup(cx: number, cy: number, radius: number, color: string): string {
-  // 3 balanced micro-stars on left flank + 3 on right flank = 6 total (month 06)
   const anglesDeg = [171, 180, 189, -9, 0, 9];
-  return anglesDeg
+  return anglesDeg.slice(0, FLANK_STAR_COUNT)
     .map((deg) => {
       const rad = (deg * Math.PI) / 180;
       const sx = cx + Math.cos(rad) * radius;
@@ -123,7 +127,6 @@ function buildSixStarsMarkup(cx: number, cy: number, radius: number, color: stri
 }
 
 function buildInnerDotsMarkup(count: number, cx: number, cy: number, radius: number, color: string): string {
-  // 13 subtle bezel studs woven right around the eagle medallion (day 13)
   const dots: string[] = [];
   for (let i = 0; i < count; i += 1) {
     const angleRad = ((i / count) * 360 - 90) * (Math.PI / 180);
@@ -141,6 +144,7 @@ export function buildAvalonSealSvgMarkup(options: BuildSealSvgOptions = {}): str
     rotateDeg = 0,
     eagleHref = avalonEagleLogo,
     idPrefix = 'avalon-seal',
+    ownerPrivateMark = null,
   } = options;
 
   const palette = SEAL_THEMES[variant];
@@ -148,16 +152,17 @@ export function buildAvalonSealSvgMarkup(options: BuildSealSvgOptions = {}): str
   const cx = 180;
   const cy = 180;
 
-  const topArcId = `${idPrefix}-top-arc`;
-  const bottomArcId = `${idPrefix}-bot-arc`;
-  const microArcId = `${idPrefix}-micro-arc`;
-  const clipId = `${idPrefix}-eagle-clip`;
-  const goldGradId = `${idPrefix}-gold-grad`;
-  const navyGradId = `${idPrefix}-navy-grad`;
-  const inkFilterId = `${idPrefix}-ink-tint`;
+  const safePrefix = idPrefix.replace(/[^a-zA-Z0-9_-]/g, '');
+  const topArcId = `${safePrefix}-top-arc`;
+  const bottomArcId = `${safePrefix}-bot-arc`;
+  const microArcId = `${safePrefix}-micro-arc`;
+  const clipId = `${safePrefix}-eagle-clip`;
+  const goldGradId = `${safePrefix}-gold-grad`;
+  const navyGradId = `${safePrefix}-navy-grad`;
+  const inkFilterId = `${safePrefix}-ink-tint`;
 
   const outerNotches = buildRadialTicksMarkup(
-    SEAL_OUTER_NOTCH_COUNT,
+    OUTER_RING_TICKS,
     cx,
     cy,
     158,
@@ -168,7 +173,7 @@ export function buildAvalonSealSvgMarkup(options: BuildSealSvgOptions = {}): str
   );
 
   const innerCardinalDots = buildInnerDotsMarkup(
-    SEAL_INNER_TICK_COUNT,
+    INNER_RING_STUDS,
     cx,
     cy,
     90.2,
@@ -177,7 +182,6 @@ export function buildAvalonSealSvgMarkup(options: BuildSealSvgOptions = {}): str
 
   const sixStars = buildSixStarsMarkup(cx, cy, 134, palette.starColor);
 
-  // Subtle ink-stamp color matrix so exported standalone SVGs & PNGs keep exact ink hue
   const colorFilterDef =
     variant === 'royal_blue'
       ? `<filter id="${inkFilterId}" color-interpolation-filters="sRGB">
@@ -204,9 +208,19 @@ export function buildAvalonSealSvgMarkup(options: BuildSealSvgOptions = {}): str
   const centerFill = variant === 'gold_navy' ? palette.centerBg : 'none';
   const imgFilterAttr = isInk ? `filter="url(#${inkFilterId})"` : '';
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${size}" height="${size}" viewBox="0 0 360 360" role="img" aria-label="AVALON INVESTMENT Official Seal" data-registry="${SEAL_REGISTRY_SERIAL}" data-sig="${SEAL_HEX_SIGNATURE}" data-auth="${SEAL_FULL_AUTH_STRING}">
+  const bottomText = ownerPrivateMark
+    ? `OFFICIAL SEAL · ${escapeXml(ownerPrivateMark.registrySerial)}`
+    : 'OFFICIAL SEAL · TANZANIA';
+  const microLine = ownerPrivateMark
+    ? `REG ${escapeXml(ownerPrivateMark.hexSignature)} · VERIFIED ${escapeXml(ownerPrivateMark.integrityTag)}`
+    : 'VERIFIED OFFICIAL DOCUMENT SEAL';
+  const descText = ownerPrivateMark
+    ? `AVALON Official Seal Private Edition ${escapeXml(ownerPrivateMark.registrySerial)}`
+    : 'AVALON INVESTMENT Official Seal';
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${size}" height="${size}" viewBox="0 0 360 360" role="img" aria-label="AVALON INVESTMENT Official Seal">
   <title>AVALON INVESTMENT Official Seal</title>
-  <desc>Official Seal Registry ${SEAL_REGISTRY_SERIAL} | Sig ${SEAL_HEX_SIGNATURE} | Auth ${SEAL_FULL_AUTH_STRING}</desc>
+  <desc>${descText}</desc>
   <defs>
     <linearGradient id="${goldGradId}" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#fef08a" />
@@ -228,45 +242,35 @@ export function buildAvalonSealSvgMarkup(options: BuildSealSvgOptions = {}): str
     ${colorFilterDef}
   </defs>
   <g transform="rotate(${rotateDeg} ${cx} ${cy})">
-    <!-- Base Disc -->
     <circle cx="${cx}" cy="${cy}" r="170" fill="${bgFill}" stroke="${ringStroke}" stroke-width="5.5" />
     <circle cx="${cx}" cy="${cy}" r="161" fill="none" stroke="${ringStroke}" stroke-width="1.3" opacity="0.88" />
-    <!-- 99 perimeter micro-notches -->
     ${outerNotches}
-    <!-- Outer double bezel -->
     <circle cx="${cx}" cy="${cy}" r="154" fill="none" stroke="${ringStroke}" stroke-width="2" />
     <circle cx="${cx}" cy="${cy}" r="113" fill="none" stroke="${ringStroke}" stroke-width="2.4" />
-    <!-- 6 balanced flank micro-stars -->
     ${sixStars}
-    <!-- Center Emblem Frame -->
     <circle cx="${cx}" cy="${cy}" r="94" fill="${centerFill}" stroke="${ringStroke}" stroke-width="1.6" />
-    <!-- 13 sovereign inner bezel studs -->
     ${innerCardinalDots}
     <circle cx="${cx}" cy="${cy}" r="86" fill="none" stroke="${palette.innerRing}" stroke-width="0.8" stroke-dasharray="3 2.5" opacity="0.78" />
-    <!-- Official Eagle Center -->
-    <image href="${eagleHref}" xlink:href="${eagleHref}" x="97" y="97" width="166" height="166" preserveAspectRatio="xMidYMid slice" clip-path="url(#${clipId})" opacity="${isInk ? '0.82' : '0.96'}" ${imgFilterAttr} />
+    <image href="${escapeXml(eagleHref)}" xlink:href="${escapeXml(eagleHref)}" x="97" y="97" width="166" height="166" preserveAspectRatio="xMidYMid slice" clip-path="url(#${clipId})" opacity="${isInk ? '0.82' : '0.96'}" ${imgFilterAttr} />
     ${
       isInk
         ? `<circle cx="${cx}" cy="${cy}" r="83" fill="${palette.outerRing}" opacity="0.08" />`
         : `<circle cx="${cx}" cy="${cy}" r="83" fill="none" stroke="#fde68a" stroke-width="1.2" opacity="0.52" />`
     }
-    <!-- Top Sovereign Title -->
     <text fill="${palette.textPrimary}" font-family="Georgia, 'Times New Roman', serif" font-size="19.5" font-weight="800" letter-spacing="3.2">
       <textPath href="#${topArcId}" xlink:href="#${topArcId}" startOffset="50%" text-anchor="middle">AVALON INVESTMENT</textPath>
     </text>
-    <!-- Bottom Official Seal Inscription with Discreet Registry Code -->
-    <text fill="${palette.textPrimary}" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" font-weight="700" letter-spacing="1.8">
-      <textPath href="#${bottomArcId}" xlink:href="#${bottomArcId}" startOffset="50%" text-anchor="middle">OFFICIAL SEAL · ${SEAL_REGISTRY_SERIAL}</textPath>
+    <text fill="${palette.textPrimary}" font-family="Georgia, 'Times New Roman', serif" font-size="${ownerPrivateMark ? '12.5' : '13.5'}" font-weight="700" letter-spacing="${ownerPrivateMark ? '1.8' : '2.2'}">
+      <textPath href="#${bottomArcId}" xlink:href="#${bottomArcId}" startOffset="50%" text-anchor="middle">${bottomText}</textPath>
     </text>
-    <!-- Micro-Engraved Hex Registry Code inside inner bezel -->
     <text fill="${palette.textAccent}" font-family="'Courier New', monospace" font-size="6.9" font-weight="700" letter-spacing="1.4" opacity="${isInk ? '0.78' : '0.74'}">
-      <textPath href="#${microArcId}" xlink:href="#${microArcId}" startOffset="50%" text-anchor="middle">REG ${SEAL_HEX_SIGNATURE} · VERIFIED ${SEAL_INTEGRITY_TAG}</textPath>
+      <textPath href="#${microArcId}" xlink:href="#${microArcId}" startOffset="50%" text-anchor="middle">${microLine}</textPath>
     </text>
   </g>
 </svg>`;
 }
 
-async function loadImageAsDataUrl(src: string): Promise<string> {
+export async function loadImageAsDataUrl(src: string): Promise<string> {
   if (src.startsWith('data:')) return src;
   const res = await fetch(src);
   const blob = await res.blob();
@@ -278,9 +282,40 @@ async function loadImageAsDataUrl(src: string): Promise<string> {
   });
 }
 
+export async function renderAvalonSealCanvasImage(options: {
+  variant?: SealVariant;
+  rotateDeg?: number;
+  size?: number;
+  ownerPrivateMark?: BuildSealSvgOptions['ownerPrivateMark'];
+}): Promise<HTMLImageElement> {
+  const { variant = 'royal_blue', rotateDeg = -10, size = 320, ownerPrivateMark = null } = options;
+  const eagleDataUrl = await loadImageAsDataUrl(avalonEagleLogo).catch(() => avalonEagleLogo);
+  const svgMarkup = buildAvalonSealSvgMarkup({
+    variant,
+    size,
+    rotateDeg,
+    eagleHref: eagleDataUrl,
+    idPrefix: `av-seal-canvas-${variant}`,
+    ownerPrivateMark,
+  });
+  const svgBlob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
+  const svgUrl = URL.createObjectURL(svgBlob);
+  try {
+    return await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Imeshindwa kuandaa picha ya muhuri.'));
+      el.src = svgUrl;
+    });
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(svgUrl), 3000);
+  }
+}
+
 export async function downloadAvalonSealSvg(
   variant: SealVariant,
-  rotateDeg = 0
+  rotateDeg = 0,
+  ownerPrivateMark?: BuildSealSvgOptions['ownerPrivateMark']
 ): Promise<void> {
   const eagleDataUrl = await loadImageAsDataUrl(avalonEagleLogo).catch(() => avalonEagleLogo);
   const svgMarkup = buildAvalonSealSvgMarkup({
@@ -289,12 +324,13 @@ export async function downloadAvalonSealSvg(
     rotateDeg,
     eagleHref: eagleDataUrl,
     idPrefix: `avalon-seal-dl-${variant}`,
+    ownerPrivateMark,
   });
   const blob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `AVALON-OFFICIAL-SEAL-${variant}.svg`;
+  a.download = `AVALON-OFFICIAL-SEAL-${variant}${ownerPrivateMark ? '-OWNER' : ''}.svg`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -304,52 +340,37 @@ export async function downloadAvalonSealSvg(
 export async function downloadAvalonSealPng(
   variant: SealVariant,
   rotateDeg = 0,
-  pxSize = 1024
+  pxSize = 1024,
+  ownerPrivateMark?: BuildSealSvgOptions['ownerPrivateMark']
 ): Promise<void> {
-  const eagleDataUrl = await loadImageAsDataUrl(avalonEagleLogo).catch(() => avalonEagleLogo);
-  const svgMarkup = buildAvalonSealSvgMarkup({
+  const img = await renderAvalonSealCanvasImage({
     variant,
-    size: pxSize,
     rotateDeg,
-    eagleHref: eagleDataUrl,
-    idPrefix: `avalon-seal-png-${variant}`,
+    size: pxSize,
+    ownerPrivateMark,
   });
-  const svgBlob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
-  const svgUrl = URL.createObjectURL(svgBlob);
 
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.crossOrigin = 'anonymous';
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Imeshindwa kuandaa picha ya muhuri.'));
-      el.src = svgUrl;
-    });
+  const canvas = document.createElement('canvas');
+  canvas.width = pxSize;
+  canvas.height = pxSize;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas haipatikani kwenye kivinjari hiki.');
+  ctx.clearRect(0, 0, pxSize, pxSize);
+  ctx.drawImage(img, 0, 0, pxSize, pxSize);
 
-    const canvas = document.createElement('canvas');
-    canvas.width = pxSize;
-    canvas.height = pxSize;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas haipatikani kwenye kivinjari hiki.');
-    ctx.clearRect(0, 0, pxSize, pxSize);
-    ctx.drawImage(img, 0, 0, pxSize, pxSize);
+  const pngBlob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((b) => {
+      if (b) resolve(b);
+      else reject(new Error('Imeshindwa kutengeneza faili la PNG.'));
+    }, 'image/png');
+  });
 
-    const pngBlob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob((b) => {
-        if (b) resolve(b);
-        else reject(new Error('Imeshindwa kutengeneza faili la PNG.'));
-      }, 'image/png');
-    });
-
-    const pngUrl = URL.createObjectURL(pngBlob);
-    const a = document.createElement('a');
-    a.href = pngUrl;
-    a.download = `AVALON-OFFICIAL-SEAL-${variant}.png`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.setTimeout(() => URL.revokeObjectURL(pngUrl), 1500);
-  } finally {
-    URL.revokeObjectURL(svgUrl);
-  }
+  const pngUrl = URL.createObjectURL(pngBlob);
+  const a = document.createElement('a');
+  a.href = pngUrl;
+  a.download = `AVALON-OFFICIAL-SEAL-${variant}${ownerPrivateMark ? '-OWNER' : ''}.png`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(pngUrl), 1500);
 }

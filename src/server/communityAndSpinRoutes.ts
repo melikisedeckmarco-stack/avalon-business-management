@@ -1240,7 +1240,12 @@ export function registerCommunityAndSpinRoutes(
   // STAFF SPINNING LOTTERY MANAGEMENT + SETTINGS + FACEBOOK + ANIMAL SPIN
   // -------------------------------------------------------------------------
 
-  app.get('/api/spin/admin/state', requireAuth, (_req, res) => {
+  app.get('/api/spin/admin/state', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER' && actor.role !== 'MANAGER' && actor.role !== 'AUDITOR') {
+      res.status(403).json({ error: 'Huna ruhusa ya kuona usimamizi wa mchezo wa Spin.' });
+      return;
+    }
     res.json(getAdminSpinState());
   });
 

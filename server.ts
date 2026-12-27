@@ -2718,6 +2718,83 @@ async function startServer() {
     res.json(getSyncVersions());
   });
 
+  // Owner-only private seal key (never bundled in client code or exposed to public/staff)
+  app.get('/api/owner/seal-secret', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({
+        error: 'Code ya siri ya muhuri inapatikana kwa Owner pekee.',
+      });
+      return;
+    }
+
+    const rawDate = (process.env.AVALON_SEAL_SECRET_DATE || '13-06-1999').trim();
+    const match = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/.exec(rawDate);
+    const day = match ? Number(match[1]) : 13;
+    const month = match ? Number(match[2]) : 6;
+    const year = match ? Number(match[3]) : 1999;
+
+    const toRoman = (num: number): string => {
+      const pairs: Array<[number, string]> = [
+        [1000, 'M'],
+        [900, 'CM'],
+        [500, 'D'],
+        [400, 'CD'],
+        [100, 'C'],
+        [90, 'XC'],
+        [50, 'L'],
+        [40, 'XL'],
+        [10, 'X'],
+        [9, 'IX'],
+        [5, 'V'],
+        [4, 'IV'],
+        [1, 'I'],
+      ];
+      let remaining = Math.max(1, Math.min(3999, Math.floor(num)));
+      let out = '';
+      for (const [val, sym] of pairs) {
+        while (remaining >= val) {
+          out += sym;
+          remaining -= val;
+        }
+      }
+      return out;
+    };
+
+    const dd = String(day).padStart(2, '0');
+    const mm = String(month).padStart(2, '0');
+    const romanYear = toRoman(year);
+    const registrySerial = `AV·${dd}${mm}·${romanYear}`;
+    const hexSignature = `${day.toString(16).toUpperCase().padStart(2, '0')}·${month
+      .toString(16)
+      .toUpperCase()
+      .padStart(2, '0')}·${year.toString(16).toUpperCase().padStart(4, '0')}`;
+
+    const seed = `AVALON:${dd}:${mm}:${year}`;
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < seed.length; i += 1) {
+      hash ^= seed.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    const integrityTag = (hash >>> 0).toString(16).toUpperCase().slice(0, 4).padStart(4, '0');
+    const authCode = `AV-${dd}${mm}-${romanYear}-${integrityTag}`;
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      registrySerial,
+      hexSignature,
+      integrityTag,
+      authCode,
+      outerNotches: year % 100,
+      innerStuds: day,
+      sideStars: month,
+      noteSw:
+        'Code hii ni siri ya Owner pekee. Risiti za wateja na toleo la umma havina code hii.',
+      noteEn:
+        'Owner-only private seal key. Public and customer WhatsApp receipts never display this code.',
+    });
+  });
+
   // Get role-scoped Money Services state
   app.get('/api/state', requireAuth, (req: AuthedRequest, res) => {
     const user = req.authUser!;

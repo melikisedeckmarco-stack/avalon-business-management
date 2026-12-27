@@ -2790,6 +2790,7 @@ export default function App() {
       playbookModalOpen={playbookModalOpen}
       onOpenPlaybookModal={() => setPlaybookModalOpen(true)}
       onClosePlaybookModal={() => setPlaybookModalOpen(false)}
+      authFetch={authFetch}
     >
       {/* EXECUTIVE CONSOLIDATED OVERVIEW */}
       {safeModule === 'OWNER_CONSOLIDATED' && (

@@ -418,16 +418,23 @@ export function filterBusinessStateForUser(
           ? allowedBranches.has(a.branchId)
           : a.userId === user.id)
     ),
-    expenses: full.expenses.filter(
-      (e) => allowedBizIds.has(e.businessId) && (isBizMgr || allowedBranches.has(e.branchId))
+    expenses:
+      user.role === 'CASHIER'
+        ? []
+        : full.expenses.filter(
+            (e) => allowedBizIds.has(e.businessId) && (isBizMgr || allowedBranches.has(e.branchId))
+          ),
+    sales: full.sales.filter(
+      (s) =>
+        allowedBizIds.has(s.businessId) &&
+        (isBizMgr || user.role === 'MANAGER' || user.role === 'AUDITOR'
+          ? allowedBranches.has(s.branchId)
+          : allowedBranches.has(s.branchId) && (s.cashierUserId === user.id || s.status === 'HELD'))
     ),
-    sales: full.sales.filter((s) =>
-      allowedBizIds.has(s.businessId) &&
-      (isBizMgr || user.role === 'MANAGER'
-        ? allowedBranches.has(s.branchId)
-        : allowedBranches.has(s.branchId))
-    ),
-    employees: full.employees.filter((e) => Boolean(e.businessId && allowedBizIds.has(e.businessId))),
+    employees:
+      user.role === 'CASHIER'
+        ? full.employees.filter((e) => e.id === user.id)
+        : full.employees.filter((e) => Boolean(e.businessId && allowedBizIds.has(e.businessId))),
     auditLogs:
       user.role === 'CASHIER'
         ? []
