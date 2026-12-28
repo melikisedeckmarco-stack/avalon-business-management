@@ -51,13 +51,25 @@ import {
   expireDueHotspotVoucherApplications,
   findStoredUserById,
   getBusinessState,
+  getHotspotSecuritySettings,
+  updateHotspotSecuritySettings,
+  recordHotspotSecurityAlert,
+  listHotspotSecurityAlerts,
+  resolveHotspotSecurityAlert,
+  resolveAllHotspotSecurityAlerts,
+  countRecentHotspotSessionsByStaff,
+  countRecentHotspotRevokesByStaff,
+  countRecentPendingAppsByPhoneOrMac,
+  countRecentUnresolvedLockAlertsForActor,
   getMoneyState,
   saveBusinessState,
   withDbTransaction,
 } from '../db/sqliteStore.ts';
 import { computeBranchBalances } from '../utils/balanceEngine.ts';
 import type {
+  HotspotFraudAlertType,
   HotspotRouterType,
+  HotspotSecuritySettings,
   HotspotSession,
   HotspotVoucherApplication,
   VoucherApplicationStatus,
@@ -837,6 +849,224 @@ export function registerHotspotAndMessagingRoutes(
   // HOTSPOT WI-FI (MULTI-ROUTER & APPLIED VOUCHERS)
   // =========================================================================
 
+  // Anti-fraud helper: records security alert, writes audit log, & alerts Owner via WhatsApp/SMS
+  const ownerAlertCooldowns = new Map<string, number>();
+  const voucherVerifyFailures = new Map<string, { count: number; resetAt: number; lockedUntil: number }>();
+
+  function recordVoucherVerifyFailure(
+    key: string,
+    maxAttempts: number
+  ): { locked: boolean; count: number; retryAfterMin: number } {
+    const now = Date.now();
+    if (voucherVerifyFailures.size > 3000) {
+      for (const [k, v] of voucherVerifyFailures.entries()) {
+        if (v.resetAt <= now && v.lockedUntil <= now) voucherVerifyFailures.delete(k);
+      }
+    }
+    const existing = voucherVerifyFailures.get(key);
+    if (existing && existing.lockedUntil > now) {
+      return {
+        locked: true,
+        count: existing.count,
+        retryAfterMin: Math.max(1, Math.ceil((existing.lockedUntil - now) / 60_000)),
+      };
+    }
+    const nextCount =
+      existing && existing.resetAt > now ? existing.count + 1 : 1;
+    const shouldLock = nextCount >= maxAttempts;
+    const lockedUntil = shouldLock ? now + 15 * 60_000 : 0;
+    voucherVerifyFailures.set(key, {
+      count: nextCount,
+      resetAt: existing && existing.resetAt > now ? existing.resetAt : now + 15 * 60_000,
+      lockedUntil,
+    });
+    return {
+      locked: shouldLock,
+      count: nextCount,
+      retryAfterMin: shouldLock ? 15 : 0,
+    };
+  }
+
+  function clearVoucherVerifyFailures(key: string): void {
+    voucherVerifyFailures.delete(key);
+  }
+
+  function isVoucherVerifyLocked(key: string): number {
+    const entry = voucherVerifyFailures.get(key);
+    if (!entry) return 0;
+    const now = Date.now();
+    if (entry.lockedUntil > now) {
+      return Math.max(1, Math.ceil((entry.lockedUntil - now) / 60_000));
+    }
+    return 0;
+  }
+
+  async function triggerHotspotFraudAlert(params: {
+    alertType: HotspotFraudAlertType;
+    severity: 'WARNING' | 'CRITICAL';
+    blocked: boolean;
+    summary: string;
+    actorUserId?: string | null;
+    actorName?: string | null;
+    branchId?: string | null;
+    targetMac?: string | null;
+    targetPhone?: string | null;
+    clientIp?: string | null;
+    voucherCode?: string | null;
+    dedupeKey?: string;
+  }): Promise<void> {
+    try {
+      recordHotspotSecurityAlert({
+        alertType: params.alertType,
+        severity: params.severity,
+        blocked: params.blocked,
+        summary: params.summary,
+        actorUserId: params.actorUserId || null,
+        actorName: params.actorName || null,
+        branchId: params.branchId || null,
+        targetMac: params.targetMac || null,
+        targetPhone: params.targetPhone || null,
+        clientIp: params.clientIp || null,
+        voucherCode: params.voucherCode || null,
+      });
+
+      appendMoneyAuditDirect({
+        userId: params.actorUserId || 'system-security',
+        userName: params.actorName || 'AVALON Security Shield',
+        userRole: 'MANAGER',
+        branchId: params.branchId || 'ALL',
+        deviceId: 'security-shield',
+        action: 'PERMISSION_DENIED',
+        summary: `[HOTSPOT FRAUD SHIELD · ${params.alertType}] ${params.summary}`,
+        severity: params.severity,
+      });
+
+      const secSettings = getHotspotSecuritySettings();
+      if (!secSettings.alertOwnerWhatsAppSms) return;
+
+      const msgSettings = getMessagingSettingsRow();
+      const ownerPhone = (
+        msgSettings.ownerAlertPhone ||
+        msgSettings.businessWhatsapp ||
+        msgSettings.businessPhone ||
+        ''
+      ).trim();
+      if (!ownerPhone || ownerPhone.replace(/\D+/g, '').length < 9) return;
+
+      const now = Date.now();
+      const dedupeKey =
+        params.dedupeKey ||
+        `${params.alertType}:${params.actorUserId || params.clientIp || params.targetMac || 'all'}`;
+      const lastSentAt = ownerAlertCooldowns.get(dedupeKey) || 0;
+      if (now - lastSentAt < 5 * 60_000) return;
+      ownerAlertCooldowns.set(dedupeKey, now);
+
+      const preferWa =
+        isWhatsAppBridgeConnected() ||
+        Boolean((process.env.AVALON_WHATSAPP_WEBHOOK_URL || '').trim()) ||
+        msgSettings.autoReceiptChannel === 'WHATSAPP' ||
+        msgSettings.autoReceiptChannel === 'BOTH';
+      const channel: MessageChannel = preferWa ? 'WHATSAPP' : 'SMS';
+
+      const statusWord = params.blocked ? 'IMEZUIWA KIOTOMATIKI' : 'TAHADHARI';
+      const body =
+        `[AVALON WI-FI USALAMA · ${statusWord}]\n` +
+        `Aina: ${params.alertType}\n` +
+        `${params.summary}\n` +
+        (params.actorName ? `Muhusika: ${params.actorName}\n` : '') +
+        (params.targetMac ? `MAC: ${params.targetMac}\n` : '') +
+        (params.targetPhone ? `Simu: ${params.targetPhone}\n` : '') +
+        (params.voucherCode ? `Vocha: ${params.voucherCode}\n` : '') +
+        `Fungua AVALON -> Hotspot Wi-Fi kukagua au kuondoa kizuizi.`;
+
+      const queued = enqueueOutboxMessage({
+        channel,
+        recipient: ownerPhone,
+        subject: `AVALON TAHADHARI YA UTAPELI (${params.alertType})`,
+        body,
+        relatedEntityType: 'HOTSPOT_SECURITY',
+        relatedEntityId: params.alertType,
+        messageKind: 'REPORT',
+        branchId: params.branchId || 'ALL',
+        createdByUserId: 'system-security',
+        createdByName: 'AVALON Fraud Shield',
+      });
+      await dispatchOutboxItem(queued);
+    } catch {
+      // Never crash request handling on alert dispatch error
+    }
+  }
+
+  function evaluateStaffVoucherGuard(
+    user: UserAccount,
+    opts: { paymentMethod?: HotspotSession['paymentMethod']; branchId?: string | null }
+  ): { allowed: true } | { allowed: false; status: number; error: string; alertType: HotspotFraudAlertType; severity: 'WARNING' | 'CRITICAL'; summary: string } {
+    const sec = getHotspotSecuritySettings();
+    if (user.role === 'OWNER') {
+      return { allowed: true };
+    }
+    if (sec.emergencyLockdown) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Utoaji wa vocha umesimamishwa kwa muda na Owner (Emergency Lockdown).',
+        alertType: 'EMERGENCY_LOCKDOWN',
+        severity: 'WARNING',
+        summary: `${user.name} alijaribu kutoa vocha wakati Emergency Lockdown imewashwa.`,
+      };
+    }
+    if (!sec.antiFraudEnabled) {
+      return { allowed: true };
+    }
+    if (sec.blockFreeWithoutOwner && opts.paymentMethod === 'FREE') {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Vocha ya BURE (Promo) inahitaji idhini ya Owner pekee. Ombi limezuiwa kwa usalama.',
+        alertType: 'FREE_VOUCHER_BLOCKED',
+        severity: 'WARNING',
+        summary: `${user.name} (${user.role}) alijaribu kuzalisha vocha ya BURE bila idhini ya Owner.`,
+      };
+    }
+    if (sec.autoLockSuspiciousVoucherIssue) {
+      const existingLocks = countRecentUnresolvedLockAlertsForActor(user.id, 60);
+      if (existingLocks > 0) {
+        return {
+          allowed: false,
+          status: 403,
+          error:
+            'Akaunti yako imefungiwa kwa muda kutoa vocha baada ya tahadhari ya usalama. Mwombe Owner afungue kizuizi.',
+          alertType: 'STAFF_BURST',
+          severity: 'CRITICAL',
+          summary: `${user.name} alijaribu kutoa vocha akiwa tayari chini ya kizuizi cha usalama.`,
+        };
+      }
+    }
+    const recentCount = countRecentHotspotSessionsByStaff(user.id, 15);
+    if (recentCount >= sec.maxVouchersPerStaff15Min) {
+      return {
+        allowed: false,
+        status: sec.autoLockSuspiciousVoucherIssue ? 429 : 200,
+        error: `Umezidi kikomo cha usalama (vocha ${sec.maxVouchersPerStaff15Min} ndani ya dakika 15). Tahadhari imetumwa kwa Owner.`,
+        alertType: 'STAFF_BURST',
+        severity: 'CRITICAL',
+        summary: `${user.name} alifikia vocha ${recentCount} ndani ya dakika 15 (kikomo ni ${sec.maxVouchersPerStaff15Min}).`,
+      } as const;
+    }
+    const recentRevokes = countRecentHotspotRevokesByStaff(user.id, 60);
+    if (recentRevokes >= sec.maxRevokesPerStaffHour) {
+      return {
+        allowed: false,
+        status: sec.autoLockSuspiciousVoucherIssue ? 403 : 200,
+        error: `Utoaji wa vocha umezuiwa kwa sababu ya kukata vocha mara ${recentRevokes} ndani ya saa 1. Wasiliana na Owner.`,
+        alertType: 'EXCESS_REVOKES',
+        severity: 'CRITICAL',
+        summary: `${user.name} amekata/kufunga vocha ${recentRevokes} ndani ya saa 1 (kikomo ni ${sec.maxRevokesPerStaffHour}).`,
+      };
+    }
+    return { allowed: true };
+  }
+
   app.get('/api/hotspot/state', requireAuth, (req: AuthedRequest, res) => {
     expireDueHotspotSessions();
     expireDueHotspotVoucherApplications();
@@ -845,6 +1075,7 @@ export function registerHotspotAndMessagingRoutes(
     const plans = listHotspotPlans(false);
     const allSessions = listHotspotSessions(200);
     const allApplications = listHotspotVoucherApplications({ limit: 150 });
+    const fullSecSettings = getHotspotSecuritySettings();
     const sessions =
       user.role === 'OWNER' || user.role === 'AUDITOR'
         ? allSessions
@@ -857,13 +1088,89 @@ export function registerHotspotAndMessagingRoutes(
         : allApplications.filter(
             (a) => !a.branchId || !user.branchId || a.branchId === user.branchId
           );
+    const securityAlerts =
+      user.role === 'CASHIER'
+        ? []
+        : listHotspotSecurityAlerts(60, false);
+    const securitySettings: HotspotSecuritySettings =
+      user.role === 'OWNER' || user.role === 'MANAGER' || user.role === 'AUDITOR'
+        ? fullSecSettings
+        : {
+            antiFraudEnabled: fullSecSettings.antiFraudEnabled,
+            blockFreeWithoutOwner: fullSecSettings.blockFreeWithoutOwner,
+            autoLockSuspiciousVoucherIssue: fullSecSettings.autoLockSuspiciousVoucherIssue,
+            alertOwnerWhatsAppSms: fullSecSettings.alertOwnerWhatsAppSms,
+            emergencyLockdown: fullSecSettings.emergencyLockdown,
+            maxVouchersPerStaff15Min: fullSecSettings.maxVouchersPerStaff15Min,
+            maxRevokesPerStaffHour: fullSecSettings.maxRevokesPerStaffHour,
+            maxFailedVoucherAttempts15Min: fullSecSettings.maxFailedVoucherAttempts15Min,
+            maxPendingAppsPerCustomerHour: fullSecSettings.maxPendingAppsPerCustomerHour,
+            updatedAt: fullSecSettings.updatedAt,
+          };
     res.json({
       routers,
       plans,
       sessions,
       applications,
+      securityAlerts,
+      securitySettings,
       serverTimeIso: new Date().toISOString(),
     });
+  });
+
+  app.patch('/api/hotspot/security/settings', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kubadili mipangilio ya ulinzi wa Hotspot.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Partial<HotspotSecuritySettings>;
+    const updated = updateHotspotSecuritySettings(body);
+    appendMoneyAuditDirect({
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      branchId: 'ALL',
+      deviceId: req.authDeviceId || user.deviceId,
+      action: 'SETTINGS_UPDATED',
+      summary: `Owner updated Hotspot anti-fraud shield (Lockdown: ${updated.emergencyLockdown ? 'ON' : 'OFF'}, AutoLock: ${updated.autoLockSuspiciousVoucherIssue ? 'ON' : 'OFF'})`,
+      severity: updated.emergencyLockdown ? 'WARNING' : 'INFO',
+    });
+    res.json({ ok: true, securitySettings: updated });
+  });
+
+  app.post('/api/hotspot/security/alerts/:id/resolve', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kufunga au kuondoa kizuizi cha usalama.' });
+      return;
+    }
+    const updated = resolveHotspotSecurityAlert(asStr(req.params.id).trim(), user.name);
+    if (!updated) {
+      res.status(404).json({ error: 'Tahadhari haikupatikana.' });
+      return;
+    }
+    appendMoneyAuditDirect({
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      branchId: updated.branchId || 'ALL',
+      deviceId: req.authDeviceId || user.deviceId,
+      action: 'SETTINGS_UPDATED',
+      summary: `Owner resolved Hotspot security alert ${updated.id} (${updated.alertType})`,
+      severity: 'INFO',
+    });
+    res.json({ ok: true, alert: updated });
+  });
+
+  app.post('/api/hotspot/security/alerts/resolve-all', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Ni Owner pekee anayeweza kusafisha tahadhari zote za usalama.' });
+      return;
+    }
+    const count = resolveAllHotspotSecurityAlerts(user.name);
+    res.json({ ok: true, resolvedCount: count });
   });
 
   app.post('/api/hotspot/plans', requireAuth, (req: AuthedRequest, res) => {
@@ -1011,6 +1318,27 @@ export function registerHotspotAndMessagingRoutes(
         ? asStr(body.branchId).trim() || user.branchId || null
         : user.branchId || null;
 
+    const guard = evaluateStaffVoucherGuard(user, { paymentMethod, branchId });
+    if (!guard.allowed) {
+      const sec = getHotspotSecuritySettings();
+      const shouldBlock = guard.alertType === 'EMERGENCY_LOCKDOWN' || guard.alertType === 'FREE_VOUCHER_BLOCKED' || sec.autoLockSuspiciousVoucherIssue;
+      void triggerHotspotFraudAlert({
+        alertType: guard.alertType,
+        severity: guard.severity,
+        blocked: shouldBlock,
+        summary: guard.summary,
+        actorUserId: user.id,
+        actorName: user.name,
+        branchId,
+        targetMac: customerMac || null,
+        targetPhone: customerPhone || null,
+      });
+      if (shouldBlock) {
+        res.status(guard.status === 200 ? 403 : guard.status).json({ error: guard.error });
+        return;
+      }
+    }
+
     const session = createHotspotSession({
       customerName,
       customerPhone,
@@ -1129,6 +1457,37 @@ export function registerHotspotAndMessagingRoutes(
     if (!updated) {
       res.status(404).json({ error: 'Hotspot session haikupatikana.' });
       return;
+    }
+    appendMoneyAuditDirect({
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      branchId: updated.branchId || user.branchId || 'ALL',
+      deviceId: req.authDeviceId || user.deviceId,
+      action: 'HOTSPOT_VOUCHER_REVOKED',
+      summary: `Revoked Hotspot voucher ${updated.voucherCode} (${updated.customerName}) — ${reason}`,
+      severity: 'INFO',
+    });
+
+    if (user.role !== 'OWNER') {
+      const sec = getHotspotSecuritySettings();
+      if (sec.antiFraudEnabled) {
+        const revokeCount = countRecentHotspotRevokesByStaff(user.id, 60);
+        if (revokeCount >= sec.maxRevokesPerStaffHour) {
+          void triggerHotspotFraudAlert({
+            alertType: 'EXCESS_REVOKES',
+            severity: 'CRITICAL',
+            blocked: sec.autoLockSuspiciousVoucherIssue,
+            summary: `${user.name} amekata vocha ${revokeCount} ndani ya saa 1 (ya mwisho: ${updated.voucherCode} · TZS ${updated.amountTzs.toLocaleString()}).`,
+            actorUserId: user.id,
+            actorName: user.name,
+            branchId: updated.branchId || user.branchId || null,
+            targetMac: updated.customerMac || null,
+            targetPhone: updated.customerPhone || null,
+            voucherCode: updated.voucherCode,
+          });
+        }
+      }
     }
     res.json({ session: updated });
   });
@@ -1451,13 +1810,51 @@ export function registerHotspotAndMessagingRoutes(
 
     const suppliedMac = asStr(body.customerMac).trim().toUpperCase();
     const suppliedIp = asStr(body.customerIp).trim();
+    const routerLockKey = suppliedMac
+      ? `rtrmac:${suppliedMac}`
+      : suppliedIp
+        ? `rtrip:${suppliedIp}`
+        : '';
+    const sec = getHotspotSecuritySettings();
+
+    if (sec.antiFraudEnabled && routerLockKey) {
+      const lockedMin = isVoucherVerifyLocked(routerLockKey);
+      if (lockedMin > 0) {
+        res.status(429).json({
+          authorized: false,
+          error: `Kifaa hiki kimezuiwa kwa muda (dakika ${lockedMin}) kutokana na majaribio mengi yasiyo sahihi.`,
+        });
+        return;
+      }
+    }
+
     if (session.customerMac && suppliedMac && session.customerMac !== suppliedMac) {
+      if (sec.antiFraudEnabled) {
+        const failRes = routerLockKey
+          ? recordVoucherVerifyFailure(routerLockKey, sec.maxFailedVoucherAttempts15Min)
+          : { locked: false, count: 1, retryAfterMin: 0 };
+        if (failRes.locked || failRes.count >= 2) {
+          void triggerHotspotFraudAlert({
+            alertType: 'MAC_SHARING_ABUSE',
+            severity: failRes.locked ? 'CRITICAL' : 'WARNING',
+            blocked: failRes.locked,
+            summary: `Kifaa ${suppliedMac} kilijaribu kutumia vocha ${session.voucherCode} ambayo tayari imefungwa kwa ${session.customerMac} (jaribio la ${failRes.count}).`,
+            branchId: session.branchId,
+            targetMac: suppliedMac,
+            targetPhone: session.customerPhone || null,
+            clientIp: suppliedIp || null,
+            voucherCode: session.voucherCode,
+          });
+        }
+      }
       res.status(403).json({
         authorized: false,
         error: 'Vocha hii tayari imefungwa kwenye kifaa kingine.',
       });
       return;
     }
+
+    if (routerLockKey) clearVoucherVerifyFailures(routerLockKey);
 
     const updated =
       suppliedMac || suppliedIp
@@ -1516,6 +1913,25 @@ export function registerHotspotAndMessagingRoutes(
       routerId?: unknown;
     };
     const overrideRouterId = asStr(body.routerId).trim() || null;
+
+    const guard = evaluateStaffVoucherGuard(user, { branchId: user.branchId || null });
+    if (!guard.allowed) {
+      const sec = getHotspotSecuritySettings();
+      const shouldBlock = guard.alertType === 'EMERGENCY_LOCKDOWN' || sec.autoLockSuspiciousVoucherIssue;
+      void triggerHotspotFraudAlert({
+        alertType: guard.alertType,
+        severity: guard.severity,
+        blocked: shouldBlock,
+        summary: guard.summary,
+        actorUserId: user.id,
+        actorName: user.name,
+        branchId: user.branchId || null,
+      });
+      if (shouldBlock) {
+        res.status(guard.status === 200 ? 403 : guard.status).json({ error: guard.error });
+        return;
+      }
+    }
 
     try {
       const { application, session } = approveHotspotVoucherApplication({
@@ -1765,6 +2181,32 @@ export function registerHotspotAndMessagingRoutes(
       return;
     }
 
+    const sec = getHotspotSecuritySettings();
+    if (sec.emergencyLockdown) {
+      res.status(503).json({
+        error: 'Huduma ya maombi mapya ya Wi-Fi imesimamishwa kwa muda. Tafadhali wasiliana na mhudumu dukani.',
+      });
+      return;
+    }
+    if (sec.antiFraudEnabled) {
+      const pendingSpamCount = countRecentPendingAppsByPhoneOrMac(rawPhone, deviceMac, 60);
+      if (pendingSpamCount >= sec.maxPendingAppsPerCustomerHour) {
+        void triggerHotspotFraudAlert({
+          alertType: 'APPLICATION_SPAM',
+          severity: 'WARNING',
+          blocked: true,
+          summary: `Maombi ${pendingSpamCount} ya vocha yanayosubiri kutoka namba ${rawPhone}${deviceMac ? ` / MAC ${deviceMac}` : ''} ndani ya saa 1 yamezuiwa.`,
+          targetMac: deviceMac || null,
+          targetPhone: rawPhone,
+          clientIp: ip,
+        });
+        res.status(429).json({
+          error: `Tayari una maombi ${pendingSpamCount} yanayosubiri uthibitisho. Tafadhali lipia maombi hayo dukani au subiri dakika chache.`,
+        });
+        return;
+      }
+    }
+
     try {
       const appRecord = createHotspotVoucherApplication({
         customerName,
@@ -1898,8 +2340,40 @@ export function registerHotspotAndMessagingRoutes(
       return;
     }
 
+    const sec = getHotspotSecuritySettings();
+    const failKey = deviceMac ? `pubmac:${deviceMac}` : `pubip:${ip}`;
+    if (sec.antiFraudEnabled) {
+      const lockedMin = isVoucherVerifyLocked(failKey);
+      if (lockedMin > 0) {
+        res.status(429).json({
+          valid: false,
+          error: `Umejaribu kodi zisizo sahihi mara nyingi. Subiri dakika ${lockedMin} au wasiliana na mhudumu.`,
+        });
+        return;
+      }
+    }
+
     let session = findHotspotSessionByVoucher(voucherCode);
     if (!session) {
+      if (sec.antiFraudEnabled) {
+        const failRes = recordVoucherVerifyFailure(failKey, sec.maxFailedVoucherAttempts15Min);
+        if (failRes.locked) {
+          void triggerHotspotFraudAlert({
+            alertType: 'VOUCHER_BRUTE_FORCE',
+            severity: 'CRITICAL',
+            blocked: true,
+            summary: `Mtu mwenye IP ${ip}${deviceMac ? ` (MAC ${deviceMac})` : ''} alikosea kodi ya vocha mara ${failRes.count} mfululizo (jaribio la mwisho: ${voucherCode}) na amefungiwa dakika 15.`,
+            targetMac: deviceMac || null,
+            clientIp: ip,
+            voucherCode,
+          });
+          res.status(429).json({
+            valid: false,
+            error: 'Majaribio mengi yasiyo sahihi yamezuiwa kwa usalama. Wasiliana na mhudumu.',
+          });
+          return;
+        }
+      }
       res.status(404).json({ valid: false, error: 'Vocha hii haipo kwenye mfumo.' });
       return;
     }
@@ -1911,6 +2385,22 @@ export function registerHotspotAndMessagingRoutes(
     let deviceBound = false;
     if (isActive && deviceMac) {
       if (session.customerMac && session.customerMac !== deviceMac) {
+        if (sec.antiFraudEnabled) {
+          const failRes = recordVoucherVerifyFailure(failKey, sec.maxFailedVoucherAttempts15Min);
+          if (failRes.locked || failRes.count >= 2) {
+            void triggerHotspotFraudAlert({
+              alertType: 'MAC_SHARING_ABUSE',
+              severity: failRes.locked ? 'CRITICAL' : 'WARNING',
+              blocked: failRes.locked,
+              summary: `Kifaa ${deviceMac} (IP ${ip}) kilijaribu kutumia vocha ${session.voucherCode} ya kifaa kingine (${session.customerMac}).`,
+              branchId: session.branchId,
+              targetMac: deviceMac,
+              targetPhone: session.customerPhone || null,
+              clientIp: ip,
+              voucherCode: session.voucherCode,
+            });
+          }
+        }
         res.status(403).json({
           valid: false,
           error: 'Vocha hii tayari imefungwa kwenye kifaa kingine.',
@@ -1931,6 +2421,8 @@ export function registerHotspotAndMessagingRoutes(
         deviceBound = true;
       }
     }
+
+    clearVoucherVerifyFailures(failKey);
 
     res.json({
       valid: isActive,

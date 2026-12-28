@@ -40,9 +40,12 @@ import type {
   LocationSource,
 } from '../presenceTypes.ts';
 import type {
+  HotspotFraudAlertType,
   HotspotPlan,
   HotspotRouter,
   HotspotRouterType,
+  HotspotSecurityAlert,
+  HotspotSecuritySettings,
   HotspotSession,
   HotspotSessionStatus,
   HotspotVoucherApplication,
@@ -1087,6 +1090,41 @@ function runMigrations(db: DatabaseSync): void {
           ON hotspot_voucher_applications(status, created_at);
         CREATE INDEX IF NOT EXISTS idx_hotspot_apps_code
           ON hotspot_voucher_applications(application_code);
+
+        CREATE TABLE IF NOT EXISTS hotspot_security_settings (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          anti_fraud_enabled INTEGER NOT NULL DEFAULT 1,
+          block_free_without_owner INTEGER NOT NULL DEFAULT 1,
+          auto_lock_suspicious_voucher_issue INTEGER NOT NULL DEFAULT 1,
+          alert_owner_whatsapp_sms INTEGER NOT NULL DEFAULT 1,
+          emergency_lockdown INTEGER NOT NULL DEFAULT 0,
+          max_vouchers_per_staff_15m INTEGER NOT NULL DEFAULT 12,
+          max_revokes_per_staff_1h INTEGER NOT NULL DEFAULT 3,
+          max_failed_voucher_attempts_15m INTEGER NOT NULL DEFAULT 5,
+          max_pending_apps_per_customer_1h INTEGER NOT NULL DEFAULT 3,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS hotspot_security_alerts (
+          id TEXT PRIMARY KEY,
+          alert_type TEXT NOT NULL,
+          severity TEXT NOT NULL,
+          blocked INTEGER NOT NULL DEFAULT 0,
+          summary TEXT NOT NULL,
+          actor_user_id TEXT,
+          actor_name TEXT,
+          branch_id TEXT,
+          target_mac TEXT,
+          target_phone TEXT,
+          client_ip TEXT,
+          voucher_code TEXT,
+          resolved INTEGER NOT NULL DEFAULT 0,
+          resolved_by TEXT,
+          resolved_at TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_hotspot_sec_alerts_res_created
+          ON hotspot_security_alerts(resolved, created_at DESC);
 
         CREATE TABLE IF NOT EXISTS message_outbox (
           id TEXT PRIMARY KEY,
@@ -2301,6 +2339,59 @@ function runMigrations(db: DatabaseSync): void {
       db.prepare(
         `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
       ).run('030_multi_store_customer_orders', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied031 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('031_hotspot_security_shields');
+  if (!applied031) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS hotspot_security_settings (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          anti_fraud_enabled INTEGER NOT NULL DEFAULT 1,
+          block_free_without_owner INTEGER NOT NULL DEFAULT 1,
+          auto_lock_suspicious_voucher_issue INTEGER NOT NULL DEFAULT 1,
+          alert_owner_whatsapp_sms INTEGER NOT NULL DEFAULT 1,
+          emergency_lockdown INTEGER NOT NULL DEFAULT 0,
+          max_vouchers_per_staff_15m INTEGER NOT NULL DEFAULT 12,
+          max_revokes_per_staff_1h INTEGER NOT NULL DEFAULT 3,
+          max_failed_voucher_attempts_15m INTEGER NOT NULL DEFAULT 5,
+          max_pending_apps_per_customer_1h INTEGER NOT NULL DEFAULT 3,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS hotspot_security_alerts (
+          id TEXT PRIMARY KEY,
+          alert_type TEXT NOT NULL,
+          severity TEXT NOT NULL,
+          blocked INTEGER NOT NULL DEFAULT 0,
+          summary TEXT NOT NULL,
+          actor_user_id TEXT,
+          actor_name TEXT,
+          branch_id TEXT,
+          target_mac TEXT,
+          target_phone TEXT,
+          client_ip TEXT,
+          voucher_code TEXT,
+          resolved INTEGER NOT NULL DEFAULT 0,
+          resolved_by TEXT,
+          resolved_at TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_hotspot_sec_alerts_res_created
+          ON hotspot_security_alerts(resolved, created_at DESC);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('031_hotspot_security_shields', nowIso);
       db.exec('COMMIT;');
     } catch (err) {
       db.exec('ROLLBACK;');
@@ -5710,6 +5801,349 @@ export function bindHotspotSessionDevice(
       .get(sessionId) as Parameters<typeof mapHotspotSessionRow>[0];
     return mapHotspotSessionRow(updated);
   });
+}
+
+// ============================================================================
+// HOTSPOT ANTI-FRAUD SETTINGS & SECURITY ALERTS
+// ============================================================================
+
+const DEFAULT_HOTSPOT_SECURITY_SETTINGS: HotspotSecuritySettings = {
+  antiFraudEnabled: true,
+  blockFreeWithoutOwner: true,
+  autoLockSuspiciousVoucherIssue: true,
+  alertOwnerWhatsAppSms: true,
+  emergencyLockdown: false,
+  maxVouchersPerStaff15Min: 12,
+  maxRevokesPerStaffHour: 3,
+  maxFailedVoucherAttempts15Min: 5,
+  maxPendingAppsPerCustomerHour: 3,
+  updatedAt: new Date(0).toISOString(),
+};
+
+export function getHotspotSecuritySettings(): HotspotSecuritySettings {
+  const db = ensureDb();
+  const row = db
+    .prepare(`SELECT * FROM hotspot_security_settings WHERE id = 1`)
+    .get() as
+    | {
+        anti_fraud_enabled: number;
+        block_free_without_owner: number;
+        auto_lock_suspicious_voucher_issue: number;
+        alert_owner_whatsapp_sms: number;
+        emergency_lockdown: number;
+        max_vouchers_per_staff_15m: number;
+        max_revokes_per_staff_1h: number;
+        max_failed_voucher_attempts_15m: number;
+        max_pending_apps_per_customer_1h: number;
+        updated_at: string;
+      }
+    | undefined;
+  if (!row) {
+    const nowIso = new Date().toISOString();
+    db.prepare(`
+      INSERT OR IGNORE INTO hotspot_security_settings (
+        id, anti_fraud_enabled, block_free_without_owner, auto_lock_suspicious_voucher_issue,
+        alert_owner_whatsapp_sms, emergency_lockdown, max_vouchers_per_staff_15m,
+        max_revokes_per_staff_1h, max_failed_voucher_attempts_15m, max_pending_apps_per_customer_1h,
+        updated_at
+      ) VALUES (1, 1, 1, 1, 1, 0, 12, 3, 5, 3, ?)
+    `).run(nowIso);
+    return { ...DEFAULT_HOTSPOT_SECURITY_SETTINGS, updatedAt: nowIso };
+  }
+  return {
+    antiFraudEnabled: Boolean(row.anti_fraud_enabled),
+    blockFreeWithoutOwner: Boolean(row.block_free_without_owner),
+    autoLockSuspiciousVoucherIssue: Boolean(row.auto_lock_suspicious_voucher_issue),
+    alertOwnerWhatsAppSms: Boolean(row.alert_owner_whatsapp_sms),
+    emergencyLockdown: Boolean(row.emergency_lockdown),
+    maxVouchersPerStaff15Min: Math.max(2, Number(row.max_vouchers_per_staff_15m) || 12),
+    maxRevokesPerStaffHour: Math.max(1, Number(row.max_revokes_per_staff_1h) || 3),
+    maxFailedVoucherAttempts15Min: Math.max(2, Number(row.max_failed_voucher_attempts_15m) || 5),
+    maxPendingAppsPerCustomerHour: Math.max(1, Number(row.max_pending_apps_per_customer_1h) || 3),
+    updatedAt: row.updated_at,
+  };
+}
+
+export function updateHotspotSecuritySettings(
+  patch: Partial<HotspotSecuritySettings>
+): HotspotSecuritySettings {
+  return withDbTransaction(() => {
+    const cur = getHotspotSecuritySettings();
+    const next: HotspotSecuritySettings = {
+      antiFraudEnabled:
+        typeof patch.antiFraudEnabled === 'boolean'
+          ? patch.antiFraudEnabled
+          : cur.antiFraudEnabled,
+      blockFreeWithoutOwner:
+        typeof patch.blockFreeWithoutOwner === 'boolean'
+          ? patch.blockFreeWithoutOwner
+          : cur.blockFreeWithoutOwner,
+      autoLockSuspiciousVoucherIssue:
+        typeof patch.autoLockSuspiciousVoucherIssue === 'boolean'
+          ? patch.autoLockSuspiciousVoucherIssue
+          : cur.autoLockSuspiciousVoucherIssue,
+      alertOwnerWhatsAppSms:
+        typeof patch.alertOwnerWhatsAppSms === 'boolean'
+          ? patch.alertOwnerWhatsAppSms
+          : cur.alertOwnerWhatsAppSms,
+      emergencyLockdown:
+        typeof patch.emergencyLockdown === 'boolean'
+          ? patch.emergencyLockdown
+          : cur.emergencyLockdown,
+      maxVouchersPerStaff15Min:
+        typeof patch.maxVouchersPerStaff15Min === 'number' && Number.isFinite(patch.maxVouchersPerStaff15Min)
+          ? Math.max(2, Math.min(200, Math.round(patch.maxVouchersPerStaff15Min)))
+          : cur.maxVouchersPerStaff15Min,
+      maxRevokesPerStaffHour:
+        typeof patch.maxRevokesPerStaffHour === 'number' && Number.isFinite(patch.maxRevokesPerStaffHour)
+          ? Math.max(1, Math.min(50, Math.round(patch.maxRevokesPerStaffHour)))
+          : cur.maxRevokesPerStaffHour,
+      maxFailedVoucherAttempts15Min:
+        typeof patch.maxFailedVoucherAttempts15Min === 'number' &&
+        Number.isFinite(patch.maxFailedVoucherAttempts15Min)
+          ? Math.max(2, Math.min(50, Math.round(patch.maxFailedVoucherAttempts15Min)))
+          : cur.maxFailedVoucherAttempts15Min,
+      maxPendingAppsPerCustomerHour:
+        typeof patch.maxPendingAppsPerCustomerHour === 'number' &&
+        Number.isFinite(patch.maxPendingAppsPerCustomerHour)
+          ? Math.max(1, Math.min(20, Math.round(patch.maxPendingAppsPerCustomerHour)))
+          : cur.maxPendingAppsPerCustomerHour,
+      updatedAt: new Date().toISOString(),
+    };
+    const db = ensureDb();
+    db.prepare(`
+      INSERT OR REPLACE INTO hotspot_security_settings (
+        id, anti_fraud_enabled, block_free_without_owner, auto_lock_suspicious_voucher_issue,
+        alert_owner_whatsapp_sms, emergency_lockdown, max_vouchers_per_staff_15m,
+        max_revokes_per_staff_1h, max_failed_voucher_attempts_15m, max_pending_apps_per_customer_1h,
+        updated_at
+      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      next.antiFraudEnabled ? 1 : 0,
+      next.blockFreeWithoutOwner ? 1 : 0,
+      next.autoLockSuspiciousVoucherIssue ? 1 : 0,
+      next.alertOwnerWhatsAppSms ? 1 : 0,
+      next.emergencyLockdown ? 1 : 0,
+      next.maxVouchersPerStaff15Min,
+      next.maxRevokesPerStaffHour,
+      next.maxFailedVoucherAttempts15Min,
+      next.maxPendingAppsPerCustomerHour,
+      next.updatedAt
+    );
+    return next;
+  });
+}
+
+function mapHotspotSecurityAlertRow(r: {
+  id: string;
+  alert_type: HotspotFraudAlertType;
+  severity: 'WARNING' | 'CRITICAL';
+  blocked: number;
+  summary: string;
+  actor_user_id: string | null;
+  actor_name: string | null;
+  branch_id: string | null;
+  target_mac: string | null;
+  target_phone: string | null;
+  client_ip: string | null;
+  voucher_code: string | null;
+  resolved: number;
+  resolved_by: string | null;
+  resolved_at: string | null;
+  created_at: string;
+}): HotspotSecurityAlert {
+  return {
+    id: r.id,
+    alertType: r.alert_type,
+    severity: r.severity,
+    blocked: Boolean(r.blocked),
+    summary: r.summary,
+    actorUserId: r.actor_user_id,
+    actorName: r.actor_name,
+    branchId: r.branch_id,
+    targetMac: r.target_mac,
+    targetPhone: r.target_phone,
+    clientIp: r.client_ip,
+    voucherCode: r.voucher_code,
+    resolved: Boolean(r.resolved),
+    resolvedBy: r.resolved_by,
+    resolvedAt: r.resolved_at,
+    createdAt: r.created_at,
+  };
+}
+
+export function recordHotspotSecurityAlert(params: {
+  alertType: HotspotFraudAlertType;
+  severity: 'WARNING' | 'CRITICAL';
+  blocked: boolean;
+  summary: string;
+  actorUserId?: string | null;
+  actorName?: string | null;
+  branchId?: string | null;
+  targetMac?: string | null;
+  targetPhone?: string | null;
+  clientIp?: string | null;
+  voucherCode?: string | null;
+}): HotspotSecurityAlert {
+  const db = ensureDb();
+  const id = `hsa-${crypto.randomUUID().slice(0, 12)}`;
+  const nowIso = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO hotspot_security_alerts (
+      id, alert_type, severity, blocked, summary, actor_user_id, actor_name,
+      branch_id, target_mac, target_phone, client_ip, voucher_code,
+      resolved, resolved_by, resolved_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?)
+  `).run(
+    id,
+    params.alertType,
+    params.severity,
+    params.blocked ? 1 : 0,
+    params.summary.slice(0, 400),
+    params.actorUserId || null,
+    params.actorName || null,
+    params.branchId || null,
+    params.targetMac || null,
+    params.targetPhone || null,
+    params.clientIp || null,
+    params.voucherCode || null,
+    nowIso
+  );
+  const row = db
+    .prepare(`SELECT * FROM hotspot_security_alerts WHERE id = ?`)
+    .get(id) as Parameters<typeof mapHotspotSecurityAlertRow>[0];
+  return mapHotspotSecurityAlertRow(row);
+}
+
+export function listHotspotSecurityAlerts(
+  limit = 60,
+  onlyUnresolved = false
+): HotspotSecurityAlert[] {
+  const db = ensureDb();
+  const sql = onlyUnresolved
+    ? `SELECT * FROM hotspot_security_alerts WHERE resolved = 0 ORDER BY created_at DESC LIMIT ?`
+    : `SELECT * FROM hotspot_security_alerts ORDER BY resolved ASC, created_at DESC LIMIT ?`;
+  const rows = db
+    .prepare(sql)
+    .all(Math.max(1, Math.min(200, limit))) as Parameters<typeof mapHotspotSecurityAlertRow>[0][];
+  return rows.map(mapHotspotSecurityAlertRow);
+}
+
+export function resolveHotspotSecurityAlert(
+  alertId: string,
+  resolvedByName: string
+): HotspotSecurityAlert | null {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  const res = db
+    .prepare(
+      `UPDATE hotspot_security_alerts
+       SET resolved = 1, resolved_by = ?, resolved_at = ?
+       WHERE id = ?`
+    )
+    .run(resolvedByName, nowIso, alertId);
+  if (!res.changes) return null;
+  const row = db
+    .prepare(`SELECT * FROM hotspot_security_alerts WHERE id = ?`)
+    .get(alertId) as Parameters<typeof mapHotspotSecurityAlertRow>[0] | undefined;
+  return row ? mapHotspotSecurityAlertRow(row) : null;
+}
+
+export function resolveAllHotspotSecurityAlerts(resolvedByName: string): number {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  const res = db
+    .prepare(
+      `UPDATE hotspot_security_alerts
+       SET resolved = 1, resolved_by = ?, resolved_at = ?
+       WHERE resolved = 0`
+    )
+    .run(resolvedByName, nowIso);
+  return Number(res.changes || 0);
+}
+
+export function countRecentHotspotSessionsByStaff(userId: string, minutes: number): number {
+  const db = ensureDb();
+  const sinceIso = new Date(Date.now() - Math.max(1, minutes) * 60_000).toISOString();
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) as cnt FROM hotspot_sessions
+       WHERE created_by_user_id = ? AND started_at >= ?`
+    )
+    .get(userId, sinceIso) as { cnt?: number } | undefined;
+  return Number(row?.cnt || 0);
+}
+
+export function countRecentHotspotRevokesByStaff(userId: string, minutes: number): number {
+  const db = ensureDb();
+  const sinceIso = new Date(Date.now() - Math.max(1, minutes) * 60_000).toISOString();
+  const rows = db
+    .prepare(
+      `SELECT payload_json FROM money_audit_logs
+       WHERE action = 'HOTSPOT_VOUCHER_REVOKED' AND timestamp >= ?`
+    )
+    .all(sinceIso) as Array<{ payload_json: string }>;
+  let cnt = 0;
+  for (const r of rows) {
+    try {
+      const parsed = JSON.parse(r.payload_json) as { userId?: string };
+      if (parsed.userId === userId) cnt += 1;
+    } catch {
+      // Ignore malformed JSON log
+    }
+  }
+  return cnt;
+}
+
+export function countRecentPendingAppsByPhoneOrMac(
+  phone: string,
+  mac: string,
+  minutes: number
+): number {
+  const db = ensureDb();
+  const sinceIso = new Date(Date.now() - Math.max(1, minutes) * 60_000).toISOString();
+  const cleanPhone = phone.replace(/\D+/g, '');
+  const cleanMac = mac.trim().toUpperCase();
+  if (!cleanPhone && !cleanMac) return 0;
+  if (cleanMac && cleanPhone) {
+    const tail = cleanPhone.slice(-9);
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) as cnt FROM hotspot_voucher_applications
+         WHERE status = 'PENDING' AND created_at >= ?
+           AND (REPLACE(REPLACE(customer_phone, ' ', ''), '+', '') LIKE ? OR UPPER(device_mac) = ?)`
+      )
+      .get(sinceIso, `%${tail}`, cleanMac) as { cnt?: number } | undefined;
+    return Number(row?.cnt || 0);
+  }
+  const tail = cleanPhone.slice(-9);
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) as cnt FROM hotspot_voucher_applications
+       WHERE status = 'PENDING' AND created_at >= ?
+         AND REPLACE(REPLACE(customer_phone, ' ', ''), '+', '') LIKE ?`
+    )
+    .get(sinceIso, `%${tail}`) as { cnt?: number } | undefined;
+  return Number(row?.cnt || 0);
+}
+
+export function countRecentUnresolvedLockAlertsForActor(
+  userId: string,
+  minutes: number
+): number {
+  const db = ensureDb();
+  const sinceIso = new Date(Date.now() - Math.max(1, minutes) * 60_000).toISOString();
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) as cnt FROM hotspot_security_alerts
+       WHERE resolved = 0
+         AND blocked = 1
+         AND actor_user_id = ?
+         AND alert_type IN ('STAFF_BURST', 'EXCESS_REVOKES')
+         AND created_at >= ?`
+    )
+    .get(userId, sinceIso) as { cnt?: number } | undefined;
+  return Number(row?.cnt || 0);
 }
 
 // ============================================================================

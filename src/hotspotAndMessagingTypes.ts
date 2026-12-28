@@ -95,6 +95,47 @@ export interface HotspotSession {
   routerDisconnectSynced: boolean;
 }
 
+export type HotspotFraudAlertType =
+  | 'FREE_VOUCHER_BLOCKED'
+  | 'STAFF_BURST'
+  | 'EXCESS_REVOKES'
+  | 'MAC_SHARING_ABUSE'
+  | 'VOUCHER_BRUTE_FORCE'
+  | 'APPLICATION_SPAM'
+  | 'EMERGENCY_LOCKDOWN';
+
+export interface HotspotSecurityAlert {
+  id: string;
+  alertType: HotspotFraudAlertType;
+  severity: 'WARNING' | 'CRITICAL';
+  blocked: boolean;
+  summary: string;
+  actorUserId: string | null;
+  actorName: string | null;
+  branchId: string | null;
+  targetMac: string | null;
+  targetPhone: string | null;
+  clientIp: string | null;
+  voucherCode: string | null;
+  resolved: boolean;
+  resolvedBy: string | null;
+  resolvedAt: string | null;
+  createdAt: string;
+}
+
+export interface HotspotSecuritySettings {
+  antiFraudEnabled: boolean;
+  blockFreeWithoutOwner: boolean;
+  autoLockSuspiciousVoucherIssue: boolean;
+  alertOwnerWhatsAppSms: boolean;
+  emergencyLockdown: boolean;
+  maxVouchersPerStaff15Min: number;
+  maxRevokesPerStaffHour: number;
+  maxFailedVoucherAttempts15Min: number;
+  maxPendingAppsPerCustomerHour: number;
+  updatedAt: string;
+}
+
 export type MessageChannel = 'EMAIL' | 'SMS' | 'WHATSAPP';
 
 export type MessageOutboxStatus = 'QUEUED' | 'SENT' | 'FAILED';

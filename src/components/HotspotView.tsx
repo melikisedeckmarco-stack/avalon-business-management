@@ -5,6 +5,7 @@ import {
   Clock,
   Copy,
   KeyRound,
+  Lock,
   Pencil,
   Plus,
   PowerOff,
@@ -14,6 +15,7 @@ import {
   Send,
   Settings2,
   ShieldAlert,
+  ShieldCheck,
   Smartphone,
   Terminal,
   Ticket,
@@ -28,6 +30,8 @@ import type {
   HotspotPlan,
   HotspotRouter,
   HotspotRouterType,
+  HotspotSecurityAlert,
+  HotspotSecuritySettings,
   HotspotSession,
   HotspotVoucherApplication,
 } from '../hotspotAndMessagingTypes.ts';
@@ -218,6 +222,10 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
   const [selectedPlanIds, setSelectedPlanIds] = useState<string[]>([]);
   const [deletingItem, setDeletingItem] = useState(false);
   const [printVoucher, setPrintVoucher] = useState<HotspotSession | null>(null);
+  const [securityAlerts, setSecurityAlerts] = useState<HotspotSecurityAlert[]>([]);
+  const [securitySettings, setSecuritySettings] = useState<HotspotSecuritySettings | null>(null);
+  const [savingSecSettings, setSavingSecSettings] = useState(false);
+  const [resolvingAlertId, setResolvingAlertId] = useState<string | null>(null);
 
   const loadState = useCallback(async () => {
     if (isOffline) {
@@ -232,6 +240,8 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
           plans?: HotspotPlan[];
           sessions?: HotspotSession[];
           applications?: HotspotVoucherApplication[];
+          securityAlerts?: HotspotSecurityAlert[];
+          securitySettings?: HotspotSecuritySettings;
         };
         const rList = data.routers || [];
         const pList = data.plans || [];
@@ -239,6 +249,8 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
         setPlans(pList);
         setSessions(data.sessions || []);
         setApplications(data.applications || []);
+        if (Array.isArray(data.securityAlerts)) setSecurityAlerts(data.securityAlerts);
+        if (data.securitySettings) setSecuritySettings(data.securitySettings);
         setSelectedPlanId((prev) =>
           prev && pList.some((p) => p.id === prev)
             ? prev
@@ -845,6 +857,91 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
     }
   };
 
+  const handlePatchSecuritySettings = async (patch: Partial<HotspotSecuritySettings>) => {
+    if (user.role !== 'OWNER' || isOffline) return;
+    setSavingSecSettings(true);
+    try {
+      const res = await authFetch('/api/hotspot/security/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        securitySettings?: HotspotSecuritySettings;
+        error?: string;
+      };
+      if (!res.ok || !data.securitySettings) {
+        setFeedback({
+          type: 'err',
+          msg: data.error || t('Imeshindikana kuhifadhi mipangilio ya ulinzi.', 'Failed to save security settings.'),
+        });
+        return;
+      }
+      setSecuritySettings(data.securitySettings);
+      setFeedback({
+        type: 'ok',
+        msg: t('Mipangilio ya ulinzi wa utapeli imesasishwa.', 'Anti-fraud protection settings updated.'),
+      });
+    } finally {
+      setSavingSecSettings(false);
+    }
+  };
+
+  const handleResolveSecurityAlert = async (alertId: string) => {
+    if (user.role !== 'OWNER' || isOffline) return;
+    setResolvingAlertId(alertId);
+    try {
+      const res = await authFetch(`/api/hotspot/security/alerts/${alertId}/resolve`, {
+        method: 'POST',
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        alert?: HotspotSecurityAlert;
+        error?: string;
+      };
+      if (!res.ok || !data.alert) {
+        setFeedback({
+          type: 'err',
+          msg: data.error || t('Imeshindwa kuthibitisha tahadhari.', 'Could not resolve alert.'),
+        });
+        return;
+      }
+      setSecurityAlerts((prev) =>
+        prev.map((a) => (a.id === data.alert!.id ? data.alert! : a))
+      );
+      setFeedback({
+        type: 'ok',
+        msg: t('Tahadhari imefungwa na kizuizi kimeondolewa.', 'Security alert resolved.'),
+      });
+    } finally {
+      setResolvingAlertId(null);
+    }
+  };
+
+  const handleResolveAllSecurityAlerts = async () => {
+    if (user.role !== 'OWNER' || isOffline) return;
+    setSavingSecSettings(true);
+    try {
+      const res = await authFetch('/api/hotspot/security/alerts/resolve-all', {
+        method: 'POST',
+      });
+      if (res.ok) {
+        setSecurityAlerts((prev) =>
+          prev.map((a) => ({ ...a, resolved: true, resolvedBy: user.name }))
+        );
+        setFeedback({
+          type: 'ok',
+          msg: t('Tahadhari zote za usalama zimefungwa.', 'All security alerts marked resolved.'),
+        });
+      }
+    } finally {
+      setSavingSecSettings(false);
+    }
+  };
+
+  const unresolvedSecurityAlerts = useMemo(
+    () => securityAlerts.filter((a) => !a.resolved),
+    [securityAlerts]
+  );
+
   return (
     <div className="space-y-6">
       {/* Header & Tabs */}
@@ -1002,6 +1099,121 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                 `${dueToDisconnect.length} device(s) have expired! If using a standalone router without MikroTik/OpenWrt Auto-Sync, block their MAC on your router admin page or enable the Auto-Sync script.`
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {securitySettings?.emergencyLockdown && (
+        <div className="rounded-2xl border-2 border-red-500 bg-red-950 text-white p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+          <div className="flex items-start gap-2.5 text-xs">
+            <Lock className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-extrabold text-amber-300 uppercase tracking-wide">
+                {t('EMERGENCY LOCKDOWN IMEWASHWA', 'EMERGENCY VOUCHER LOCKDOWN ACTIVE')}
+              </div>
+              <p className="text-red-100 mt-0.5">
+                {t(
+                  'Utoaji wa vocha mpya na maombi ya umma (/wifi) umesimamishwa kwa muda na Owner kwa usalama.',
+                  'Issuing new staff vouchers and public requests (/wifi) are paused by Owner.'
+                )}
+              </p>
+            </div>
+          </div>
+          {user.role === 'OWNER' && (
+            <button
+              type="button"
+              disabled={savingSecSettings}
+              onClick={() => void handlePatchSecuritySettings({ emergencyLockdown: false })}
+              className="min-h-[38px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-extrabold cursor-pointer shrink-0"
+            >
+              {t('Zima Lockdown (Ruhusu Vocha)', 'Disable Lockdown')}
+            </button>
+          )}
+        </div>
+      )}
+
+      {user.role !== 'CASHIER' && unresolvedSecurityAlerts.length > 0 && (
+        <div className="rounded-2xl border-2 border-amber-400 bg-amber-50 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-extrabold text-amber-950">
+              <ShieldAlert className="w-4 h-4 text-red-700 shrink-0" />
+              <span>
+                {t(
+                  `Tahadhari za Usalama & Utapeli (${unresolvedSecurityAlerts.length})`,
+                  `Hotspot Security & Anti-Fraud Alerts (${unresolvedSecurityAlerts.length})`
+                )}
+              </span>
+            </div>
+            {user.role === 'OWNER' && (
+              <div className="flex flex-wrap gap-2">
+                {!securitySettings?.emergencyLockdown && (
+                  <button
+                    type="button"
+                    disabled={savingSecSettings}
+                    onClick={() => void handlePatchSecuritySettings({ emergencyLockdown: true })}
+                    className="min-h-[34px] px-3 rounded-lg bg-red-700 hover:bg-red-800 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>{t('Simamisha Vocha Zote', 'Lockdown All')}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={savingSecSettings}
+                  onClick={() => void handleResolveAllSecurityAlerts()}
+                  className="min-h-[34px] px-3 rounded-lg border border-amber-400 bg-white hover:bg-amber-100 text-amber-950 text-[11px] font-bold cursor-pointer"
+                >
+                  {t('Safisha Zote', 'Resolve All')}
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+            {unresolvedSecurityAlerts.slice(0, 8).map((al) => (
+              <div
+                key={al.id}
+                className="rounded-xl bg-white border border-amber-200 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                        al.severity === 'CRITICAL'
+                          ? 'bg-red-100 text-red-800'
+                          : 'bg-amber-100 text-amber-900'
+                      }`}
+                    >
+                      {al.alertType}
+                    </span>
+                    {al.blocked && (
+                      <span className="px-2 py-0.5 rounded bg-royal-900 text-amber-300 font-bold text-[10px]">
+                        {t('IMEZUIWA', 'BLOCKED')}
+                      </span>
+                    )}
+                    <span className="text-[11px] text-slate-500">{formatDateTime(al.createdAt)}</span>
+                  </div>
+                  <div className="text-royal-950 font-semibold">{al.summary}</div>
+                  <div className="text-[11px] text-slate-500 font-mono flex flex-wrap gap-3">
+                    {al.actorName && <span>Staff: {al.actorName}</span>}
+                    {al.targetMac && <span>MAC: {al.targetMac}</span>}
+                    {al.targetPhone && <span>Simu: {al.targetPhone}</span>}
+                    {al.voucherCode && <span>Vocha: {al.voucherCode}</span>}
+                  </div>
+                </div>
+                {user.role === 'OWNER' && (
+                  <button
+                    type="button"
+                    disabled={resolvingAlertId === al.id}
+                    onClick={() => void handleResolveSecurityAlert(al.id)}
+                    className="min-h-[34px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    {resolvingAlertId === al.id
+                      ? t('Inathibitisha...', 'Resolving...')
+                      : t('Ondoa Kizuizi / Thibitisha', 'Resolve & Unlock')}
+                  </button>
+                )}
+              </div>
+            ))}
           </div>
         </div>
       )}
@@ -1455,26 +1667,43 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                   {t('Njia ya Malipo', 'Payment Method')}
                 </label>
                 <div className="grid grid-cols-2 gap-2">
-                  {(['CASH', 'HALOPESA', 'MOBILE_MONEY', 'FREE'] as const).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setPaymentMethod(m)}
-                      className={`min-h-[38px] px-2.5 rounded-lg border text-xs font-semibold cursor-pointer ${
-                        paymentMethod === m
-                          ? 'bg-amber-400 border-amber-400 text-royal-950'
-                          : 'bg-white border-slate-200 text-slate-700'
-                      }`}
-                    >
-                      {m === 'CASH'
-                        ? t('Taslimu', 'Cash')
-                        : m === 'HALOPESA'
-                        ? 'HaloPesa'
-                        : m === 'MOBILE_MONEY'
-                        ? 'M-Pesa / Mixx'
-                        : t('Bure (Promo)', 'Free (Promo)')}
-                    </button>
-                  ))}
+                  {(['CASH', 'HALOPESA', 'MOBILE_MONEY', 'FREE'] as const).map((m) => {
+                    const freeLockedForStaff =
+                      m === 'FREE' &&
+                      user.role !== 'OWNER' &&
+                      Boolean(securitySettings?.blockFreeWithoutOwner);
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        disabled={freeLockedForStaff}
+                        onClick={() => setPaymentMethod(m)}
+                        title={
+                          freeLockedForStaff
+                            ? t('Vocha za bure zinaruhusiwa kwa Owner pekee', 'Owner-only approval required for FREE vouchers')
+                            : undefined
+                        }
+                        className={`min-h-[38px] px-2.5 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1 ${
+                          freeLockedForStaff
+                            ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                            : paymentMethod === m
+                            ? 'bg-amber-400 border-amber-400 text-royal-950 cursor-pointer'
+                            : 'bg-white border-slate-200 text-slate-700 cursor-pointer'
+                        }`}
+                      >
+                        {freeLockedForStaff && <Lock className="w-3 h-3 shrink-0" />}
+                        <span>
+                          {m === 'CASH'
+                            ? t('Taslimu', 'Cash')
+                            : m === 'HALOPESA'
+                            ? 'HaloPesa'
+                            : m === 'MOBILE_MONEY'
+                            ? 'M-Pesa / Mixx'
+                            : t('Bure (Owner)', 'Free (Owner)')}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -2173,6 +2402,175 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
               </button>
             </form>
           </section>
+
+          {user.role === 'OWNER' && securitySettings && (
+            <section className="lg:col-span-2 bg-white border-2 border-royal-900/15 rounded-2xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                <div className="flex items-center gap-2.5">
+                  <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0" />
+                  <div>
+                    <h3 className="font-display font-bold text-base text-royal-950">
+                      {t(
+                        'Walinzi wa Utapeli wa Wi-Fi & Tahadhari za Owner',
+                        'Hotspot Anti-Fraud Shield & Owner Alerts'
+                      )}
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      {t(
+                        'Zuia uzalishaji wa vocha na utume tahadhari ya WhatsApp/SMS kwa Owner papo hapo endapo mfumo utagundua mwenendo wa udanganyifu.',
+                        'Automatically block suspicious voucher issuance and send instant WhatsApp/SMS alerts to Owner.'
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingSecSettings || isOffline}
+                  onClick={() =>
+                    void handlePatchSecuritySettings({
+                      emergencyLockdown: !securitySettings.emergencyLockdown,
+                    })
+                  }
+                  className={`min-h-[40px] px-4 rounded-xl text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer transition-colors ${
+                    securitySettings.emergencyLockdown
+                      ? 'bg-red-700 hover:bg-red-800 text-white'
+                      : 'bg-slate-100 hover:bg-red-50 text-red-800 border border-red-200'
+                  }`}
+                >
+                  <Lock className="w-4 h-4" />
+                  <span>
+                    {securitySettings.emergencyLockdown
+                      ? t('Lockdown IMEWASHWA (Zima)', 'Lockdown ON (Click to Unlock)')
+                      : t('Emergency Lockdown (Simamisha Vocha)', 'Emergency Lockdown')}
+                  </span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                {[
+                  {
+                    key: 'antiFraudEnabled' as const,
+                    label: t('Washa Ulinzi Mkuu wa Utapeli', 'Master Anti-Fraud Shield'),
+                    val: securitySettings.antiFraudEnabled,
+                  },
+                  {
+                    key: 'blockFreeWithoutOwner' as const,
+                    label: t('Zuia Vocha za BURE kwa Staff', 'Block FREE Vouchers for Staff'),
+                    val: securitySettings.blockFreeWithoutOwner,
+                  },
+                  {
+                    key: 'autoLockSuspiciousVoucherIssue' as const,
+                    label: t('Zuia Kiotomatiki Ikizidi Kikomo', 'Auto-Block on Fraud Trigger'),
+                    val: securitySettings.autoLockSuspiciousVoucherIssue,
+                  },
+                  {
+                    key: 'alertOwnerWhatsAppSms' as const,
+                    label: t('Tuma Tahadhari WhatsApp/SMS kwa Owner', 'WhatsApp/SMS Owner Alerts'),
+                    val: securitySettings.alertOwnerWhatsAppSms,
+                  },
+                ].map((item) => (
+                  <label
+                    key={item.key}
+                    className={`rounded-xl border p-3 flex items-center justify-between gap-2 cursor-pointer ${
+                      item.val
+                        ? 'border-emerald-300 bg-emerald-50/70 text-royal-950'
+                        : 'border-slate-200 bg-slate-50 text-slate-600'
+                    }`}
+                  >
+                    <span className="font-semibold leading-snug">{item.label}</span>
+                    <input
+                      type="checkbox"
+                      checked={item.val}
+                      disabled={savingSecSettings || isOffline}
+                      onChange={(e) =>
+                        void handlePatchSecuritySettings({ [item.key]: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-emerald-700 rounded cursor-pointer shrink-0"
+                    />
+                  </label>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    {t('Ukomo wa Vocha (Dakika 15)', 'Max Staff Vouchers / 15m')}
+                  </label>
+                  <input
+                    type="number"
+                    min={2}
+                    max={200}
+                    value={securitySettings.maxVouchersPerStaff15Min}
+                    onChange={(e) =>
+                      setSecuritySettings((prev) =>
+                        prev
+                          ? { ...prev, maxVouchersPerStaff15Min: Number(e.target.value) || 12 }
+                          : prev
+                      )
+                    }
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    {t('Ukomo wa Kukata Vocha / Saa 1', 'Max Staff Revokes / 1h')}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={securitySettings.maxRevokesPerStaffHour}
+                    onChange={(e) =>
+                      setSecuritySettings((prev) =>
+                        prev
+                          ? { ...prev, maxRevokesPerStaffHour: Number(e.target.value) || 3 }
+                          : prev
+                      )
+                    }
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    {t('Kikomo cha Kukosea Kodi', 'Max Wrong Voucher Guesses')}
+                  </label>
+                  <input
+                    type="number"
+                    min={2}
+                    max={50}
+                    value={securitySettings.maxFailedVoucherAttempts15Min}
+                    onChange={(e) =>
+                      setSecuritySettings((prev) =>
+                        prev
+                          ? { ...prev, maxFailedVoucherAttempts15Min: Number(e.target.value) || 5 }
+                          : prev
+                      )
+                    }
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono"
+                  />
+                </div>
+                <div className="flex items-end">
+                  <button
+                    type="button"
+                    disabled={savingSecSettings || isOffline}
+                    onClick={() =>
+                      void handlePatchSecuritySettings({
+                        maxVouchersPerStaff15Min: securitySettings.maxVouchersPerStaff15Min,
+                        maxRevokesPerStaffHour: securitySettings.maxRevokesPerStaffHour,
+                        maxFailedVoucherAttempts15Min:
+                          securitySettings.maxFailedVoucherAttempts15Min,
+                      })
+                    }
+                    className="w-full h-10 rounded-xl bg-royal-900 hover:bg-royal-800 text-amber-300 text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                  >
+                    {savingSecSettings
+                      ? t('Inahifadhi...', 'Saving...')
+                      : t('Hifadhi Vikomo', 'Save Limits')}
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
         </div>
       )}
 
