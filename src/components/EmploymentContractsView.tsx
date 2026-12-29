@@ -13,6 +13,7 @@ import {
   FileCheck2,
   FileText,
   Gavel,
+  HelpCircle,
   Image as ImageIcon,
   Loader2,
   MapPin,
@@ -50,6 +51,15 @@ import {
   type ContractMediaFormat,
 } from '../utils/contractMedia.ts';
 import { formatTzs } from '../utils/formatters.ts';
+import { generateApplicantCvPdfBlob } from '../utils/jobCvMedia.ts';
+import {
+  AVALON_TEMP_PO_BOX,
+  AVALON_TEMP_SLP,
+  detectScreeningSector,
+  evaluateJobApplicationReadiness,
+  SCREENING_SECTOR_LABELS,
+  type ScreeningSectorId,
+} from '../utils/jobScreening.ts';
 import type {
   DirectMessagePayload,
   DirectMessageResult,
@@ -284,6 +294,8 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
 
   // Job Application Review Modals
   const [viewingApplication, setViewingApplication] = useState<JobApplicationRecord | null>(null);
+  const [appDossierTab, setAppDossierTab] = useState<'CV' | 'LETTER' | 'QA' | 'DOCS'>('CV');
+  const [exportingCvPdfId, setExportingCvPdfId] = useState<string | null>(null);
   const [zoomedAppImage, setZoomedAppImage] = useState<{ title: string; url: string } | null>(null);
   const [appOwnerNoteDraft, setAppOwnerNoteDraft] = useState('');
   const [appActionBusy, setAppActionBusy] = useState(false);
@@ -966,6 +978,31 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
       });
     } finally {
       setExportingFormat(null);
+    }
+  };
+
+  const handleDownloadApplicantCvPdf = async (appRecord: JobApplicationRecord) => {
+    setExportingCvPdfId(appRecord.id);
+    try {
+      const { blob, fileName } = await generateApplicantCvPdfBlob(appRecord, lang);
+      triggerDownloadBlob(blob, fileName);
+      setNotice({
+        type: 'ok',
+        text: t(
+          `CV & Barua ya ${appRecord.fullName} (PDF) imepakuliwa.`,
+          `CV & Application Letter PDF for ${appRecord.fullName} downloaded.`
+        ),
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : t('Imeshindwa kutengeneza faili la CV (PDF).', 'Failed to generate CV PDF.'),
+      });
+    } finally {
+      setExportingCvPdfId(null);
     }
   };
 
@@ -1698,6 +1735,7 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
                   <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 font-semibold">
                     <th className="py-3 px-4">{t('Mwombaji & Makazi', 'Applicant & Address')}</th>
                     <th className="py-3 px-4">{t('Nafasi, Elimu & Ujuzi', 'Role & Skills')}</th>
+                    <th className="py-3 px-4">{t('Tathmini / CV', 'Readiness / CV')}</th>
                     <th className="py-3 px-4">{t('Kitambulisho & Picha', 'Official ID & Photo')}</th>
                     <th className="py-3 px-4">{t('Mdhamini (Guarantor)', 'Guarantor')}</th>
                     <th className="py-3 px-4">{t('Hali', 'Status')}</th>
@@ -1707,6 +1745,11 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
                 <tbody className="divide-y divide-slate-100">
                   {filteredApplications.map((appItem) => {
                     const stMeta = JOB_APP_STATUS_LABELS[appItem.status];
+                    const readiness = evaluateJobApplicationReadiness(appItem);
+                    const qaCount = Array.isArray(appItem.screeningAnswers)
+                      ? appItem.screeningAnswers.filter((a) => (a.answer || '').trim().length > 0).length
+                      : 0;
+                    const hasLetter = Boolean((appItem.applicationLetterBody || '').trim());
                     return (
                       <tr key={appItem.id} className="hover:bg-slate-50/80 transition-colors">
                         <td className="py-3 px-4 align-top">
@@ -1757,6 +1800,39 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
                           <p className="text-[11px] text-slate-500 mt-1 line-clamp-2">
                             {appItem.skillsSummary}
                           </p>
+                        </td>
+
+                        <td className="py-3 px-4 align-top whitespace-nowrap">
+                          <div className="flex items-baseline gap-1.5">
+                            <span className={`font-mono font-bold text-sm tabular-nums ${readiness.cls}`}>
+                              {readiness.score}%
+                            </span>
+                            <span className={`text-[11px] font-semibold ${readiness.cls}`}>
+                              {lang === 'sw'
+                                ? readiness.verdict === 'STRONG'
+                                  ? 'Mzuri Sana'
+                                  : readiness.verdict === 'REVIEW'
+                                    ? 'Wa Kati'
+                                    : 'Hafifu'
+                                : readiness.labelEn}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                            {hasLetter ? t('Barua S.L.P. 0', 'Letter ready') : t('Bila barua', 'No letter')} ·{' '}
+                            {qaCount} {t('maswali', 'Q&A')}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setViewingApplication(appItem);
+                              setAppDossierTab('CV');
+                              setAppOwnerNoteDraft(appItem.ownerNotes || '');
+                            }}
+                            className="mt-1.5 text-[11px] font-semibold text-[#071942] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <FileText className="w-3.5 h-3.5 text-amber-600" />
+                            <span>{t('CV / Barua', 'CV / Letter')}</span>
+                          </button>
                         </td>
 
                         <td className="py-3 px-4 align-top">
@@ -1816,18 +1892,33 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
                               type="button"
                               onClick={() => {
                                 setViewingApplication(appItem);
+                                setAppDossierTab('CV');
                                 setAppOwnerNoteDraft(appItem.ownerNotes || '');
                               }}
-                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                             >
                               <Eye className="w-3.5 h-3.5" />
                               <span>{t('Kagua', 'Inspect')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={exportingCvPdfId === appItem.id}
+                              onClick={() => void handleDownloadApplicantCvPdf(appItem)}
+                              title={t('Pakua CV & Barua (PDF)', 'Download CV & Letter PDF')}
+                              className="px-2 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                            >
+                              {exportingCvPdfId === appItem.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Download className="w-3.5 h-3.5" />
+                              )}
+                              <span className="sr-only sm:not-sr-only">PDF</span>
                             </button>
                             {appItem.status !== 'HIRED' && (
                               <button
                                 type="button"
                                 onClick={() => handleOpenInterviewModal(appItem)}
-                                className="px-2.5 py-1.5 rounded-lg bg-[#071942] hover:bg-[#0d2763] text-amber-300 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                className="px-2.5 py-1.5 rounded-lg bg-[#071942] hover:bg-[#0d2763] text-amber-300 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                               >
                                 <Calendar className="w-3.5 h-3.5" />
                                 <span>{t('Muite Usaili', 'Invite')}</span>
@@ -1841,7 +1932,7 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
                                   setRejectReasonInput(appItem.rejectionReason || '');
                                   setRejectSendPoliteNotice(false);
                                 }}
-                                className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                               >
                                 <UserX className="w-3.5 h-3.5" />
                                 <span>{t('Kataa', 'Reject')}</span>
@@ -1850,7 +1941,7 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
                             <button
                               type="button"
                               onClick={() => openContractFromApplication(appItem)}
-                              className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                               title={t('Ajiri na Andaa Mkataba wa Ajira', 'Hire & Draft Employment Contract')}
                             >
                               <FileCheck2 className="w-3.5 h-3.5" />
@@ -3106,341 +3197,834 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
         </div>
       )}
 
-      {/* MODAL 6: JOB APPLICATION FULL DOSSIER (PHOTOS, ID, SKILLS, ADDRESS, GUARANTOR) */}
-      {viewingApplication && (
-        <div
-          className="fixed inset-0 z-[125] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
-          onClick={() => setViewingApplication(null)}
-        >
-          <div
-            className="w-full max-w-4xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[93vh] flex flex-col"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="bg-[#071942] text-white px-5 py-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
-              <div>
-                <div className="font-mono text-[11px] text-amber-300 tabular-nums">
-                  {viewingApplication.referenceCode} ·{' '}
-                  {lang === 'sw'
-                    ? JOB_APP_STATUS_LABELS[viewingApplication.status].sw
-                    : JOB_APP_STATUS_LABELS[viewingApplication.status].en}
-                </div>
-                <h2 className="font-display font-bold text-base sm:text-lg text-white">
-                  {viewingApplication.fullName} — {viewingApplication.positionApplied}
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setViewingApplication(null)}
-                className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
+      {/* MODAL 6: JOB APPLICATION FULL DOSSIER (AUTO CV, LETTER S.L.P. 0, Q&A, ID, GUARANTOR) */}
+      {viewingApplication &&
+        (() => {
+          const readiness = evaluateJobApplicationReadiness(viewingApplication);
+          const sectorId = (viewingApplication.screeningSector ||
+            detectScreeningSector(viewingApplication.positionApplied)) as ScreeningSectorId;
+          const sectorLabel =
+            SCREENING_SECTOR_LABELS[sectorId]?.[lang] ||
+            SCREENING_SECTOR_LABELS.GENERAL[lang];
+          const answersList = Array.isArray(viewingApplication.screeningAnswers)
+            ? viewingApplication.screeningAnswers
+            : [];
+          const letterBody = (viewingApplication.applicationLetterBody || '').trim();
+          const letterSubject =
+            (viewingApplication.applicationLetterSubject || '').trim() ||
+            `Maombi ya Nafasi ya ${viewingApplication.positionApplied}`;
+          const poBoxDisplay = viewingApplication.poBoxAddressed || AVALON_TEMP_PO_BOX;
+
+          return (
+            <div
+              className="fixed inset-0 z-[125] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+              onClick={() => setViewingApplication(null)}
+            >
+              <div
+                className="w-full max-w-4xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[93vh] flex flex-col"
+                onClick={(e) => e.stopPropagation()}
               >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-5 overflow-y-auto space-y-5 text-xs bg-slate-50">
-              {/* Top Row: Applicant Photo + ID Document Photo */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="bg-white rounded-xl border border-slate-200 p-4 flex items-center gap-4">
-                  {viewingApplication.applicantPhotoDataUrl ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setZoomedAppImage({
-                          title: `${viewingApplication.fullName} (${t('Picha ya Mwombaji', 'Applicant Photo')})`,
-                          url: viewingApplication.applicantPhotoDataUrl,
-                        })
-                      }
-                      className="w-24 h-24 rounded-xl border border-slate-300 overflow-hidden shrink-0 cursor-pointer hover:ring-2 hover:ring-amber-400"
-                    >
-                      <img
-                        src={viewingApplication.applicantPhotoDataUrl}
-                        alt={viewingApplication.fullName}
-                        className="w-full h-full object-cover"
-                      />
-                    </button>
-                  ) : null}
-                  <div className="space-y-1 min-w-0">
-                    <div className="text-[11px] font-bold text-slate-500 uppercase">
-                      {t('Mwombaji Kazi', 'Applicant')}
+                {/* Header */}
+                <div className="bg-[#071942] text-white px-5 py-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                  <div className="min-w-0">
+                    <div className="font-mono text-[11px] text-amber-300 tabular-nums">
+                      {viewingApplication.referenceCode} ·{' '}
+                      {lang === 'sw'
+                        ? JOB_APP_STATUS_LABELS[viewingApplication.status].sw
+                        : JOB_APP_STATUS_LABELS[viewingApplication.status].en}{' '}
+                      · <span className="text-white/80">{readiness.score}%</span>
                     </div>
-                    <div className="font-display font-bold text-base text-[#071942]">
-                      {viewingApplication.fullName}
-                    </div>
-                    <div className="font-mono font-semibold text-slate-800 tabular-nums">
-                      {viewingApplication.phone}
-                    </div>
-                    {viewingApplication.email && (
-                      <div className="text-slate-600 truncate">{viewingApplication.email}</div>
-                    )}
-                    <div className="text-[11px] text-slate-500">
-                      {t('Jinsia:', 'Gender:')}{' '}
-                      {viewingApplication.gender === 'FEMALE'
-                        ? t('Mwanamke', 'Female')
-                        : viewingApplication.gender === 'MALE'
-                          ? t('Mwanaume', 'Male')
-                          : '-'}
-                      {viewingApplication.dateOfBirth ? ` · DOB: ${viewingApplication.dateOfBirth}` : ''}
-                    </div>
+                    <h2 className="font-display font-bold text-base sm:text-lg text-white truncate">
+                      {viewingApplication.fullName} — {viewingApplication.positionApplied}
+                    </h2>
                   </div>
-                </div>
-
-                <div className="bg-white rounded-xl border border-slate-200 p-4 flex items-center gap-4">
-                  {viewingApplication.idPhotoDataUrl ? (
+                  <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={() =>
-                        setZoomedAppImage({
-                          title: `${viewingApplication.fullName} (${ID_TYPE_LABELS[viewingApplication.idType] || viewingApplication.idType}: ${viewingApplication.idNumber})`,
-                          url: viewingApplication.idPhotoDataUrl,
-                        })
-                      }
-                      className="w-32 h-24 rounded-xl border border-slate-300 overflow-hidden shrink-0 cursor-pointer hover:ring-2 hover:ring-amber-400"
+                      disabled={exportingCvPdfId === viewingApplication.id}
+                      onClick={() => void handleDownloadApplicantCvPdf(viewingApplication)}
+                      className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#071942] font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
                     >
-                      <img
-                        src={viewingApplication.idPhotoDataUrl}
-                        alt="ID"
-                        className="w-full h-full object-cover"
-                      />
+                      {exportingCvPdfId === viewingApplication.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      <span>{t('Pakua CV (PDF)', 'Download CV (PDF)')}</span>
                     </button>
-                  ) : null}
-                  <div className="space-y-1 min-w-0">
-                    <div className="text-[11px] font-bold text-slate-500 uppercase">
-                      {t('Kitambulisho Rasmi', 'Official ID Document')}
-                    </div>
-                    <div className="font-bold text-slate-900">
-                      {ID_TYPE_LABELS[viewingApplication.idType] || viewingApplication.idType}
-                    </div>
-                    <div className="font-mono font-bold text-sm text-[#071942] break-all tabular-nums">
-                      {viewingApplication.idNumber}
-                    </div>
                     <button
                       type="button"
-                      onClick={() =>
-                        setZoomedAppImage({
-                          title: `${viewingApplication.fullName} (${viewingApplication.idNumber})`,
-                          url: viewingApplication.idPhotoDataUrl,
-                        })
-                      }
-                      className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                      onClick={() => setViewingApplication(null)}
+                      className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
                     >
-                      {t('Bonyeza kukuza picha ya ID', 'Tap to enlarge ID photo')}
+                      <X className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
-              </div>
 
-              {/* Address, Skills & Experience */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
-                  <div className="flex items-center gap-1.5 font-bold text-slate-900">
-                    <MapPin className="w-4 h-4 text-amber-600" />
-                    <span>{t('Anwani & Nafasi Aliyoomba', 'Address & Role Applied')}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">{t('Nafasi:', 'Position:')}</span>{' '}
-                    <strong className="text-slate-900">{viewingApplication.positionApplied}</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">{t('Tawi Analopendelea:', 'Preferred Branch:')}</span>{' '}
-                    <strong className="text-slate-900">{viewingApplication.preferredLocation || '-'}</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">{t('Mkoa / Wilaya:', 'Region / District:')}</span>{' '}
-                    <strong className="text-slate-900">{viewingApplication.regionDistrict}</strong>
-                    {viewingApplication.wardStreet ? ` · ${viewingApplication.wardStreet}` : ''}
-                  </div>
-                  <div>
-                    <span className="text-slate-500">{t('Anwani Halisi:', 'Street Address:')}</span>{' '}
-                    <span className="text-slate-800">{viewingApplication.physicalAddress}</span>
-                  </div>
+                {/* Dossier Inner Tabs */}
+                <div className="px-5 bg-white border-b border-slate-200 flex items-center gap-1 overflow-x-auto shrink-0">
+                  {[
+                    {
+                      id: 'CV' as const,
+                      label: t('CV & Tathmini', 'CV & Readiness'),
+                      icon: FileText,
+                    },
+                    {
+                      id: 'LETTER' as const,
+                      label: t(`Barua (${AVALON_TEMP_SLP})`, `Letter (${AVALON_TEMP_PO_BOX})`),
+                      icon: Briefcase,
+                    },
+                    {
+                      id: 'QA' as const,
+                      label: `${t('Uelewa wa Biashara', 'Business Q&A')} (${answersList.length})`,
+                      icon: HelpCircle,
+                    },
+                    {
+                      id: 'DOCS' as const,
+                      label: t('Nyaraka & Mdhamini', 'IDs & Guarantor'),
+                      icon: FileBadge2,
+                    },
+                  ].map((tabItem) => {
+                    const Icon = tabItem.icon;
+                    const active = appDossierTab === tabItem.id;
+                    return (
+                      <button
+                        key={tabItem.id}
+                        type="button"
+                        onClick={() => setAppDossierTab(tabItem.id)}
+                        className={`px-3 py-3 text-xs font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                          active
+                            ? 'border-[#071942] text-[#071942]'
+                            : 'border-transparent text-slate-500 hover:text-slate-800'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        <span>{tabItem.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
 
-                <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
-                  <div className="flex items-center gap-1.5 font-bold text-slate-900">
-                    <UserCheck className="w-4 h-4 text-amber-600" />
-                    <span>{t('Elimu, Ujuzi & Uzoefu', 'Education, Skills & Experience')}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">{t('Elimu:', 'Education:')}</span>{' '}
-                    <strong className="text-slate-900">{viewingApplication.educationLevel || '-'}</strong>
-                  </div>
-                  <div>
-                    <div className="text-slate-500">{t('Ujuzi:', 'Skills:')}</div>
-                    <p className="text-slate-900 font-medium leading-relaxed">
-                      {viewingApplication.skillsSummary}
-                    </p>
-                  </div>
-                  {viewingApplication.experienceSummary && (
-                    <div>
-                      <div className="text-slate-500">{t('Uzoefu:', 'Experience:')}</div>
-                      <p className="text-slate-800 leading-relaxed">
-                        {viewingApplication.experienceSummary}
-                      </p>
+                {/* Scrollable Tab Content */}
+                <div className="p-5 overflow-y-auto space-y-5 text-xs bg-slate-50 flex-1">
+                  {/* INNER TAB 1: AUTO-GENERATED CV & READINESS */}
+                  {appDossierTab === 'CV' && (
+                    <div className="space-y-4">
+                      {/* Executive CV Sheet */}
+                      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+                        <div className="bg-slate-900 text-white px-5 py-4 flex flex-col sm:flex-row sm:items-center gap-4">
+                          {viewingApplication.applicantPhotoDataUrl ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setZoomedAppImage({
+                                  title: `${viewingApplication.fullName} (${t('Picha ya Mwombaji', 'Applicant Photo')})`,
+                                  url: viewingApplication.applicantPhotoDataUrl,
+                                })
+                              }
+                              className="w-20 h-20 rounded-xl border border-white/25 overflow-hidden shrink-0 cursor-pointer hover:ring-2 hover:ring-amber-400"
+                            >
+                              <img
+                                src={viewingApplication.applicantPhotoDataUrl}
+                                alt={viewingApplication.fullName}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          ) : (
+                            <div className="w-20 h-20 rounded-xl bg-white/10 border border-white/20 shrink-0 flex items-center justify-center font-display font-bold text-xl text-amber-300">
+                              {viewingApplication.fullName.slice(0, 2).toUpperCase()}
+                            </div>
+                          )}
+                          <div className="flex-1 min-w-0 space-y-1">
+                            <div className="text-[11px] font-mono text-amber-300 tracking-wide">
+                              CURRICULUM VITAE (CV) · AVALON INVESTMENT · {AVALON_TEMP_SLP}
+                            </div>
+                            <h3 className="font-display font-bold text-xl text-white">
+                              {viewingApplication.fullName}
+                            </h3>
+                            <div className="text-slate-200 font-medium">
+                              {viewingApplication.positionApplied}
+                              {viewingApplication.preferredLocation
+                                ? ` · ${viewingApplication.preferredLocation}`
+                                : ''}
+                            </div>
+                            <div className="text-[11px] text-slate-300 flex flex-wrap gap-x-4 gap-y-0.5 font-mono tabular-nums">
+                              <span>{viewingApplication.phone}</span>
+                              {viewingApplication.email && <span>{viewingApplication.email}</span>}
+                              <span>
+                                {viewingApplication.regionDistrict}
+                                {viewingApplication.wardStreet
+                                  ? ` · ${viewingApplication.wardStreet}`
+                                  : ''}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="sm:text-right shrink-0 border-t sm:border-t-0 sm:border-l border-white/15 pt-2 sm:pt-0 sm:pl-4">
+                            <div className="text-[11px] text-slate-300">
+                              {t('Alama ya Maombi', 'Readiness Score')}
+                            </div>
+                            <div
+                              className={`font-display font-bold text-2xl tabular-nums ${
+                                readiness.verdict === 'STRONG'
+                                  ? 'text-emerald-300'
+                                  : readiness.verdict === 'REVIEW'
+                                    ? 'text-amber-300'
+                                    : 'text-rose-300'
+                              }`}
+                            >
+                              {readiness.score}%
+                            </div>
+                            <div className="text-[11px] font-semibold text-white">
+                              {lang === 'sw' ? readiness.labelSw : readiness.labelEn}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Readiness Breakdown */}
+                        <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/70 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="font-bold text-slate-900">
+                              {t(
+                                'Tathmini ya Haraka ya Mfumo (Uelewa & Ukamilifu)',
+                                'Objective Application Readiness Check'
+                              )}
+                            </div>
+                            <span className="text-[11px] text-slate-500">
+                              {sectorLabel}
+                            </span>
+                          </div>
+                          <p className="text-slate-600 leading-relaxed">
+                            {lang === 'sw' ? readiness.summarySw : readiness.summaryEn}
+                          </p>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 pt-1">
+                            {readiness.items.map((item) => (
+                              <div
+                                key={item.id}
+                                className="bg-white rounded-lg border border-slate-200 px-3 py-2 space-y-0.5"
+                              >
+                                <div className="flex items-center justify-between gap-1">
+                                  <span
+                                    className={`font-mono font-bold text-xs tabular-nums ${
+                                      item.ok ? 'text-emerald-700' : 'text-amber-700'
+                                    }`}
+                                  >
+                                    {item.earned}/{item.max}
+                                  </span>
+                                  <span className="text-[10px] text-slate-400">
+                                    {item.ok ? t('Sawa', 'OK') : t('Kagua', 'Check')}
+                                  </span>
+                                </div>
+                                <div className="font-semibold text-slate-800 text-[11px] leading-snug">
+                                  {lang === 'sw' ? item.labelSw : item.labelEn}
+                                </div>
+                                <div className="text-[10px] text-slate-500 leading-snug">
+                                  {lang === 'sw' ? item.detailSw : item.detailEn}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* CV Main Body */}
+                        <div className="p-5 grid grid-cols-1 md:grid-cols-3 gap-5">
+                          {/* Left CV Sidebar */}
+                          <div className="space-y-4 md:border-r md:border-slate-200 md:pr-5">
+                            <div className="space-y-1">
+                              <div className="text-[11px] font-bold text-[#071942] uppercase tracking-wide">
+                                {t('Taarifa Binafsi', 'Personal Details')}
+                              </div>
+                              <div>
+                                <span className="text-slate-500">{t('Jinsia:', 'Gender:')}</span>{' '}
+                                <span className="text-slate-900 font-medium">
+                                  {viewingApplication.gender === 'FEMALE'
+                                    ? t('Mwanamke', 'Female')
+                                    : viewingApplication.gender === 'MALE'
+                                      ? t('Mwanaume', 'Male')
+                                      : '-'}
+                                </span>
+                              </div>
+                              {viewingApplication.dateOfBirth && (
+                                <div>
+                                  <span className="text-slate-500">DOB:</span>{' '}
+                                  <span className="font-mono text-slate-900 tabular-nums">
+                                    {viewingApplication.dateOfBirth}
+                                  </span>
+                                </div>
+                              )}
+                              <div>
+                                <span className="text-slate-500">{t('Anwani:', 'Address:')}</span>{' '}
+                                <span className="text-slate-800">
+                                  {viewingApplication.physicalAddress}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="space-y-1">
+                              <div className="text-[11px] font-bold text-[#071942] uppercase tracking-wide">
+                                {t('Kitambulisho Rasmi', 'Official ID')}
+                              </div>
+                              <div className="font-semibold text-slate-900">
+                                {ID_TYPE_LABELS[viewingApplication.idType] ||
+                                  viewingApplication.idType}
+                              </div>
+                              <div className="font-mono font-semibold text-slate-800 break-all tabular-nums">
+                                {viewingApplication.idNumber}
+                              </div>
+                            </div>
+
+                            <div className="space-y-1">
+                              <div className="text-[11px] font-bold text-[#071942] uppercase tracking-wide">
+                                {t('Mdhamini (Referee / Guarantor)', 'Guarantor')}
+                              </div>
+                              <div className="font-semibold text-slate-900">
+                                {viewingApplication.guarantorName}
+                              </div>
+                              <div className="font-mono text-slate-800 tabular-nums">
+                                {viewingApplication.guarantorPhone}
+                              </div>
+                              <div className="text-slate-600">
+                                {viewingApplication.guarantorRelationship}
+                                {viewingApplication.guarantorOccupation
+                                  ? ` · ${viewingApplication.guarantorOccupation}`
+                                  : ''}
+                              </div>
+                              <div className="text-slate-500">
+                                {viewingApplication.guarantorAddress}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Right CV Experience / Skills / Letter Preview */}
+                          <div className="md:col-span-2 space-y-4">
+                            <div className="space-y-1">
+                              <div className="text-[11px] font-bold text-[#071942] uppercase tracking-wide">
+                                {t('Elimu', 'Education')}
+                              </div>
+                              <div className="font-semibold text-slate-900">
+                                {viewingApplication.educationLevel || '-'}
+                              </div>
+                            </div>
+
+                            <div className="space-y-1">
+                              <div className="text-[11px] font-bold text-[#071942] uppercase tracking-wide">
+                                {t('Ujuzi Muhimu', 'Core Skills')}
+                              </div>
+                              <p className="text-slate-800 leading-relaxed whitespace-pre-line">
+                                {viewingApplication.skillsSummary}
+                              </p>
+                            </div>
+
+                            <div className="space-y-1">
+                              <div className="text-[11px] font-bold text-[#071942] uppercase tracking-wide">
+                                {t('Uzoefu wa Kazi', 'Work Experience')}
+                              </div>
+                              <p className="text-slate-800 leading-relaxed whitespace-pre-line">
+                                {viewingApplication.experienceSummary ||
+                                  t(
+                                    'Hajaeleza uzoefu wa awali (anaomba kama mwanafunzi/mgeni au hajaijaza).',
+                                    'No prior experience summary provided.'
+                                  )}
+                              </p>
+                            </div>
+
+                            <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                              <div className="text-[11px] text-slate-600">
+                                {letterBody ? (
+                                  <span>
+                                    {t('Barua Rasmi:', 'Formal Letter:')}{' '}
+                                    <strong className="text-slate-900">{letterSubject}</strong>{' '}
+                                    ({letterBody.length} {t('herufi', 'chars')})
+                                  </span>
+                                ) : (
+                                  <span className="text-amber-700">
+                                    {t(
+                                      'Ombi hili la zamani halina barua iliyoambatanishwa.',
+                                      'Legacy application submitted without formal letter.'
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-3">
+                                <button
+                                  type="button"
+                                  onClick={() => setAppDossierTab('LETTER')}
+                                  className="text-[11px] font-semibold text-[#071942] hover:underline cursor-pointer"
+                                >
+                                  {t('Soma Barua →', 'Read Letter →')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setAppDossierTab('QA')}
+                                  className="text-[11px] font-semibold text-[#071942] hover:underline cursor-pointer"
+                                >
+                                  {t('Soma Majibu →', 'Read Q&A →')}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
                     </div>
                   )}
-                  {viewingApplication.motivationNote && (
-                    <div>
-                      <div className="text-slate-500">{t('Maelezo binafsi:', 'Note:')}</div>
-                      <p className="text-slate-700 italic">{viewingApplication.motivationNote}</p>
+
+                  {/* INNER TAB 2: FORMAL APPLICATION LETTER (S.L.P. 0) */}
+                  {appDossierTab === 'LETTER' && (
+                    <div className="max-w-3xl mx-auto bg-white rounded-xl border border-slate-300 p-6 sm:p-8 space-y-5 font-serif text-slate-900">
+                      <div className="flex flex-col sm:flex-row sm:justify-between gap-4 border-b border-slate-200 pb-4">
+                        <div className="text-xs font-sans text-slate-500">
+                          {t('Kumbukumbu ya Maombi', 'Application Reference')}:{' '}
+                          <span className="font-mono text-slate-800">
+                            {viewingApplication.referenceCode}
+                          </span>
+                        </div>
+                        <div className="sm:text-right text-[13px] leading-relaxed">
+                          <div className="font-bold">{viewingApplication.fullName}</div>
+                          <div>{viewingApplication.physicalAddress}</div>
+                          <div>
+                            {viewingApplication.regionDistrict}
+                            {viewingApplication.wardStreet
+                              ? `, ${viewingApplication.wardStreet}`
+                              : ''}
+                          </div>
+                          <div className="font-mono text-xs tabular-nums">
+                            {viewingApplication.phone}
+                          </div>
+                          <div className="mt-1 text-slate-600">
+                            {viewingApplication.createdAt.slice(0, 10)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="text-[13px] leading-relaxed">
+                        <div className="font-bold">{t('KWA:', 'TO:')}</div>
+                        <div>{t('Mkurugenzi / Mmiliki,', 'Managing Director / Owner,')}</div>
+                        <div className="font-bold tracking-wide">AVALON INVESTMENT,</div>
+                        <div className="font-mono font-semibold text-[#071942]">
+                          {AVALON_TEMP_SLP} ({poBoxDisplay})
+                        </div>
+                      </div>
+
+                      <div className="text-[13px] font-bold underline uppercase tracking-wide">
+                        {t('YAH:', 'RE:')} {letterSubject}
+                      </div>
+
+                      {letterBody ? (
+                        <div className="text-[13.5px] leading-7 whitespace-pre-line text-slate-800">
+                          {letterBody}
+                        </div>
+                      ) : (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 font-sans text-xs text-amber-800">
+                          {t(
+                            'Mwombaji huyu alituma maombi kabla ya kipengele cha Barua Rasmi (S.L.P. 0) kuongezwa. Maelezo yake binafsi yanapatikana kwenye kichupo cha Nyaraka & Mdhamini.',
+                            'This application was submitted before the formal application letter section was enabled.'
+                          )}
+                        </div>
+                      )}
+
+                      {viewingApplication.motivationNote && (
+                        <div className="border-t border-slate-200 pt-3 font-sans text-xs text-slate-600">
+                          <strong className="text-slate-800">
+                            {t('Maelezo ya Nyongeza:', 'Additional Note:')}
+                          </strong>{' '}
+                          {viewingApplication.motivationNote}
+                        </div>
+                      )}
+
+                      <div className="pt-4 text-[13px]">
+                        <div>{t('Wako mwaminifu,', 'Yours faithfully,')}</div>
+                        <div className="mt-6 font-bold">{viewingApplication.fullName}</div>
+                        <div className="font-mono text-xs text-slate-600 tabular-nums">
+                          {viewingApplication.phone}
+                        </div>
+                      </div>
                     </div>
                   )}
-                </div>
-              </div>
 
-              {/* Guarantor Section */}
-              <div className="bg-amber-50/70 rounded-xl border border-amber-200 p-4 space-y-2">
-                <div className="flex items-center gap-1.5 font-bold text-[#071942]">
-                  <Phone className="w-4 h-4 text-amber-700" />
-                  <span>{t('Taarifa za Mdhamini (Guarantor Details)', 'Verified Guarantor Details')}</span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <div className="text-[11px] text-slate-500">{t('Jina la Mdhamini', 'Guarantor Name')}</div>
-                    <div className="font-bold text-slate-900">{viewingApplication.guarantorName}</div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-slate-500">{t('Simu ya Mdhamini', 'Guarantor Phone')}</div>
-                    <div className="font-mono font-bold text-[#071942] tabular-nums">
-                      {viewingApplication.guarantorPhone}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-slate-500">{t('Uhusiano & Kazi', 'Relation & Occupation')}</div>
-                    <div className="font-semibold text-slate-900">
-                      {viewingApplication.guarantorRelationship}
-                      {viewingApplication.guarantorOccupation
-                        ? ` · ${viewingApplication.guarantorOccupation}`
-                        : ''}
-                    </div>
-                  </div>
-                  <div className="sm:col-span-2">
-                    <div className="text-[11px] text-slate-500">{t('Makazi ya Mdhamini', 'Guarantor Address')}</div>
-                    <div className="font-medium text-slate-800">{viewingApplication.guarantorAddress}</div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-slate-500">{t('Kitambulisho cha Mdhamini', 'Guarantor ID')}</div>
-                    <div className="font-mono text-slate-800 tabular-nums">
-                      {viewingApplication.guarantorIdNumber
-                        ? `${viewingApplication.guarantorIdType || 'ID'}: ${viewingApplication.guarantorIdNumber}`
-                        : '-'}
-                    </div>
-                  </div>
-                </div>
-              </div>
+                  {/* INNER TAB 3: BUSINESS UNDERSTANDING Q&A */}
+                  {appDossierTab === 'QA' && (
+                    <div className="space-y-3">
+                      <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-bold text-slate-900">
+                            {t(
+                              'Maswali ya Kumdadisi Uelewa wa Biashara',
+                              'Role-Specific Business Screening Q&A'
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            {t('Sekta iliyotambuliwa:', 'Detected sector:')}{' '}
+                            <strong className="text-slate-800">{sectorLabel}</strong> ·{' '}
+                            {t('Nafasi:', 'Role:')}{' '}
+                            <strong className="text-slate-800">
+                              {viewingApplication.positionApplied}
+                            </strong>
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <span className={`font-mono font-bold text-base tabular-nums ${readiness.cls}`}>
+                            {readiness.score}%
+                          </span>
+                          <div className="text-[11px] text-slate-500">
+                            {lang === 'sw' ? readiness.labelSw : readiness.labelEn}
+                          </div>
+                        </div>
+                      </div>
 
-              {/* Owner Private Notes */}
-              <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-slate-900">
-                    {t('Maelezo / Maoni ya Mmiliki (Siri)', 'Private Owner Review Notes')}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={appActionBusy}
-                    onClick={async () => {
-                      const saved = await patchJobApplication(viewingApplication.id, {
-                        ownerNotes: appOwnerNoteDraft,
-                      });
-                      if (saved) {
-                        setNotice({
-                          type: 'ok',
-                          text: t('Maoni yamehifadhiwa.', 'Notes saved.'),
-                        });
-                      }
-                    }}
-                    className="px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>{t('Hifadhi Maoni', 'Save Notes')}</span>
-                  </button>
-                </div>
-                <textarea
-                  rows={2}
-                  value={appOwnerNoteDraft}
-                  onChange={(e) => setAppOwnerNoteDraft(e.target.value)}
-                  placeholder={t(
-                    'Mfano: Nimeongea na mdhamini amethibitisha anamfahamu vizuri...',
-                    'e.g. Verified with guarantor, strong printing experience...'
+                      {answersList.length === 0 ? (
+                        <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-500">
+                          {t(
+                            'Hakuna majibu ya maswali ya uelewa wa biashara yaliyotumwa kwa ombi hili (ombi la zamani).',
+                            'No business screening answers were recorded for this application.'
+                          )}
+                        </div>
+                      ) : (
+                        answersList.map((qa, idx) => {
+                          const ansText = (qa.answer || '').trim();
+                          return (
+                            <div
+                              key={qa.questionId || idx}
+                              className="bg-white rounded-xl border border-slate-200 p-4 space-y-2"
+                            >
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="font-semibold text-[#071942] leading-snug">
+                                  {idx + 1}. {lang === 'sw' ? qa.questionSw : qa.questionEn}
+                                </div>
+                                <span className="font-mono text-[10px] text-slate-400 whitespace-nowrap shrink-0 tabular-nums">
+                                  {ansText.length} {t('herufi', 'chars')}
+                                </span>
+                              </div>
+                              <div className="bg-slate-50 rounded-lg border border-slate-200 px-3.5 py-2.5 text-slate-800 leading-relaxed whitespace-pre-line">
+                                {ansText || t('Hajajibu swali hili.', 'No answer provided.')}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
                   )}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
-                />
-              </div>
 
-              {/* Decision Footer */}
-              <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={appActionBusy}
-                    onClick={() =>
-                      void patchJobApplication(viewingApplication.id, {
-                        status: 'SHORTLISTED',
-                      }).then((saved) => {
-                        if (saved) {
-                          setNotice({
-                            type: 'ok',
-                            text: t(
-                              `${saved.fullName} amewekwa kwenye Orodha Fupi (Shortlist).`,
-                              `${saved.fullName} shortlisted.`
-                            ),
+                  {/* INNER TAB 4: VERIFICATION DOCS, ADDRESS & GUARANTOR */}
+                  {appDossierTab === 'DOCS' && (
+                    <div className="space-y-4">
+                      {/* Top Row: Applicant Photo + ID Document Photo */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div className="bg-white rounded-xl border border-slate-200 p-4 flex items-center gap-4">
+                          {viewingApplication.applicantPhotoDataUrl ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setZoomedAppImage({
+                                  title: `${viewingApplication.fullName} (${t('Picha ya Mwombaji', 'Applicant Photo')})`,
+                                  url: viewingApplication.applicantPhotoDataUrl,
+                                })
+                              }
+                              className="w-24 h-24 rounded-xl border border-slate-300 overflow-hidden shrink-0 cursor-pointer hover:ring-2 hover:ring-amber-400"
+                            >
+                              <img
+                                src={viewingApplication.applicantPhotoDataUrl}
+                                alt={viewingApplication.fullName}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          ) : null}
+                          <div className="space-y-1 min-w-0">
+                            <div className="text-[11px] font-bold text-slate-500 uppercase">
+                              {t('Mwombaji Kazi', 'Applicant')}
+                            </div>
+                            <div className="font-display font-bold text-base text-[#071942]">
+                              {viewingApplication.fullName}
+                            </div>
+                            <div className="font-mono font-semibold text-slate-800 tabular-nums">
+                              {viewingApplication.phone}
+                            </div>
+                            {viewingApplication.email && (
+                              <div className="text-slate-600 truncate">
+                                {viewingApplication.email}
+                              </div>
+                            )}
+                            <div className="text-[11px] text-slate-500">
+                              {t('Jinsia:', 'Gender:')}{' '}
+                              {viewingApplication.gender === 'FEMALE'
+                                ? t('Mwanamke', 'Female')
+                                : viewingApplication.gender === 'MALE'
+                                  ? t('Mwanaume', 'Male')
+                                  : '-'}
+                              {viewingApplication.dateOfBirth
+                                ? ` · DOB: ${viewingApplication.dateOfBirth}`
+                                : ''}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="bg-white rounded-xl border border-slate-200 p-4 flex items-center gap-4">
+                          {viewingApplication.idPhotoDataUrl ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setZoomedAppImage({
+                                  title: `${viewingApplication.fullName} (${ID_TYPE_LABELS[viewingApplication.idType] || viewingApplication.idType}: ${viewingApplication.idNumber})`,
+                                  url: viewingApplication.idPhotoDataUrl,
+                                })
+                              }
+                              className="w-32 h-24 rounded-xl border border-slate-300 overflow-hidden shrink-0 cursor-pointer hover:ring-2 hover:ring-amber-400"
+                            >
+                              <img
+                                src={viewingApplication.idPhotoDataUrl}
+                                alt="ID"
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          ) : null}
+                          <div className="space-y-1 min-w-0">
+                            <div className="text-[11px] font-bold text-slate-500 uppercase">
+                              {t('Kitambulisho Rasmi', 'Official ID Document')}
+                            </div>
+                            <div className="font-bold text-slate-900">
+                              {ID_TYPE_LABELS[viewingApplication.idType] ||
+                                viewingApplication.idType}
+                            </div>
+                            <div className="font-mono font-bold text-sm text-[#071942] break-all tabular-nums">
+                              {viewingApplication.idNumber}
+                            </div>
+                            {viewingApplication.idPhotoDataUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setZoomedAppImage({
+                                    title: `${viewingApplication.fullName} (${viewingApplication.idNumber})`,
+                                    url: viewingApplication.idPhotoDataUrl,
+                                  })
+                                }
+                                className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                              >
+                                {t('Bonyeza kukuza picha ya ID', 'Tap to enlarge ID photo')}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Address & Guarantor */}
+                      <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
+                        <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                          <MapPin className="w-4 h-4 text-amber-600" />
+                          <span>
+                            {t('Anwani & Nafasi Aliyoomba', 'Address & Role Applied')}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <span className="text-slate-500">{t('Nafasi:', 'Position:')}</span>{' '}
+                            <strong className="text-slate-900">
+                              {viewingApplication.positionApplied}
+                            </strong>
+                          </div>
+                          <div>
+                            <span className="text-slate-500">
+                              {t('Tawi Analopendelea:', 'Preferred Branch:')}
+                            </span>{' '}
+                            <strong className="text-slate-900">
+                              {viewingApplication.preferredLocation || '-'}
+                            </strong>
+                          </div>
+                          <div>
+                            <span className="text-slate-500">
+                              {t('Mkoa / Wilaya:', 'Region / District:')}
+                            </span>{' '}
+                            <strong className="text-slate-900">
+                              {viewingApplication.regionDistrict}
+                            </strong>
+                            {viewingApplication.wardStreet
+                              ? ` · ${viewingApplication.wardStreet}`
+                              : ''}
+                          </div>
+                          <div>
+                            <span className="text-slate-500">
+                              {t('Anwani Halisi:', 'Street Address:')}
+                            </span>{' '}
+                            <span className="text-slate-800">
+                              {viewingApplication.physicalAddress}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="bg-amber-50/70 rounded-xl border border-amber-200 p-4 space-y-2">
+                        <div className="flex items-center gap-1.5 font-bold text-[#071942]">
+                          <Phone className="w-4 h-4 text-amber-700" />
+                          <span>
+                            {t(
+                              'Taarifa za Mdhamini (Guarantor Details)',
+                              'Verified Guarantor Details'
+                            )}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <div className="text-[11px] text-slate-500">
+                              {t('Jina la Mdhamini', 'Guarantor Name')}
+                            </div>
+                            <div className="font-bold text-slate-900">
+                              {viewingApplication.guarantorName}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-slate-500">
+                              {t('Simu ya Mdhamini', 'Guarantor Phone')}
+                            </div>
+                            <div className="font-mono font-bold text-[#071942] tabular-nums">
+                              {viewingApplication.guarantorPhone}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-slate-500">
+                              {t('Uhusiano & Kazi', 'Relation & Occupation')}
+                            </div>
+                            <div className="font-semibold text-slate-900">
+                              {viewingApplication.guarantorRelationship}
+                              {viewingApplication.guarantorOccupation
+                                ? ` · ${viewingApplication.guarantorOccupation}`
+                                : ''}
+                            </div>
+                          </div>
+                          <div className="sm:col-span-2">
+                            <div className="text-[11px] text-slate-500">
+                              {t('Makazi ya Mdhamini', 'Guarantor Address')}
+                            </div>
+                            <div className="font-medium text-slate-800">
+                              {viewingApplication.guarantorAddress}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-slate-500">
+                              {t('Kitambulisho cha Mdhamini', 'Guarantor ID')}
+                            </div>
+                            <div className="font-mono text-slate-800 tabular-nums">
+                              {viewingApplication.guarantorIdNumber
+                                ? `${viewingApplication.guarantorIdType || 'ID'}: ${viewingApplication.guarantorIdNumber}`
+                                : '-'}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Owner Private Notes (Always available across tabs) */}
+                  <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-900">
+                        {t('Maelezo / Maoni ya Mmiliki (Siri)', 'Private Owner Review Notes')}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={appActionBusy}
+                        onClick={async () => {
+                          const saved = await patchJobApplication(viewingApplication.id, {
+                            ownerNotes: appOwnerNoteDraft,
                           });
-                        }
-                      })
-                    }
-                    className="px-3 py-2 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>{t('Weka Orodha Fupi', 'Shortlist')}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={appActionBusy}
-                    onClick={() => handleOpenInterviewModal(viewingApplication)}
-                    className="px-3.5 py-2 rounded-lg bg-[#071942] hover:bg-[#0d2763] text-amber-300 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Calendar className="w-3.5 h-3.5" />
-                    <span>{t('Muite Usaili (Tuma Wito)', 'Call for Interview')}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={appActionBusy}
-                    onClick={() => openContractFromApplication(viewingApplication)}
-                    className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <FileCheck2 className="w-3.5 h-3.5" />
-                    <span>{t('Ajiri & Tengeneza Mkataba', 'Hire & Create Contract')}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={appActionBusy}
-                    onClick={() => {
-                      setRejectModalApp(viewingApplication);
-                      setRejectReasonInput(viewingApplication.rejectionReason || '');
-                      setRejectSendPoliteNotice(false);
-                    }}
-                    className="px-3 py-2 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <UserX className="w-3.5 h-3.5" />
-                    <span>{t('Kataa', 'Reject')}</span>
-                  </button>
+                          if (saved) {
+                            setNotice({
+                              type: 'ok',
+                              text: t('Maoni yamehifadhiwa.', 'Notes saved.'),
+                            });
+                          }
+                        }}
+                        className="px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>{t('Hifadhi Maoni', 'Save Notes')}</span>
+                      </button>
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={appOwnerNoteDraft}
+                      onChange={(e) => setAppOwnerNoteDraft(e.target.value)}
+                      placeholder={t(
+                        'Mfano: Nimeongea na mdhamini amethibitisha anamfahamu vizuri...',
+                        'e.g. Verified with guarantor, strong printing experience...'
+                      )}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                    />
+                  </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => void handleDeleteJobApplication(viewingApplication)}
-                  className="px-3 py-2 rounded-lg border border-slate-200 hover:bg-rose-50 text-slate-600 hover:text-rose-700 font-semibold inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>{t('Futa Ombi', 'Delete')}</span>
-                </button>
+                {/* Pinned Decision Footer */}
+                <div className="bg-white border-t border-slate-200 px-5 py-3.5 flex flex-wrap items-center justify-between gap-2.5 shrink-0 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={appActionBusy}
+                      onClick={() =>
+                        void patchJobApplication(viewingApplication.id, {
+                          status: 'SHORTLISTED',
+                        }).then((saved) => {
+                          if (saved) {
+                            setNotice({
+                              type: 'ok',
+                              text: t(
+                                `${saved.fullName} amewekwa kwenye Orodha Fupi (Shortlist).`,
+                                `${saved.fullName} shortlisted.`
+                              ),
+                            });
+                          }
+                        })
+                      }
+                      className="px-3 py-2 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>{t('Weka Orodha Fupi', 'Shortlist')}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={appActionBusy}
+                      onClick={() => handleOpenInterviewModal(viewingApplication)}
+                      className="px-3.5 py-2 rounded-lg bg-[#071942] hover:bg-[#0d2763] text-amber-300 font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Calendar className="w-3.5 h-3.5" />
+                      <span>{t('Muite Usaili (Tuma Wito)', 'Call for Interview')}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={appActionBusy}
+                      onClick={() => openContractFromApplication(viewingApplication)}
+                      className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <FileCheck2 className="w-3.5 h-3.5" />
+                      <span>{t('Ajiri & Tengeneza Mkataba', 'Hire & Create Contract')}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={appActionBusy}
+                      onClick={() => {
+                        setRejectModalApp(viewingApplication);
+                        setRejectReasonInput(viewingApplication.rejectionReason || '');
+                        setRejectSendPoliteNotice(false);
+                      }}
+                      className="px-3 py-2 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <UserX className="w-3.5 h-3.5" />
+                      <span>{t('Kataa', 'Reject')}</span>
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteJobApplication(viewingApplication)}
+                    className="px-3 py-2 rounded-lg border border-slate-200 hover:bg-rose-50 text-slate-600 hover:text-rose-700 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{t('Futa Ombi', 'Delete')}</span>
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          );
+        })()}
 
       {/* MODAL 7: INTERVIEW INVITATION DISPATCH */}
       {interviewModalApp && (

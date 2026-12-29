@@ -145,6 +145,13 @@ export type JobApplicationStatus =
   | 'HIRED'
   | 'REJECTED';
 
+export interface JobScreeningAnswer {
+  questionId: string;
+  questionSw: string;
+  questionEn: string;
+  answer: string;
+}
+
 export interface JobApplicationRecord {
   id: string;
   referenceCode: string;
@@ -162,6 +169,11 @@ export interface JobApplicationRecord {
   skillsSummary: string;
   experienceSummary: string;
   motivationNote: string;
+  poBoxAddressed?: string;
+  applicationLetterSubject?: string;
+  applicationLetterBody?: string;
+  screeningSector?: string;
+  screeningAnswers?: JobScreeningAnswer[];
   idType: ApplicantIdType;
   idNumber: string;
   applicantPhotoDataUrl: string;

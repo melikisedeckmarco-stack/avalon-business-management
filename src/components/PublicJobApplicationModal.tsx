@@ -6,16 +6,26 @@ import {
   CheckCircle2,
   Copy,
   FileBadge2,
+  FileText,
+  HelpCircle,
   Loader2,
   MapPin,
   Phone,
   Search,
   ShieldCheck,
+  Sparkles,
   UserCheck,
   X,
 } from 'lucide-react';
 import type { ApplicantIdType, JobApplicationStatus } from '../contractTypes';
 import { useLanguage } from '../i18n';
+import {
+  AVALON_TEMP_PO_BOX,
+  AVALON_TEMP_SLP,
+  buildStarterApplicationLetter,
+  getScreeningQuestionsForPosition,
+  SCREENING_SECTOR_LABELS,
+} from '../utils/jobScreening';
 
 export interface PublicJobBranchOption {
   label: string;
@@ -154,6 +164,8 @@ export const PublicJobApplicationModal: React.FC<PublicJobApplicationModalProps>
   const [skillsSummary, setSkillsSummary] = useState('');
   const [experienceSummary, setExperienceSummary] = useState('');
   const [motivationNote, setMotivationNote] = useState('');
+  const [applicationLetterBody, setApplicationLetterBody] = useState('');
+  const [screeningAnswerMap, setScreeningAnswerMap] = useState<Record<string, string>>({});
 
   const [idType, setIdType] = useState<ApplicantIdType>('NIDA');
   const [idNumber, setIdNumber] = useState('');
@@ -230,6 +242,37 @@ export const PublicJobApplicationModal: React.FC<PublicJobApplicationModalProps>
     return merged;
   }, [branchSuggestions]);
 
+  const screeningBundle = useMemo(
+    () => getScreeningQuestionsForPosition(positionApplied),
+    [positionApplied]
+  );
+
+  const answeredScreeningCount = useMemo(
+    () =>
+      screeningBundle.questions.filter(
+        (q) => (screeningAnswerMap[q.id] || '').trim().length >= 8
+      ).length,
+    [screeningAnswerMap, screeningBundle.questions]
+  );
+
+  const todayDisplay = useMemo(
+    () =>
+      new Date().toLocaleDateString(lang === 'sw' ? 'sw-TZ' : 'en-GB', {
+        day: '2-digit',
+        month: 'long',
+        year: 'numeric',
+      }),
+    [lang]
+  );
+
+  const letterSubjectText = useMemo(
+    () =>
+      lang === 'sw'
+        ? `YAH: MAOMBI YA KAZI YA ${(positionApplied || '...').toUpperCase()}`
+        : `REF: APPLICATION FOR ${(positionApplied || '...').toUpperCase()} POSITION`,
+    [lang, positionApplied]
+  );
+
   if (!isOpen) return null;
 
   const handleToggleSkillSuggestion = (skillLabel: string) => {
@@ -290,6 +333,35 @@ export const PublicJobApplicationModal: React.FC<PublicJobApplicationModalProps>
       return;
     }
 
+    if (applicationLetterBody.trim().length < 40) {
+      setErrorMsg(
+        t(
+          'Tafadhali andika barua yako ya maombi ya kazi (kwenda S.L.P. 0) angalau mistari michache.',
+          'Please write your formal application letter (at least 40 characters).'
+        )
+      );
+      return;
+    }
+
+    const formattedScreeningAnswers = screeningBundle.questions
+      .map((q) => ({
+        questionId: q.id,
+        questionSw: q.promptSw,
+        questionEn: q.promptEn,
+        answer: (screeningAnswerMap[q.id] || '').trim(),
+      }))
+      .filter((item) => item.answer.length > 0);
+
+    if (formattedScreeningAnswers.length < screeningBundle.questions.length) {
+      setErrorMsg(
+        t(
+          `Tafadhali jibu maswali yote ${screeningBundle.questions.length} ya uelewa wa biashara kabla ya kutuma.`,
+          `Please answer all ${screeningBundle.questions.length} business understanding questions before submitting.`
+        )
+      );
+      return;
+    }
+
     setSubmitting(true);
     try {
       const res = await fetch('/api/public/job-applications', {
@@ -310,6 +382,11 @@ export const PublicJobApplicationModal: React.FC<PublicJobApplicationModalProps>
           skillsSummary,
           experienceSummary,
           motivationNote,
+          poBoxAddressed: AVALON_TEMP_PO_BOX,
+          applicationLetterSubject: letterSubjectText,
+          applicationLetterBody,
+          screeningSector: screeningBundle.sector,
+          screeningAnswers: formattedScreeningAnswers,
           idType,
           idNumber,
           applicantPhotoDataUrl,
@@ -434,6 +511,8 @@ export const PublicJobApplicationModal: React.FC<PublicJobApplicationModalProps>
     setSkillsSummary('');
     setExperienceSummary('');
     setMotivationNote('');
+    setApplicationLetterBody('');
+    setScreeningAnswerMap({});
     setDeclarationAccepted(false);
     setErrorMsg(null);
   };
@@ -901,11 +980,163 @@ export const PublicJobApplicationModal: React.FC<PublicJobApplicationModalProps>
                 </div>
               </div>
 
-              {/* Section 4: Kitambulisho Rasmi & Picha */}
+              {/* Section 4: Barua Rasmi ya Maombi (P.O. Box 0) */}
+              <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-display font-bold text-sm text-[#071942]">
+                    <FileText className="w-4 h-4 text-amber-600" />
+                    <span>
+                      {t(
+                        `4. Barua Rasmi ya Maombi ya Kazi (${AVALON_TEMP_SLP})`,
+                        `4. Formal Application Letter (${AVALON_TEMP_PO_BOX})`
+                      )}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setApplicationLetterBody(
+                        buildStarterApplicationLetter({
+                          positionApplied,
+                          preferredLocation,
+                          fullName,
+                          educationLevel,
+                          skillsSummary,
+                          experienceSummary,
+                          lang,
+                        })
+                      )
+                    }
+                    className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[#071942] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-amber-700" />
+                    <span>{t('Jaza Kiolezo cha Kuanzia', 'Insert Starter Template')}</span>
+                  </button>
+                </div>
+
+                {/* Live Tanzanian Letterhead Preview */}
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-[11px] text-slate-700 space-y-2 leading-relaxed">
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                    <div>
+                      <div className="font-bold text-[#071942] uppercase">
+                        {t('KWA (MWAJIRI):', 'TO (EMPLOYER):')}
+                      </div>
+                      <div className="font-semibold text-slate-900">
+                        Mkurugenzi / Mmiliki
+                      </div>
+                      <div className="font-extrabold text-[#071942]">
+                        AVALON INVESTMENT
+                      </div>
+                      <div className="font-mono font-bold text-amber-800">
+                        {AVALON_TEMP_SLP} ({AVALON_TEMP_PO_BOX})
+                      </div>
+                      <div className="text-slate-500">
+                        {preferredLocation || 'Tanzania'}
+                      </div>
+                    </div>
+                    <div className="sm:text-right text-slate-600">
+                      <div className="font-semibold text-slate-900">
+                        {fullName || t('[Jina Lako]', '[Your Name]')}
+                      </div>
+                      <div>
+                        {[wardStreet, regionDistrict].filter(Boolean).join(', ') ||
+                          t('[Anwani Yako]', '[Your Address]')}
+                      </div>
+                      <div className="font-mono">{phone || t('[Simu Yako]', '[Phone]')}</div>
+                      <div className="text-slate-500 mt-0.5">{todayDisplay}</div>
+                    </div>
+                  </div>
+                  <div className="pt-2 border-t border-slate-200 font-bold text-[#071942] underline underline-offset-2">
+                    {letterSubjectText}
+                  </div>
+                  <div className="text-[10.5px] text-slate-500">
+                    {t(
+                      'Kumbuka: Sanduku la posta linatumia P.O. Box 0 kwa muda hadi usajili rasmi utakapokamilika.',
+                      'Note: P.O. Box 0 is used temporarily pending official postal registration.'
+                    )}
+                  </div>
+                </div>
+
+                <label className="space-y-1 block">
+                  <span className="font-semibold text-slate-700">
+                    {t(
+                      'Andika Mwili wa Barua Yako Hapa * (Eleza kwa nini unafaa na uwezo wako)',
+                      'Write Your Letter Body Here *'
+                    )}
+                  </span>
+                  <textarea
+                    required
+                    rows={7}
+                    value={applicationLetterBody}
+                    onChange={(e) => setApplicationLetterBody(e.target.value)}
+                    placeholder={t(
+                      'Ndugu Mkurugenzi / Mmiliki,\n\nKwa heshima naomba nafasi ya kazi ya... Nina uzoefu / ujuzi wa... Niko tayari kutii masharti na kutunza mali za kampuni...\n\nWako mtiifu,\nJina Lako',
+                      'Dear Owner / Management,\n\nI am writing to apply for...\n\nYours sincerely,\nYour Name'
+                    )}
+                    className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-slate-900 leading-relaxed"
+                  />
+                  <div className="text-right text-[11px] text-slate-500 tabular-nums">
+                    {applicationLetterBody.trim().length} {t('herufi', 'chars')}
+                  </div>
+                </label>
+              </div>
+
+              {/* Section 5: Maswali ya Udadisi (Business Understanding Screening) */}
+              <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-4 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-display font-bold text-sm text-[#071942]">
+                    <HelpCircle className="w-4 h-4 text-blue-700" />
+                    <span>
+                      {t(
+                        `5. Maswali ya Uelewa wa Biashara — ${SCREENING_SECTOR_LABELS[screeningBundle.sector].sw}`,
+                        `5. Business Screening Questions — ${SCREENING_SECTOR_LABELS[screeningBundle.sector].en}`
+                      )}
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-bold text-blue-800 tabular-nums">
+                    {answeredScreeningCount}/{screeningBundle.questions.length}{' '}
+                    {t('yamejibiwa', 'answered')}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  {t(
+                    'Maswali haya yamebadilika kulingana na nafasi uliyochagua. Jibu kwa maneno yako na ukweli — mfumo utaandaa CV/Wasifu wako moja kwa moja kwa Mmiliki.',
+                    'These questions adapt to your selected role. Answer honestly in your own words — the system auto-generates your CV for the Owner.'
+                  )}
+                </p>
+
+                <div className="space-y-3">
+                  {screeningBundle.questions.map((q, idx) => (
+                    <label
+                      key={q.id}
+                      className="block rounded-lg border border-slate-200 bg-white p-3 space-y-1.5"
+                    >
+                      <span className="font-semibold text-slate-900 leading-snug block">
+                        {idx + 1}. {lang === 'sw' ? q.promptSw : q.promptEn} *
+                      </span>
+                      <textarea
+                        required
+                        rows={2}
+                        value={screeningAnswerMap[q.id] || ''}
+                        onChange={(e) =>
+                          setScreeningAnswerMap((prev) => ({
+                            ...prev,
+                            [q.id]: e.target.value,
+                          }))
+                        }
+                        placeholder={lang === 'sw' ? q.placeholderSw : q.placeholderEn}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 text-xs"
+                      />
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              {/* Section 6: Kitambulisho Rasmi & Picha */}
               <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
                 <div className="flex items-center gap-2 font-display font-bold text-sm text-[#071942]">
                   <FileBadge2 className="w-4 h-4 text-amber-600" />
-                  <span>{t('4. Kitambulisho Rasmi & Picha Yako', '4. Official ID Document & Photos')}</span>
+                  <span>{t('6. Kitambulisho Rasmi & Picha Yako', '6. Official ID Document & Photos')}</span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1035,7 +1266,7 @@ export const PublicJobApplicationModal: React.FC<PublicJobApplicationModalProps>
               <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-4 space-y-3">
                 <div className="flex items-center gap-2 font-display font-bold text-sm text-[#071942]">
                   <Phone className="w-4 h-4 text-amber-600" />
-                  <span>{t('5. Taarifa za Mdhamini (Guarantor / Referee — Lazima)', '5. Guarantor / Referee Details (Mandatory)')}</span>
+                  <span>{t('7. Taarifa za Mdhamini (Guarantor / Referee — Lazima)', '7. Guarantor / Referee Details (Mandatory)')}</span>
                 </div>
                 <p className="text-[11px] text-slate-600">
                   {t(

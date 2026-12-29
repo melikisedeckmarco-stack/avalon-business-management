@@ -33,7 +33,13 @@ import type {
   EmploymentContractType,
   JobApplicationRecord,
   JobApplicationStatus,
+  JobScreeningAnswer,
 } from '../contractTypes.ts';
+import {
+  AVALON_TEMP_PO_BOX,
+  detectScreeningSector,
+  getScreeningQuestionsForPosition,
+} from '../utils/jobScreening.ts';
 import type { UserAccount } from '../types.ts';
 import { resolveClientIp } from './authSecurity.ts';
 
@@ -270,6 +276,31 @@ export function registerEmploymentContractsRoutes(
     const skillsSummary = sanitizeText(body.skillsSummary, 1000);
     const experienceSummary = sanitizeText(body.experienceSummary, 1000);
     const motivationNote = sanitizeText(body.motivationNote, 800);
+    const applicationLetterSubject =
+      sanitizeText(body.applicationLetterSubject, 180) ||
+      `YAH: MAOMBI YA KAZI YA ${positionApplied.toUpperCase()}`;
+    const applicationLetterBody = sanitizeText(body.applicationLetterBody, 4500);
+    const screeningSector = detectScreeningSector(positionApplied);
+    const expectedQuestions = getScreeningQuestionsForPosition(positionApplied).questions;
+
+    const rawAnswers = Array.isArray(body.screeningAnswers) ? body.screeningAnswers : [];
+    const screeningAnswers: JobScreeningAnswer[] = [];
+    for (let i = 0; i < Math.min(rawAnswers.length, 8); i += 1) {
+      const item = rawAnswers[i] as Record<string, unknown> | undefined;
+      if (!item || typeof item !== 'object') continue;
+      const qId = sanitizeText(item.questionId, 60);
+      const ans = sanitizeText(item.answer, 1200);
+      const def = expectedQuestions.find((q) => q.id === qId);
+      const qSw = def ? def.promptSw : sanitizeText(item.questionSw, 400);
+      const qEn = def ? def.promptEn : sanitizeText(item.questionEn, 400) || qSw;
+      if (!qSw || !ans) continue;
+      screeningAnswers.push({
+        questionId: qId || `q-${i + 1}`,
+        questionSw: qSw,
+        questionEn: qEn,
+        answer: ans,
+      });
+    }
 
     const idType = sanitizeApplicantIdType(body.idType);
     const idNumber = sanitizeText(body.idNumber, 60).toUpperCase();
@@ -304,6 +335,18 @@ export function registerEmploymentContractsRoutes(
     }
     if (skillsSummary.length < 4) {
       res.status(400).json({ error: 'Eleza ujuzi wako au kazi unazoweza kufanya.' });
+      return;
+    }
+    if (applicationLetterBody.length < 40) {
+      res.status(400).json({
+        error: 'Tafadhali andika barua ya maombi ya kazi (angalau maneno machache/herufi 40) ikienda S.L.P. 0.',
+      });
+      return;
+    }
+    if (screeningAnswers.length < 2) {
+      res.status(400).json({
+        error: 'Tafadhali jibu maswali ya udadisi kuhusu uelewa wa biashara unayoomba.',
+      });
       return;
     }
     if (!idType || idNumber.length < 5) {
@@ -391,6 +434,11 @@ export function registerEmploymentContractsRoutes(
       skillsSummary,
       experienceSummary,
       motivationNote,
+      poBoxAddressed: AVALON_TEMP_PO_BOX,
+      applicationLetterSubject,
+      applicationLetterBody,
+      screeningSector,
+      screeningAnswers,
       idType,
       idNumber,
       applicantPhotoDataUrl,
