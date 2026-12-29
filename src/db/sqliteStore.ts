@@ -2743,6 +2743,87 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied039 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('039_avalon_pay_otc_transfers');
+  if (!applied039) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      const agentCols = db
+        .prepare(`PRAGMA table_info(avalon_pay_agents)`)
+        .all() as Array<{ name: string }>;
+      if (!agentCols.some((c) => c.name === 'commission_earned_tzs')) {
+        db.exec(
+          `ALTER TABLE avalon_pay_agents ADD COLUMN commission_earned_tzs INTEGER NOT NULL DEFAULT 0;`
+        );
+      }
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS avalon_pay_otc_transfers (
+          id TEXT PRIMARY KEY,
+          ref_code TEXT UNIQUE NOT NULL,
+          sender_agent_id TEXT NOT NULL,
+          sender_agent_code TEXT NOT NULL,
+          sender_business_name TEXT NOT NULL,
+          sender_name TEXT NOT NULL,
+          sender_phone TEXT NOT NULL,
+          receiver_name TEXT NOT NULL,
+          receiver_phone TEXT NOT NULL,
+          receiver_id_number TEXT NOT NULL,
+          amount_tzs INTEGER NOT NULL,
+          fee_tzs INTEGER NOT NULL,
+          sender_debit_tzs INTEGER NOT NULL,
+          sender_commission_tzs INTEGER NOT NULL,
+          receiver_commission_tzs INTEGER NOT NULL,
+          hq_fee_tzs INTEGER NOT NULL,
+          secret_pin_salt TEXT NOT NULL,
+          secret_pin_hash TEXT NOT NULL,
+          pin_attempts INTEGER NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          is_trial INTEGER NOT NULL DEFAULT 1,
+          receiving_agent_id TEXT,
+          receiving_agent_code TEXT,
+          receiving_business_name TEXT,
+          face_verified INTEGER NOT NULL DEFAULT 0,
+          paid_out_at TEXT,
+          cancelled_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_avalon_pay_otc_created
+          ON avalon_pay_otc_transfers(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_avalon_pay_otc_sender
+          ON avalon_pay_otc_transfers(sender_agent_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_avalon_pay_otc_receiver
+          ON avalon_pay_otc_transfers(receiving_agent_id, paid_out_at DESC);
+        CREATE TABLE IF NOT EXISTS avalon_pay_float_ledger (
+          id TEXT PRIMARY KEY,
+          agent_id TEXT NOT NULL,
+          agent_code TEXT NOT NULL,
+          ref_code TEXT NOT NULL,
+          entry_type TEXT NOT NULL,
+          delta_tzs INTEGER NOT NULL,
+          before_tzs INTEGER NOT NULL,
+          after_tzs INTEGER NOT NULL,
+          summary TEXT NOT NULL,
+          actor TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_avalon_pay_float_ledger_agent
+          ON avalon_pay_float_ledger(agent_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_avalon_pay_float_ledger_created
+          ON avalon_pay_float_ledger(created_at DESC);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('039_avalon_pay_otc_transfers', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -15960,6 +16041,7 @@ export interface AvalonPayAgentRecord {
   guarantorName: string;
   guarantorPhone: string;
   floatBalanceTzs: number;
+  commissionEarnedTzs: number;
   dailyLimitTzs: number;
   status: AvalonPayAgentStatus;
   createdBy: string;
@@ -15990,6 +16072,7 @@ function mapAvalonPayAgentRow(r: Record<string, unknown>): AvalonPayAgentRecord 
     guarantorName: String(r.guarantor_name || ''),
     guarantorPhone: String(r.guarantor_phone || ''),
     floatBalanceTzs: Number(r.float_balance_tzs || 0),
+    commissionEarnedTzs: Number(r.commission_earned_tzs || 0),
     dailyLimitTzs: Number(r.daily_limit_tzs || 5_000_000),
     status: r.status === 'ACTIVE' || r.status === 'FROZEN' ? r.status : 'TRIAL',
     createdBy: String(r.created_by || 'OWNER'),
@@ -16041,7 +16124,7 @@ export function listAvalonPayAgents(): AvalonPayAgentRecord[] {
     .prepare(
       `SELECT id, agent_code, till_number, business_name, owner_name, phone, nida_number,
               region, district_area, guarantor_name, guarantor_phone,
-              float_balance_tzs, daily_limit_tzs, status, created_by, created_at, updated_at
+              float_balance_tzs, commission_earned_tzs, daily_limit_tzs, status, created_by, created_at, updated_at
        FROM avalon_pay_agents ORDER BY created_at DESC LIMIT 200`
     )
     .all() as Array<Record<string, unknown>>;
@@ -16098,7 +16181,7 @@ export function findAvalonPayAgentById(id: string): AvalonPayAgentRecord | null 
     .prepare(
       `SELECT id, agent_code, till_number, business_name, owner_name, phone, nida_number,
               region, district_area, guarantor_name, guarantor_phone,
-              float_balance_tzs, daily_limit_tzs, status, created_by, created_at, updated_at
+              float_balance_tzs, commission_earned_tzs, daily_limit_tzs, status, created_by, created_at, updated_at
        FROM avalon_pay_agents WHERE id = ? LIMIT 1`
     )
     .get(id) as Record<string, unknown> | undefined;
@@ -16113,7 +16196,7 @@ export function findAvalonPayAgentByPhone(
     .prepare(
       `SELECT id, agent_code, till_number, business_name, owner_name, phone, nida_number,
               region, district_area, guarantor_name, guarantor_phone,
-              float_balance_tzs, daily_limit_tzs, status, created_by, created_at, updated_at
+              float_balance_tzs, commission_earned_tzs, daily_limit_tzs, status, created_by, created_at, updated_at
        FROM avalon_pay_agents WHERE phone = ? LIMIT 1`
     )
     .get(normalizedPhone) as Record<string, unknown> | undefined;
@@ -16145,8 +16228,8 @@ export function createAvalonPayAgent(input: {
     `INSERT INTO avalon_pay_agents (
        id, agent_code, till_number, business_name, owner_name, phone, nida_number,
        region, district_area, guarantor_name, guarantor_phone,
-       pin_salt, pin_hash, float_balance_tzs, daily_limit_tzs, status, created_by, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`
+       pin_salt, pin_hash, float_balance_tzs, commission_earned_tzs, daily_limit_tzs, status, created_by, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`
   ).run(
     id,
     agentCode,
@@ -16245,7 +16328,7 @@ function findAvalonPayAgentAuthRowByIdentifier(
   if (!trimmed) return undefined;
   const cols = `id, agent_code, till_number, business_name, owner_name, phone, nida_number,
                 region, district_area, guarantor_name, guarantor_phone,
-                pin_salt, pin_hash, float_balance_tzs, daily_limit_tzs, status, created_by, created_at, updated_at`;
+                pin_salt, pin_hash, float_balance_tzs, commission_earned_tzs, daily_limit_tzs, status, created_by, created_at, updated_at`;
   if (trimmed.toUpperCase().startsWith('AV-AG-')) {
     return db
       .prepare(`SELECT ${cols} FROM avalon_pay_agents WHERE UPPER(agent_code) = UPPER(?) LIMIT 1`)
@@ -16370,7 +16453,7 @@ export function getAvalonPaySessionAgent(rawToken: string): {
     .prepare(
       `SELECT a.id, a.agent_code, a.till_number, a.business_name, a.owner_name, a.phone, a.nida_number,
               a.region, a.district_area, a.guarantor_name, a.guarantor_phone,
-              a.float_balance_tzs, a.daily_limit_tzs, a.status, a.created_by, a.created_at, a.updated_at,
+              a.float_balance_tzs, a.commission_earned_tzs, a.daily_limit_tzs, a.status, a.created_by, a.created_at, a.updated_at,
               s.expires_at, g.last_login_at
        FROM avalon_pay_agent_sessions s
        INNER JOIN avalon_pay_agents a ON a.id = s.agent_id
@@ -16432,6 +16515,729 @@ export function verifyAndChangeAvalonPayAgentPin(
   ).run(newSalt, newHash, nowIso, agentId);
   return { ok: true, agent: findAvalonPayAgentById(agentId)! };
 }
+
+export type AvalonPayOtcStatus = 'PENDING' | 'PAID_OUT' | 'LOCKED' | 'CANCELLED';
+
+export interface AvalonPayOtcTransferRecord {
+  id: string;
+  refCode: string;
+  senderAgentId: string;
+  senderAgentCode: string;
+  senderBusinessName: string;
+  senderName: string;
+  senderPhone: string;
+  receiverName: string;
+  receiverPhone: string;
+  receiverIdNumber: string;
+  amountTzs: number;
+  feeTzs: number;
+  senderDebitTzs: number;
+  senderCommissionTzs: number;
+  receiverCommissionTzs: number;
+  hqFeeTzs: number;
+  pinAttempts: number;
+  status: AvalonPayOtcStatus;
+  isTrial: boolean;
+  receivingAgentId: string | null;
+  receivingAgentCode: string | null;
+  receivingBusinessName: string | null;
+  faceVerified: boolean;
+  paidOutAt: string | null;
+  cancelledAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AvalonPayFloatLedgerEntry {
+  id: string;
+  agentId: string;
+  agentCode: string;
+  refCode: string;
+  entryType: string;
+  deltaTzs: number;
+  beforeTzs: number;
+  afterTzs: number;
+  summary: string;
+  actor: string;
+  createdAt: string;
+}
+
+export function computeAvalonPayOtcFee(amountTzs: number): {
+  feeTzs: number;
+  senderCommissionTzs: number;
+  receiverCommissionTzs: number;
+  hqFeeTzs: number;
+} {
+  const safe = Math.max(0, Math.round(amountTzs));
+  const feeTzs = safe < 100_000 ? 1_000 : safe < 1_000_000 ? 2_000 : 5_000;
+  const senderCommissionTzs = Math.round(feeTzs * 0.35);
+  const receiverCommissionTzs = Math.round(feeTzs * 0.35);
+  const hqFeeTzs = feeTzs - senderCommissionTzs - receiverCommissionTzs;
+  return { feeTzs, senderCommissionTzs, receiverCommissionTzs, hqFeeTzs };
+}
+
+function mapOtcTransferRow(r: Record<string, unknown>): AvalonPayOtcTransferRecord {
+  const st = String(r.status || 'PENDING');
+  return {
+    id: String(r.id),
+    refCode: String(r.ref_code),
+    senderAgentId: String(r.sender_agent_id),
+    senderAgentCode: String(r.sender_agent_code),
+    senderBusinessName: String(r.sender_business_name),
+    senderName: String(r.sender_name),
+    senderPhone: String(r.sender_phone),
+    receiverName: String(r.receiver_name),
+    receiverPhone: String(r.receiver_phone),
+    receiverIdNumber: String(r.receiver_id_number || ''),
+    amountTzs: Number(r.amount_tzs || 0),
+    feeTzs: Number(r.fee_tzs || 0),
+    senderDebitTzs: Number(r.sender_debit_tzs || 0),
+    senderCommissionTzs: Number(r.sender_commission_tzs || 0),
+    receiverCommissionTzs: Number(r.receiver_commission_tzs || 0),
+    hqFeeTzs: Number(r.hq_fee_tzs || 0),
+    pinAttempts: Number(r.pin_attempts || 0),
+    status:
+      st === 'PAID_OUT' || st === 'LOCKED' || st === 'CANCELLED' ? st : 'PENDING',
+    isTrial: Number(r.is_trial || 0) === 1,
+    receivingAgentId: r.receiving_agent_id ? String(r.receiving_agent_id) : null,
+    receivingAgentCode: r.receiving_agent_code ? String(r.receiving_agent_code) : null,
+    receivingBusinessName: r.receiving_business_name
+      ? String(r.receiving_business_name)
+      : null,
+    faceVerified: Number(r.face_verified || 0) === 1,
+    paidOutAt: r.paid_out_at ? String(r.paid_out_at) : null,
+    cancelledAt: r.cancelled_at ? String(r.cancelled_at) : null,
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+function mapFloatLedgerRow(r: Record<string, unknown>): AvalonPayFloatLedgerEntry {
+  return {
+    id: String(r.id),
+    agentId: String(r.agent_id),
+    agentCode: String(r.agent_code),
+    refCode: String(r.ref_code),
+    entryType: String(r.entry_type),
+    deltaTzs: Number(r.delta_tzs || 0),
+    beforeTzs: Number(r.before_tzs || 0),
+    afterTzs: Number(r.after_tzs || 0),
+    summary: String(r.summary),
+    actor: String(r.actor),
+    createdAt: String(r.created_at),
+  };
+}
+
+function normalizeIdCompare(raw: string): string {
+  return String(raw || '').replace(/[\s-]/g, '').toUpperCase();
+}
+
+function maskPhoneValue(raw: string): string {
+  const clean = String(raw || '').trim();
+  if (clean.length <= 5) return '***';
+  return `${clean.slice(0, 3)}***${clean.slice(-3)}`;
+}
+
+function generateUniqueOtcRefCode(): string {
+  const db = ensureDb();
+  const yr = new Date().getFullYear();
+  for (let i = 0; i < 20; i++) {
+    const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+    const candidate = `AV-TX-${yr}-${suffix}`;
+    const exists = db
+      .prepare(`SELECT 1 FROM avalon_pay_otc_transfers WHERE ref_code = ? LIMIT 1`)
+      .get(candidate);
+    if (!exists) return candidate;
+  }
+  return `AV-TX-${yr}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+}
+
+export function adjustAvalonPayAgentFloat(input: {
+  agentId: string;
+  deltaTzs: number;
+  summary: string;
+  actor: string;
+}):
+  | { ok: true; agent: AvalonPayAgentRecord; entry: AvalonPayFloatLedgerEntry }
+  | { ok: false; code: 'NOT_FOUND' | 'INSUFFICIENT_FLOAT' | 'INVALID_AMOUNT' } {
+  const db = ensureDb();
+  const delta = Math.round(input.deltaTzs);
+  if (!Number.isFinite(delta) || delta === 0) {
+    return { ok: false, code: 'INVALID_AMOUNT' };
+  }
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const row = db
+      .prepare(
+        `SELECT id, agent_code, float_balance_tzs FROM avalon_pay_agents WHERE id = ? LIMIT 1`
+      )
+      .get(input.agentId) as
+      | { id: string; agent_code: string; float_balance_tzs: number }
+      | undefined;
+    if (!row) {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'NOT_FOUND' };
+    }
+    const beforeTzs = Number(row.float_balance_tzs || 0);
+    const afterTzs = beforeTzs + delta;
+    if (afterTzs < 0) {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'INSUFFICIENT_FLOAT' };
+    }
+    const nowIso = new Date().toISOString();
+    const refCode = `AV-FL-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const entryId = `avfl-${crypto.randomUUID()}`;
+    const entryType = delta > 0 ? 'OWNER_TOPUP' : 'OWNER_DEDUCT';
+    db.prepare(
+      `UPDATE avalon_pay_agents SET float_balance_tzs = ?, updated_at = ? WHERE id = ?`
+    ).run(afterTzs, nowIso, input.agentId);
+    db.prepare(
+      `INSERT INTO avalon_pay_float_ledger (
+         id, agent_id, agent_code, ref_code, entry_type, delta_tzs, before_tzs, after_tzs, summary, actor, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      entryId,
+      input.agentId,
+      String(row.agent_code),
+      refCode,
+      entryType,
+      delta,
+      beforeTzs,
+      afterTzs,
+      input.summary,
+      input.actor,
+      nowIso
+    );
+    db.exec('COMMIT;');
+    const agent = findAvalonPayAgentById(input.agentId)!;
+    const entry = mapFloatLedgerRow(
+      db
+        .prepare(`SELECT * FROM avalon_pay_float_ledger WHERE id = ?`)
+        .get(entryId) as Record<string, unknown>
+    );
+    return { ok: true, agent, entry };
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+}
+
+export function issueAvalonPayOtcTransfer(input: {
+  senderAgentId: string;
+  senderName: string;
+  senderPhone: string;
+  receiverName: string;
+  receiverPhone: string;
+  receiverIdNumber: string;
+  amountTzs: number;
+  isTrial: boolean;
+}):
+  | {
+      ok: true;
+      transfer: AvalonPayOtcTransferRecord;
+      secretPin: string;
+      senderAgent: AvalonPayAgentRecord;
+    }
+  | { ok: false; code: 'AGENT_NOT_FOUND' | 'AGENT_FROZEN' | 'INSUFFICIENT_FLOAT' | 'DAILY_LIMIT_EXCEEDED' } {
+  const db = ensureDb();
+  const amount = Math.round(input.amountTzs);
+  const { feeTzs, senderCommissionTzs, receiverCommissionTzs, hqFeeTzs } =
+    computeAvalonPayOtcFee(amount);
+  const senderDebitTzs = amount + feeTzs;
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const senderRow = db
+      .prepare(
+        `SELECT id, agent_code, business_name, float_balance_tzs, daily_limit_tzs, status
+         FROM avalon_pay_agents WHERE id = ? LIMIT 1`
+      )
+      .get(input.senderAgentId) as
+      | {
+          id: string;
+          agent_code: string;
+          business_name: string;
+          float_balance_tzs: number;
+          daily_limit_tzs: number;
+          status: string;
+        }
+      | undefined;
+    if (!senderRow) {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'AGENT_NOT_FOUND' };
+    }
+    if (senderRow.status === 'FROZEN') {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'AGENT_FROZEN' };
+    }
+    const beforeTzs = Number(senderRow.float_balance_tzs || 0);
+    if (beforeTzs < senderDebitTzs) {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'INSUFFICIENT_FLOAT' };
+    }
+    if (amount > Number(senderRow.daily_limit_tzs || 5_000_000)) {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'DAILY_LIMIT_EXCEEDED' };
+    }
+
+    const afterTzs = beforeTzs - senderDebitTzs;
+    const nowIso = new Date().toISOString();
+    const id = `avotc-${crypto.randomUUID()}`;
+    const refCode = generateUniqueOtcRefCode();
+    const secretPin = String(crypto.randomInt(100000, 999999));
+    const secretPinSalt = crypto.randomBytes(16).toString('hex');
+    const secretPinHash = crypto.scryptSync(secretPin, secretPinSalt, 32).toString('hex');
+
+    db.prepare(
+      `UPDATE avalon_pay_agents SET float_balance_tzs = ?, updated_at = ? WHERE id = ?`
+    ).run(afterTzs, nowIso, input.senderAgentId);
+
+    db.prepare(
+      `INSERT INTO avalon_pay_otc_transfers (
+         id, ref_code, sender_agent_id, sender_agent_code, sender_business_name,
+         sender_name, sender_phone, receiver_name, receiver_phone, receiver_id_number,
+         amount_tzs, fee_tzs, sender_debit_tzs, sender_commission_tzs, receiver_commission_tzs, hq_fee_tzs,
+         secret_pin_salt, secret_pin_hash, pin_attempts, status, is_trial,
+         face_verified, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'PENDING', ?, 0, ?, ?)`
+    ).run(
+      id,
+      refCode,
+      input.senderAgentId,
+      String(senderRow.agent_code),
+      String(senderRow.business_name),
+      input.senderName,
+      input.senderPhone,
+      input.receiverName,
+      input.receiverPhone,
+      input.receiverIdNumber,
+      amount,
+      feeTzs,
+      senderDebitTzs,
+      senderCommissionTzs,
+      receiverCommissionTzs,
+      hqFeeTzs,
+      secretPinSalt,
+      secretPinHash,
+      input.isTrial ? 1 : 0,
+      nowIso,
+      nowIso
+    );
+
+    db.prepare(
+      `INSERT INTO avalon_pay_float_ledger (
+         id, agent_id, agent_code, ref_code, entry_type, delta_tzs, before_tzs, after_tzs, summary, actor, created_at
+       ) VALUES (?, ?, ?, ?, 'OTC_ISSUE_DEBIT', ?, ?, ?, ?, ?, ?)`
+    ).run(
+      `avfl-${crypto.randomUUID()}`,
+      input.senderAgentId,
+      String(senderRow.agent_code),
+      refCode,
+      -senderDebitTzs,
+      beforeTzs,
+      afterTzs,
+      `Kutoa Secret PIN (${refCode}) kwa ${input.receiverName} -> Escrow (${amount} + ada ${feeTzs})`,
+      `AGENT:${String(senderRow.agent_code)}`,
+      nowIso
+    );
+
+    db.exec('COMMIT;');
+    const transfer = mapOtcTransferRow(
+      db
+        .prepare(`SELECT * FROM avalon_pay_otc_transfers WHERE id = ?`)
+        .get(id) as Record<string, unknown>
+    );
+    const senderAgent = findAvalonPayAgentById(input.senderAgentId)!;
+    return { ok: true, transfer, secretPin, senderAgent };
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+}
+
+export function lookupAvalonPayOtcTransferByRef(refCode: string) {
+  const db = ensureDb();
+  const row = db
+    .prepare(
+      `SELECT id, ref_code, sender_agent_code, sender_business_name, receiver_name, receiver_phone,
+              receiver_id_number, amount_tzs, fee_tzs, receiver_commission_tzs, pin_attempts,
+              status, is_trial, receiving_agent_code, created_at
+       FROM avalon_pay_otc_transfers
+       WHERE UPPER(ref_code) = UPPER(?)
+       LIMIT 1`
+    )
+    .get(refCode.trim()) as Record<string, unknown> | undefined;
+  if (!row) return null;
+  return {
+    refCode: String(row.ref_code),
+    senderAgentCode: String(row.sender_agent_code),
+    senderBusinessName: String(row.sender_business_name),
+    receiverName: String(row.receiver_name),
+    receiverPhoneMasked: maskPhoneValue(String(row.receiver_phone || '')),
+    idRequired: String(row.receiver_id_number || '').trim().length > 0,
+    amountTzs: Number(row.amount_tzs || 0),
+    feeTzs: Number(row.fee_tzs || 0),
+    receiverCommissionTzs: Number(row.receiver_commission_tzs || 0),
+    pinAttempts: Number(row.pin_attempts || 0),
+    status: String(row.status) as AvalonPayOtcStatus,
+    isTrial: Number(row.is_trial || 0) === 1,
+    receivingAgentCode: row.receiving_agent_code ? String(row.receiving_agent_code) : null,
+    createdAt: String(row.created_at),
+  };
+}
+
+export function redeemAvalonPayOtcTransfer(input: {
+  receivingAgentId: string;
+  refCode: string;
+  secretPin: string;
+  receiverIdNumber: string;
+  faceVerified: boolean;
+}):
+  | {
+      ok: true;
+      transfer: AvalonPayOtcTransferRecord;
+      receivingAgent: AvalonPayAgentRecord;
+    }
+  | {
+      ok: false;
+      code:
+        | 'AGENT_FROZEN'
+        | 'NOT_FOUND'
+        | 'NOT_PENDING'
+        | 'LOCKED'
+        | 'FACE_NOT_VERIFIED'
+        | 'ID_MISMATCH'
+        | 'INVALID_PIN';
+      pinAttempts?: number;
+      remainingAttempts?: number;
+    } {
+  const db = ensureDb();
+  if (!input.faceVerified) {
+    return { ok: false, code: 'FACE_NOT_VERIFIED' };
+  }
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const recvRow = db
+      .prepare(
+        `SELECT id, agent_code, business_name, float_balance_tzs, commission_earned_tzs, status
+         FROM avalon_pay_agents WHERE id = ? LIMIT 1`
+      )
+      .get(input.receivingAgentId) as
+      | {
+          id: string;
+          agent_code: string;
+          business_name: string;
+          float_balance_tzs: number;
+          commission_earned_tzs: number;
+          status: string;
+        }
+      | undefined;
+    if (!recvRow || recvRow.status === 'FROZEN') {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'AGENT_FROZEN' };
+    }
+
+    const trRow = db
+      .prepare(
+        `SELECT * FROM avalon_pay_otc_transfers WHERE UPPER(ref_code) = UPPER(?) LIMIT 1`
+      )
+      .get(input.refCode.trim()) as Record<string, unknown> | undefined;
+    if (!trRow) {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'NOT_FOUND' };
+    }
+
+    const status = String(trRow.status);
+    if (status === 'LOCKED') {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'LOCKED' };
+    }
+    if (status !== 'PENDING') {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'NOT_PENDING' };
+    }
+
+    const storedId = normalizeIdCompare(String(trRow.receiver_id_number || ''));
+    if (storedId) {
+      const providedId = normalizeIdCompare(input.receiverIdNumber);
+      if (!providedId || providedId !== storedId) {
+        db.exec('ROLLBACK;');
+        return { ok: false, code: 'ID_MISMATCH' };
+      }
+    }
+
+    const pinOk = verifyScryptPin(
+      input.secretPin.trim(),
+      String(trRow.secret_pin_salt),
+      String(trRow.secret_pin_hash)
+    );
+    const nowIso = new Date().toISOString();
+    if (!pinOk) {
+      const nextAttempts = Number(trRow.pin_attempts || 0) + 1;
+      const locked = nextAttempts >= 3;
+      db.prepare(
+        `UPDATE avalon_pay_otc_transfers
+         SET pin_attempts = ?, status = ?, updated_at = ?
+         WHERE id = ?`
+      ).run(nextAttempts, locked ? 'LOCKED' : 'PENDING', nowIso, String(trRow.id));
+      db.exec('COMMIT;');
+      if (locked) {
+        return { ok: false, code: 'LOCKED', pinAttempts: nextAttempts, remainingAttempts: 0 };
+      }
+      return {
+        ok: false,
+        code: 'INVALID_PIN',
+        pinAttempts: nextAttempts,
+        remainingAttempts: Math.max(0, 3 - nextAttempts),
+      };
+    }
+
+    const amountTzs = Number(trRow.amount_tzs || 0);
+    const recvComm = Number(trRow.receiver_commission_tzs || 0);
+    const sendComm = Number(trRow.sender_commission_tzs || 0);
+    const senderAgentId = String(trRow.sender_agent_id);
+    const refCode = String(trRow.ref_code);
+
+    const recvBefore = Number(recvRow.float_balance_tzs || 0);
+    const recvAfter = recvBefore + amountTzs;
+
+    db.prepare(
+      `UPDATE avalon_pay_agents
+       SET float_balance_tzs = ?, commission_earned_tzs = commission_earned_tzs + ?, updated_at = ?
+       WHERE id = ?`
+    ).run(recvAfter, recvComm, nowIso, input.receivingAgentId);
+
+    db.prepare(
+      `UPDATE avalon_pay_agents
+       SET commission_earned_tzs = commission_earned_tzs + ?, updated_at = ?
+       WHERE id = ?`
+    ).run(sendComm, nowIso, senderAgentId);
+
+    db.prepare(
+      `UPDATE avalon_pay_otc_transfers
+       SET status = 'PAID_OUT',
+           receiving_agent_id = ?,
+           receiving_agent_code = ?,
+           receiving_business_name = ?,
+           face_verified = 1,
+           paid_out_at = ?,
+           updated_at = ?
+       WHERE id = ?`
+    ).run(
+      input.receivingAgentId,
+      String(recvRow.agent_code),
+      String(recvRow.business_name),
+      nowIso,
+      nowIso,
+      String(trRow.id)
+    );
+
+    db.prepare(
+      `INSERT INTO avalon_pay_float_ledger (
+         id, agent_id, agent_code, ref_code, entry_type, delta_tzs, before_tzs, after_tzs, summary, actor, created_at
+       ) VALUES (?, ?, ?, ?, 'OTC_PAYOUT_CREDIT', ?, ?, ?, ?, ?, ?)`
+    ).run(
+      `avfl-${crypto.randomUUID()}`,
+      input.receivingAgentId,
+      String(recvRow.agent_code),
+      refCode,
+      amountTzs,
+      recvBefore,
+      recvAfter,
+      `Malipo kwa Secret PIN (${refCode}) -> ${String(trRow.receiver_name)} (+float ${amountTzs}, kamisheni +${recvComm})`,
+      `AGENT:${String(recvRow.agent_code)}`,
+      nowIso
+    );
+
+    db.exec('COMMIT;');
+    const transfer = mapOtcTransferRow(
+      db
+        .prepare(`SELECT * FROM avalon_pay_otc_transfers WHERE id = ?`)
+        .get(String(trRow.id)) as Record<string, unknown>
+    );
+    const receivingAgent = findAvalonPayAgentById(input.receivingAgentId)!;
+    return { ok: true, transfer, receivingAgent };
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+}
+
+export function cancelAvalonPayOtcTransfer(input: {
+  id: string;
+  actor: string;
+  restrictToSenderAgentId?: string;
+}):
+  | { ok: true; transfer: AvalonPayOtcTransferRecord }
+  | { ok: false; code: 'NOT_FOUND' | 'FORBIDDEN' | 'CANNOT_CANCEL' } {
+  const db = ensureDb();
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const trRow = db
+      .prepare(`SELECT * FROM avalon_pay_otc_transfers WHERE id = ? LIMIT 1`)
+      .get(input.id) as Record<string, unknown> | undefined;
+    if (!trRow) {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'NOT_FOUND' };
+    }
+    const senderAgentId = String(trRow.sender_agent_id);
+    if (input.restrictToSenderAgentId && senderAgentId !== input.restrictToSenderAgentId) {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'FORBIDDEN' };
+    }
+    const status = String(trRow.status);
+    if (input.restrictToSenderAgentId && status !== 'PENDING') {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'CANNOT_CANCEL' };
+    }
+    if (!input.restrictToSenderAgentId && status !== 'PENDING' && status !== 'LOCKED') {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'CANNOT_CANCEL' };
+    }
+
+    const senderDebitTzs = Number(trRow.sender_debit_tzs || 0);
+    const refCode = String(trRow.ref_code);
+    const nowIso = new Date().toISOString();
+
+    const senderRow = db
+      .prepare(`SELECT agent_code, float_balance_tzs FROM avalon_pay_agents WHERE id = ? LIMIT 1`)
+      .get(senderAgentId) as { agent_code: string; float_balance_tzs: number } | undefined;
+
+    if (senderRow) {
+      const beforeTzs = Number(senderRow.float_balance_tzs || 0);
+      const afterTzs = beforeTzs + senderDebitTzs;
+      db.prepare(
+        `UPDATE avalon_pay_agents SET float_balance_tzs = ?, updated_at = ? WHERE id = ?`
+      ).run(afterTzs, nowIso, senderAgentId);
+      db.prepare(
+        `INSERT INTO avalon_pay_float_ledger (
+           id, agent_id, agent_code, ref_code, entry_type, delta_tzs, before_tzs, after_tzs, summary, actor, created_at
+         ) VALUES (?, ?, ?, ?, 'OTC_REFUND_CREDIT', ?, ?, ?, ?, ?, ?)`
+      ).run(
+        `avfl-${crypto.randomUUID()}`,
+        senderAgentId,
+        String(senderRow.agent_code),
+        refCode,
+        senderDebitTzs,
+        beforeTzs,
+        afterTzs,
+        `Rejesho la float baada ya kughairi muamala ${refCode}`,
+        input.actor,
+        nowIso
+      );
+    }
+
+    db.prepare(
+      `UPDATE avalon_pay_otc_transfers
+       SET status = 'CANCELLED', cancelled_at = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(nowIso, nowIso, input.id);
+
+    db.exec('COMMIT;');
+    const transfer = mapOtcTransferRow(
+      db
+        .prepare(`SELECT * FROM avalon_pay_otc_transfers WHERE id = ?`)
+        .get(input.id) as Record<string, unknown>
+    );
+    return { ok: true, transfer };
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+}
+
+export function unlockAvalonPayOtcTransfer(id: string): AvalonPayOtcTransferRecord | null {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  const res = db
+    .prepare(
+      `UPDATE avalon_pay_otc_transfers
+       SET status = 'PENDING', pin_attempts = 0, updated_at = ?
+       WHERE id = ? AND status = 'LOCKED'`
+    )
+    .run(nowIso, id);
+  if (Number(res.changes || 0) === 0) return null;
+  return mapOtcTransferRow(
+    db
+      .prepare(`SELECT * FROM avalon_pay_otc_transfers WHERE id = ?`)
+      .get(id) as Record<string, unknown>
+  );
+}
+
+export function listAvalonPayOtcTransfersForAgent(
+  agentId: string,
+  limit = 40
+): AvalonPayOtcTransferRecord[] {
+  const db = ensureDb();
+  const safeLimit = Math.min(100, Math.max(1, Math.round(limit)));
+  const rows = db
+    .prepare(
+      `SELECT id, ref_code, sender_agent_id, sender_agent_code, sender_business_name,
+              sender_name, sender_phone, receiver_name, receiver_phone, receiver_id_number,
+              amount_tzs, fee_tzs, sender_debit_tzs, sender_commission_tzs, receiver_commission_tzs, hq_fee_tzs,
+              pin_attempts, status, is_trial, receiving_agent_id, receiving_agent_code, receiving_business_name,
+              face_verified, paid_out_at, cancelled_at, created_at, updated_at
+       FROM avalon_pay_otc_transfers
+       WHERE sender_agent_id = ? OR receiving_agent_id = ?
+       ORDER BY created_at DESC LIMIT ?`
+    )
+    .all(agentId, agentId, safeLimit) as Array<Record<string, unknown>>;
+  // Mask receiver ID numbers for privacy in history lists
+  return rows.map((r) => {
+    const mapped = mapOtcTransferRow(r);
+    return {
+      ...mapped,
+      receiverIdNumber: mapped.receiverIdNumber
+        ? maskNidaLike(mapped.receiverIdNumber)
+        : '',
+    };
+  });
+}
+
+function maskNidaLike(raw: string): string {
+  const clean = raw.trim();
+  if (clean.length <= 6) return '***';
+  return `${clean.slice(0, 4)}****${clean.slice(-3)}`;
+}
+
+export function listAllAvalonPayOtcTransfers(limit = 60): AvalonPayOtcTransferRecord[] {
+  const db = ensureDb();
+  const safeLimit = Math.min(200, Math.max(1, Math.round(limit)));
+  const rows = db
+    .prepare(
+      `SELECT id, ref_code, sender_agent_id, sender_agent_code, sender_business_name,
+              sender_name, sender_phone, receiver_name, receiver_phone, receiver_id_number,
+              amount_tzs, fee_tzs, sender_debit_tzs, sender_commission_tzs, receiver_commission_tzs, hq_fee_tzs,
+              pin_attempts, status, is_trial, receiving_agent_id, receiving_agent_code, receiving_business_name,
+              face_verified, paid_out_at, cancelled_at, created_at, updated_at
+       FROM avalon_pay_otc_transfers
+       ORDER BY created_at DESC LIMIT ?`
+    )
+    .all(safeLimit) as Array<Record<string, unknown>>;
+  return rows.map(mapOtcTransferRow);
+}
+
+export function listAvalonPayFloatLedger(
+  agentId?: string,
+  limit = 40
+): AvalonPayFloatLedgerEntry[] {
+  const db = ensureDb();
+  const safeLimit = Math.min(150, Math.max(1, Math.round(limit)));
+  const rows = (
+    agentId
+      ? db
+          .prepare(
+            `SELECT * FROM avalon_pay_float_ledger WHERE agent_id = ? ORDER BY created_at DESC LIMIT ?`
+          )
+          .all(agentId, safeLimit)
+      : db
+          .prepare(`SELECT * FROM avalon_pay_float_ledger ORDER BY created_at DESC LIMIT ?`)
+          .all(safeLimit)
+  ) as Array<Record<string, unknown>>;
+  return rows.map(mapFloatLedgerRow);
+}
+
 
 
 

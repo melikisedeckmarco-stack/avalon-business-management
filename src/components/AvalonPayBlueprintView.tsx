@@ -28,6 +28,7 @@ import { QrCodeBox } from './QrCodeBox.tsx';
 import {
   OwnerAvalonPayAgentsPanel,
   type OwnerAvalonPayAgent,
+  type OwnerAvalonPayOtcTransfer,
 } from './OwnerAvalonPayAgentsPanel.tsx';
 
 interface SandboxAgent {
@@ -383,6 +384,7 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
   const [regSettings, setRegSettings] = useState<OwnerAvalonPaySettings | null>(null);
   const [realAccounts, setRealAccounts] = useState<OwnerAvalonPayAccount[]>([]);
   const [realAgents, setRealAgents] = useState<OwnerAvalonPayAgent[]>([]);
+  const [realOtcTransfers, setRealOtcTransfers] = useState<OwnerAvalonPayOtcTransfer[]>([]);
   const [auditEntries, setAuditEntries] = useState<OwnerAvalonPayAudit[]>([]);
   const [accountSearch, setAccountSearch] = useState('');
   const [accountStatusFilter, setAccountStatusFilter] = useState<
@@ -408,11 +410,13 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
         settings: OwnerAvalonPaySettings;
         accounts: OwnerAvalonPayAccount[];
         agents?: OwnerAvalonPayAgent[];
+        otcTransfers?: OwnerAvalonPayOtcTransfer[];
         audit?: OwnerAvalonPayAudit[];
       };
       setRegSettings(data.settings);
       setRealAccounts(Array.isArray(data.accounts) ? data.accounts : []);
       if (Array.isArray(data.agents)) setRealAgents(data.agents);
+      if (Array.isArray(data.otcTransfers)) setRealOtcTransfers(data.otcTransfers);
       if (Array.isArray(data.audit)) setAuditEntries(data.audit);
       if (data.settings.licenseRef) setLicenseRefInput(data.settings.licenseRef);
       if (data.settings.trustBankName) setTrustBankInput(data.settings.trustBankName);
@@ -3198,7 +3202,9 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
             <OwnerAvalonPayAgentsPanel
               authFetch={authFetch}
               agents={realAgents}
+              otcTransfers={realOtcTransfers}
               onAgentsChange={setRealAgents}
+              onOtcTransfersChange={setRealOtcTransfers}
               onAuditChange={setAuditEntries}
               isRegistered={Boolean(regSettings?.isRegistered)}
               t={t}

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { formatTzs } from '../utils/formatters.ts';
 import { QrCodeBox } from './QrCodeBox.tsx';
+import { AvalonPayAgentOtcSection } from './AvalonPayAgentOtcSection.tsx';
 
 const AGENT_TOKEN_STORAGE_KEY = 'avalon_pay_agent_token_v1';
 
@@ -31,6 +32,7 @@ interface AgentSelfProfile {
   region: string;
   districtArea: string;
   floatBalanceTzs: number;
+  commissionEarnedTzs?: number;
   dailyLimitTzs: number;
   status: 'TRIAL' | 'ACTIVE' | 'FROZEN';
   createdAt: string;
@@ -91,6 +93,10 @@ export const AvalonPayAgentPortalTab: React.FC<AvalonPayAgentPortalTabProps> = (
     } catch {
       // Ignore storage errors
     }
+  }, []);
+
+  const handleAgentUpdated = useCallback((updated: Record<string, unknown>) => {
+    setProfile((prev) => (prev ? ({ ...prev, ...updated } as AgentSelfProfile) : prev));
   }, []);
 
   const loadAgentProfile = useCallback(
@@ -322,8 +328,12 @@ export const AvalonPayAgentPortalTab: React.FC<AvalonPayAgentPortalTabProps> = (
               <div className="font-display font-extrabold text-2xl text-amber-300 tabular-nums mt-0.5">
                 {showFloat ? formatTzs(profile.floatBalanceTzs) : 'TZS ••••••'}
               </div>
-              <div className="text-[10px] text-emerald-100/80 mt-0.5">
-                {t('Ukomo wa Siku:', 'Daily Limit:')} {formatTzs(profile.dailyLimitTzs)}
+              <div className="text-[10px] text-emerald-100/80 mt-0.5 flex flex-wrap gap-x-2.5">
+                <span>{t('Ukomo wa Siku:', 'Daily Limit:')} {formatTzs(profile.dailyLimitTzs)}</span>
+                <span>•</span>
+                <span className="text-amber-200 font-semibold">
+                  {t('Kamisheni:', 'Commission:')} {formatTzs(profile.commissionEarnedTzs || 0)}
+                </span>
               </div>
             </div>
             <button
@@ -407,7 +417,17 @@ export const AvalonPayAgentPortalTab: React.FC<AvalonPayAgentPortalTabProps> = (
           </div>
         </div>
 
-        {/* Server-Gated Cash-In / Cash-Out Actions */}
+        {/* Server-Backed Secret PIN Cash-to-Cash (Issue / Redeem / Float Ledger) */}
+        <AvalonPayAgentOtcSection
+          agentToken={agentToken}
+          agentCode={profile.agentCode}
+          floatBalanceTzs={profile.floatBalanceTzs}
+          t={t}
+          onNotice={onNotice}
+          onAgentUpdated={handleAgentUpdated}
+        />
+
+        {/* Server-Gated Live Cash-In / Cash-Out Actions */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <button
             type="button"

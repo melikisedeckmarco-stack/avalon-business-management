@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeftRight,
   CheckCircle2,
   Copy,
   KeyRound,
@@ -8,7 +9,10 @@ import {
   ShieldCheck,
   Store,
   Trash2,
+  Undo2,
+  Unlock,
   UserPlus,
+  Wallet,
 } from 'lucide-react';
 import { formatTzs } from '../utils/formatters';
 
@@ -25,11 +29,33 @@ export interface OwnerAvalonPayAgent {
   guarantorName: string;
   guarantorPhone: string;
   floatBalanceTzs: number;
+  commissionEarnedTzs?: number;
   dailyLimitTzs: number;
   status: 'TRIAL' | 'ACTIVE' | 'FROZEN';
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface OwnerAvalonPayOtcTransfer {
+  id: string;
+  refCode: string;
+  senderAgentCode: string;
+  senderBusinessName: string;
+  receiverName: string;
+  receiverPhone: string;
+  receiverIdNumber: string;
+  amountTzs: number;
+  feeTzs: number;
+  senderCommissionTzs: number;
+  receiverCommissionTzs: number;
+  hqFeeTzs: number;
+  pinAttempts: number;
+  status: 'PENDING' | 'PAID_OUT' | 'LOCKED' | 'CANCELLED';
+  isTrial: boolean;
+  receivingAgentCode: string | null;
+  receivingBusinessName: string | null;
+  createdAt: string;
 }
 
 export interface OwnerAvalonPayAuditItem {
@@ -43,7 +69,9 @@ export interface OwnerAvalonPayAuditItem {
 interface OwnerAvalonPayAgentsPanelProps {
   authFetch: (input: string, init?: RequestInit) => Promise<Response>;
   agents: OwnerAvalonPayAgent[];
+  otcTransfers?: OwnerAvalonPayOtcTransfer[];
   onAgentsChange: (next: OwnerAvalonPayAgent[]) => void;
+  onOtcTransfersChange?: (next: OwnerAvalonPayOtcTransfer[]) => void;
   onAuditChange?: (next: OwnerAvalonPayAuditItem[]) => void;
   isRegistered: boolean;
   t: (sw: string, en: string) => string;
@@ -52,7 +80,9 @@ interface OwnerAvalonPayAgentsPanelProps {
 export const OwnerAvalonPayAgentsPanel: React.FC<OwnerAvalonPayAgentsPanelProps> = ({
   authFetch,
   agents,
+  otcTransfers = [],
   onAgentsChange,
+  onOtcTransfersChange,
   onAuditChange,
   isRegistered,
   t,
@@ -78,6 +108,74 @@ export const OwnerAvalonPayAgentsPanel: React.FC<OwnerAvalonPayAgentsPanelProps>
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [resetPinId, setResetPinId] = useState<string | null>(null);
   const [resetPinValue, setResetPinValue] = useState('');
+  const [floatEditId, setFloatEditId] = useState<string | null>(null);
+  const [floatAmountInput, setFloatAmountInput] = useState('500000');
+  const [floatNoteInput, setFloatNoteInput] = useState('');
+  const [otcBusyId, setOtcBusyId] = useState<string | null>(null);
+
+  const handleAdjustFloat = async (id: string, direction: 'TOPUP' | 'DEDUCT') => {
+    const amt = Math.round(Number(floatAmountInput) || 0);
+    if (amt < 1000) {
+      setError(t('Weka kiasi cha float angalau TZS 1,000.', 'Enter at least TZS 1,000.'));
+      return;
+    }
+    setBusyId(id);
+    setError(null);
+    try {
+      const res = await authFetch(`/api/owner/avalon-pay/agents/${encodeURIComponent(id)}/float`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amountTzs: amt, direction, note: floatNoteInput.trim() }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        agents?: OwnerAvalonPayAgent[];
+        audit?: OwnerAvalonPayAuditItem[];
+      };
+      if (!res.ok) {
+        setError(data.error || t('Imeshindwa kubadili float.', 'Could not adjust float.'));
+        return;
+      }
+      if (Array.isArray(data.agents)) onAgentsChange(data.agents);
+      if (Array.isArray(data.audit) && onAuditChange) onAuditChange(data.audit);
+      setFloatEditId(null);
+      setFloatNoteInput('');
+    } catch {
+      setError(t('Tatizo la mtandao.', 'Network error.'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleOtcAction = async (id: string, action: 'unlock' | 'cancel') => {
+    setOtcBusyId(id);
+    setError(null);
+    try {
+      const res = await authFetch(
+        `/api/owner/avalon-pay/otc-transfers/${encodeURIComponent(id)}/${action}`,
+        { method: 'POST' }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        agents?: OwnerAvalonPayAgent[];
+        otcTransfers?: OwnerAvalonPayOtcTransfer[];
+        audit?: OwnerAvalonPayAuditItem[];
+      };
+      if (!res.ok) {
+        setError(data.error || t('Imeshindwa kutekeleza amri.', 'Action failed.'));
+        return;
+      }
+      if (Array.isArray(data.agents)) onAgentsChange(data.agents);
+      if (Array.isArray(data.otcTransfers) && onOtcTransfersChange) {
+        onOtcTransfersChange(data.otcTransfers);
+      }
+      if (Array.isArray(data.audit) && onAuditChange) onAuditChange(data.audit);
+    } catch {
+      setError(t('Tatizo la mtandao.', 'Network error.'));
+    } finally {
+      setOtcBusyId(null);
+    }
+  };
 
   const handleCopy = async (key: string, value: string) => {
     try {
@@ -592,12 +690,12 @@ export const OwnerAvalonPayAgentsPanel: React.FC<OwnerAvalonPayAgentsPanelProps>
                       <div className="font-mono font-bold text-slate-800 break-all">{ag.nidaNumber}</div>
                     </div>
                     <div className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5">
-                      <div className="text-[10px] text-slate-500">{t('Float / Ukomo', 'Float / Limit')}</div>
-                      <div className="font-mono font-bold text-slate-800">
+                      <div className="text-[10px] text-slate-500">{t('Float / Kamisheni', 'Float / Comm.')}</div>
+                      <div className="font-mono font-bold text-[#071942]">
                         {formatTzs(ag.floatBalanceTzs)}
                       </div>
-                      <div className="text-[10px] text-slate-500">
-                        {t('Ukomo:', 'Cap:')} {formatTzs(ag.dailyLimitTzs)}
+                      <div className="text-[10px] text-emerald-700 font-semibold">
+                        +{formatTzs(ag.commissionEarnedTzs || 0)}
                       </div>
                     </div>
                     <div className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5">
@@ -641,7 +739,19 @@ export const OwnerAvalonPayAgentsPanel: React.FC<OwnerAvalonPayAgentsPanelProps>
                     <button
                       type="button"
                       onClick={() => {
+                        setFloatEditId(floatEditId === ag.id ? null : ag.id);
+                        setResetPinId(null);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-[#071942] hover:bg-[#0d2763] text-amber-300 font-bold cursor-pointer inline-flex items-center gap-1"
+                    >
+                      <Wallet className="w-3 h-3" />
+                      <span>{t('Float ±', 'Float ±')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
                         setResetPinId(resetPinId === ag.id ? null : ag.id);
+                        setFloatEditId(null);
                         setResetPinValue('');
                       }}
                       className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-bold cursor-pointer inline-flex items-center gap-1"
@@ -680,6 +790,49 @@ export const OwnerAvalonPayAgentsPanel: React.FC<OwnerAvalonPayAgentsPanelProps>
                     )}
                   </div>
 
+                  {floatEditId === ag.id && (
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200">
+                      <input
+                        type="number"
+                        min={1000}
+                        step={50000}
+                        value={floatAmountInput}
+                        onChange={(e) => setFloatAmountInput(e.target.value)}
+                        placeholder={t('Kiasi (TZS)', 'Amount (TZS)')}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono text-xs w-36 text-slate-900"
+                      />
+                      <input
+                        value={floatNoteInput}
+                        onChange={(e) => setFloatNoteInput(e.target.value)}
+                        placeholder={t('Sababu (si lazima)', 'Note (optional)')}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs flex-1 min-w-[140px] text-slate-900"
+                      />
+                      <button
+                        type="button"
+                        disabled={busyId === ag.id}
+                        onClick={() => void handleAdjustFloat(ag.id, 'TOPUP')}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold cursor-pointer"
+                      >
+                        {t('+ Ongeza Float', '+ Top Up')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === ag.id}
+                        onClick={() => void handleAdjustFloat(ag.id, 'DEDUCT')}
+                        className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer"
+                      >
+                        {t('- Punguza', '- Deduct')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFloatEditId(null)}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-600 font-bold cursor-pointer"
+                      >
+                        {t('Ghairi', 'Cancel')}
+                      </button>
+                    </div>
+                  )}
+
                   {resetPinId === ag.id && (
                     <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200">
                       <input
@@ -715,6 +868,91 @@ export const OwnerAvalonPayAgentsPanel: React.FC<OwnerAvalonPayAgentsPanelProps>
             </div>
           )}
         </div>
+      </div>
+
+      {/* Server-Backed Secret PIN OTC Transfers Oversight */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3 text-xs">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ArrowLeftRight className="w-4 h-4 text-[#071942]" />
+            <h3 className="font-display font-bold text-base text-[#071942]">
+              {t('Miamala ya Secret PIN Kwenye Seva (Owner Oversight)', 'Server Secret PIN Transfers')} ({otcTransfers.length})
+            </h3>
+          </div>
+        </div>
+        {otcTransfers.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-6 text-center text-slate-500">
+            {t(
+              'Hakuna muamala wa Secret PIN uliotolewa bado. Mpe wakala float kisha ajaribu kutoa & kulipa Secret PIN kupitia Mlango wa Wakala.',
+              'No Secret PIN transfers issued yet. Top up an agent float and test issuing & redeeming via the Agent Portal.'
+            )}
+          </div>
+        ) : (
+          <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+            {otcTransfers.map((tr) => (
+              <div
+                key={tr.id}
+                className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono font-extrabold text-[#071942]">{tr.refCode}</span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${
+                        tr.status === 'PAID_OUT'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : tr.status === 'LOCKED'
+                            ? 'bg-red-100 text-red-800'
+                            : tr.status === 'CANCELLED'
+                              ? 'bg-slate-200 text-slate-700'
+                              : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {tr.status}
+                    </span>
+                    {tr.isTrial && (
+                      <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[9px] font-bold uppercase">
+                        TRIAL
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-slate-700">
+                    <strong>{tr.senderAgentCode}</strong> →{' '}
+                    <strong>{tr.receivingAgentCode || t('Inasubiri wakala', 'Awaiting agent')}</strong> ·{' '}
+                    {tr.receiverName} ({formatTzs(tr.amountTzs)} + ada {formatTzs(tr.feeTzs)})
+                  </div>
+                  <div className="text-[10px] text-slate-500">
+                    ID: {tr.receiverIdNumber || '-'} · PIN attempts: {tr.pinAttempts}/3 · HQ: +{formatTzs(tr.hqFeeTzs)}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {tr.status === 'LOCKED' && (
+                    <button
+                      type="button"
+                      disabled={otcBusyId === tr.id}
+                      onClick={() => void handleOtcAction(tr.id, 'unlock')}
+                      className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Unlock className="w-3 h-3" />
+                      <span>{t('Fungua', 'Unlock')}</span>
+                    </button>
+                  )}
+                  {(tr.status === 'PENDING' || tr.status === 'LOCKED') && (
+                    <button
+                      type="button"
+                      disabled={otcBusyId === tr.id}
+                      onClick={() => void handleOtcAction(tr.id, 'cancel')}
+                      className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Undo2 className="w-3 h-3" />
+                      <span>{t('Ghairi & Rejesha', 'Cancel & Refund')}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </section>
   );

@@ -1,6 +1,8 @@
 import type express from 'express';
 import {
+  adjustAvalonPayAgentFloat,
   appendAvalonPayAudit,
+  cancelAvalonPayOtcTransfer,
   countAvalonPayAccounts,
   createAvalonPayAccount,
   createAvalonPayAgent,
@@ -17,10 +19,17 @@ import {
   getAvalonPaySessionAccount,
   getAvalonPaySessionAgent,
   getAvalonPaySettings,
+  issueAvalonPayOtcTransfer,
+  listAllAvalonPayOtcTransfers,
   listAvalonPayAccounts,
   listAvalonPayAgents,
   listAvalonPayAudit,
+  listAvalonPayFloatLedger,
+  listAvalonPayOtcTransfersForAgent,
   listPublicAvalonPayAgents,
+  lookupAvalonPayOtcTransferByRef,
+  redeemAvalonPayOtcTransfer,
+  unlockAvalonPayOtcTransfer,
   updateAvalonPayAccountNida,
   updateAvalonPayAccountStatus,
   updateAvalonPayAgent,
@@ -102,6 +111,7 @@ function toSafeAgentSelfProfile(agent: AvalonPayAgentRecord) {
     region: agent.region,
     districtArea: agent.districtArea,
     floatBalanceTzs: agent.floatBalanceTzs,
+    commissionEarnedTzs: agent.commissionEarnedTzs,
     dailyLimitTzs: agent.dailyLimitTzs,
     status: agent.status,
     createdAt: agent.createdAt,
@@ -605,7 +615,298 @@ export function registerAvalonPayRoutes(
     res.json({ ok: true });
   });
 
-  // 4. Owner-only State (Settings + Real Trial Accounts + Official Agents + Audit Trail)
+  // 3g. Agent OTC Secret PIN Transfers List + Float Ledger
+  app.get('/api/public/avalon-pay/agent/otc-transfers', (req, res) => {
+    const token = readAgentToken(req);
+    const session = getAvalonPaySessionAgent(token);
+    if (!session) {
+      res.status(401).json({ error: 'Kipindi cha wakala kimeisha. Tafadhali ingia tena.' });
+      return;
+    }
+    if (session.agent.status === 'FROZEN') {
+      deleteAllAvalonPayAgentSessions(session.agent.id);
+      res.status(403).json({
+        code: 'ACCOUNT_FROZEN',
+        error: 'Akaunti hii ya wakala imesitishwa (FROZEN) na Owner.',
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      agent: toSafeAgentSelfProfile(session.agent),
+      transfers: listAvalonPayOtcTransfersForAgent(session.agent.id, 40),
+      floatLedger: listAvalonPayFloatLedger(session.agent.id, 30),
+    });
+  });
+
+  // 3h. Issuing Agent Creates Secret PIN Transfer (Atomically debits sender float into Escrow)
+  app.post('/api/public/avalon-pay/agent/otc-transfers/issue', (req, res) => {
+    const token = readAgentToken(req);
+    const session = getAvalonPaySessionAgent(token);
+    if (!session) {
+      res.status(401).json({ error: 'Kipindi cha wakala kimeisha. Tafadhali ingia tena.' });
+      return;
+    }
+    if (session.agent.status === 'FROZEN') {
+      deleteAllAvalonPayAgentSessions(session.agent.id);
+      res.status(403).json({
+        code: 'ACCOUNT_FROZEN',
+        error: 'Akaunti hii ya wakala imesitishwa (FROZEN) na Owner.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const senderName = String(body.senderName || '').trim().slice(0, 120);
+    const senderPhone = normalizePhone(body.senderPhone);
+    const receiverName = String(body.receiverName || '').trim().slice(0, 120);
+    const receiverPhone = normalizePhone(body.receiverPhone);
+    const receiverIdNumber = String(body.receiverIdNumber || '').trim().slice(0, 40);
+    const amountTzs = Number(body.amountTzs);
+
+    if (senderName.length < 2 || receiverName.length < 2) {
+      res.status(400).json({ error: 'Weka jina kamili la mtumaji na mpokeaji.' });
+      return;
+    }
+    if (receiverPhone.replace(/\D/g, '').length < 9) {
+      res.status(400).json({ error: 'Weka namba sahihi ya simu ya mpokeaji.' });
+      return;
+    }
+    if (!Number.isFinite(amountTzs) || amountTzs < 1_000 || amountTzs > 10_000_000) {
+      res.status(400).json({ error: 'Kiasi lazima kiwe kati ya TZS 1,000 na TZS 10,000,000.' });
+      return;
+    }
+
+    const settings = getAvalonPaySettings();
+    const result = issueAvalonPayOtcTransfer({
+      senderAgentId: session.agent.id,
+      senderName,
+      senderPhone,
+      receiverName,
+      receiverPhone,
+      receiverIdNumber,
+      amountTzs,
+      isTrial: !settings.isRegistered,
+    });
+    if (!result.ok) {
+      if (result.code === 'INSUFFICIENT_FLOAT') {
+        res.status(400).json({
+          code: 'INSUFFICIENT_FLOAT',
+          error: 'Salio lako la float halitoshi kwa kiasi + ada ya muamala. Mwombe Owner akuongezee float.',
+        });
+        return;
+      }
+      if (result.code === 'DAILY_LIMIT_EXCEEDED') {
+        res.status(400).json({
+          code: 'DAILY_LIMIT_EXCEEDED',
+          error: 'Kiasi hiki kinazidi ukomo wako wa miamala kwa siku.',
+        });
+        return;
+      }
+      res.status(403).json({
+        code: result.code,
+        error: 'Akaunti yako hairuhusiwi kutoa Secret PIN kwa sasa.',
+      });
+      return;
+    }
+
+    appendAvalonPayAudit({
+      actor: `AGENT:${result.senderAgent.agentCode}`,
+      action: 'OTC_SECRET_PIN_ISSUED',
+      summary: `Wakala ${result.senderAgent.agentCode} ametoa Secret PIN ${result.transfer.refCode} (TZS ${result.transfer.amountTzs.toLocaleString()} + ada ${result.transfer.feeTzs.toLocaleString()}) kwa ${result.transfer.receiverName}`,
+      details: {
+        refCode: result.transfer.refCode,
+        amountTzs: result.transfer.amountTzs,
+        feeTzs: result.transfer.feeTzs,
+        isTrial: result.transfer.isTrial,
+      },
+    });
+
+    res.status(201).json({
+      ok: true,
+      secretPin: result.secretPin,
+      transfer: {
+        ...result.transfer,
+        receiverIdNumber: result.transfer.receiverIdNumber
+          ? maskNida(result.transfer.receiverIdNumber)
+          : '',
+      },
+      agent: toSafeAgentSelfProfile(result.senderAgent),
+    });
+  });
+
+  // 3i. Receiving Agent Lookup by Ref Code (masked phone, no Secret PIN, no raw ID)
+  app.get('/api/public/avalon-pay/agent/otc-transfers/lookup', (req, res) => {
+    const token = readAgentToken(req);
+    const session = getAvalonPaySessionAgent(token);
+    if (!session) {
+      res.status(401).json({ error: 'Kipindi cha wakala kimeisha. Tafadhali ingia tena.' });
+      return;
+    }
+    if (session.agent.status === 'FROZEN') {
+      deleteAllAvalonPayAgentSessions(session.agent.id);
+      res.status(403).json({
+        code: 'ACCOUNT_FROZEN',
+        error: 'Akaunti hii ya wakala imesitishwa (FROZEN) na Owner.',
+      });
+      return;
+    }
+    const refCode = typeof req.query.refCode === 'string' ? req.query.refCode.trim().slice(0, 40) : '';
+    if (!refCode) {
+      res.status(400).json({ error: 'Weka Namba ya Muamala (Ref Code) kwanza.' });
+      return;
+    }
+    const found = lookupAvalonPayOtcTransferByRef(refCode);
+    if (!found) {
+      res.status(404).json({ error: 'Muamala huu haujapatikana. Hakiki Ref Code.' });
+      return;
+    }
+    res.json({ ok: true, transfer: found });
+  });
+
+  // 3j. Receiving Agent Redeems Secret PIN + ID + Face Match (Atomically credits receiver float & splits commission)
+  app.post('/api/public/avalon-pay/agent/otc-transfers/redeem', (req, res) => {
+    const ip = resolveClientIp(req);
+    if (!checkRateLimit(`avp-otc-redeem:${ip}`, 30, 15 * 60_000)) {
+      res.status(429).json({
+        error: 'Majaribio mengi mno ya kuthibitisha PIN. Tafadhali subiri kidogo.',
+      });
+      return;
+    }
+    const token = readAgentToken(req);
+    const session = getAvalonPaySessionAgent(token);
+    if (!session) {
+      res.status(401).json({ error: 'Kipindi cha wakala kimeisha. Tafadhali ingia tena.' });
+      return;
+    }
+    if (session.agent.status === 'FROZEN') {
+      deleteAllAvalonPayAgentSessions(session.agent.id);
+      res.status(403).json({
+        code: 'ACCOUNT_FROZEN',
+        error: 'Akaunti hii ya wakala imesitishwa (FROZEN) na Owner.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const refCode = String(body.refCode || '').trim().slice(0, 40);
+    const secretPin = String(body.secretPin || '').trim();
+    const receiverIdNumber = String(body.receiverIdNumber || '').trim().slice(0, 40);
+    const faceVerified = Boolean(body.faceVerified);
+
+    if (!refCode || !/^\d{6}$/.test(secretPin)) {
+      res.status(400).json({ error: 'Weka Ref Code na Secret PIN ya tarakimu 6.' });
+      return;
+    }
+
+    const result = redeemAvalonPayOtcTransfer({
+      receivingAgentId: session.agent.id,
+      refCode,
+      secretPin,
+      receiverIdNumber,
+      faceVerified,
+    });
+    if (!result.ok) {
+      if (result.code === 'FACE_NOT_VERIFIED') {
+        res.status(400).json({ error: 'Thibitisha kwanza kuwa uso wa mpokeaji unalingana na kitambulisho.' });
+        return;
+      }
+      if (result.code === 'ID_MISMATCH') {
+        res.status(400).json({
+          code: 'ID_MISMATCH',
+          error: 'Namba ya kitambulisho (ID/NIDA) hailingani na iliyosajiliwa kwa mpokeaji.',
+        });
+        return;
+      }
+      if (result.code === 'LOCKED') {
+        res.status(423).json({
+          code: 'TRANSFER_LOCKED',
+          error: 'Muamala huu UMEFUNGWA (LOCKED) baada ya PIN kukosewa mara 3. Wasiliana na Owner.',
+        });
+        return;
+      }
+      if (result.code === 'INVALID_PIN') {
+        res.status(401).json({
+          code: 'INVALID_PIN',
+          remainingAttempts: result.remainingAttempts,
+          error: `Secret PIN si sahihi. Majaribio yaliyobaki: ${result.remainingAttempts}/3.`,
+        });
+        return;
+      }
+      if (result.code === 'NOT_FOUND') {
+        res.status(404).json({ error: 'Muamala huu haujapatikana.' });
+        return;
+      }
+      res.status(409).json({
+        code: result.code,
+        error: 'Muamala huu tayari umeshalipwa au umeghairiwa.',
+      });
+      return;
+    }
+
+    appendAvalonPayAudit({
+      actor: `AGENT:${result.receivingAgent.agentCode}`,
+      action: 'OTC_SECRET_PIN_PAID_OUT',
+      summary: `Wakala ${result.receivingAgent.agentCode} amelipa ${result.transfer.refCode} (TZS ${result.transfer.amountTzs.toLocaleString()}) kwa ${result.transfer.receiverName} · Float imeongezwa`,
+      details: {
+        refCode: result.transfer.refCode,
+        senderAgentCode: result.transfer.senderAgentCode,
+        receivingAgentCode: result.receivingAgent.agentCode,
+        amountTzs: result.transfer.amountTzs,
+        receiverCommissionTzs: result.transfer.receiverCommissionTzs,
+      },
+    });
+
+    res.json({
+      ok: true,
+      transfer: {
+        ...result.transfer,
+        receiverIdNumber: result.transfer.receiverIdNumber
+          ? maskNida(result.transfer.receiverIdNumber)
+          : '',
+      },
+      agent: toSafeAgentSelfProfile(result.receivingAgent),
+    });
+  });
+
+  // 3k. Issuing Agent Cancels Own PENDING Transfer (refunds sender float atomically)
+  app.post('/api/public/avalon-pay/agent/otc-transfers/:id/cancel', (req, res) => {
+    const token = readAgentToken(req);
+    const session = getAvalonPaySessionAgent(token);
+    if (!session) {
+      res.status(401).json({ error: 'Kipindi cha wakala kimeisha. Tafadhali ingia tena.' });
+      return;
+    }
+    const id = String(req.params.id || '').trim();
+    const result = cancelAvalonPayOtcTransfer({
+      id,
+      actor: `AGENT:${session.agent.agentCode}`,
+      restrictToSenderAgentId: session.agent.id,
+    });
+    if (!result.ok) {
+      res.status(result.code === 'FORBIDDEN' ? 403 : result.code === 'NOT_FOUND' ? 404 : 409).json({
+        error:
+          result.code === 'FORBIDDEN'
+            ? 'Unaweza kughairi miamala uliyoanzisha wewe tu.'
+            : result.code === 'CANNOT_CANCEL'
+              ? 'Muamala huu hauwezi kughairiwa sasa (tayari umelipwa au umefungwa).'
+              : 'Muamala haujapatikana.',
+      });
+      return;
+    }
+    appendAvalonPayAudit({
+      actor: `AGENT:${session.agent.agentCode}`,
+      action: 'OTC_SECRET_PIN_CANCELLED',
+      summary: `Wakala ${session.agent.agentCode} ameghairi ${result.transfer.refCode} · Float imerejeshwa (TZS ${result.transfer.senderDebitTzs.toLocaleString()})`,
+    });
+    res.json({
+      ok: true,
+      transfer: result.transfer,
+      agent: toSafeAgentSelfProfile(getAvalonPaySessionAgent(token)!.agent),
+    });
+  });
+
+  // 4. Owner-only State (Settings + Real Trial Accounts + Official Agents + OTC Transfers + Float Ledger + Audit Trail)
   app.get('/api/owner/avalon-pay/state', requireAuth, (req: AuthedRequest, res) => {
     const owner = requireOwner(req, res);
     if (!owner) return;
@@ -613,6 +914,8 @@ export function registerAvalonPayRoutes(
       settings: getAvalonPaySettings(),
       accounts: listAvalonPayAccounts(),
       agents: listAvalonPayAgents(),
+      otcTransfers: listAllAvalonPayOtcTransfers(60),
+      floatLedger: listAvalonPayFloatLedger(undefined, 50),
       audit: listAvalonPayAudit(40),
     });
   });
@@ -940,5 +1243,106 @@ export function registerAvalonPayRoutes(
       summary: `Owner amefuta akaunti ya wakala (${id})`,
     });
     res.json({ ok: true, agents: listAvalonPayAgents(), audit: listAvalonPayAudit(40) });
+  });
+
+  // 11. Owner-only Top-Up or Deduct Agent Float (Atomically logged in Float Ledger)
+  app.post('/api/owner/avalon-pay/agents/:id/float', requireAuth, (req: AuthedRequest, res) => {
+    const owner = requireOwner(req, res);
+    if (!owner) return;
+    const id = String(req.params.id || '').trim();
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawAmount = Number(body.amountTzs);
+    const direction = body.direction === 'DEDUCT' ? -1 : 1;
+    const note = String(body.note || '').trim().slice(0, 140);
+    if (!id || !Number.isFinite(rawAmount) || rawAmount < 1_000 || rawAmount > 500_000_000) {
+      res.status(400).json({ error: 'Weka kiasi halali kati ya TZS 1,000 na TZS 500,000,000.' });
+      return;
+    }
+    const deltaTzs = Math.round(rawAmount) * direction;
+    const actor = owner.name || owner.username || owner.email;
+    const summary =
+      note ||
+      (direction > 0
+        ? `Owner ameongeza float TZS ${Math.round(rawAmount).toLocaleString()}`
+        : `Owner amepunguza float TZS ${Math.round(rawAmount).toLocaleString()}`);
+    const result = adjustAvalonPayAgentFloat({ agentId: id, deltaTzs, summary, actor });
+    if (!result.ok) {
+      res.status(result.code === 'NOT_FOUND' ? 404 : 400).json({
+        error:
+          result.code === 'INSUFFICIENT_FLOAT'
+            ? 'Float ya wakala haitoshi kupunguza kiasi hicho.'
+            : result.code === 'NOT_FOUND'
+              ? 'Wakala hajapatikana.'
+              : 'Kiasi si sahihi.',
+      });
+      return;
+    }
+    appendAvalonPayAudit({
+      actor,
+      action: direction > 0 ? 'AGENT_FLOAT_TOPUP' : 'AGENT_FLOAT_DEDUCT',
+      summary: `${summary} · ${result.agent.agentCode} (Mpya: TZS ${result.agent.floatBalanceTzs.toLocaleString()})`,
+      details: { agentCode: result.agent.agentCode, deltaTzs, afterTzs: result.agent.floatBalanceTzs },
+    });
+    res.json({
+      ok: true,
+      agent: result.agent,
+      agents: listAvalonPayAgents(),
+      floatLedger: listAvalonPayFloatLedger(undefined, 50),
+      audit: listAvalonPayAudit(40),
+    });
+  });
+
+  // 12. Owner-only Unlock a LOCKED Secret PIN Transfer
+  app.post('/api/owner/avalon-pay/otc-transfers/:id/unlock', requireAuth, (req: AuthedRequest, res) => {
+    const owner = requireOwner(req, res);
+    if (!owner) return;
+    const id = String(req.params.id || '').trim();
+    const unlocked = unlockAvalonPayOtcTransfer(id);
+    if (!unlocked) {
+      res.status(404).json({ error: 'Muamala uliofungwa (LOCKED) haujapatikana.' });
+      return;
+    }
+    appendAvalonPayAudit({
+      actor: owner.name || owner.username || owner.email,
+      action: 'OTC_TRANSFER_UNLOCKED',
+      summary: `Owner amefungua muamala ${unlocked.refCode} kutoka LOCKED kwenda PENDING`,
+    });
+    res.json({
+      ok: true,
+      transfer: unlocked,
+      otcTransfers: listAllAvalonPayOtcTransfers(60),
+      audit: listAvalonPayAudit(40),
+    });
+  });
+
+  // 13. Owner-only Cancel PENDING/LOCKED Secret PIN Transfer (Refunds sender float)
+  app.post('/api/owner/avalon-pay/otc-transfers/:id/cancel', requireAuth, (req: AuthedRequest, res) => {
+    const owner = requireOwner(req, res);
+    if (!owner) return;
+    const id = String(req.params.id || '').trim();
+    const actor = owner.name || owner.username || owner.email;
+    const result = cancelAvalonPayOtcTransfer({ id, actor });
+    if (!result.ok) {
+      res.status(result.code === 'NOT_FOUND' ? 404 : 409).json({
+        error:
+          result.code === 'CANNOT_CANCEL'
+            ? 'Muamala huu hauwezi kughairiwa.'
+            : 'Muamala haujapatikana.',
+      });
+      return;
+    }
+    appendAvalonPayAudit({
+      actor,
+      action: 'OTC_TRANSFER_CANCELLED_BY_OWNER',
+      summary: `Owner ameghairi ${result.transfer.refCode} · Float imerejeshwa kwa ${result.transfer.senderAgentCode}`,
+    });
+    res.json({
+      ok: true,
+      transfer: result.transfer,
+      agents: listAvalonPayAgents(),
+      otcTransfers: listAllAvalonPayOtcTransfers(60),
+      floatLedger: listAvalonPayFloatLedger(undefined, 50),
+      audit: listAvalonPayAudit(40),
+    });
   });
 }
