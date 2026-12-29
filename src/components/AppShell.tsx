@@ -941,37 +941,39 @@ export const AppShell: React.FC<AppShellProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            {onOpenAdmin && (
-              <button
-                type="button"
-                onClick={() => onOpenAdmin('DEVICES')}
-                title={t('Fingerprint, Vifaa & Usalama', 'Fingerprint, Devices & Security')}
-                className="flex-1 py-1.5 px-2 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-medium text-blue-100 flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Fingerprint className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                <span>{t('Fingerprint / Usalama', 'Biometrics / Security')}</span>
-              </button>
-            )}
-            {onOpenAdmin && user.role === 'OWNER' && (
-              <button
-                type="button"
-                onClick={() => onOpenAdmin('STAFF')}
-                title={t('Wafanyakazi & Backups', 'Staff, Fleet & Backups')}
-                className="flex-1 py-1.5 px-2 rounded-lg bg-amber-400/15 border border-amber-400/30 hover:bg-amber-400/25 text-[11px] font-semibold text-amber-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Database className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                <span>{t('Admin', 'Admin')}</span>
-              </button>
-            )}
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              {onOpenAdmin && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAdmin('DEVICES')}
+                  title={t('Fingerprint, Vifaa & Usalama', 'Fingerprint, Devices & Security')}
+                  className="flex-1 py-1.5 px-2 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-medium text-blue-100 flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Fingerprint className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span>{t('Fingerprint / Usalama', 'Biometrics / Security')}</span>
+                </button>
+              )}
+              {onOpenAdmin && user.role === 'OWNER' && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAdmin('STAFF')}
+                  title={t('Wafanyakazi & Backups', 'Staff, Fleet & Backups')}
+                  className="flex-1 py-1.5 px-2 rounded-lg bg-amber-400/15 border border-amber-400/30 hover:bg-amber-400/25 text-[11px] font-semibold text-amber-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Database className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span>{t('Admin', 'Admin')}</span>
+                </button>
+              )}
+            </div>
             <button
               type="button"
               onClick={onLogout}
               aria-label={t('Toka / Badili Akaunti', 'Sign Out')}
-              title={t('Toka / Badili Akaunti', 'Switch / Sign Out')}
-              className="py-1.5 px-2.5 rounded-lg border border-white/15 hover:bg-white/10 text-blue-100 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              className="w-full py-2 px-3 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-100 text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
-              <LogOut className="w-3.5 h-3.5" />
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('Toka (Logout)', 'Sign Out')}</span>
             </button>
           </div>
         </div>
@@ -1208,6 +1210,17 @@ export const AppShell: React.FC<AppShellProps> = ({
                     <span className="sm:hidden">POS</span>
                   </button>
                 )}
+
+              <button
+                type="button"
+                onClick={onLogout}
+                aria-label={t('Toka / Logout', 'Sign Out')}
+                title={t('Toka kwenye akaunti (Logout)', 'Sign out of account')}
+                className="min-h-[38px] lg:min-h-[36px] px-2.5 sm:px-3 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <LogOut className="w-4 h-4 lg:w-3.5 lg:h-3.5 shrink-0" />
+                <span>{t('Toka', 'Logout')}</span>
+              </button>
             </div>
           </div>
         </header>
@@ -1433,14 +1446,27 @@ export const AppShell: React.FC<AppShellProps> = ({
                   </div>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(false)}
-                aria-label={t('Funga menyu', 'Close menu')}
-                className="min-h-[40px] min-w-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer shrink-0"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onLogout();
+                  }}
+                  className="min-h-[40px] px-3 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <LogOut className="w-4 h-4 shrink-0" />
+                  <span>{t('Toka', 'Logout')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  aria-label={t('Funga menyu', 'Close menu')}
+                  className="min-h-[40px] min-w-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             {/* Scrollable Sheet Body */}
