@@ -84,6 +84,21 @@ export function getDateRangeBounds(
   return { startMs: 0, endMs: Number.MAX_SAFE_INTEGER };
 }
 
+export function getMonthToDateBounds(): { startMs: number; endMs: number } {
+  const now = new Date();
+  const startMs = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0).getTime();
+  const endMs = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    23,
+    59,
+    59,
+    999
+  ).getTime();
+  return { startMs, endMs };
+}
+
 export function getSaleRefundedTotal(sale: PosSale): number {
   return sale.refunds.reduce((sum, r) => sum + r.refundAmountTzs, 0);
 }

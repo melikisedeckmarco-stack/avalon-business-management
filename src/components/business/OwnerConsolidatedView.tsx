@@ -2,7 +2,10 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   Building2,
-  Coins,
+  Check,
+  CheckCircle2,
+  Clock,
+  Edit3,
   Landmark,
   Layers,
   Mail,
@@ -10,9 +13,7 @@ import {
   ShieldCheck,
   Smartphone,
   Store,
-  TrendingUp,
   Users,
-  Wallet,
 } from 'lucide-react';
 import type { BusinessAppState, BusinessRoute } from '../../businessTypes.ts';
 import { useLanguage } from '../../i18n.tsx';
@@ -25,9 +26,31 @@ import type {
 import {
   computeConsolidatedOverview,
   getDateRangeBounds,
+  getMonthToDateBounds,
   getSaleRefundedTotal,
   isPostedPosSale,
 } from '../../utils/posStorage.ts';
+
+const MONTHLY_TARGET_STORAGE_KEY = 'avalon_owner_monthly_target_tzs';
+const DEFAULT_MONTHLY_TARGET_TZS = 350_000;
+
+function loadMonthlyTargetTzs(): number {
+  try {
+    const raw = window.localStorage.getItem(MONTHLY_TARGET_STORAGE_KEY);
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 10_000) return Math.round(parsed);
+  } catch {
+    // Ignore storage issues
+  }
+  return DEFAULT_MONTHLY_TARGET_TZS;
+}
+
+function formatTimeShort(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
 
 interface OwnerConsolidatedViewProps {
   user: UserAccount;
@@ -50,21 +73,178 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
   demoModeAllowed = true,
   onSendDirectMessage,
 }) => {
-  const { t } = useLanguage();
-  const [datePreset, setDatePreset] = useState<'TODAY' | '7D' | '30D' | 'ALL'>('30D');
+  const { t, lang } = useLanguage();
+  const [datePreset, setDatePreset] = useState<'TODAY' | '7D' | '30D' | 'ALL'>('TODAY');
   const [digestSending, setDigestSending] = useState<string | null>(null);
   const [digestNotice, setDigestNotice] = useState<{
     type: 'ok' | 'err';
     msg: string;
   } | null>(null);
+  const [monthlyTargetTzs, setMonthlyTargetTzs] = useState<number>(loadMonthlyTargetTzs);
+  const [editingTarget, setEditingTarget] = useState(false);
+  const [targetInput, setTargetInput] = useState<string>(() => String(loadMonthlyTargetTzs()));
 
+  const todayBounds = useMemo(() => getDateRangeBounds('TODAY'), []);
+  const monthBounds = useMemo(() => getMonthToDateBounds(), []);
   const bounds = useMemo(() => getDateRangeBounds(datePreset), [datePreset]);
+
+  const todayOverview = useMemo(
+    () => computeConsolidatedOverview(moneyState, businessState, todayBounds),
+    [moneyState, businessState, todayBounds]
+  );
+
+  const monthOverview = useMemo(
+    () => computeConsolidatedOverview(moneyState, businessState, monthBounds),
+    [moneyState, businessState, monthBounds]
+  );
+
   const overview = useMemo(
     () => computeConsolidatedOverview(moneyState, businessState, bounds),
     [moneyState, businessState, bounds]
   );
 
-  // Employee performance across all businesses
+  // Today combined headline figures (always computed for Today regardless of period filter below)
+  const todayPosNetProfitTzs = todayOverview.totals.posNetProfitTzs;
+  const todayMoneyConfirmedTzs = todayOverview.moneyServices.confirmedCommissionTzs;
+  const todayMoneyPendingTzs = todayOverview.moneyServices.unconfirmedEstimatedCommissionTzs;
+  const todayCombinedNetProfitTzs = todayPosNetProfitTzs + todayMoneyConfirmedTzs;
+  const todayCombinedRevenueTzs =
+    todayOverview.totals.posNetSalesTzs + todayOverview.moneyServices.totalVolumeTzs;
+
+  // Month-to-date combined net profit vs salary target
+  const monthCombinedNetProfitTzs =
+    monthOverview.totals.posNetProfitTzs + monthOverview.moneyServices.confirmedCommissionTzs;
+  const monthTargetProgressPct =
+    monthlyTargetTzs > 0
+      ? Math.max(0, Math.min(100, Math.round((monthCombinedNetProfitTzs / monthlyTargetTzs) * 100)))
+      : 0;
+  const monthTargetDeltaTzs = monthCombinedNetProfitTzs - monthlyTargetTzs;
+
+  // Per-unit evening closing status for Today (Every Business + Every Cash Point Branch)
+  const eveningUnitRows = useMemo(() => {
+    const shopRows = todayOverview.businesses.map(({ business, metrics, branchCount }) => {
+      const todaySales = businessState.sales
+        .filter((s) => {
+          if (s.businessId !== business.id || !isPostedPosSale(s)) return false;
+          const ts = Date.parse(s.completedAt || s.createdAt);
+          return ts >= todayBounds.startMs && ts <= todayBounds.endMs;
+        })
+        .sort(
+          (a, b) =>
+            Date.parse(b.completedAt || b.createdAt) - Date.parse(a.completedAt || a.createdAt)
+        );
+      const latestSale = todaySales[0];
+      const todayExpenses = businessState.expenses
+        .filter((e) => {
+          if (e.businessId !== business.id) return false;
+          const ts = Date.parse(e.createdAt);
+          return ts >= todayBounds.startMs && ts <= todayBounds.endMs;
+        })
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+      const latestExpense = todayExpenses[0];
+
+      const latestIso =
+        latestSale && latestExpense
+          ? Date.parse(latestSale.completedAt || latestSale.createdAt) >=
+            Date.parse(latestExpense.createdAt)
+            ? latestSale.completedAt || latestSale.createdAt
+            : latestExpense.createdAt
+          : latestSale?.completedAt || latestSale?.createdAt || latestExpense?.createdAt || null;
+
+      const latestStaff =
+        latestSale?.cashierName || latestExpense?.recordedByName || '—';
+
+      const openShiftsCount = businessState.shifts.filter(
+        (sh) => sh.businessId === business.id && sh.status === 'OPEN'
+      ).length;
+      const closedTodayCount = businessState.shifts.filter((sh) => {
+        if (sh.businessId !== business.id || sh.status !== 'CLOSED' || !sh.closedAt) return false;
+        const ts = Date.parse(sh.closedAt);
+        return ts >= todayBounds.startMs && ts <= todayBounds.endMs;
+      }).length;
+
+      const hasRecordsToday = metrics.receiptCount > 0 || todayExpenses.length > 0;
+
+      return {
+        key: `biz-${business.id}`,
+        kind: 'BUSINESS' as const,
+        businessId: business.id,
+        name: business.name,
+        subLabel: `${business.code} · ${branchCount} ${t(
+          branchCount === 1 ? 'duka' : 'maduka',
+          branchCount === 1 ? 'store' : 'stores'
+        )}`,
+        lastActivityTime: formatTimeShort(latestIso),
+        lastStaffName: latestStaff,
+        activityCount: metrics.receiptCount,
+        activityUnit: t('risiti', 'receipts'),
+        turnoverTzs: metrics.netSalesTzs,
+        expensesTzs: metrics.expensesTotalTzs,
+        netProfitTzs: metrics.estimatedNetProfitTzs,
+        pendingEstTzs: 0,
+        hasRecordsToday,
+        shiftSummary:
+          closedTodayCount > 0
+            ? t(`Zamu ${closedTodayCount} imefungwa`, `${closedTodayCount} shift closed`)
+            : openShiftsCount > 0
+            ? t(`Zamu ${openShiftsCount} ipo wazi`, `${openShiftsCount} shift open`)
+            : t('Hakuna zamu leo', 'No shift today'),
+      };
+    });
+
+    const cashPointRows = moneyState.branches.map((br) => {
+      const brTxsToday = moneyState.transactions
+        .filter((tx) => {
+          if (tx.branchId !== br.id || tx.status !== 'CONFIRMED' || tx.type === 'REVERSAL') {
+            return false;
+          }
+          const ts = Date.parse(tx.createdAt);
+          return ts >= todayBounds.startMs && ts <= todayBounds.endMs;
+        })
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+
+      const volumeTzs = brTxsToday.reduce((sum, tx) => sum + tx.amountTzs, 0);
+      const confirmedProfitTzs = brTxsToday.reduce(
+        (sum, tx) => sum + (tx.confirmedProfitTzs ?? 0),
+        0
+      );
+      const pendingEstTzs = brTxsToday.reduce(
+        (sum, tx) => sum + (tx.confirmedProfitTzs === null ? tx.estimatedCommissionTzs : 0),
+        0
+      );
+      const latestTx = brTxsToday[0];
+
+      return {
+        key: `cp-${br.id}`,
+        kind: 'CASH_POINT' as const,
+        businessId: br.id,
+        name: `${br.name} (Cash Point)`,
+        subLabel: `${br.code} · ${br.region}`,
+        lastActivityTime: formatTimeShort(latestTx?.createdAt || null),
+        lastStaffName: latestTx?.userName || '—',
+        activityCount: brTxsToday.length,
+        activityUnit: t('miamala', 'tx'),
+        turnoverTzs: volumeTzs,
+        expensesTzs: 0,
+        netProfitTzs: confirmedProfitTzs,
+        pendingEstTzs,
+        hasRecordsToday: brTxsToday.length > 0,
+        shiftSummary:
+          pendingEstTzs > 0
+            ? t(
+                `Est. +${formatTzs(pendingEstTzs)} inasubiri`,
+                `Est. +${formatTzs(pendingEstTzs)} pending`
+              )
+            : t('Cash Point / Wakala', 'Agency Float'),
+      };
+    });
+
+    return [...shopRows, ...cashPointRows];
+  }, [todayOverview.businesses, businessState, moneyState.branches, moneyState.transactions, todayBounds, t]);
+
+  const recordedUnitsCount = eveningUnitRows.filter((r) => r.hasRecordsToday).length;
+
+  // Employee performance across all businesses for selected period
   const employeeLeaderboard = useMemo(() => {
     const map = new Map<
       string,
@@ -93,61 +273,90 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
     return [...map.values()].sort((a, b) => b.netSalesTzs - a.netSalesTzs).slice(0, 6);
   }, [businessState, bounds]);
 
+  const todayFormatted = useMemo(
+    () =>
+      new Date().toLocaleDateString(lang === 'sw' ? 'sw-TZ' : 'en-US', {
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      }),
+    [lang]
+  );
+
   const reportPhone = (user.phone || '').trim() || '0613601119';
   const reportEmail = (user.email || '').trim();
   const consolidatedDigestText = [
-    `AVALON INVESTMENT · RIPOTI KUU (${datePreset})`,
-    `-- MONEY SERVICES (${moneyState.branches.length} Matawi) --`,
-    `Cash Vault: ${formatTzs(overview.moneyServices.totalCashTzs)}`,
-    `Mobile Float: ${formatTzs(overview.moneyServices.totalMobileFloatTzs)}`,
-    `Bank Float: ${formatTzs(overview.moneyServices.totalBankBalanceTzs)}`,
-    `Kamisheni Iliyothibitishwa: ${formatTzs(overview.moneyServices.confirmedCommissionTzs)}`,
-    `-- BIASHARA & POS (${businessState.businesses.length}) --`,
-    `Mauzo Halisi (Net Sales): ${formatTzs(overview.totals.posNetSalesTzs)}`,
-    `Faida Ghafi (Gross Profit): ${formatTzs(overview.totals.posGrossProfitTzs)}`,
-    `Matumizi: ${formatTzs(overview.totals.posExpensesTzs)}`,
-    `Cash Shift Wazi: ${formatTzs(overview.totals.posOpenCashTzs)}`,
+    `AVALON INVESTMENT · RIPOTI YA JIONI (${todayFormatted})`,
+    `FAIDA HALISI LEO (MADUKA + CASH POINTS): ${formatTzs(todayCombinedNetProfitTzs)}`,
+    `- Faida Halisi ya Maduka (POS): ${formatTzs(todayPosNetProfitTzs)} (Mauzo: ${formatTzs(todayOverview.totals.posNetSalesTzs)}, Matumizi: ${formatTzs(todayOverview.totals.posExpensesTzs)})`,
+    `- Kamisheni Cash Points (Confirmed): ${formatTzs(todayMoneyConfirmedTzs)}${todayMoneyPendingTzs > 0 ? ` | Est. Pending: ${formatTzs(todayMoneyPendingTzs)}` : ''}`,
+    `Mwezi Huu Hadi Leo: ${formatTzs(monthCombinedNetProfitTzs)} / Lengo ${formatTzs(monthlyTargetTzs)} (${monthTargetProgressPct}%)`,
+    `-- REKODI ZA KILA DUKA / TAWI LEO --`,
+    ...eveningUnitRows.map(
+      (r) =>
+        `• ${r.name}: Mauzo ${formatTzs(r.turnoverTzs)} | Faida ${formatTzs(r.netProfitTzs)} (${r.hasRecordsToday ? `${r.activityCount} ${r.activityUnit}` : 'Hakuna rekodi'})`
+    ),
+    `-- MALI & FLOAT SASA --`,
+    `Cash Vault Wakala: ${formatTzs(overview.moneyServices.totalCashTzs)} | Float Simu+Benki: ${formatTzs(overview.moneyServices.totalMobileFloatTzs + overview.moneyServices.totalBankBalanceTzs)}`,
+    `Droo za POS Wazi: ${formatTzs(overview.totals.posOpenCashTzs)}`,
   ].join('\n');
+
+  const handleSaveTarget = () => {
+    const parsed = Number(targetInput.replace(/[^\d]/g, ''));
+    if (Number.isFinite(parsed) && parsed >= 10_000) {
+      const rounded = Math.round(parsed);
+      setMonthlyTargetTzs(rounded);
+      setTargetInput(String(rounded));
+      try {
+        window.localStorage.setItem(MONTHLY_TARGET_STORAGE_KEY, String(rounded));
+      } catch {
+        // Ignore storage error
+      }
+    }
+    setEditingTarget(false);
+  };
 
   return (
     <div className="space-y-6">
-      {/* Executive Header + Date Filter */}
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+      {/* Executive Header + Period Filter + Evening Dispatch */}
+      <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4">
         <div>
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-800 text-xs font-bold uppercase tracking-wider">
-            <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-            <span>
-              {t(
-                'AVALON INVESTMENT · Muhtasari Mkuu wa Kundi la Biashara',
-                'AVALON INVESTMENT · Group Consolidated Executive Overview'
-              )}
-              {demoModeAllowed ? t(' (MAJARIBIO)', ' (DEMO)') : ''}
-            </span>
+          <div className="text-xs font-medium text-slate-500">
+            {t('AVALON INVESTMENT', 'AVALON INVESTMENT')}
+            <span aria-hidden="true"> · </span>
+            <span>{todayFormatted}</span>
+            {demoModeAllowed && (
+              <>
+                <span aria-hidden="true"> · </span>
+                <span className="text-amber-700 font-semibold">{t('Majaribio', 'Demo')}</span>
+              </>
+            )}
           </div>
-          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-royal-950 mt-2 tracking-tight">
+          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-royal-950 mt-1 tracking-tight">
             {t(
-              'Kituo Kikuu: Huduma za Fedha + Biashara Zote',
-              'Money Services + Multi-Business Command Center'
+              'Muhtasari Mkuu & Faida ya Kila Siku',
+              'Executive Overview & Daily Profit'
             )}
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl leading-relaxed">
             {t(
-              'Usimamizi wa pamoja wa mawakala wa fedha na kila biashara huru ya rejareja au huduma.',
-              'Unified oversight across agency float operations and every independent retail/service business.'
+              'Muhtasari wa moja kwa moja wa faida halisi ya siku kutoka kwenye rekodi zote za maduka na Cash Points.',
+              'Automatic daily net profit summary rolled up from every store receipt, expense, and Cash Point record.'
             )}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 self-start">
-          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-xs">
+        <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1">
             {(['TODAY', '7D', '30D', 'ALL'] as const).map((p) => (
               <button
                 key={p}
                 type="button"
                 onClick={() => setDatePreset(p)}
-                className={`min-h-[38px] px-3.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                className={`min-h-[38px] px-3.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   datePreset === p
-                    ? 'bg-gradient-to-r from-royal-950 to-royal-900 text-amber-300 shadow-sm border border-amber-400/30'
+                    ? 'bg-[#071942] text-amber-300'
                     : 'text-slate-600 hover:bg-slate-50'
                 }`}
               >
@@ -164,9 +373,24 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
 
           {(
             [
-              { ch: 'WHATSAPP' as const, label: t('Ripoti Kuu WhatsApp', 'Group Report WhatsApp'), Icon: MessageCircle, cls: 'bg-emerald-600 hover:bg-emerald-700 text-white' },
-              { ch: 'SMS' as const, label: 'SMS', Icon: Smartphone, cls: 'border border-slate-200 bg-white hover:bg-slate-50 text-royal-950' },
-              { ch: 'EMAIL' as const, label: t('Barua pepe', 'Email'), Icon: Mail, cls: 'border border-blue-200 bg-blue-50 hover:bg-blue-100 text-royal-950' },
+              {
+                ch: 'WHATSAPP' as const,
+                label: t('Ripoti ya Jioni WhatsApp', 'Evening WhatsApp'),
+                Icon: MessageCircle,
+                cls: 'bg-emerald-600 hover:bg-emerald-700 text-white',
+              },
+              {
+                ch: 'SMS' as const,
+                label: 'SMS',
+                Icon: Smartphone,
+                cls: 'border border-slate-200 bg-white hover:bg-slate-50 text-royal-950',
+              },
+              {
+                ch: 'EMAIL' as const,
+                label: t('Barua pepe', 'Email'),
+                Icon: Mail,
+                cls: 'border border-slate-200 bg-white hover:bg-slate-50 text-royal-950',
+              },
             ]
           ).map((btn) => {
             const Icon = btn.Icon;
@@ -182,16 +406,16 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
                   const res = await onSendDirectMessage({
                     channel: btn.ch,
                     recipient: btn.ch === 'EMAIL' ? reportEmail : reportPhone,
-                    subject: `AVALON Group Executive Report (${datePreset})`,
+                    subject: `AVALON Ripoti ya Jioni (${todayFormatted})`,
                     body: consolidatedDigestText,
                     messageKind: 'REPORT',
                   });
                   setDigestSending(null);
                   setDigestNotice({ type: res.ok ? 'ok' : 'err', msg: res.notice });
                 }}
-                className={`min-h-[42px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60 shadow-xs ${btn.cls}`}
+                className={`min-h-[40px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 transition-colors ${btn.cls}`}
               >
-                <Icon className="w-4 h-4 text-amber-400" />
+                <Icon className="w-4 h-4 shrink-0" />
                 <span>{digestSending === btn.ch ? t('Inatuma...', 'Sending...') : btn.label}</span>
               </button>
             );
@@ -201,75 +425,345 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
 
       {digestNotice && (
         <div
+          role={digestNotice.type === 'err' ? 'alert' : 'status'}
           className={`rounded-xl px-4 py-2.5 text-xs font-medium border ${
             digestNotice.type === 'ok'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-red-50 border-red-200 text-red-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
           }`}
         >
           {digestNotice.msg}
         </div>
       )}
 
-      {/* Financial Isolation Notice (Luxury Royal Navy & Gold Card) */}
-      <div className="rounded-3xl bg-gradient-to-br from-[#06183e] via-[#092257] to-[#040e26] border border-amber-400/35 text-white p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 shadow-xl relative overflow-hidden">
-        <div className="absolute top-0 inset-x-0 h-[2px] bg-gradient-to-r from-transparent via-amber-400 to-transparent opacity-80" />
-        <div className="flex items-start gap-3 relative z-10">
-          <ShieldCheck className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-          <div className="text-xs sm:text-sm text-blue-100 leading-relaxed">
-            <strong className="text-white">{t('Mgawanyo Madhubuti wa Hesabu:', 'Strict Ledger Separation Enforced:')}</strong>{' '}
-            {t(
-              'Fedha za mawakala na float zimetengwa kabisa na droo za POS, mauzo ya duka na thamani ya stoo. Makadirio ya kamisheni ambayo hayajathibitishwa hayachanganywi na faida ghafi ya POS.',
-              'Money Services agent cash & mobile floats are isolated from POS store cash drawers, retail sales, and inventory valuations. Unconfirmed agent commission estimates are never mixed into POS gross profit.'
+      {/* FOCAL ANCHOR: Today's Total Combined Daily Net Profit + Monthly Target */}
+      <section className="rounded-2xl bg-[#071942] border border-amber-400/30 text-white p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div>
+            <div className="text-xs font-medium text-amber-300">
+              {t('Faida Halisi ya Siku ya Leo · Maduka Yote & Cash Points', 'Today’s Combined Net Profit · All Shops & Cash Points')}
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-baseline gap-x-4 gap-y-1">
+              <div className="font-mono text-3xl sm:text-4xl font-extrabold text-white tabular-nums tracking-tight">
+                {formatTzs(todayCombinedNetProfitTzs)}
+              </div>
+              <div className="text-xs text-blue-200 tabular-nums">
+                {recordedUnitsCount}/{eveningUnitRows.length}{' '}
+                {t('sehemu zimerekodi leo', 'units recorded today')}
+                {todayMoneyPendingTzs > 0 && (
+                  <>
+                    <span aria-hidden="true"> · </span>
+                    <span className="text-amber-300">
+                      +{formatTzs(todayMoneyPendingTzs)} {t('kamisheni zinasubiri uthibitisho', 'est. pending commission')}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onSwitchToMoney('DASHBOARD')}
+              className="min-h-[40px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              {t('Huduma za Fedha', 'Money Services')}
+            </button>
+            {businessState.businesses[0] && (
+              <button
+                type="button"
+                onClick={() => onSwitchToBusiness(businessState.businesses[0].id, 'POS')}
+                className="min-h-[40px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-xs font-bold text-[#071942] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                {t('Biashara POS', 'Business POS')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onSetModule('HOTSPOT_WIFI')}
+              className="min-h-[40px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              Wi-Fi Hotspot
+            </button>
+            <button
+              type="button"
+              onClick={() => onSetModule('MESSAGING_CENTER')}
+              className="min-h-[40px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              {t('Ujumbe & Outbox', 'Messaging & Outbox')}
+            </button>
+            {user.role === 'OWNER' && (
+              <button
+                type="button"
+                onClick={() => onSetModule('EMPLOYMENT_CONTRACTS')}
+                className="min-h-[40px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-amber-400/45 text-xs font-bold text-amber-200 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                {t('Mikataba ya Ajira', 'Staff Contracts')}
+              </button>
             )}
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0 relative z-10">
-          <button
-            type="button"
-            onClick={() => onSwitchToMoney('DASHBOARD')}
-            className="min-h-[40px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-white whitespace-nowrap cursor-pointer transition-all"
-          >
-            {t('Huduma za Fedha', 'Money Services')}
-          </button>
-          {businessState.businesses[0] && (
-            <button
-              type="button"
-              onClick={() =>
-                onSwitchToBusiness(businessState.businesses[0].id, 'POS')
-              }
-              className="min-h-[40px] px-3.5 rounded-xl bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-xs font-bold text-royal-950 whitespace-nowrap cursor-pointer shadow-md shadow-amber-500/20 transition-all"
+
+        {/* 4-Column Clean Hairline Grid inside Hero */}
+        <div className="pt-4 border-t border-white/15 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+          <div>
+            <div className="text-xs text-blue-200">
+              {t('Faida Halisi ya Maduka Leo', 'Today POS Net Profit')}
+            </div>
+            <div
+              className={`mt-1 font-mono text-xl font-bold tabular-nums ${
+                todayPosNetProfitTzs >= 0 ? 'text-emerald-300' : 'text-rose-300'
+              }`}
             >
-              {t('Biashara POS', 'Business POS')}
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => onSetModule('HOTSPOT_WIFI')}
-            className="min-h-[40px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-white whitespace-nowrap cursor-pointer transition-all"
-          >
-            Wi-Fi Hotspot
-          </button>
-          <button
-            type="button"
-            onClick={() => onSetModule('MESSAGING_CENTER')}
-            className="min-h-[40px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-white whitespace-nowrap cursor-pointer transition-all"
-          >
-            {t('Ujumbe & Outbox', 'Messaging & Outbox')}
-          </button>
-          {user.role === 'OWNER' && (
-            <button
-              type="button"
-              onClick={() => onSetModule('EMPLOYMENT_CONTRACTS')}
-              className="min-h-[40px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-amber-400/45 text-xs font-bold text-amber-200 whitespace-nowrap cursor-pointer transition-all"
-            >
-              {t('Mikataba ya Ajira', 'Staff Contracts')}
-            </button>
+              {formatTzs(todayPosNetProfitTzs)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-blue-300 tabular-nums">
+              {t('Ghafi', 'Gross')} {formatTzs(todayOverview.totals.posGrossProfitTzs, true)} − {t('Matumizi', 'Exp')} {formatTzs(todayOverview.totals.posExpensesTzs, true)}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-xs text-blue-200">
+              {t('Kamisheni za Cash Points Leo', 'Today Cash Point Profit')}
+            </div>
+            <div className="mt-1 font-mono text-xl font-bold text-amber-300 tabular-nums">
+              {formatTzs(todayMoneyConfirmedTzs)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-blue-300 tabular-nums">
+              {todayOverview.moneyServices.confirmedTxCount} {t('miamala leo', 'tx today')}
+              {todayMoneyPendingTzs > 0 ? ` · +${formatTzs(todayMoneyPendingTzs, true)} est.` : ''}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-xs text-blue-200">
+              {t('Mauzo & Mzunguko wa Leo', 'Today Sales & Float Volume')}
+            </div>
+            <div className="mt-1 font-mono text-xl font-bold text-white tabular-nums">
+              {formatTzs(todayCombinedRevenueTzs, true)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-blue-300 tabular-nums">
+              POS {formatTzs(todayOverview.totals.posNetSalesTzs, true)} · Wakala {formatTzs(todayOverview.moneyServices.totalVolumeTzs, true)}
+            </div>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between gap-2 text-xs text-blue-200">
+              <span>{t('Faida Mwezi Huu vs Lengo', 'Month-to-Date vs Target')}</span>
+              {!editingTarget ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTargetInput(String(monthlyTargetTzs));
+                    setEditingTarget(true);
+                  }}
+                  className="text-[11px] font-semibold text-amber-300 hover:text-amber-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <Edit3 className="w-3 h-3" />
+                  <span>{t('Badili', 'Edit')}</span>
+                </button>
+              ) : (
+                <div className="inline-flex items-center gap-1">
+                  <input
+                    type="number"
+                    min={10000}
+                    step={10000}
+                    value={targetInput}
+                    onChange={(e) => setTargetInput(e.target.value)}
+                    aria-label={t('Lengo la mwezi', 'Monthly target')}
+                    className="w-24 px-2 py-0.5 rounded bg-white text-slate-900 font-mono text-xs tabular-nums"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveTarget}
+                    aria-label={t('Hifadhi lengo', 'Save target')}
+                    className="p-1 rounded bg-amber-400 text-[#071942] cursor-pointer"
+                  >
+                    <Check className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+            </div>
+            <div className="mt-1 font-mono text-xl font-bold text-white tabular-nums">
+              {formatTzs(monthCombinedNetProfitTzs, true)}
+              <span className="text-xs font-normal text-blue-200">
+                {' '}/ {formatTzs(monthlyTargetTzs, true)}
+              </span>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
+              <div
+                className={`h-full transition-all duration-200 ${
+                  monthTargetDeltaTzs >= 0 ? 'bg-emerald-400' : 'bg-amber-400'
+                }`}
+                style={{ width: `${monthTargetProgressPct}%` }}
+              />
+            </div>
+            <div className="mt-1 text-[11px] text-blue-200 tabular-nums">
+              {monthTargetDeltaTzs >= 0
+                ? t(
+                    `Lengo limevukwa kwa +${formatTzs(monthTargetDeltaTzs)}`,
+                    `Target exceeded by +${formatTzs(monthTargetDeltaTzs)}`
+                  )
+                : t(
+                    `Bado ${formatTzs(Math.abs(monthTargetDeltaTzs))} kufikia lengo (${monthTargetProgressPct}%)`,
+                    `${formatTzs(Math.abs(monthTargetDeltaTzs))} left to reach target (${monthTargetProgressPct}%)`
+                  )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* EVENING CLOSING LEDGER: Daily Record Breakdown per Shop & Cash Point */}
+      <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <h2 className="font-display font-bold text-base text-royal-950">
+              {t('Daftari la Jioni · Rekodi za Kila Duka na Cash Point (Leo)', 'Evening Closing Ledger · Today’s Store & Cash Point Records')}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {t(
+                'Kila muamala, risiti na matumizi yakirekodiwa na wafanyakazi yanaonekana hapa na kuongezeka kwenye jumla ya siku.',
+                'Every receipt, expense, and agency transaction logged by staff appears here and rolls directly into today’s total profit.'
+              )}
+            </p>
+          </div>
+          <div className="text-xs text-slate-600 font-medium tabular-nums shrink-0">
+            {t('Zimefanya rekodi leo:', 'Recorded today:')}{' '}
+            <strong className="font-mono text-royal-950">
+              {recordedUnitsCount} / {eveningUnitRows.length}
+            </strong>
+          </div>
+        </div>
+
+        {eveningUnitRows.length === 0 ? (
+          <div className="p-8 text-center text-xs text-slate-500">
+            {t(
+              'Hakuna maduka au matawi yaliyosajiliwa bado.',
+              'No stores or agency branches registered yet.'
+            )}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                  <th className="py-2.5 px-4">{t('Duka / Cash Point', 'Shop / Cash Point')}</th>
+                  <th className="py-2.5 px-3">{t('Rekodi ya Mwisho', 'Last Record')}</th>
+                  <th className="py-2.5 px-3 text-right">{t('Mauzo / Mzunguko', 'Sales / Volume')}</th>
+                  <th className="py-2.5 px-3 text-right">{t('Matumizi Leo', 'Expenses')}</th>
+                  <th className="py-2.5 px-3 text-right">{t('Faida Halisi Leo', 'Net Profit Today')}</th>
+                  <th className="py-2.5 px-3">{t('Hali ya Rekodi', 'Status')}</th>
+                  <th className="py-2.5 px-4 text-right">{t('Fungua', 'Open')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {eveningUnitRows.map((row) => (
+                  <tr key={row.key} className="hover:bg-slate-50/70 transition-colors">
+                    <td className="py-3 px-4">
+                      <div className="font-semibold text-slate-900">{row.name}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {row.subLabel} · {row.shiftSummary}
+                      </div>
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="font-mono text-slate-800 tabular-nums">
+                        {row.lastActivityTime}
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate max-w-[140px]">
+                        {row.lastStaffName}
+                      </div>
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                      {formatTzs(row.turnoverTzs)}
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono text-slate-600 tabular-nums">
+                      {row.kind === 'BUSINESS' ? formatTzs(row.expensesTzs) : '—'}
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono font-bold tabular-nums">
+                      <span
+                        className={
+                          row.netProfitTzs > 0
+                            ? 'text-emerald-700'
+                            : row.netProfitTzs < 0
+                            ? 'text-rose-700'
+                            : 'text-slate-500'
+                        }
+                      >
+                        {formatTzs(row.netProfitTzs)}
+                      </span>
+                    </td>
+                    <td className="py-3 px-3 whitespace-nowrap">
+                      {row.hasRecordsToday ? (
+                        <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {row.activityCount} {row.activityUnit}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 font-medium text-amber-700">
+                          <Clock className="w-3.5 h-3.5 shrink-0" />
+                          <span>{t('Bado leo', 'Pending today')}</span>
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          row.kind === 'BUSINESS'
+                            ? onSwitchToBusiness(row.businessId, 'BIZ_DASHBOARD')
+                            : onSwitchToMoney('DASHBOARD')
+                        }
+                        className="text-xs font-semibold text-royal-800 hover:text-royal-950 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>{t('Kagua', 'Inspect')}</span>
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-50 border-t border-slate-200 font-bold text-slate-900">
+                  <td className="py-3 px-4" colSpan={2}>
+                    {t('JUMLA YA LEO (MADUKA YOTE + CASH POINTS)', 'TODAY TOTAL (ALL SHOPS + CASH POINTS)')}
+                  </td>
+                  <td className="py-3 px-3 text-right font-mono tabular-nums">
+                    {formatTzs(todayCombinedRevenueTzs)}
+                  </td>
+                  <td className="py-3 px-3 text-right font-mono text-rose-700 tabular-nums">
+                    {formatTzs(todayOverview.totals.posExpensesTzs)}
+                  </td>
+                  <td className="py-3 px-3 text-right font-mono text-emerald-700 tabular-nums">
+                    {formatTzs(todayCombinedNetProfitTzs)}
+                  </td>
+                  <td className="py-3 px-3 text-[11px] text-slate-500" colSpan={2}>
+                    {t('Kiwango cha leo', 'Auto-summed from live records')}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Quiet Ledger Separation Reminder */}
+      <div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 flex items-start gap-2.5 text-xs text-slate-700">
+        <ShieldCheck className="w-4 h-4 text-royal-800 shrink-0 mt-0.5" />
+        <div>
+          <strong className="text-slate-900">
+            {t('Mgawanyo Madhubuti wa Hesabu:', 'Strict Ledger Separation:')}
+          </strong>{' '}
+          {t(
+            'Fedha za mawakala na float zimetengwa na droo za POS na thamani ya stoo; kamisheni zinazojumlishwa kwenye faida ya leo ni zile zilizothibitishwa pekee.',
+            'Money Services agent floats remain isolated from POS cash drawers and inventory; only confirmed agency commissions are added to daily profit.'
           )}
         </div>
       </div>
 
-      {/* Group Top Metrics */}
+      {/* Period Summary Cards (Follows datePreset: Today / 7D / 30D / All) */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {/* Module 1: Money Services Summary Card */}
         <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
@@ -374,9 +868,13 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
               </div>
             </div>
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
-              <div className="text-[11px] font-medium text-slate-500">{t('Faida Ghafi (Bila Kodi)', 'Gross Profit (Ex-Tax)')}</div>
-              <div className="mt-1 font-mono font-bold text-sm text-emerald-700 tabular-nums">
-                {formatTzs(overview.totals.posGrossProfitTzs)}
+              <div className="text-[11px] font-medium text-slate-500">{t('Faida Halisi (Baada ya Matumizi)', 'POS Net Profit')}</div>
+              <div
+                className={`mt-1 font-mono font-bold text-sm tabular-nums ${
+                  overview.totals.posNetProfitTzs >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                }`}
+              >
+                {formatTzs(overview.totals.posNetProfitTzs)}
               </div>
             </div>
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
@@ -389,7 +887,12 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
 
           <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div>
-              <span className="text-slate-500">{t('Matumizi ya Duka: ', 'Store Expenses: ')}</span>
+              <span className="text-slate-500">{t('Faida Ghafi: ', 'Gross Profit: ')}</span>
+              <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                {formatTzs(overview.totals.posGrossProfitTzs)}
+              </span>
+              <span className="text-slate-400"> · </span>
+              <span className="text-slate-500">{t('Matumizi: ', 'Expenses: ')}</span>
               <span className="font-mono font-semibold text-rose-700 tabular-nums">
                 {formatTzs(overview.totals.posExpensesTzs)}
               </span>
@@ -406,7 +909,7 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
 
       {/* Per-Business Breakdown Cards */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
           <h2 className="font-display text-lg font-bold text-royal-950 flex items-center gap-2">
             <Layers className="w-4 h-4 text-amber-600" />
             <span>{t('Utendaji wa Kila Biashara Huru', 'Independent Business Performance')}</span>
@@ -428,7 +931,8 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="text-[11px] font-mono font-semibold text-amber-700 uppercase">
-                    {business.code} · {business.industry.replace('_', ' ')} · {branchCount} {t(branchCount === 1 ? 'duka' : 'maduka', branchCount === 1 ? 'store' : 'stores')}
+                    {business.code} · {business.industry.replace('_', ' ')} · {branchCount}{' '}
+                    {t(branchCount === 1 ? 'duka' : 'maduka', branchCount === 1 ? 'store' : 'stores')}
                   </div>
                   <h3 className="font-display font-bold text-lg text-royal-950 mt-0.5">
                     {business.name}
@@ -438,7 +942,7 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onSwitchToBusiness(business.id, 'POS')}
-                  className="min-h-[40px] px-3 rounded-xl bg-royal-900 hover:bg-royal-800 text-white text-xs font-semibold whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5"
+                  className="min-h-[40px] px-3 rounded-xl bg-royal-900 hover:bg-royal-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5"
                 >
                   <span>{t('Fungua POS', 'Open POS')}</span>
                   <ArrowUpRight className="w-3.5 h-3.5 text-amber-400" />
@@ -453,9 +957,13 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
                   </div>
                 </div>
                 <div>
-                  <div className="text-slate-500">{t('Faida Ghafi', 'Gross Profit')}</div>
-                  <div className="font-mono font-bold text-emerald-700 tabular-nums mt-0.5">
-                    {formatTzs(metrics.grossProfitTzs)}
+                  <div className="text-slate-500">{t('Faida Halisi', 'Net Profit')}</div>
+                  <div
+                    className={`font-mono font-bold tabular-nums mt-0.5 ${
+                      metrics.estimatedNetProfitTzs >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                    }`}
+                  >
+                    {formatTzs(metrics.estimatedNetProfitTzs)}
                   </div>
                 </div>
                 <div>
@@ -479,7 +987,7 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-4 text-slate-600 tabular-nums">
+                <div className="flex flex-wrap items-center gap-4 text-slate-600 tabular-nums">
                   <span>{t('Risiti', 'Receipts')}: <strong>{metrics.receiptCount}</strong></span>
                   <span>{t('Matumizi', 'Expenses')}: <strong>{formatTzs(metrics.expensesTotalTzs)}</strong></span>
                   <span>{t('Deni la Wasambazaji', 'Supplier Owed')}: <strong>{formatTzs(supplierOwedTzs)}</strong></span>
@@ -507,9 +1015,15 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
           <div className="divide-y divide-slate-100 text-xs">
             {moneyState.branches.map((br) => {
               const brTxs = moneyState.transactions.filter(
-                (t) => t.branchId === br.id && t.status === 'CONFIRMED' && t.type !== 'REVERSAL'
+                (tx) =>
+                  tx.branchId === br.id &&
+                  tx.status === 'CONFIRMED' &&
+                  tx.type !== 'REVERSAL' &&
+                  Date.parse(tx.createdAt) >= bounds.startMs &&
+                  Date.parse(tx.createdAt) <= bounds.endMs
               );
-              const vol = brTxs.reduce((acc, t) => acc + t.amountTzs, 0);
+              const vol = brTxs.reduce((acc, tx) => acc + tx.amountTzs, 0);
+              const comm = brTxs.reduce((acc, tx) => acc + (tx.confirmedProfitTzs ?? 0), 0);
               return (
                 <div key={br.id} className="py-2.5 flex items-center justify-between gap-2">
                   <div>
@@ -518,8 +1032,13 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
                       {br.code} · {br.region} · {brTxs.length} {t('miamala', 'tx')}
                     </div>
                   </div>
-                  <div className="font-mono font-bold text-royal-950 tabular-nums">
-                    {formatTzs(vol)}
+                  <div className="text-right">
+                    <div className="font-mono font-bold text-royal-950 tabular-nums">
+                      {formatTzs(vol)}
+                    </div>
+                    <div className="font-mono text-[11px] text-emerald-700 tabular-nums">
+                      {t('Faida', 'Profit')}: {formatTzs(comm)}
+                    </div>
                   </div>
                 </div>
               );
@@ -543,7 +1062,8 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
                   <div>
                     <div className="font-semibold text-slate-900">{emp.name}</div>
                     <div className="text-slate-500">
-                      {emp.businessName} · {emp.receipts} {t('risiti', emp.receipts === 1 ? 'receipt' : 'receipts')}
+                      {emp.businessName} · {emp.receipts}{' '}
+                      {t('risiti', emp.receipts === 1 ? 'receipt' : 'receipts')}
                     </div>
                   </div>
                   <div className="font-mono font-bold text-emerald-700 tabular-nums">
