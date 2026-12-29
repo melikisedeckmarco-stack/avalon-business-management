@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowLeftRight,
   BarChart3,
   BookOpen,
   Boxes,
@@ -437,6 +438,15 @@ export const AppShell: React.FC<AppShellProps> = ({
             icon: Scale,
             group: 'SERVICES' as const,
           },
+          {
+            id: 'AVALON_PAY_BLUEPRINT' as AppModule,
+            swLabel: 'Avalon Pay (Dira 2036)',
+            enLabel: 'Avalon Pay (Sandbox)',
+            shortSw: 'Avalon Pay',
+            shortEn: 'Avalon Pay',
+            icon: ArrowLeftRight,
+            group: 'SERVICES' as const,
+          },
         ]
       : []),
     {
@@ -536,6 +546,8 @@ export const AppShell: React.FC<AppShellProps> = ({
       ? 'AVALON ODA'
       : activeModule === 'EMPLOYMENT_CONTRACTS'
       ? 'AVALON MIKATABA'
+      : activeModule === 'AVALON_PAY_BLUEPRINT'
+      ? 'AVALON PAY'
       : 'AVALON SYSTEM';
 
   const brandSubtitle =
@@ -553,6 +565,8 @@ export const AppShell: React.FC<AppShellProps> = ({
       ? t('Kubali & Shughulikia Oda', 'Accept & Process Orders')
       : activeModule === 'EMPLOYMENT_CONTRACTS'
       ? t('Sheria ya Ajira & Fidia (Cap. 366)', 'Master Employment Contracts & Legal')
+      : activeModule === 'AVALON_PAY_BLUEPRINT'
+      ? t('Mpango wa Miaka 10 · Sandbox Pekee', '10-Year Blueprint · Sandbox Only')
       : activeBusiness && activeModule === 'BUSINESS_MANAGEMENT'
       ? activeBusiness.name
       : 'Money Services & Multi-Business';
@@ -572,6 +586,8 @@ export const AppShell: React.FC<AppShellProps> = ({
       ? t('Oda za Wateja', 'Customer Orders')
       : activeModule === 'EMPLOYMENT_CONTRACTS'
       ? t('Mikataba ya Ajira (Owner)', 'Master Staff Contracts')
+      : activeModule === 'AVALON_PAY_BLUEPRINT'
+      ? t('Avalon Pay (Dira 2036 · Sandbox)', 'Avalon Pay (Blueprint & Sandbox)')
       : activeModule === 'MONEY_SERVICES'
       ? (() => {
           const item = allowedMoneyNav.find((n) => n.id === activeRoute);

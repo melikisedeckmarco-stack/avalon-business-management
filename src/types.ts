@@ -14,7 +14,8 @@ export type AppModule =
   | 'GPS_CENTER'
   | 'SPIN_COMMUNITY'
   | 'CUSTOMER_ORDERS'
-  | 'EMPLOYMENT_CONTRACTS';
+  | 'EMPLOYMENT_CONTRACTS'
+  | 'AVALON_PAY_BLUEPRINT';
 
 export type ProviderId =
   | 'M_PESA'

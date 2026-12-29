@@ -22,6 +22,7 @@ import { MessagingCenterView } from './components/MessagingCenterView';
 import { SpinLotteryAdminView } from './components/SpinLotteryAdminView';
 import { CustomerOrdersAdminView } from './components/CustomerOrdersAdminView';
 import { EmploymentContractsView } from './components/EmploymentContractsView';
+import { AvalonPayBlueprintView } from './components/AvalonPayBlueprintView';
 import { auth, signInWithGoogle, signOutFirebase } from './firebase';
 import {
   loadCloudVaultFromFirestore,
@@ -561,6 +562,7 @@ export default function App() {
       ? activeBizRoute
       : activeModule === 'OWNER_CONSOLIDATED' ||
         activeModule === 'EMPLOYMENT_CONTRACTS' ||
+        activeModule === 'AVALON_PAY_BLUEPRINT' ||
         activeModule === 'GPS_CENTER' ||
         activeModule === 'HOTSPOT_WIFI' ||
         activeModule === 'MESSAGING_CENTER'
@@ -2474,11 +2476,13 @@ export default function App() {
   // Enforce safe module & route boundaries (computed before early returns so hooks never change count)
   const safeModule: AppModule = !user
     ? activeModule
-    : activeModule === 'EMPLOYMENT_CONTRACTS' && user.role !== 'OWNER'
+    : (activeModule === 'EMPLOYMENT_CONTRACTS' || activeModule === 'AVALON_PAY_BLUEPRINT') &&
+      user.role !== 'OWNER'
     ? hasBizAccess
       ? 'BUSINESS_MANAGEMENT'
       : 'MONEY_SERVICES'
     : activeModule === 'EMPLOYMENT_CONTRACTS' ||
+      activeModule === 'AVALON_PAY_BLUEPRINT' ||
       activeModule === 'HOTSPOT_WIFI' ||
       activeModule === 'MESSAGING_CENTER' ||
       activeModule === 'GPS_CENTER' ||
@@ -2745,6 +2749,8 @@ export default function App() {
       ? 'Muhtasari Mkuu'
       : previousSnap.module === 'EMPLOYMENT_CONTRACTS'
       ? 'Mikataba ya Ajira'
+      : previousSnap.module === 'AVALON_PAY_BLUEPRINT'
+      ? 'Avalon Pay (Sandbox)'
       : previousSnap.module === 'HOTSPOT_WIFI'
       ? 'Wi-Fi & Hotspot'
       : previousSnap.module === 'MESSAGING_CENTER'
@@ -2843,6 +2849,11 @@ export default function App() {
           staffAccounts={staffAccounts}
           onSendDirectMessage={handleSendDirectMessage}
         />
+      )}
+
+      {/* OWNER-ONLY 10-YEAR BLUEPRINT & SANDBOX: AVALON-TO-AVALON PAY */}
+      {safeModule === 'AVALON_PAY_BLUEPRINT' && user.role === 'OWNER' && (
+        <AvalonPayBlueprintView />
       )}
 
       {/* MODULE 3: HALOTEL WI-FI HOTSPOT */}
