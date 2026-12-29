@@ -18,10 +18,13 @@ import {
 import { formatTzs } from '../utils/formatters.ts';
 import { QrCodeBox } from './QrCodeBox.tsx';
 import { AvalonPayAgentOtcSection } from './AvalonPayAgentOtcSection.tsx';
+import { AvalonPayAgentCustomerServiceSection } from './AvalonPayAgentCustomerServiceSection.tsx';
 
 const AGENT_TOKEN_STORAGE_KEY = 'avalon_pay_agent_token_v1';
 
-interface AgentSelfProfile {
+export type AvalonPayAgentSelfProfile = AgentSelfProfile;
+
+export interface AgentSelfProfile {
   agentCode: string;
   tillNumber: string;
   businessName: string;
@@ -416,6 +419,17 @@ export const AvalonPayAgentPortalTab: React.FC<AvalonPayAgentPortalTabProps> = (
             </p>
           </div>
         </div>
+
+        {/* Connected Customer Services (Safe Verification, Deposit to Account, Assisted Cash-Out, Served Ledger) */}
+        <AvalonPayAgentCustomerServiceSection
+          agentToken={agentToken}
+          agentCode={profile.agentCode}
+          tillNumber={profile.tillNumber}
+          floatBalanceTzs={profile.floatBalanceTzs}
+          t={t}
+          onNotice={onNotice}
+          onAgentUpdated={handleAgentUpdated}
+        />
 
         {/* Server-Backed Secret PIN Cash-to-Cash (Issue / Redeem / Float Ledger) */}
         <AvalonPayAgentOtcSection

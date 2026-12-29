@@ -2824,6 +2824,53 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied040 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('040_avalon_pay_customer_agent_sync');
+  if (!applied040) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS avalon_pay_account_txs (
+          id TEXT PRIMARY KEY,
+          ref_code TEXT UNIQUE NOT NULL,
+          tx_type TEXT NOT NULL,
+          account_id TEXT NOT NULL,
+          account_no TEXT NOT NULL,
+          customer_name TEXT NOT NULL,
+          customer_phone TEXT NOT NULL,
+          agent_id TEXT,
+          agent_code TEXT,
+          till_number TEXT,
+          agent_business_name TEXT,
+          amount_tzs INTEGER NOT NULL,
+          fee_tzs INTEGER NOT NULL DEFAULT 0,
+          agent_commission_tzs INTEGER NOT NULL DEFAULT 0,
+          balance_before_tzs INTEGER NOT NULL,
+          balance_after_tzs INTEGER NOT NULL,
+          status TEXT NOT NULL DEFAULT 'COMPLETED',
+          is_trial INTEGER NOT NULL DEFAULT 1,
+          summary TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_avalon_pay_account_txs_acc
+          ON avalon_pay_account_txs(account_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_avalon_pay_account_txs_agent
+          ON avalon_pay_account_txs(agent_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_avalon_pay_account_txs_created
+          ON avalon_pay_account_txs(created_at DESC);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('040_avalon_pay_customer_agent_sync', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -15664,7 +15711,7 @@ export function createAvalonPayAccount(input: {
   phone: string;
   nidaNumber: string;
   pin: string;
-  status: 'TRIAL' | 'ACTIVE';
+  status?: 'TRIAL' | 'ACTIVE';
 }): AvalonPayPublicAccountRecord {
   const db = ensureDb();
   const nowIso = new Date().toISOString();
@@ -15674,6 +15721,7 @@ export function createAvalonPayAccount(input: {
   const accountNo = `AV-W-${yr}-${suffix}`;
   const pinSalt = crypto.randomBytes(16).toString('hex');
   const pinHash = crypto.scryptSync(input.pin, pinSalt, 32).toString('hex');
+  const accountStatus = input.status || 'TRIAL';
   db.prepare(
     `INSERT INTO avalon_pay_accounts (
        id, account_no, full_name, phone, nida_number, pin_salt, pin_hash, balance_tzs, status, created_at, updated_at
@@ -15686,7 +15734,7 @@ export function createAvalonPayAccount(input: {
     input.nidaNumber,
     pinSalt,
     pinHash,
-    input.status,
+    accountStatus,
     nowIso,
     nowIso
   );
@@ -15697,7 +15745,7 @@ export function createAvalonPayAccount(input: {
     phone: input.phone,
     nidaNumber: input.nidaNumber,
     balanceTzs: 0,
-    status: input.status,
+    status: accountStatus,
     createdAt: nowIso,
     updatedAt: nowIso,
   };
@@ -16214,8 +16262,8 @@ export function createAvalonPayAgent(input: {
   guarantorPhone: string;
   dailyLimitTzs: number;
   pin: string;
-  status: 'TRIAL' | 'ACTIVE';
-  createdBy: string;
+  status?: 'TRIAL' | 'ACTIVE';
+  createdBy?: string;
 }): AvalonPayAgentRecord {
   const db = ensureDb();
   const nowIso = new Date().toISOString();
@@ -16245,8 +16293,8 @@ export function createAvalonPayAgent(input: {
     pinSalt,
     pinHash,
     safeDailyLimit,
-    input.status,
-    input.createdBy,
+    input.status || 'TRIAL',
+    input.createdBy || 'OWNER',
     nowIso,
     nowIso
   );
@@ -17220,23 +17268,577 @@ export function listAllAvalonPayOtcTransfers(limit = 60): AvalonPayOtcTransferRe
 
 export function listAvalonPayFloatLedger(
   agentId?: string,
-  limit = 40
+  limit = 50
 ): AvalonPayFloatLedgerEntry[] {
   const db = ensureDb();
-  const safeLimit = Math.min(150, Math.max(1, Math.round(limit)));
-  const rows = (
-    agentId
-      ? db
-          .prepare(
-            `SELECT * FROM avalon_pay_float_ledger WHERE agent_id = ? ORDER BY created_at DESC LIMIT ?`
-          )
-          .all(agentId, safeLimit)
-      : db
-          .prepare(`SELECT * FROM avalon_pay_float_ledger ORDER BY created_at DESC LIMIT ?`)
-          .all(safeLimit)
-  ) as Array<Record<string, unknown>>;
+  const safeLimit = Math.min(200, Math.max(1, Math.round(limit)));
+  if (agentId) {
+    const rows = db
+      .prepare(
+        `SELECT * FROM avalon_pay_float_ledger
+         WHERE agent_id = ?
+         ORDER BY created_at DESC LIMIT ?`
+      )
+      .all(agentId, safeLimit) as Array<Record<string, unknown>>;
+    return rows.map(mapFloatLedgerRow);
+  }
+  const rows = db
+    .prepare(
+      `SELECT * FROM avalon_pay_float_ledger
+       ORDER BY created_at DESC LIMIT ?`
+    )
+    .all(safeLimit) as Array<Record<string, unknown>>;
   return rows.map(mapFloatLedgerRow);
 }
+
+export interface AvalonPayAccountTxRecord {
+  id: string;
+  refCode: string;
+  txType: 'AGENT_DEPOSIT' | 'AGENT_WITHDRAW' | 'TRANSFER';
+  accountId: string;
+  accountNo: string;
+  customerName: string;
+  customerPhoneMasked: string;
+  agentId: string | null;
+  agentCode: string | null;
+  tillNumber: string | null;
+  agentBusinessName: string | null;
+  amountTzs: number;
+  feeTzs: number;
+  agentCommissionTzs: number;
+  balanceBeforeTzs: number;
+  balanceAfterTzs: number;
+  status: 'COMPLETED' | 'PENDING' | 'CANCELLED';
+  isTrial: boolean;
+  summary: string;
+  createdAt: string;
+}
+
+export interface CustomerSafeInfoForAgent {
+  id: string;
+  accountNo: string;
+  fullName: string;
+  phoneMasked: string;
+  status: 'TRIAL' | 'ACTIVE' | 'FROZEN';
+  hasNida: boolean;
+  createdAt: string;
+}
+
+export interface AgentSafeInfoForCustomer {
+  agentCode: string;
+  tillNumber: string;
+  businessName: string;
+  region: string;
+  districtArea: string;
+  status: 'TRIAL' | 'ACTIVE';
+}
+
+function mapAccountTxRow(r: Record<string, unknown>): AvalonPayAccountTxRecord {
+  const phone = String(r.customer_phone || '');
+  return {
+    id: String(r.id),
+    refCode: String(r.ref_code),
+    txType: (String(r.tx_type) as any) || 'AGENT_DEPOSIT',
+    accountId: String(r.account_id),
+    accountNo: String(r.account_no),
+    customerName: String(r.customer_name),
+    customerPhoneMasked: maskPhoneValue(phone),
+    agentId: r.agent_id ? String(r.agent_id) : null,
+    agentCode: r.agent_code ? String(r.agent_code) : null,
+    tillNumber: r.till_number ? String(r.till_number) : null,
+    agentBusinessName: r.agent_business_name ? String(r.agent_business_name) : null,
+    amountTzs: Number(r.amount_tzs || 0),
+    feeTzs: Number(r.fee_tzs || 0),
+    agentCommissionTzs: Number(r.agent_commission_tzs || 0),
+    balanceBeforeTzs: Number(r.balance_before_tzs || 0),
+    balanceAfterTzs: Number(r.balance_after_tzs || 0),
+    status: (String(r.status) as any) || 'COMPLETED',
+    isTrial: Number(r.is_trial || 0) === 1,
+    summary: String(r.summary),
+    createdAt: String(r.created_at),
+  };
+}
+
+export function parseCustomerIdentifier(raw: string): string {
+  let clean = String(raw || '').trim();
+  if (clean.toUpperCase().startsWith('AVALONPAY:')) {
+    const parts = clean.split(':');
+    if (parts[1]) clean = parts[1].trim();
+  }
+  return clean;
+}
+
+export function verifyCustomerSafeInfoForAgent(
+  rawIdentifier: string
+): CustomerSafeInfoForAgent | null {
+  const clean = parseCustomerIdentifier(rawIdentifier);
+  const row = findAvalonPayAuthRowByIdentifier(clean);
+  if (!row) return null;
+  const phone = String(row.phone || '');
+  return {
+    id: String(row.id),
+    accountNo: String(row.account_no),
+    fullName: String(row.full_name),
+    phoneMasked: maskPhoneValue(phone),
+    status:
+      row.status === 'ACTIVE' || row.status === 'FROZEN' ? (row.status as any) : 'TRIAL',
+    hasNida: String(row.nida_number || '').trim().length >= 8,
+    createdAt: String(row.created_at),
+  };
+}
+
+export function verifyAgentSafeInfoForCustomer(
+  rawTillOrCode: string
+): AgentSafeInfoForCustomer | null {
+  const clean = String(rawTillOrCode || '').trim();
+  if (!clean) return null;
+  const db = ensureDb();
+  let row: Record<string, unknown> | undefined;
+  if (clean.toUpperCase().startsWith('AV-AG-')) {
+    row = db
+      .prepare(
+        `SELECT agent_code, till_number, business_name, region, district_area, status
+         FROM avalon_pay_agents
+         WHERE UPPER(agent_code) = UPPER(?) AND status != 'FROZEN'
+         LIMIT 1`
+      )
+      .get(clean) as Record<string, unknown> | undefined;
+  } else {
+    const digits = clean.replace(/\D/g, '');
+    row = db
+      .prepare(
+        `SELECT agent_code, till_number, business_name, region, district_area, status
+         FROM avalon_pay_agents
+         WHERE till_number = ? AND status != 'FROZEN'
+         LIMIT 1`
+      )
+      .get(digits) as Record<string, unknown> | undefined;
+  }
+  if (!row) return null;
+  return {
+    agentCode: String(row.agent_code),
+    tillNumber: String(row.till_number),
+    businessName: String(row.business_name),
+    region: String(row.region || ''),
+    districtArea: String(row.district_area || ''),
+    status: row.status === 'ACTIVE' ? 'ACTIVE' : 'TRIAL',
+  };
+}
+
+export function executeAgentDepositToCustomerAccount(input: {
+  agentId: string;
+  customerIdentifier: string;
+  amountTzs: number;
+  isTrial: boolean;
+}):
+  | {
+      ok: true;
+      tx: AvalonPayAccountTxRecord;
+      customer: CustomerSafeInfoForAgent;
+      agent: AvalonPayAgentRecord;
+    }
+  | {
+      ok: false;
+      code:
+        | 'AGENT_FROZEN'
+        | 'AGENT_NOT_FOUND'
+        | 'CUSTOMER_NOT_FOUND'
+        | 'CUSTOMER_FROZEN'
+        | 'INSUFFICIENT_FLOAT'
+        | 'INVALID_AMOUNT';
+    } {
+  const db = ensureDb();
+  const amount = Math.round(input.amountTzs);
+  if (!Number.isFinite(amount) || amount < 1000 || amount > 10_000_000) {
+    return { ok: false, code: 'INVALID_AMOUNT' };
+  }
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const agentRow = db
+      .prepare(
+        `SELECT id, agent_code, till_number, business_name, float_balance_tzs, commission_earned_tzs, status
+         FROM avalon_pay_agents WHERE id = ? LIMIT 1`
+      )
+      .get(input.agentId) as Record<string, unknown> | undefined;
+    if (!agentRow) {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'AGENT_NOT_FOUND' };
+    }
+    if (agentRow.status === 'FROZEN') {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'AGENT_FROZEN' };
+    }
+
+    const agentFloatBefore = Number(agentRow.float_balance_tzs || 0);
+    if (agentFloatBefore < amount) {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'INSUFFICIENT_FLOAT' };
+    }
+
+    const cleanCust = parseCustomerIdentifier(input.customerIdentifier);
+    const custRow = findAvalonPayAuthRowByIdentifier(cleanCust);
+    if (!custRow) {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'CUSTOMER_NOT_FOUND' };
+    }
+    if (custRow.status === 'FROZEN') {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'CUSTOMER_FROZEN' };
+    }
+
+    const custBalanceBefore = Number(custRow.balance_tzs || 0);
+    const custBalanceAfter = custBalanceBefore + amount;
+    const agentFloatAfter = agentFloatBefore - amount;
+
+    // Agent deposit incentive commission (flat tier: 400 / 800 / 2,000)
+    const commissionTzs = amount < 100_000 ? 400 : amount < 1_000_000 ? 800 : 2_000;
+    const nowIso = new Date().toISOString();
+    const yr = new Date().getFullYear();
+    const refCode = `AV-DP-${yr}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const txId = `avtx-${crypto.randomUUID()}`;
+
+    // 1. Credit customer wallet
+    db.prepare(`UPDATE avalon_pay_accounts SET balance_tzs = ?, updated_at = ? WHERE id = ?`).run(
+      custBalanceAfter,
+      nowIso,
+      String(custRow.id)
+    );
+
+    // 2. Debit agent float, credit commission
+    db.prepare(
+      `UPDATE avalon_pay_agents
+       SET float_balance_tzs = ?, commission_earned_tzs = commission_earned_tzs + ?, updated_at = ?
+       WHERE id = ?`
+    ).run(agentFloatAfter, commissionTzs, nowIso, input.agentId);
+
+    // 3. Log customer account tx
+    db.prepare(
+      `INSERT INTO avalon_pay_account_txs (
+         id, ref_code, tx_type, account_id, account_no, customer_name, customer_phone,
+         agent_id, agent_code, till_number, agent_business_name,
+         amount_tzs, fee_tzs, agent_commission_tzs, balance_before_tzs, balance_after_tzs,
+         status, is_trial, summary, created_at
+       ) VALUES (?, ?, 'AGENT_DEPOSIT', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'COMPLETED', ?, ?, ?)`
+    ).run(
+      txId,
+      refCode,
+      String(custRow.id),
+      String(custRow.account_no),
+      String(custRow.full_name),
+      String(custRow.phone),
+      input.agentId,
+      String(agentRow.agent_code),
+      String(agentRow.till_number),
+      String(agentRow.business_name),
+      amount,
+      commissionTzs,
+      custBalanceBefore,
+      custBalanceAfter,
+      input.isTrial ? 1 : 0,
+      `Weka pesa kupitia Wakala ${agentRow.business_name} (Till ${agentRow.till_number})`,
+      nowIso
+    );
+
+    // 4. Log agent float ledger
+    db.prepare(
+      `INSERT INTO avalon_pay_float_ledger (
+         id, agent_id, agent_code, ref_code, entry_type, delta_tzs, before_tzs, after_tzs, summary, actor, created_at
+       ) VALUES (?, ?, ?, ?, 'CUSTOMER_CASH_IN_DEBIT', ?, ?, ?, ?, ?, ?)`
+    ).run(
+      `avfl-${crypto.randomUUID()}`,
+      input.agentId,
+      String(agentRow.agent_code),
+      refCode,
+      -amount,
+      agentFloatBefore,
+      agentFloatAfter,
+      `Kuweka pesa kwa mteja ${custRow.full_name} (${custRow.account_no})`,
+      `AGENT:${String(agentRow.agent_code)}`,
+      nowIso
+    );
+
+    // 5. Append audit
+    appendAvalonPayAudit({
+      actor: `AGENT:${String(agentRow.agent_code)}`,
+      action: 'CUSTOMER_DEPOSIT_COMPLETED',
+      summary: `Wakala ${agentRow.agent_code} amemwekea mteja ${custRow.account_no} (${custRow.full_name}) TZS ${amount.toLocaleString()} · Kamisheni +TZS ${commissionTzs.toLocaleString()}`,
+      details: { refCode, amount, accountNo: custRow.account_no, agentCode: agentRow.agent_code },
+    });
+
+    db.exec('COMMIT;');
+
+    const tx = mapAccountTxRow(
+      db.prepare(`SELECT * FROM avalon_pay_account_txs WHERE id = ?`).get(txId) as Record<string, unknown>
+    );
+    const agent = findAvalonPayAgentById(input.agentId)!;
+    const customer = verifyCustomerSafeInfoForAgent(String(custRow.account_no))!;
+    return { ok: true, tx, customer, agent };
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+}
+
+export function executeCustomerWithdrawalAtAgent(input: {
+  accountId: string;
+  customerPin: string;
+  agentTillOrCode: string;
+  amountTzs: number;
+  isTrial: boolean;
+}):
+  | {
+      ok: true;
+      tx: AvalonPayAccountTxRecord;
+      newCustomerBalanceTzs: number;
+      agentSafe: AgentSafeInfoForCustomer;
+    }
+  | {
+      ok: false;
+      code:
+        | 'CUSTOMER_NOT_FOUND'
+        | 'CUSTOMER_FROZEN'
+        | 'WRONG_PIN'
+        | 'AGENT_NOT_FOUND'
+        | 'AGENT_FROZEN'
+        | 'INSUFFICIENT_BALANCE'
+        | 'INVALID_AMOUNT';
+    } {
+  const db = ensureDb();
+  const amount = Math.round(input.amountTzs);
+  if (!Number.isFinite(amount) || amount < 1000 || amount > 10_000_000) {
+    return { ok: false, code: 'INVALID_AMOUNT' };
+  }
+
+  const { feeTzs, receiverCommissionTzs } = computeAvalonPayOtcFee(amount);
+  const totalDebit = amount + feeTzs;
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const custRow = db
+      .prepare(
+        `SELECT id, account_no, full_name, phone, pin_salt, pin_hash, balance_tzs, status
+         FROM avalon_pay_accounts WHERE id = ? LIMIT 1`
+      )
+      .get(input.accountId) as Record<string, unknown> | undefined;
+    if (!custRow) {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'CUSTOMER_NOT_FOUND' };
+    }
+    if (custRow.status === 'FROZEN') {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'CUSTOMER_FROZEN' };
+    }
+    if (!verifyScryptPin(input.customerPin, String(custRow.pin_salt), String(custRow.pin_hash))) {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'WRONG_PIN' };
+    }
+
+    const custBalanceBefore = Number(custRow.balance_tzs || 0);
+    if (custBalanceBefore < totalDebit) {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'INSUFFICIENT_BALANCE' };
+    }
+
+    const agentClean = String(input.agentTillOrCode || '').trim();
+    let agentRow: Record<string, unknown> | undefined;
+    if (agentClean.toUpperCase().startsWith('AV-AG-')) {
+      agentRow = db
+        .prepare(`SELECT * FROM avalon_pay_agents WHERE UPPER(agent_code) = UPPER(?) LIMIT 1`)
+        .get(agentClean) as Record<string, unknown> | undefined;
+    } else {
+      agentRow = db
+        .prepare(`SELECT * FROM avalon_pay_agents WHERE till_number = ? LIMIT 1`)
+        .get(agentClean.replace(/\D/g, '')) as Record<string, unknown> | undefined;
+    }
+
+    if (!agentRow) {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'AGENT_NOT_FOUND' };
+    }
+    if (agentRow.status === 'FROZEN') {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'AGENT_FROZEN' };
+    }
+
+    const agentFloatBefore = Number(agentRow.float_balance_tzs || 0);
+    const agentFloatAfter = agentFloatBefore + amount;
+    const custBalanceAfter = custBalanceBefore - totalDebit;
+
+    const nowIso = new Date().toISOString();
+    const yr = new Date().getFullYear();
+    const refCode = `AV-WD-${yr}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const txId = `avtx-${crypto.randomUUID()}`;
+
+    // 1. Debit customer wallet
+    db.prepare(`UPDATE avalon_pay_accounts SET balance_tzs = ?, updated_at = ? WHERE id = ?`).run(
+      custBalanceAfter,
+      nowIso,
+      input.accountId
+    );
+
+    // 2. Credit agent float (agent handed physical cash), credit withdrawal commission
+    db.prepare(
+      `UPDATE avalon_pay_agents
+       SET float_balance_tzs = ?, commission_earned_tzs = commission_earned_tzs + ?, updated_at = ?
+       WHERE id = ?`
+    ).run(agentFloatAfter, receiverCommissionTzs, nowIso, String(agentRow.id));
+
+    // 3. Log customer account tx
+    db.prepare(
+      `INSERT INTO avalon_pay_account_txs (
+         id, ref_code, tx_type, account_id, account_no, customer_name, customer_phone,
+         agent_id, agent_code, till_number, agent_business_name,
+         amount_tzs, fee_tzs, agent_commission_tzs, balance_before_tzs, balance_after_tzs,
+         status, is_trial, summary, created_at
+       ) VALUES (?, ?, 'AGENT_WITHDRAW', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'COMPLETED', ?, ?, ?)`
+    ).run(
+      txId,
+      refCode,
+      input.accountId,
+      String(custRow.account_no),
+      String(custRow.full_name),
+      String(custRow.phone),
+      String(agentRow.id),
+      String(agentRow.agent_code),
+      String(agentRow.till_number),
+      String(agentRow.business_name),
+      amount,
+      feeTzs,
+      receiverCommissionTzs,
+      custBalanceBefore,
+      custBalanceAfter,
+      input.isTrial ? 1 : 0,
+      `Kutoa pesa kwa Wakala ${agentRow.business_name} (Till ${agentRow.till_number})`,
+      nowIso
+    );
+
+    // 4. Log agent float ledger
+    db.prepare(
+      `INSERT INTO avalon_pay_float_ledger (
+         id, agent_id, agent_code, ref_code, entry_type, delta_tzs, before_tzs, after_tzs, summary, actor, created_at
+       ) VALUES (?, ?, ?, ?, 'CUSTOMER_CASH_OUT_CREDIT', ?, ?, ?, ?, ?, ?)`
+    ).run(
+      `avfl-${crypto.randomUUID()}`,
+      String(agentRow.id),
+      String(agentRow.agent_code),
+      refCode,
+      amount,
+      agentFloatBefore,
+      agentFloatAfter,
+      `Kumlipa fedha taslimu mteja ${custRow.full_name} (${custRow.account_no})`,
+      `CUSTOMER:${String(custRow.account_no)}`,
+      nowIso
+    );
+
+    // 5. Append audit
+    appendAvalonPayAudit({
+      actor: `CUSTOMER:${String(custRow.account_no)}`,
+      action: 'CUSTOMER_WITHDRAWAL_COMPLETED',
+      summary: `Mteja ${custRow.account_no} (${custRow.full_name}) ametoa TZS ${amount.toLocaleString()} kwa Wakala ${agentRow.agent_code} (Till ${agentRow.till_number})`,
+      details: { refCode, amount, feeTzs, accountNo: custRow.account_no, tillNumber: agentRow.till_number },
+    });
+
+    db.exec('COMMIT;');
+
+    const tx = mapAccountTxRow(
+      db.prepare(`SELECT * FROM avalon_pay_account_txs WHERE id = ?`).get(txId) as Record<string, unknown>
+    );
+    const agentSafe: AgentSafeInfoForCustomer = {
+      agentCode: String(agentRow.agent_code),
+      tillNumber: String(agentRow.till_number),
+      businessName: String(agentRow.business_name),
+      region: String(agentRow.region || ''),
+      districtArea: String(agentRow.district_area || ''),
+      status: agentRow.status === 'ACTIVE' ? 'ACTIVE' : 'TRIAL',
+    };
+    return { ok: true, tx, newCustomerBalanceTzs: custBalanceAfter, agentSafe };
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+}
+
+export function executeAgentAssistedWithdrawal(input: {
+  agentId: string;
+  customerIdentifier: string;
+  customerPin: string;
+  amountTzs: number;
+  isTrial: boolean;
+}):
+  | {
+      ok: true;
+      tx: AvalonPayAccountTxRecord;
+      customer: CustomerSafeInfoForAgent;
+      agent: AvalonPayAgentRecord;
+    }
+  | {
+      ok: false;
+      code:
+        | 'AGENT_NOT_FOUND'
+        | 'AGENT_FROZEN'
+        | 'CUSTOMER_NOT_FOUND'
+        | 'CUSTOMER_FROZEN'
+        | 'WRONG_PIN'
+        | 'INSUFFICIENT_BALANCE'
+        | 'INVALID_AMOUNT';
+    } {
+  const clean = parseCustomerIdentifier(input.customerIdentifier);
+  const custAuth = findAvalonPayAuthRowByIdentifier(clean);
+  if (!custAuth) return { ok: false, code: 'CUSTOMER_NOT_FOUND' };
+
+  const agent = findAvalonPayAgentById(input.agentId);
+  if (!agent) return { ok: false, code: 'AGENT_NOT_FOUND' };
+
+  const res = executeCustomerWithdrawalAtAgent({
+    accountId: String(custAuth.id),
+    customerPin: input.customerPin,
+    agentTillOrCode: agent.tillNumber,
+    amountTzs: input.amountTzs,
+    isTrial: input.isTrial,
+  });
+
+  if (!res.ok) {
+    return { ok: false, code: res.code as any };
+  }
+
+  const updatedAgent = findAvalonPayAgentById(input.agentId)!;
+  const customerSafe = verifyCustomerSafeInfoForAgent(String(custAuth.account_no))!;
+  return { ok: true, tx: res.tx, customer: customerSafe, agent: updatedAgent };
+}
+
+export function listAvalonPayAccountTxs(
+  accountId: string,
+  limit = 30
+): AvalonPayAccountTxRecord[] {
+  const db = ensureDb();
+  const safeLimit = Math.min(100, Math.max(1, Math.round(limit)));
+  const rows = db
+    .prepare(
+      `SELECT * FROM avalon_pay_account_txs
+       WHERE account_id = ?
+       ORDER BY created_at DESC LIMIT ?`
+    )
+    .all(accountId, safeLimit) as Array<Record<string, unknown>>;
+  return rows.map(mapAccountTxRow);
+}
+
+export function listAvalonPayAgentServedCustomerTxs(
+  agentId: string,
+  limit = 40
+): AvalonPayAccountTxRecord[] {
+  const db = ensureDb();
+  const safeLimit = Math.min(100, Math.max(1, Math.round(limit)));
+  const rows = db
+    .prepare(
+      `SELECT * FROM avalon_pay_account_txs
+       WHERE agent_id = ?
+       ORDER BY created_at DESC LIMIT ?`
+    )
+    .all(agentId, safeLimit) as Array<Record<string, unknown>>;
+  return rows.map(mapAccountTxRow);
+}
+
 
 
 

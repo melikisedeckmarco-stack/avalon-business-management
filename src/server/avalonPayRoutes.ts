@@ -38,9 +38,19 @@ import {
   verifyAndChangeAvalonPayAgentPin,
   verifyAvalonPayAgentLogin,
   verifyAvalonPayCustomerLogin,
+  verifyCustomerSafeInfoForAgent,
+  verifyAgentSafeInfoForCustomer,
+  executeAgentDepositToCustomerAccount,
+  executeCustomerWithdrawalAtAgent,
+  executeAgentAssistedWithdrawal,
+  listAvalonPayAccountTxs,
+  listAvalonPayAgentServedCustomerTxs,
   type AvalonPayAgentRecord,
   type AvalonPayAgentStatus,
   type AvalonPayMode,
+  type CustomerSafeInfoForAgent,
+  type AgentSafeInfoForCustomer,
+  type AvalonPayAccountTxRecord,
 } from '../db/sqliteStore.ts';
 import type { UserAccount } from '../types.ts';
 import { resolveClientIp } from './authSecurity.ts';
@@ -429,6 +439,105 @@ export function registerAvalonPayRoutes(
     const token = readCustomerToken(req);
     if (token) deleteAvalonPaySession(token);
     res.json({ ok: true });
+  });
+
+  // 2g. Verify Agent / Till Info (Privacy-safe: reveals business name & till, NEVER float or PIN)
+  app.get('/api/public/avalon-pay/verify-agent', (req, res) => {
+    const raw = typeof req.query.tillOrCode === 'string' ? req.query.tillOrCode.trim() : '';
+    if (!raw) {
+      res.status(400).json({ error: 'Weka Namba ya Till au Agent Code ya wakala.' });
+      return;
+    }
+    const agent = verifyAgentSafeInfoForCustomer(raw);
+    if (!agent) {
+      res.status(404).json({ error: 'Wakala mwenye Till au Code hii haujapatikana.' });
+      return;
+    }
+    res.json({ ok: true, agent });
+  });
+
+  // 2h. Customer Cash-Out / Withdrawal at Agent Till (Requires Customer Token + PIN)
+  app.post('/api/public/avalon-pay/customer-withdraw', (req, res) => {
+    const token = readCustomerToken(req);
+    const session = getAvalonPaySessionAccount(token);
+    if (!session) {
+      res.status(401).json({ error: 'Tafadhali ingia tena kwenye akaunti yako.' });
+      return;
+    }
+    if (session.account.status === 'FROZEN') {
+      res.status(403).json({ error: 'Akaunti yako imesitishwa kwa muda na Owner.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const agentTillOrCode = String(body.agentTillOrCode || '').trim();
+    const pin = String(body.pin || '').trim();
+    const rawAmount = Number(body.amountTzs);
+
+    if (!agentTillOrCode) {
+      res.status(400).json({ error: 'Weka Namba ya Till au Agent Code ya wakala unayetoa kwake.' });
+      return;
+    }
+    if (!/^\d{4,6}$/.test(pin)) {
+      res.status(400).json({ error: 'Weka PIN yako ya tarakimu 4 hadi 6 kuthibitisha kutoa.' });
+      return;
+    }
+    if (!Number.isFinite(rawAmount) || rawAmount < 1000 || rawAmount > 10_000_000) {
+      res.status(400).json({ error: 'Kiasi cha kutoa lazima kiwe kati ya TZS 1,000 na TZS 10,000,000.' });
+      return;
+    }
+
+    const settings = getAvalonPaySettings();
+    const result = executeCustomerWithdrawalAtAgent({
+      accountId: session.account.id,
+      customerPin: pin,
+      agentTillOrCode,
+      amountTzs: rawAmount,
+      isTrial: !settings.isRegistered,
+    });
+
+    if (!result.ok) {
+      if (result.code === 'WRONG_PIN') {
+        res.status(401).json({ code: 'WRONG_PIN', error: 'PIN uliyoweka si sahihi.' });
+        return;
+      }
+      if (result.code === 'INSUFFICIENT_BALANCE') {
+        res.status(400).json({
+          code: 'INSUFFICIENT_BALANCE',
+          error: 'Salio la akaunti yako halitoshi (pamoja na tozo ya kutoa).',
+        });
+        return;
+      }
+      if (result.code === 'AGENT_NOT_FOUND') {
+        res.status(404).json({ error: 'Wakala mwenye Till hii hajapatikana au hajasajiliwa rasmi.' });
+        return;
+      }
+      if (result.code === 'AGENT_FROZEN') {
+        res.status(403).json({ error: 'Wakala huyu amesitishwa (FROZEN) na hawezi kutoa pesa sasa.' });
+        return;
+      }
+      res.status(400).json({ error: 'Imeshindikana kukamilisha kutoa pesa. Hakiki taarifa zako.' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      tx: result.tx,
+      newBalanceTzs: result.newCustomerBalanceTzs,
+      agent: result.agentSafe,
+    });
+  });
+
+  // 2i. Customer Account Transaction History
+  app.get('/api/public/avalon-pay/customer-txs', (req, res) => {
+    const token = readCustomerToken(req);
+    const session = getAvalonPaySessionAccount(token);
+    if (!session) {
+      res.status(401).json({ error: 'Tafadhali ingia tena kwenye akaunti yako.' });
+      return;
+    }
+    const limit = Number(req.query.limit) || 30;
+    const txs = listAvalonPayAccountTxs(session.account.id, limit);
+    res.json({ ok: true, txs });
   });
 
   // 3. Server-enforced Regulatory Gate on Deposit, Withdraw & Transfer
@@ -904,6 +1013,188 @@ export function registerAvalonPayRoutes(
       transfer: result.transfer,
       agent: toSafeAgentSelfProfile(getAvalonPaySessionAgent(token)!.agent),
     });
+  });
+
+  // 3l. Agent Privacy-Safe Customer Lookup (Returns fullName, accountNo, masked phone, status, KYC badge - NEVER customer balance or PIN)
+  app.get('/api/public/avalon-pay/agent/verify-customer', (req, res) => {
+    const token = readAgentToken(req);
+    const session = getAvalonPaySessionAgent(token);
+    if (!session) {
+      res.status(401).json({ error: 'Kipindi cha wakala kimeisha. Tafadhali ingia tena.' });
+      return;
+    }
+    if (session.agent.status === 'FROZEN') {
+      deleteAllAvalonPayAgentSessions(session.agent.id);
+      res.status(403).json({
+        code: 'ACCOUNT_FROZEN',
+        error: 'Akaunti hii ya wakala imesitishwa (FROZEN) na Owner.',
+      });
+      return;
+    }
+    const identifier = typeof req.query.identifier === 'string' ? req.query.identifier.trim() : '';
+    if (!identifier) {
+      res.status(400).json({ error: 'Weka namba ya akaunti, namba ya simu au scan QR ya mteja.' });
+      return;
+    }
+    const customer = verifyCustomerSafeInfoForAgent(identifier);
+    if (!customer) {
+      res.status(404).json({ error: 'Mteja hajapatikana kwa namba hii au akaunti.' });
+      return;
+    }
+    res.json({ ok: true, customer });
+  });
+
+  // 3m. Agent Cash-In (Deposit cash into Customer Wallet - Float debits, Customer credits, Agent earns commission)
+  app.post('/api/public/avalon-pay/agent/customer-deposit', (req, res) => {
+    const token = readAgentToken(req);
+    const session = getAvalonPaySessionAgent(token);
+    if (!session) {
+      res.status(401).json({ error: 'Kipindi cha wakala kimeisha. Tafadhali ingia tena.' });
+      return;
+    }
+    if (session.agent.status === 'FROZEN') {
+      deleteAllAvalonPayAgentSessions(session.agent.id);
+      res.status(403).json({
+        code: 'ACCOUNT_FROZEN',
+        error: 'Akaunti hii ya wakala imesitishwa (FROZEN) na Owner.',
+      });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const customerIdentifier = String(body.customerIdentifier || '').trim();
+    const rawAmount = Number(body.amountTzs);
+
+    if (!customerIdentifier) {
+      res.status(400).json({ error: 'Weka namba ya akaunti au simu ya mteja.' });
+      return;
+    }
+    if (!Number.isFinite(rawAmount) || rawAmount < 1000 || rawAmount > 10_000_000) {
+      res.status(400).json({ error: 'Kiasi cha kuweka lazima kiwe kati ya TZS 1,000 na TZS 10,000,000.' });
+      return;
+    }
+
+    const settings = getAvalonPaySettings();
+    const result = executeAgentDepositToCustomerAccount({
+      agentId: session.agent.id,
+      customerIdentifier,
+      amountTzs: rawAmount,
+      isTrial: !settings.isRegistered,
+    });
+
+    if (!result.ok) {
+      if (result.code === 'INSUFFICIENT_FLOAT') {
+        res.status(400).json({
+          code: 'INSUFFICIENT_FLOAT',
+          error: 'Salio lako la float halitoshi kuweka kiasi hiki kwa mteja. Omba kuongezewa float na Owner.',
+        });
+        return;
+      }
+      if (result.code === 'CUSTOMER_NOT_FOUND') {
+        res.status(404).json({ error: 'Mteja hajapatikana kwa namba hii au akaunti.' });
+        return;
+      }
+      if (result.code === 'CUSTOMER_FROZEN') {
+        res.status(403).json({ error: 'Akaunti ya mteja imesitishwa (FROZEN) na haiwezi kupokea fedha.' });
+        return;
+      }
+      res.status(400).json({ error: 'Imeshindikana kuweka pesa. Hakiki taarifa zako.' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      tx: result.tx,
+      customer: result.customer,
+      agent: toSafeAgentSelfProfile(result.agent),
+    });
+  });
+
+  // 3n. Agent Assisted Cash-Out (Customer withdraws at till with PIN - Customer debited, Agent float credited)
+  app.post('/api/public/avalon-pay/agent/customer-withdraw', (req, res) => {
+    const token = readAgentToken(req);
+    const session = getAvalonPaySessionAgent(token);
+    if (!session) {
+      res.status(401).json({ error: 'Kipindi cha wakala kimeisha. Tafadhali ingia tena.' });
+      return;
+    }
+    if (session.agent.status === 'FROZEN') {
+      deleteAllAvalonPayAgentSessions(session.agent.id);
+      res.status(403).json({
+        code: 'ACCOUNT_FROZEN',
+        error: 'Akaunti hii ya wakala imesitishwa (FROZEN) na Owner.',
+      });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const customerIdentifier = String(body.customerIdentifier || '').trim();
+    const customerPin = String(body.customerPin || '').trim();
+    const rawAmount = Number(body.amountTzs);
+
+    if (!customerIdentifier) {
+      res.status(400).json({ error: 'Weka namba ya akaunti au simu ya mteja anayetoa pesa.' });
+      return;
+    }
+    if (!/^\d{4,6}$/.test(customerPin)) {
+      res.status(400).json({ error: 'Mteja lazima aweke PIN yake ya siri (tarakimu 4-6).' });
+      return;
+    }
+    if (!Number.isFinite(rawAmount) || rawAmount < 1000 || rawAmount > 10_000_000) {
+      res.status(400).json({ error: 'Kiasi cha kutoa lazima kiwe kati ya TZS 1,000 na TZS 10,000,000.' });
+      return;
+    }
+
+    const settings = getAvalonPaySettings();
+    const result = executeAgentAssistedWithdrawal({
+      agentId: session.agent.id,
+      customerIdentifier,
+      customerPin,
+      amountTzs: rawAmount,
+      isTrial: !settings.isRegistered,
+    });
+
+    if (!result.ok) {
+      if (result.code === 'WRONG_PIN') {
+        res.status(401).json({ code: 'WRONG_PIN', error: 'PIN ya mteja si sahihi.' });
+        return;
+      }
+      if (result.code === 'INSUFFICIENT_BALANCE') {
+        res.status(400).json({
+          code: 'INSUFFICIENT_BALANCE',
+          error: 'Salio la akaunti ya mteja halitoshi kutoa kiasi hiki (pamoja na tozo ya kutoa).',
+        });
+        return;
+      }
+      if (result.code === 'CUSTOMER_NOT_FOUND') {
+        res.status(404).json({ error: 'Mteja hajapatikana kwa namba hii au akaunti.' });
+        return;
+      }
+      if (result.code === 'CUSTOMER_FROZEN') {
+        res.status(403).json({ error: 'Akaunti ya mteja imesitishwa (FROZEN).' });
+        return;
+      }
+      res.status(400).json({ error: 'Imeshindikana kutoa pesa. Hakiki taarifa za mteja.' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      tx: result.tx,
+      customer: result.customer,
+      agent: toSafeAgentSelfProfile(result.agent),
+    });
+  });
+
+  // 3o. Agent Served Customer Transactions Ledger
+  app.get('/api/public/avalon-pay/agent/customer-txs', (req, res) => {
+    const token = readAgentToken(req);
+    const session = getAvalonPaySessionAgent(token);
+    if (!session) {
+      res.status(401).json({ error: 'Kipindi cha wakala kimeisha. Tafadhali ingia tena.' });
+      return;
+    }
+    const limit = Number(req.query.limit) || 40;
+    const txs = listAvalonPayAgentServedCustomerTxs(session.agent.id, limit);
+    res.json({ ok: true, txs });
   });
 
   // 4. Owner-only State (Settings + Real Trial Accounts + Official Agents + OTC Transfers + Float Ledger + Audit Trail)

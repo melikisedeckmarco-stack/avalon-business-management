@@ -9,12 +9,16 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Download,
   Eye,
   EyeOff,
+  FileText,
   KeyRound,
   Loader2,
   LogIn,
   LogOut,
+  RefreshCw,
+  Search,
   ShieldCheck,
   Store,
   User,
@@ -24,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../i18n.tsx';
 import { formatTzs } from '../utils/formatters.ts';
+import { downloadAvalonPayReceiptPng } from '../utils/avalonPayReceiptPng.ts';
 import { calculateAvalonPayFee } from './AvalonPayBlueprintView.tsx';
 import { QrCodeBox } from './QrCodeBox.tsx';
 import {
@@ -128,6 +133,42 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
   const [confirmNewPinInput, setConfirmNewPinInput] = useState('');
   const [changingPin, setChangingPin] = useState(false);
 
+  // Verified Agent Lookup state (Privacy-safe: business name & till only, NO float/PIN)
+  const [tillLookupInput, setTillLookupInput] = useState('');
+  const [lookedUpAgent, setLookedUpAgent] = useState<{
+    agentCode: string;
+    tillNumber: string;
+    businessName: string;
+    region: string;
+    districtArea: string;
+    status: 'ACTIVE' | 'TRIAL';
+  } | null>(null);
+  const [lookingUpAgent, setLookingUpAgent] = useState(false);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+
+  // Customer Cash-Out at Agent Till state
+  const [showCashOutForm, setShowCashOutForm] = useState(false);
+  const [cashOutTill, setCashOutTill] = useState('');
+  const [cashOutAmount, setCashOutAmount] = useState('');
+  const [cashOutPin, setCashOutPin] = useState('');
+  const [cashOutBusy, setCashOutBusy] = useState(false);
+  const [cashOutError, setCashOutError] = useState<string | null>(null);
+  const [cashOutSuccessTx, setCashOutSuccessTx] = useState<{
+    refCode: string;
+    txType: 'AGENT_WITHDRAW';
+    amountTzs: number;
+    feeTzs: number;
+    agentBusinessName: string;
+    tillNumber: string;
+    balanceAfterTzs: number;
+    createdAt: string;
+    isTrial: boolean;
+  } | null>(null);
+
+  // Customer Account Transaction Ledger
+  const [customerTxs, setCustomerTxs] = useState<any[]>([]);
+  const [loadingCustomerTxs, setLoadingCustomerTxs] = useState(false);
+
   const persistCustomerToken = useCallback((token: string) => {
     setCustomerToken(token);
     try {
@@ -138,10 +179,34 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
     }
   }, []);
 
+  const loadCustomerTxs = useCallback(async (tokenToUse: string) => {
+    if (!tokenToUse) {
+      setCustomerTxs([]);
+      return;
+    }
+    setLoadingCustomerTxs(true);
+    try {
+      const res = await fetch('/api/public/avalon-pay/customer-txs', {
+        headers: { Authorization: `Bearer ${tokenToUse}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.txs)) {
+          setCustomerTxs(data.txs);
+        }
+      }
+    } catch {
+      // Ignore
+    } finally {
+      setLoadingCustomerTxs(false);
+    }
+  }, []);
+
   const loadCustomerProfile = useCallback(
     async (tokenToUse: string) => {
       if (!tokenToUse) {
         setWalletProfile(null);
+        setCustomerTxs([]);
         return;
       }
       setWalletLoading(true);
@@ -152,12 +217,14 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
         if (!res.ok) {
           persistCustomerToken('');
           setWalletProfile(null);
+          setCustomerTxs([]);
           return;
         }
         const data = (await res.json()) as { account?: CustomerWalletProfile };
         if (data.account) {
           setWalletProfile(data.account);
           setNidaEditValue(data.account.nidaNumber || '');
+          void loadCustomerTxs(tokenToUse);
         }
       } catch {
         // Keep safe state on transient offline errors
@@ -165,7 +232,7 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
         setWalletLoading(false);
       }
     },
-    [persistCustomerToken]
+    [persistCustomerToken, loadCustomerTxs]
   );
 
   useEffect(() => {
@@ -334,6 +401,7 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
           `Welcome, ${data.account.fullName}! Signed into ${data.account.accountNo}.`
         ),
       });
+      void loadCustomerTxs(data.token);
     } catch {
       setActionNotice({
         type: 'err',
@@ -344,11 +412,85 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
     }
   };
 
+  const handleVerifyAgent = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const clean = tillLookupInput.trim();
+    if (!clean) return;
+    setLookingUpAgent(true);
+    setLookupError(null);
+    try {
+      const res = await fetch(`/api/public/avalon-pay/verify-agent?tillOrCode=${encodeURIComponent(clean)}`);
+      const data = await res.json();
+      if (!res.ok || !data.agent) {
+        setLookedUpAgent(null);
+        setLookupError(data.error || t('Wakala hajapatikana kwa namba au Till hii.', 'Agent not found.'));
+      } else {
+        setLookedUpAgent(data.agent);
+        setLookupError(null);
+      }
+    } catch {
+      setLookupError(t('Hitilafu ya mtandao.', 'Network error.'));
+    } finally {
+      setLookingUpAgent(false);
+    }
+  };
+
+  const handleCustomerCashOut = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customerToken) return;
+    const amt = Number(cashOutAmount);
+    if (!amt || amt < 1000) {
+      setCashOutError(t('Weka kiasi halali kuanzia TZS 1,000.', 'Enter valid amount from TZS 1,000.'));
+      return;
+    }
+    if (!cashOutPin || cashOutPin.length < 4) {
+      setCashOutError(t('Weka PIN yako ya tarakimu 4 hadi 6.', 'Enter your 4-6 digit PIN.'));
+      return;
+    }
+    setCashOutBusy(true);
+    setCashOutError(null);
+    try {
+      const res = await fetch('/api/public/avalon-pay/customer-withdraw', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${customerToken}`,
+        },
+        body: JSON.stringify({
+          agentTillOrCode: cashOutTill.trim(),
+          amountTzs: amt,
+          pin: cashOutPin.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setCashOutError(data.error || t('Imeshindwa kutoa pesa kwa wakala.', 'Withdrawal failed.'));
+      } else {
+        setCashOutSuccessTx(data.tx);
+        if (data.newBalanceTzs !== undefined) {
+          setWalletProfile((prev) => (prev ? { ...prev, balanceTzs: data.newBalanceTzs } : prev));
+        }
+        setCashOutPin('');
+        setCashOutAmount('');
+        setShowCashOutForm(false);
+        void loadCustomerTxs(customerToken);
+      }
+    } catch {
+      setCashOutError(t('Hitilafu ya mtandao.', 'Network error.'));
+    } finally {
+      setCashOutBusy(false);
+    }
+  };
+
   const handleCustomerLogout = async () => {
     const tok = customerToken;
     persistCustomerToken('');
     setWalletProfile(null);
+    setCustomerTxs([]);
+    setLookedUpAgent(null);
+    setCashOutSuccessTx(null);
     setShowPinForm(false);
+    setShowCashOutForm(false);
     setActionNotice(null);
     if (tok) {
       await fetch('/api/public/avalon-pay/logout', {
@@ -753,6 +895,379 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
                         )}
                       </p>
                     </div>
+                  </div>
+
+                  {/* HAKIKI WAKALA / TILL (SAFE AGENT VERIFICATION) */}
+                  <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-bold text-[#071942] inline-flex items-center gap-2">
+                        <Store className="w-4 h-4 text-emerald-600" />
+                        <span>{t('Hakiki Wakala / Till ya Avalon Pay', 'Verify Avalon Pay Agent / Till')}</span>
+                      </div>
+                      <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+                        {t('Uhakiki Salama', 'Safe Verification')}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600">
+                      {t(
+                        'Weka Namba ya Till (mfano 102938) au Agent Code kuhakiki jina rasmi la wakala kabla ya kutoa au kuweka pesa.',
+                        'Enter Till Number (e.g. 102938) or Agent Code to verify official business name before transacting.'
+                      )}
+                    </p>
+                    <form onSubmit={handleVerifyAgent} className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        value={tillLookupInput}
+                        onChange={(e) => setTillLookupInput(e.target.value)}
+                        placeholder={t('Weka Till No. au AV-AG-...', 'Enter Till No. or AV-AG-...')}
+                        className="flex-1 px-3 py-2 rounded-lg border border-slate-300 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#071942]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={lookingUpAgent || !tillLookupInput.trim()}
+                        className="px-4 py-2 rounded-lg bg-[#071942] hover:bg-[#0d2763] text-amber-300 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {lookingUpAgent ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Search className="w-3.5 h-3.5" />
+                        )}
+                        <span>{t('Hakiki Wakala', 'Verify Agent')}</span>
+                      </button>
+                    </form>
+
+                    {lookupError && (
+                      <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+                        <span>{lookupError}</span>
+                      </div>
+                    )}
+
+                    {lookedUpAgent && (
+                      <div className="p-3.5 rounded-xl bg-emerald-50/80 border border-emerald-300 space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="text-[10px] uppercase font-bold text-emerald-800 tracking-wider inline-flex items-center gap-1">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                              <span>{t('Wakala Rasmi Aliyethibitishwa', 'Verified Official Agent')}</span>
+                            </div>
+                            <div className="font-display font-bold text-base text-[#071942]">
+                              {lookedUpAgent.businessName}
+                            </div>
+                            <div className="text-xs text-slate-600">
+                              Till No: <span className="font-mono font-bold text-slate-900">{lookedUpAgent.tillNumber}</span>
+                              {' · '}
+                              Eneo: <span className="font-medium text-slate-900">{lookedUpAgent.region || 'Tanzania'} {lookedUpAgent.districtArea ? `(${lookedUpAgent.districtArea})` : ''}</span>
+                            </div>
+                          </div>
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-200 text-emerald-900">
+                            {lookedUpAgent.status}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-emerald-900/80 bg-white/70 rounded-md p-2 border border-emerald-200/60">
+                          🔒 {t(
+                            'Sera ya Faragha: Salio la mtaji wa float wa wakala na faida zake zimefichwa kiusalama. Unaona jina na eneo lake rasmi.',
+                            'Privacy Policy: Agent float balance and commissions are strictly confidential. You see their verified identity only.'
+                          )}
+                        </div>
+                        <div className="pt-1 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCashOutTill(lookedUpAgent.tillNumber);
+                              setShowCashOutForm(true);
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                          >
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                            <span>{t('Toa Pesa kwa Wakala Huyu', 'Cash-Out at This Agent')}</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* KUTOA PESA KWA WAKALA (CASH-OUT FORM) */}
+                  <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-bold text-[#071942] inline-flex items-center gap-2">
+                        <ArrowUpRight className="w-4 h-4 text-blue-600" />
+                        <span>{t('Kutoa Pesa kwa Wakala (Cash-Out at Till)', 'Cash-Out at Agent Till')}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowCashOutForm((v) => !v)}
+                        className="text-xs font-semibold text-blue-800 hover:text-blue-950 underline cursor-pointer"
+                      >
+                        {showCashOutForm ? t('Funga Fomu', 'Close Form') : t('Toa Pesa Sasa', 'Cash-Out Now')}
+                      </button>
+                    </div>
+
+                    {showCashOutForm ? (
+                      <form onSubmit={handleCustomerCashOut} className="space-y-3 pt-2 border-t border-slate-100">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              {t('Namba ya Till ya Wakala', 'Agent Till Number')}
+                            </label>
+                            <input
+                              required
+                              value={cashOutTill}
+                              onChange={(e) => setCashOutTill(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                              placeholder="mfano 102938"
+                              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#071942]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              {t('Kiasi cha Kutoa (TZS)', 'Withdrawal Amount (TZS)')}
+                            </label>
+                            <input
+                              required
+                              type="number"
+                              min="1000"
+                              max="10000000"
+                              step="500"
+                              value={cashOutAmount}
+                              onChange={(e) => setCashOutAmount(e.target.value)}
+                              placeholder="mfano 20000"
+                              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#071942]"
+                            />
+                          </div>
+                        </div>
+
+                        {Number(cashOutAmount) >= 1000 && (
+                          <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-xs space-y-1">
+                            <div className="flex justify-between text-slate-600">
+                              <span>{t('Kiasi unachopewa taslimu:', 'Cash you receive:')}</span>
+                              <span className="font-mono font-bold text-slate-900">{formatTzs(Number(cashOutAmount))}</span>
+                            </div>
+                            <div className="flex justify-between text-slate-600">
+                              <span>{t('Tozo ya Kutoa:', 'Withdrawal fee:')}</span>
+                              <span className="font-mono font-bold text-amber-700">
+                                {formatTzs(calculateAvalonPayFee(Number(cashOutAmount)).fee)}
+                              </span>
+                            </div>
+                            <div className="flex justify-between font-bold text-[#071942] pt-1 border-t border-slate-200">
+                              <span>{t('Jumla itakayopungua salioni:', 'Total wallet debit:')}</span>
+                              <span className="font-mono text-emerald-700">
+                                {formatTzs(Number(cashOutAmount) + calculateAvalonPayFee(Number(cashOutAmount)).fee)}
+                              </span>
+                            </div>
+                          </div>
+                        )}
+
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                            {t('PIN Yako ya Siri (Kuidhinisha)', 'Your Secret PIN (To Authorize)')}
+                          </label>
+                          <input
+                            required
+                            type="password"
+                            inputMode="numeric"
+                            pattern="\d{4,6}"
+                            maxLength={6}
+                            value={cashOutPin}
+                            onChange={(e) => setCashOutPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                            placeholder="••••"
+                            className="w-full sm:w-1/2 px-3 py-2 rounded-lg border border-slate-300 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#071942]"
+                          />
+                        </div>
+
+                        {cashOutError && (
+                          <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
+                            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+                            <span>{cashOutError}</span>
+                          </div>
+                        )}
+
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            type="submit"
+                            disabled={cashOutBusy || !cashOutTill.trim() || !cashOutAmount || !cashOutPin}
+                            className="px-5 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            {cashOutBusy ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <ShieldCheck className="w-4 h-4" />
+                            )}
+                            <span>{t('Thibitisha Kutoa Pesa', 'Confirm Cash-Out')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowCashOutForm(false)}
+                            className="px-3 py-2 rounded-lg border border-slate-300 text-slate-700 text-xs font-semibold cursor-pointer"
+                          >
+                            {t('Ghairi', 'Cancel')}
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <p className="text-xs text-slate-600">
+                        {t(
+                          'Ukiwa kwa wakala wa Avalon Pay, weka Till number yake, kiasi unachotaka, na PIN yako ili umpe risiti na upokee fedha taslimu.',
+                          'At any Avalon Pay agent, enter their Till number, amount, and your PIN to authorize cash payout.'
+                        )}
+                      </p>
+                    )}
+
+                    {cashOutSuccessTx && (
+                      <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 space-y-2 mt-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="text-xs font-bold text-emerald-900 inline-flex items-center gap-1.5">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                            <span>{t('Kutoa Pesa Kumekamilika!', 'Cash-Out Successful!')}</span>
+                          </div>
+                          <span className="font-mono text-xs font-bold text-emerald-800">
+                            {cashOutSuccessTx.refCode}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-700">
+                          {t('Umepokea fedha taslimu', 'Cash received')}: <span className="font-bold text-slate-900">{formatTzs(cashOutSuccessTx.amountTzs)}</span> kutoka kwa <span className="font-bold">{cashOutSuccessTx.agentBusinessName} (Till {cashOutSuccessTx.tillNumber})</span>.
+                        </div>
+                        <div className="pt-1 flex items-center justify-between">
+                          <span className="text-[11px] text-slate-500">
+                            {t('Salio jipya:', 'New balance:')} <span className="font-mono font-bold text-emerald-700">{formatTzs(cashOutSuccessTx.balanceAfterTzs)}</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadAvalonPayReceiptPng({
+                                refCode: cashOutSuccessTx.refCode,
+                                txType: 'AGENT_WITHDRAW',
+                                amountTzs: cashOutSuccessTx.amountTzs,
+                                feeTzs: cashOutSuccessTx.feeTzs,
+                                customerName: walletProfile.fullName,
+                                customerAccountNo: walletProfile.accountNo,
+                                customerPhoneMasked: walletProfile.phone,
+                                agentBusinessName: cashOutSuccessTx.agentBusinessName,
+                                tillNumber: cashOutSuccessTx.tillNumber,
+                                balanceAfterTzs: cashOutSuccessTx.balanceAfterTzs,
+                                createdAt: cashOutSuccessTx.createdAt,
+                                isTrial: cashOutSuccessTx.isTrial,
+                              })
+                            }
+                            className="px-3 py-1.5 rounded-lg bg-[#071942] hover:bg-[#0d2763] text-amber-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>{t('Pakua Risiti (PNG)', 'Download PNG Receipt')}</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* HISTORIA YA MIAMALA YA AKAUNTI YANGA */}
+                  <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-bold text-[#071942] inline-flex items-center gap-2">
+                        <FileText className="w-4 h-4 text-amber-600" />
+                        <span>{t('Historia ya Miamala ya Akaunti Yangu', 'My Account Transactions')}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => customerToken && void loadCustomerTxs(customerToken)}
+                        disabled={loadingCustomerTxs}
+                        className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-600 cursor-pointer disabled:opacity-50"
+                        title={t('Sasisha Historia', 'Refresh History')}
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${loadingCustomerTxs ? 'animate-spin' : ''}`} />
+                      </button>
+                    </div>
+
+                    {loadingCustomerTxs && customerTxs.length === 0 ? (
+                      <div className="text-center py-4 text-xs text-slate-500 flex items-center justify-center gap-2">
+                        <Loader2 className="w-4 h-4 animate-spin text-[#071942]" />
+                        <span>{t('Inapakia miamala...', 'Loading transactions...')}</span>
+                      </div>
+                    ) : customerTxs.length === 0 ? (
+                      <div className="text-center py-5 text-xs text-slate-500 bg-slate-50 rounded-lg border border-slate-200">
+                        {t(
+                          'Bado huna miamala. Ukiweka au kutoa pesa kwa wakala wa Avalon Pay, rekodi zitaonekana hapa papo hapo.',
+                          'No transactions yet. When you deposit or withdraw at an Avalon Pay agent, records will appear here immediately.'
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                        {customerTxs.map((tx) => (
+                          <div
+                            key={tx.id || tx.refCode}
+                            className="p-3 rounded-lg border border-slate-200 hover:border-slate-300 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="space-y-0.5 min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                    tx.txType === 'AGENT_DEPOSIT'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-blue-100 text-blue-800'
+                                  }`}
+                                >
+                                  {tx.txType === 'AGENT_DEPOSIT'
+                                    ? t('Kuweka (Deposit)', 'Deposit')
+                                    : t('Kutoa (Withdraw)', 'Withdraw')}
+                                </span>
+                                <span className="font-mono text-slate-600">{tx.refCode}</span>
+                                {tx.isTrial && (
+                                  <span className="text-[9px] bg-amber-100 text-amber-800 px-1.5 py-0.2 rounded font-semibold">
+                                    TRIAL
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-slate-800 font-medium truncate">
+                                {tx.agentBusinessName ? `Wakala: ${tx.agentBusinessName} (Till: ${tx.tillNumber})` : tx.summary}
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                {new Date(tx.createdAt).toLocaleString('sw-TZ', { dateStyle: 'short', timeStyle: 'short' })}
+                                {' · '}
+                                Salio: <span className="font-mono text-slate-700">{formatTzs(tx.balanceAfterTzs)}</span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-1 sm:pt-0 border-t sm:border-0 border-slate-200">
+                              <div className="text-right">
+                                <div
+                                  className={`font-mono font-bold text-sm ${
+                                    tx.txType === 'AGENT_DEPOSIT' ? 'text-emerald-700' : 'text-blue-800'
+                                  }`}
+                                >
+                                  {tx.txType === 'AGENT_DEPOSIT' ? '+' : '-'} {formatTzs(tx.amountTzs)}
+                                </div>
+                                {tx.feeTzs > 0 && (
+                                  <div className="text-[10px] text-slate-500">
+                                    Tozo: {formatTzs(tx.feeTzs)}
+                                  </div>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  downloadAvalonPayReceiptPng({
+                                    refCode: tx.refCode,
+                                    txType: tx.txType,
+                                    amountTzs: tx.amountTzs,
+                                    feeTzs: tx.feeTzs,
+                                    customerName: tx.customerName || walletProfile.fullName,
+                                    customerAccountNo: tx.accountNo || walletProfile.accountNo,
+                                    customerPhoneMasked: tx.customerPhone || walletProfile.phone,
+                                    agentBusinessName: tx.agentBusinessName,
+                                    tillNumber: tx.tillNumber,
+                                    agentCode: tx.agentCode,
+                                    balanceAfterTzs: tx.balanceAfterTzs,
+                                    createdAt: tx.createdAt,
+                                    isTrial: tx.isTrial,
+                                  })
+                                }
+                                className="p-2 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 cursor-pointer shadow-2xs"
+                                title={t('Pakua Risiti (PNG)', 'Download Receipt (PNG)')}
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {/* Live Directory of Official Registered Agents */}
