@@ -51,6 +51,7 @@ import {
   type CustomerSafeInfoForAgent,
   type AgentSafeInfoForCustomer,
   type AvalonPayAccountTxRecord,
+  upgradeCustomerToAvalonAgent,
 } from '../db/sqliteStore.ts';
 import type { UserAccount } from '../types.ts';
 import { resolveClientIp } from './authSecurity.ts';
@@ -389,6 +390,67 @@ export function registerAvalonPayRoutes(
         createdAt: updated.createdAt,
         lastLoginAt: session.lastLoginAt,
       },
+    });
+  });
+
+  // 2d2. Customer Upgrade to Official Agent (Requires full KYC NIDA, Business Name, Region, Guarantor)
+  app.post('/api/public/avalon-pay/me/upgrade-agent', (req, res) => {
+    const token = readCustomerToken(req);
+    const session = getAvalonPaySessionAccount(token);
+    if (!session) {
+      res.status(401).json({ error: 'Tafadhali ingia tena kwenye akaunti yako.' });
+      return;
+    }
+    if (session.account.status === 'FROZEN') {
+      res.status(403).json({ error: 'Akaunti yako imesitishwa kwa muda na Owner.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const businessName = String(body.businessName || '').trim().slice(0, 100);
+    const ownerName = String(body.ownerName || '').trim().slice(0, 100);
+    const nidaNumber = String(body.nidaNumber || '').trim().slice(0, 40);
+    const region = String(body.region || '').trim().slice(0, 60);
+    const districtArea = String(body.districtArea || '').trim().slice(0, 60);
+    const guarantorName = String(body.guarantorName || '').trim().slice(0, 100);
+    const guarantorPhone = String(body.guarantorPhone || '').trim().slice(0, 30);
+    const initialFloatTzs = Number(body.initialFloatTzs || 0);
+
+    if (!businessName || !nidaNumber || nidaNumber.length < 8 || !guarantorName || !guarantorPhone) {
+      res.status(400).json({
+        error: 'Jaza taarifa zote muhimu: Jina la Biashara, Namba ya NIDA (halali), na Taarifa za Mdhamini.',
+      });
+      return;
+    }
+
+    const upgradeResult = upgradeCustomerToAvalonAgent({
+      accountId: session.account.id,
+      businessName,
+      ownerName: ownerName || session.account.fullName,
+      nidaNumber,
+      region,
+      districtArea,
+      guarantorName,
+      guarantorPhone,
+      initialFloatTzs,
+    });
+
+    if (!upgradeResult.ok) {
+      if (upgradeResult.code === 'ALREADY_AGENT') {
+        res.status(400).json({ error: 'Namba hii ya simu tayari imesajiliwa kama Wakala rasmi wa Avalon Pay.' });
+        return;
+      }
+      if (upgradeResult.code === 'CUSTOMER_NOT_FOUND') {
+        res.status(404).json({ error: 'Akaunti haijapatikana.' });
+        return;
+      }
+      res.status(400).json({ error: 'Imeshindikana kusajili wakala. Hakiki taarifa zako za NIDA.' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      message: `Hongera ${session.account.fullName}! Umeboresha akaunti yako kuwa Wakala Rasmi wa Avalon Pay. Namba yako ya Till ni ${upgradeResult.agent.tillNumber}.`,
+      agent: upgradeResult.agent,
     });
   });
 

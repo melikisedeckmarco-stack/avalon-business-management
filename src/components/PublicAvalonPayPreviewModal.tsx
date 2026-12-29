@@ -169,6 +169,20 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
   const [customerTxs, setCustomerTxs] = useState<any[]>([]);
   const [loadingCustomerTxs, setLoadingCustomerTxs] = useState(false);
 
+  // Upgrade Customer to Official Agent Modal/Form state
+  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+  const [upgradeBusinessName, setUpgradeBusinessName] = useState('');
+  const [upgradeOwnerName, setUpgradeOwnerName] = useState('');
+  const [upgradeNida, setUpgradeNida] = useState('');
+  const [upgradeRegion, setUpgradeRegion] = useState('Dar es Salaam');
+  const [upgradeDistrict, setUpgradeDistrict] = useState('');
+  const [upgradeGuarantorName, setUpgradeGuarantorName] = useState('');
+  const [upgradeGuarantorPhone, setUpgradeGuarantorPhone] = useState('');
+  const [upgradeFloatTzs, setUpgradeFloatTzs] = useState('200000');
+  const [upgradingAgent, setUpgradingAgent] = useState(false);
+  const [upgradeError, setUpgradeError] = useState<string | null>(null);
+  const [upgradeSuccessMsg, setUpgradeSuccessMsg] = useState<string | null>(null);
+
   const persistCustomerToken = useCallback((token: string) => {
     setCustomerToken(token);
     try {
@@ -491,12 +505,58 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
     setCashOutSuccessTx(null);
     setShowPinForm(false);
     setShowCashOutForm(false);
+    setShowUpgradeModal(false);
+    setUpgradeSuccessMsg(null);
     setActionNotice(null);
     if (tok) {
       await fetch('/api/public/avalon-pay/logout', {
         method: 'POST',
         headers: { Authorization: `Bearer ${tok}` },
       }).catch(() => {});
+    }
+  };
+
+  const handleUpgradeToAgent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customerToken) return;
+    if (!upgradeBusinessName.trim() || !upgradeNida.trim() || upgradeNida.trim().length < 8 || !upgradeGuarantorName.trim()) {
+      setUpgradeError(t('Jaza jina la biashara, NIDA halali, na mdhamini.', 'Fill business name, valid NIDA, and guarantor.'));
+      return;
+    }
+    setUpgradingAgent(true);
+    setUpgradeError(null);
+    setUpgradeSuccessMsg(null);
+    try {
+      const res = await fetch('/api/public/avalon-pay/me/upgrade-agent', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${customerToken}`,
+        },
+        body: JSON.stringify({
+          businessName: upgradeBusinessName.trim(),
+          ownerName: upgradeOwnerName.trim() || walletProfile?.fullName,
+          nidaNumber: upgradeNida.trim(),
+          region: upgradeRegion.trim(),
+          districtArea: upgradeDistrict.trim(),
+          guarantorName: upgradeGuarantorName.trim(),
+          guarantorPhone: upgradeGuarantorPhone.trim(),
+          initialFloatTzs: Number(upgradeFloatTzs) || 0,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setUpgradeError(data.error || t('Imeshindwa kusajili wakala.', 'Upgrade failed.'));
+      } else {
+        setUpgradeSuccessMsg(data.message || t('Umesajiliwa kama wakala rasmi!', 'Successfully registered as official agent!'));
+        if (walletProfile) {
+          setWalletProfile({ ...walletProfile, nidaNumber: upgradeNida.trim() });
+        }
+      }
+    } catch {
+      setUpgradeError(t('Hitilafu ya mtandao.', 'Network error.'));
+    } finally {
+      setUpgradingAgent(false);
     }
   };
 
@@ -866,6 +926,163 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
                         </button>
                       </div>
                     </div>
+                  </div>
+
+                  {/* UPGRADE TO OFFICIAL AGENT PROMO / FORM CARD */}
+                  <div className="bg-gradient-to-r from-emerald-900 via-emerald-800 to-slate-900 rounded-2xl p-5 text-white shadow-lg space-y-3 border border-emerald-500/40">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <div className="font-mono text-[10px] text-amber-300 uppercase tracking-widest">
+                          {t('Fursa ya Biashara · Business Opportunity', 'Business Opportunity')}
+                        </div>
+                        <div className="font-display font-bold text-base text-white mt-0.5">
+                          {t('Kuwa Wakala Rasmi wa Avalon Pay', 'Become an Official Avalon Pay Agent')}
+                        </div>
+                        <p className="text-xs text-emerald-100/90 mt-1 leading-relaxed">
+                          {t(
+                            'Je, una duka au biashara? Boresha akaunti yako kwa kujaza taarifa za NIDA, biashara, na mdhamini upate Namba ya Till rasmi na kuanza kupata kamisheni ya kuweka na kutoa pesa.',
+                            'Do you own a shop or business? Upgrade your account with NIDA and business details to get an official Till number and earn commissions.'
+                          )}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUpgradeOwnerName(walletProfile.fullName);
+                          setUpgradeBusinessName('');
+                          setUpgradeNida(walletProfile.nidaNumber || '');
+                          setShowUpgradeModal((v) => !v);
+                        }}
+                        className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold shadow-md cursor-pointer shrink-0 inline-flex items-center gap-1.5"
+                      >
+                        <UserPlus className="w-4 h-4" />
+                        <span>{showUpgradeModal ? t('Funga Fomu', 'Close Form') : t('Omba Kuwa Wakala', 'Apply as Agent')}</span>
+                      </button>
+                    </div>
+
+                    {showUpgradeModal && (
+                      <form onSubmit={handleUpgradeToAgent} className="bg-white text-slate-900 rounded-xl p-4 space-y-3 mt-3 border border-emerald-300">
+                        <div className="font-bold text-[#071942] text-sm pb-1 border-b border-slate-200">
+                          {t('Fomu ya Usajili wa Wakala · Avalon Pay KYC', 'Agent Registration Form · Avalon Pay KYC')}
+                        </div>
+
+                        {upgradeSuccessMsg ? (
+                          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs space-y-2">
+                            <div className="font-bold inline-flex items-center gap-1.5">
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                              <span>{upgradeSuccessMsg}</span>
+                            </div>
+                            <p className="text-slate-700">
+                              {t('Sasa unaweza kuingia kupitia "Mlango wa Wafanyabiashara / Wakala" ukitumia namba yako ya simu na PIN yako ya sasa.', 'You can now sign in via the Agent Portal using your phone and current PIN.')}
+                            </p>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                              <div>
+                                <label className="block font-bold text-slate-700 mb-1">
+                                  {t('Jina la Biashara / Duka', 'Business / Shop Name')}
+                                </label>
+                                <input
+                                  required
+                                  value={upgradeBusinessName}
+                                  onChange={(e) => setUpgradeBusinessName(e.target.value)}
+                                  placeholder="mfano Kariakoo Hub Store"
+                                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                                />
+                              </div>
+                              <div>
+                                <label className="block font-bold text-slate-700 mb-1">
+                                  {t('Jina la Mmiliki (Kama lilivyo NIDA)', 'Owner Name (As on NIDA)')}
+                                </label>
+                                <input
+                                  required
+                                  value={upgradeOwnerName}
+                                  onChange={(e) => setUpgradeOwnerName(e.target.value)}
+                                  placeholder="mfano Amina Salum"
+                                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                                />
+                              </div>
+                              <div>
+                                <label className="block font-bold text-slate-700 mb-1">
+                                  {t('Namba ya NIDA (Kitambulisho cha Taifa)', 'NIDA Number')}
+                                </label>
+                                <input
+                                  required
+                                  value={upgradeNida}
+                                  onChange={(e) => setUpgradeNida(e.target.value)}
+                                  placeholder="19950101-12345-00001-12"
+                                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+                                />
+                              </div>
+                              <div>
+                                <label className="block font-bold text-slate-700 mb-1">
+                                  {t('Mkoa / Eneo', 'Region / District Area')}
+                                </label>
+                                <div className="grid grid-cols-2 gap-1">
+                                  <input
+                                    required
+                                    value={upgradeRegion}
+                                    onChange={(e) => setUpgradeRegion(e.target.value)}
+                                    placeholder="Dar es Salaam"
+                                    className="px-2.5 py-2 rounded-lg border border-slate-300 text-slate-900"
+                                  />
+                                  <input
+                                    value={upgradeDistrict}
+                                    onChange={(e) => setUpgradeDistrict(e.target.value)}
+                                    placeholder="Ilala / Kariakoo"
+                                    className="px-2.5 py-2 rounded-lg border border-slate-300 text-slate-900"
+                                  />
+                                </div>
+                              </div>
+                              <div>
+                                <label className="block font-bold text-slate-700 mb-1">
+                                  {t('Jina la Mdhamini (Guarantor Name)', 'Guarantor Name')}
+                                </label>
+                                <input
+                                  required
+                                  value={upgradeGuarantorName}
+                                  onChange={(e) => setUpgradeGuarantorName(e.target.value)}
+                                  placeholder="mfano Juma Bakari"
+                                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                                />
+                              </div>
+                              <div>
+                                <label className="block font-bold text-slate-700 mb-1">
+                                  {t('Simu ya Mdhamini', 'Guarantor Phone')}
+                                </label>
+                                <input
+                                  required
+                                  type="tel"
+                                  value={upgradeGuarantorPhone}
+                                  onChange={(e) => setUpgradeGuarantorPhone(e.target.value)}
+                                  placeholder="0711000000"
+                                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+                                />
+                              </div>
+                            </div>
+
+                            {upgradeError && (
+                              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
+                                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+                                <span>{upgradeError}</span>
+                              </div>
+                            )}
+
+                            <div className="flex items-center justify-end gap-2 pt-1">
+                              <button
+                                type="submit"
+                                disabled={upgradingAgent || !upgradeBusinessName || !upgradeNida}
+                                className="px-5 py-2.5 rounded-lg bg-[#071942] hover:bg-[#0d2763] text-amber-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              >
+                                {upgradingAgent ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+                                <span>{t('Wasilisha Maombi ya Uwakala', 'Submit Agent Application')}</span>
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </form>
+                    )}
                   </div>
 
                   {/* Deposit Guide + QR Code for Agent Counter */}

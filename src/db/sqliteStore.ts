@@ -17823,6 +17823,121 @@ export function listAvalonPayAccountTxs(
   return rows.map(mapAccountTxRow);
 }
 
+export function upgradeCustomerToAvalonAgent(input: {
+  accountId: string;
+  businessName: string;
+  ownerName: string;
+  nidaNumber: string;
+  region: string;
+  districtArea: string;
+  guarantorName: string;
+  guarantorPhone: string;
+  initialFloatTzs?: number;
+  dailyLimitTzs?: number;
+}):
+  | { ok: true; agent: AvalonPayAgentRecord; accountNo: string }
+  | { ok: false; code: 'CUSTOMER_NOT_FOUND' | 'ALREADY_AGENT' | 'INVALID_NIDA' | 'MISSING_FIELDS' } {
+  const db = ensureDb();
+  const nidaClean = String(input.nidaNumber || '').trim();
+  if (nidaClean.length < 8 || !input.businessName.trim() || !input.guarantorName.trim()) {
+    return { ok: false, code: 'MISSING_FIELDS' };
+  }
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const custRow = db
+      .prepare(`SELECT * FROM avalon_pay_accounts WHERE id = ? LIMIT 1`)
+      .get(input.accountId) as Record<string, unknown> | undefined;
+    if (!custRow) {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'CUSTOMER_NOT_FOUND' };
+    }
+
+    const phone = String(custRow.phone || '');
+    const existingAgent = db
+      .prepare(`SELECT id FROM avalon_pay_agents WHERE phone = ? LIMIT 1`)
+      .get(phone);
+    if (existingAgent) {
+      db.exec('ROLLBACK;');
+      return { ok: false, code: 'ALREADY_AGENT' };
+    }
+
+    // Update customer NIDA
+    db.prepare(`UPDATE avalon_pay_accounts SET nida_number = ?, updated_at = ? WHERE id = ?`).run(
+      nidaClean,
+      new Date().toISOString(),
+      input.accountId
+    );
+
+    // Create official agent profile linked to this customer
+    const { agentCode, tillNumber } = generateUniqueAgentCodes();
+    const agentId = `avag-${crypto.randomUUID()}`;
+    const nowIso = new Date().toISOString();
+    const pinSalt = String(custRow.pin_salt);
+    const pinHash = String(custRow.pin_hash); // share secure account PIN or agent credentials
+    const initialFloat = Math.max(0, Math.round(input.initialFloatTzs || 0));
+    const dailyLimit = Math.max(500_000, Math.min(100_000_000, Math.round(input.dailyLimitTzs || 5_000_000)));
+
+    db.prepare(
+      `INSERT INTO avalon_pay_agents (
+         id, agent_code, till_number, business_name, owner_name, phone, nida_number,
+         region, district_area, guarantor_name, guarantor_phone,
+         pin_salt, pin_hash, float_balance_tzs, daily_limit_tzs, status, created_by, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'TRIAL', 'CUSTOMER_UPGRADE', ?, ?)`
+    ).run(
+      agentId,
+      agentCode,
+      tillNumber,
+      input.businessName.trim(),
+      input.ownerName.trim() || String(custRow.full_name),
+      phone,
+      nidaClean,
+      input.region.trim() || 'Dar es Salaam',
+      input.districtArea.trim(),
+      input.guarantorName.trim(),
+      input.guarantorPhone.trim(),
+      pinSalt,
+      pinHash,
+      initialFloat,
+      dailyLimit,
+      nowIso,
+      nowIso
+    );
+
+    if (initialFloat > 0) {
+      db.prepare(
+        `INSERT INTO avalon_pay_float_ledger (
+           id, agent_id, agent_code, ref_code, entry_type, delta_tzs, before_tzs, after_tzs, summary, actor, created_at
+         ) VALUES (?, ?, ?, ?, 'INITIAL_UPGRADE_TOPUP', ?, 0, ?, ?, ?, ?)`
+      ).run(
+        `avfl-${crypto.randomUUID()}`,
+        agentId,
+        agentCode,
+        `AV-UPG-${new Date().getFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+        initialFloat,
+        initialFloat,
+        `Uboreshaji wa akaunti ya mteja kuwa Wakala Rasmi wa Avalon Pay`,
+        `CUSTOMER:${String(custRow.account_no)}`,
+        nowIso
+      );
+    }
+
+    appendAvalonPayAudit({
+      actor: `CUSTOMER:${String(custRow.account_no)}`,
+      action: 'CUSTOMER_UPGRADED_TO_AGENT',
+      summary: `Mteja ${custRow.account_no} (${custRow.full_name}) amejisajili kuwa Wakala Rasmi · Till ${tillNumber}`,
+      details: { accountNo: custRow.account_no, agentCode, tillNumber, businessName: input.businessName },
+    });
+
+    db.exec('COMMIT;');
+    const agent = findAvalonPayAgentById(agentId)!;
+    return { ok: true, agent, accountNo: String(custRow.account_no) };
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+}
+
 export function listAvalonPayAgentServedCustomerTxs(
   agentId: string,
   limit = 40
@@ -17838,6 +17953,7 @@ export function listAvalonPayAgentServedCustomerTxs(
     .all(agentId, safeLimit) as Array<Record<string, unknown>>;
   return rows.map(mapAccountTxRow);
 }
+
 
 
 
