@@ -75,7 +75,7 @@ export const AvalonAnthemControl: React.FC<AvalonAnthemControlProps> = ({
         ) : (
           <Music2 className="w-3.5 h-3.5 text-amber-600 shrink-0" />
         )}
-        <span className="hidden xl:inline">Anthem</span>
+        <span className="hidden 2xl:inline">Anthem</span>
         {state.isPlaying ? (
           <Pause className="w-3 h-3 shrink-0" />
         ) : (

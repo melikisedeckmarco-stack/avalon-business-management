@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -6,6 +6,8 @@ import {
   BookOpen,
   Boxes,
   Building2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardList,
   Clock,
   Database,
@@ -311,6 +313,15 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [internalQrOpen, setInternalQrOpen] = useState(false);
   const [internalPlaybookOpen, setInternalPlaybookOpen] = useState(false);
   const [sealModalOpen, setSealModalOpen] = useState(false);
+  const topRibbonRef = useRef<HTMLDivElement | null>(null);
+  const scrollTopRibbon = (direction: 'left' | 'right') => {
+    const el = topRibbonRef.current;
+    if (!el) return;
+    el.scrollBy({
+      left: direction === 'left' ? -220 : 220,
+      behavior: 'smooth',
+    });
+  };
   const showAvalonQrModal = qrModalOpen ?? internalQrOpen;
   const openAvalonQrModal = () => {
     if (onOpenQrModal) onOpenQrModal();
@@ -666,11 +677,6 @@ export const AppShell: React.FC<AppShellProps> = ({
     });
   })();
 
-  const hasMobileContextSelect =
-    (activeModule === 'BUSINESS_MANAGEMENT' &&
-      (canSelectBusiness || canSelectAllBizBranches)) ||
-    (activeModule === 'MONEY_SERVICES' && canSelectAllMoneyBranches);
-
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
       {/* Desktop Sidebar (Luxury Royal Navy & Gold Accent) */}
@@ -985,16 +991,16 @@ export const AppShell: React.FC<AppShellProps> = ({
           showAvalonQrModal || showPlaybookModal || sealModalOpen ? 'print:hidden' : ''
         }`}
       >
-        {/* Clean Single-Row Sticky Top Bar with Subtle Gold Accent Border */}
-        <header className="sticky top-0 z-20 pt-safe bg-white/95 backdrop-blur-md border-b border-amber-200/50 shadow-xs no-print">
-          <div className="h-[52px] lg:h-16 px-3 sm:px-4 lg:px-8 flex items-center justify-between gap-2.5">
-            {/* Left Zone: Mobile Back/Menu + Brand OR Desktop Back + Title + Context Selectors */}
-            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+        {/* Clean Two-Row Sticky Top Bar: Pinned Logout + Left/Right Scrollable Quick Bar */}
+        <header className="sticky top-0 z-20 pt-safe bg-white/95 backdrop-blur-md border-b border-amber-200/60 shadow-xs no-print">
+          {/* Row 1: Primary Bar — Menu, Back, Title + Search + Always-Visible Logout */}
+          <div className="h-[52px] lg:h-14 px-2.5 sm:px-4 lg:px-6 flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
                 aria-label={t('Fungua menyu', 'Open menu')}
-                className="lg:hidden min-h-[40px] min-w-[40px] -ml-1 flex items-center justify-center rounded-xl text-royal-950 hover:bg-slate-100 active:bg-slate-200 cursor-pointer shrink-0"
+                className="lg:hidden min-h-[38px] min-w-[38px] -ml-1 flex items-center justify-center rounded-xl text-royal-950 hover:bg-slate-100 active:bg-slate-200 cursor-pointer shrink-0"
               >
                 <Menu className="w-5 h-5" />
               </button>
@@ -1005,13 +1011,14 @@ export const AppShell: React.FC<AppShellProps> = ({
                   onClick={onGoBack}
                   aria-label={backLabel ? t(`Rudi: ${backLabel}`, `Back to ${backLabel}`) : t('Rudi nyuma', 'Go back')}
                   title={backLabel ? t(`Rudi: ${backLabel}`, `Back to ${backLabel}`) : t('Rudi nyuma', 'Go back')}
-                  className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-royal-950 border border-slate-200/80 transition-colors cursor-pointer shrink-0"
+                  className="min-h-[36px] px-2.5 flex items-center justify-center gap-1 rounded-xl bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-royal-950 border border-slate-200/80 text-xs font-bold transition-colors cursor-pointer shrink-0"
                 >
-                  <ArrowLeft className="w-5 h-5" />
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                  <span className="hidden sm:inline">{t('Rudi', 'Back')}</span>
                 </button>
               )}
 
-              <div className="lg:hidden flex items-center gap-2 min-w-0">
+              <div className="lg:hidden flex items-center gap-1.5 min-w-0 overflow-hidden">
                 <BrandMark variant="dark" compact title="AVALON" />
                 <span className="text-slate-300 text-xs shrink-0" aria-hidden="true">/</span>
                 <span className="font-display font-bold text-xs text-royal-950 truncate">
@@ -1019,118 +1026,29 @@ export const AppShell: React.FC<AppShellProps> = ({
                 </span>
               </div>
 
-              <div className="hidden lg:flex items-center gap-2.5 text-sm min-w-0">
-                {canGoBack && onGoBack && (
-                  <button
-                    type="button"
-                    onClick={onGoBack}
-                    aria-label={backLabel ? t(`Rudi: ${backLabel}`, `Back to ${backLabel}`) : t('Rudi nyuma', 'Go back')}
-                    title={backLabel ? t(`Rudi: ${backLabel}`, `Back to ${backLabel}`) : t('Rudi nyuma', 'Go back')}
-                    className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-royal-50 hover:border-royal-200 text-royal-950 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <ArrowLeft className="w-4 h-4 shrink-0" />
-                    <span>{t('Rudi', 'Back')}</span>
-                  </button>
-                )}
-                <span className="font-display font-bold text-royal-950 whitespace-nowrap shrink-0">
+              <div className="hidden lg:flex items-center gap-2 text-sm min-w-0 flex-1 overflow-hidden">
+                <span className="font-display font-bold text-royal-950 truncate min-w-0">
                   {headerPageTitle}
                 </span>
-                <span className="text-slate-300" aria-hidden="true">
-                  /
+                <span className="text-slate-300 shrink-0" aria-hidden="true">·</span>
+                <span
+                  className={`text-xs font-semibold whitespace-nowrap shrink-0 ${
+                    demoModeAllowed ? 'text-amber-700' : 'text-emerald-700'
+                  }`}
+                >
+                  {demoModeAllowed ? 'Demo' : 'Live'}
                 </span>
-
-                {activeModule === 'MONEY_SERVICES' && (
-                  <>
-                    {canSelectAllMoneyBranches ? (
-                      <select
-                        aria-label="Filter active branch"
-                        value={selectedBranchId}
-                        onChange={(e) => onSelectBranch(e.target.value)}
-                        className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer"
-                      >
-                        <option value="ALL">All Branches ({branches.length})</option>
-                        {branches.map((b) => (
-                          <option key={b.id} value={b.id}>
-                            {b.name} ({b.code})
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <span className="text-slate-600 font-medium truncate">
-                        {activeMoneyBranchName}
-                      </span>
-                    )}
-                  </>
-                )}
-
-                {activeModule === 'BUSINESS_MANAGEMENT' && (
-                  <>
-                    {canSelectBusiness ? (
-                      <select
-                        aria-label="Select business"
-                        value={activeBusiness?.id || ''}
-                        onChange={(e) => onSelectBusiness(e.target.value)}
-                        className="h-9 px-3 rounded-lg border border-slate-200 bg-royal-50 text-royal-950 text-xs font-bold cursor-pointer"
-                      >
-                        {businesses.map((b) => (
-                          <option key={b.id} value={b.id}>
-                            {b.name}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <span className="font-semibold text-royal-950 truncate">
-                        {activeBusiness?.name}
-                      </span>
-                    )}
-
-                    {canSelectAllBizBranches ? (
-                      <select
-                        aria-label="Select business store"
-                        value={selectedBizBranchId}
-                        onChange={(e) => onSelectBizBranch(e.target.value)}
-                        className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer"
-                      >
-                        <option value="ALL">All Stores ({scopedBizBranches.length})</option>
-                        {scopedBizBranches.map((b) => (
-                          <option key={b.id} value={b.id}>
-                            {b.name} ({b.code})
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <span className="text-slate-600 font-medium truncate">
-                        {activeBizBranchName}
-                      </span>
-                    )}
-                  </>
-                )}
-
-                <span className="text-xs text-slate-500 whitespace-nowrap shrink-0 flex items-center gap-1.5">
-                  <span aria-hidden="true">·</span>
-                  <span className={demoModeAllowed ? 'text-amber-700 font-semibold' : 'text-emerald-700 font-semibold'}>
-                    {demoModeAllowed ? 'Demo' : 'Live'}
+                {user.role === 'AUDITOR' && (
+                  <span className="inline-flex items-center gap-1 text-xs text-emerald-700 font-semibold whitespace-nowrap shrink-0">
+                    <Eye className="w-3.5 h-3.5" />
+                    Read-only
                   </span>
-                  {user.role === 'AUDITOR' && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
-                        <Eye className="w-3 h-3" />
-                        Read-only
-                      </span>
-                    </>
-                  )}
-                </span>
+                )}
               </div>
             </div>
 
-            {/* Right Zone: Clean Single-Line Controls */}
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              <div className="hidden sm:flex items-center gap-2">
-                <LanguageToggle compact />
-                <PWAInstallButton compact />
-              </div>
-
+            {/* Pinned Right Actions: Always clearly visible on every screen */}
+            <div className="flex items-center gap-1.5 shrink-0">
               {onOpenSearch && (
                 <button
                   type="button"
@@ -1140,48 +1058,89 @@ export const AppShell: React.FC<AppShellProps> = ({
                   className="min-h-[38px] lg:min-h-[36px] px-2.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-royal-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Search className="w-4 h-4 lg:w-3.5 lg:h-3.5 text-royal-900 shrink-0" />
-                  <span className="hidden md:inline">{t('Tafuta', 'Search')}</span>
+                  <span className="hidden sm:inline">{t('Tafuta', 'Search')}</span>
                 </button>
               )}
 
-              <AvalonAnthemControl variant="header" />
-
               <button
                 type="button"
-                onClick={openAvalonQrModal}
-                title={t('Fungua QR Code ya kuingia Avalon moja kwa moja', 'Open direct Avalon QR Code')}
-                className="min-h-[38px] lg:min-h-[36px] px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-royal-950 text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                onClick={onLogout}
+                aria-label={t('Toka / Logout', 'Sign Out')}
+                title={t('Toka kwenye akaunti (Logout)', 'Sign out of account')}
+                className="min-h-[38px] lg:min-h-[36px] px-3 rounded-lg bg-rose-600 hover:bg-rose-700 active:bg-rose-800 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
-                <QrCode className="w-4 h-4 lg:w-3.5 lg:h-3.5 text-amber-700 shrink-0" />
-                <span className="md:hidden">QR</span>
-                <span className="hidden md:inline">{t('QR ya Avalon', 'Avalon QR')}</span>
+                <LogOut className="w-4 h-4 lg:w-3.5 lg:h-3.5 shrink-0" />
+                <span>{t('Toka', 'Logout')}</span>
               </button>
+            </div>
+          </div>
 
-              <button
-                type="button"
-                onClick={onToggleOffline}
-                aria-label={isOffline ? 'Offline mode' : 'Online mode'}
-                className={`min-h-[38px] lg:min-h-[36px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  isOffline
-                    ? 'bg-amber-50 border-amber-300 text-amber-900'
-                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                {isOffline ? (
-                  <WifiOff className="w-4 h-4 lg:w-3.5 lg:h-3.5 text-amber-700 shrink-0" />
-                ) : (
-                  <Wifi className="w-4 h-4 lg:w-3.5 lg:h-3.5 text-emerald-600 shrink-0" />
-                )}
-                <span className="hidden sm:inline">
-                  {isOffline ? 'Offline' : 'Online'}
-                </span>
-                {(pendingSyncCount > 0 || failedSyncCount > 0) && (
-                  <span className="font-mono text-[11px] tabular-nums text-amber-800">
-                    {pendingSyncCount}
-                    {failedSyncCount > 0 ? `/${failedSyncCount}!` : ''}
-                  </span>
-                )}
-              </button>
+          {/* Row 2: Horizontally Scrollable Controls & Quick Actions Ribbon (Left <-> Right) */}
+          <div className="border-t border-slate-100 bg-slate-50/90 px-1.5 sm:px-3 lg:px-4 min-h-[46px] flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => scrollTopRibbon('left')}
+              aria-label={t('Sogeza kushoto', 'Scroll left')}
+              title={t('Sogeza kushoto', 'Scroll left')}
+              className="hidden sm:flex w-7 h-7 rounded-md items-center justify-center text-slate-500 hover:text-royal-950 hover:bg-slate-200/70 transition-colors cursor-pointer shrink-0"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+
+            <div
+              ref={topRibbonRef}
+              className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar scroll-smooth py-1 px-0.5"
+            >
+              {activeModule === 'MONEY_SERVICES' && canSelectAllMoneyBranches && (
+                <select
+                  aria-label="Filter active branch"
+                  value={selectedBranchId}
+                  onChange={(e) => onSelectBranch(e.target.value)}
+                  className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-800 text-xs font-semibold cursor-pointer shrink-0"
+                >
+                  <option value="ALL">
+                    {t('Matawi Yote', 'All Branches')} ({branches.length})
+                  </option>
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name} ({b.code})
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {activeModule === 'BUSINESS_MANAGEMENT' && canSelectBusiness && (
+                <select
+                  aria-label="Select business"
+                  value={activeBusiness?.id || ''}
+                  onChange={(e) => onSelectBusiness(e.target.value)}
+                  className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-royal-950 text-xs font-bold cursor-pointer shrink-0"
+                >
+                  {businesses.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {activeModule === 'BUSINESS_MANAGEMENT' && canSelectAllBizBranches && (
+                <select
+                  aria-label="Select business store"
+                  value={selectedBizBranchId}
+                  onChange={(e) => onSelectBizBranch(e.target.value)}
+                  className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-800 text-xs font-semibold cursor-pointer shrink-0"
+                >
+                  <option value="ALL">
+                    {t('Maduka Yote', 'All Stores')} ({scopedBizBranches.length})
+                  </option>
+                  {scopedBizBranches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name} ({b.code})
+                    </option>
+                  ))}
+                </select>
+              )}
 
               {activeModule === 'MONEY_SERVICES' &&
                 user.role !== 'AUDITOR' &&
@@ -1189,11 +1148,10 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <button
                     type="button"
                     onClick={() => onNavigate('RECORD')}
-                    className="min-h-[38px] lg:min-h-[36px] px-3 sm:px-4 rounded-xl bg-gradient-to-r from-royal-950 to-royal-900 hover:from-royal-900 hover:to-royal-800 text-white border border-amber-400/40 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 shadow-sm transition-all"
+                    className="h-8 px-3 rounded-lg bg-gradient-to-r from-royal-950 to-royal-900 hover:from-royal-900 hover:to-royal-800 text-white border border-amber-400/40 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    <PlusCircle className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span className="hidden sm:inline">{t('Muamala Mpya', 'Record Transaction')}</span>
-                    <span className="sm:hidden">{t('Mpya', 'New')}</span>
+                    <PlusCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>{t('Muamala Mpya', 'Record Transaction')}</span>
                   </button>
                 )}
 
@@ -1203,77 +1161,104 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <button
                     type="button"
                     onClick={() => onNavigateBiz('POS')}
-                    className="min-h-[38px] lg:min-h-[36px] px-3 sm:px-4 rounded-xl bg-gradient-to-r from-royal-950 to-royal-900 hover:from-royal-900 hover:to-royal-800 text-white border border-amber-400/40 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 shadow-sm transition-all"
+                    className="h-8 px-3 rounded-lg bg-gradient-to-r from-royal-950 to-royal-900 hover:from-royal-900 hover:to-royal-800 text-white border border-amber-400/40 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    <ShoppingCart className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span className="hidden sm:inline">{t('Fungua POS', 'Open POS Register')}</span>
-                    <span className="sm:hidden">POS</span>
+                    <ShoppingCart className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>{t('Fungua POS', 'Open POS Register')}</span>
                   </button>
                 )}
 
+              {user.role === 'OWNER' && activeModule !== 'AVALON_PAY_BLUEPRINT' && (
+                <button
+                  type="button"
+                  onClick={() => onSelectModule('AVALON_PAY_BLUEPRINT')}
+                  className="h-8 px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-royal-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                  <span>{t('Avalon Pay & Akaunti', 'Avalon Pay & Accounts')}</span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={onLogout}
-                aria-label={t('Toka / Logout', 'Sign Out')}
-                title={t('Toka kwenye akaunti (Logout)', 'Sign out of account')}
-                className="min-h-[38px] lg:min-h-[36px] px-2.5 sm:px-3 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                onClick={openAvalonQrModal}
+                title={t('Fungua QR Code ya kuingia Avalon moja kwa moja', 'Open direct Avalon QR Code')}
+                className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-royal-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
-                <LogOut className="w-4 h-4 lg:w-3.5 lg:h-3.5 shrink-0" />
-                <span>{t('Toka', 'Logout')}</span>
+                <QrCode className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span>{t('QR ya Avalon', 'Avalon QR')}</span>
               </button>
+
+              <div className="shrink-0">
+                <AvalonAnthemControl variant="header" />
+              </div>
+
+              <button
+                type="button"
+                onClick={onToggleOffline}
+                aria-label={isOffline ? 'Offline mode' : 'Online mode'}
+                className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  isOffline
+                    ? 'bg-amber-50 border-amber-300 text-amber-900'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                {isOffline ? (
+                  <WifiOff className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                ) : (
+                  <Wifi className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                )}
+                <span>{isOffline ? 'Offline' : 'Online'}</span>
+                {(pendingSyncCount > 0 || failedSyncCount > 0) && (
+                  <span className="font-mono text-[11px] tabular-nums text-amber-800">
+                    {pendingSyncCount}
+                    {failedSyncCount > 0 ? `/${failedSyncCount}!` : ''}
+                  </span>
+                )}
+              </button>
+
+              <div className="shrink-0">
+                <LanguageToggle compact />
+              </div>
+
+              <div className="shrink-0">
+                <PWAInstallButton compact />
+              </div>
+
+              {onOpenAdmin && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAdmin('DEVICES')}
+                  className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>{t('Usalama', 'Security')}</span>
+                </button>
+              )}
+
+              {onOpenAdmin && user.role === 'OWNER' && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAdmin('STAFF')}
+                  className="h-8 px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Database className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                  <span>{t('Admin & Backups', 'Admin & Backups')}</span>
+                </button>
+              )}
             </div>
+
+            <button
+              type="button"
+              onClick={() => scrollTopRibbon('right')}
+              aria-label={t('Sogeza kulia', 'Scroll right')}
+              title={t('Sogeza kulia', 'Scroll right')}
+              className="hidden sm:flex w-7 h-7 rounded-md items-center justify-center text-slate-500 hover:text-royal-950 hover:bg-slate-200/70 transition-colors cursor-pointer shrink-0"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
           </div>
         </header>
-
-        {/* Ultra-Slim Mobile Context Bar (only shown when switching branch/business makes sense) */}
-        {hasMobileContextSelect && (
-          <div className="lg:hidden bg-royal-950 text-white px-3 py-2 flex items-center gap-2 border-b border-white/10 no-print">
-            {activeModule === 'BUSINESS_MANAGEMENT' && canSelectBusiness && (
-              <select
-                aria-label="Mobile select business"
-                value={activeBusiness?.id || ''}
-                onChange={(e) => onSelectBusiness(e.target.value)}
-                className="flex-1 min-w-0 h-9 px-2.5 rounded-lg bg-royal-900 border border-white/20 text-white text-xs font-semibold"
-              >
-                {businesses.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-            )}
-            {activeModule === 'BUSINESS_MANAGEMENT' && canSelectAllBizBranches && (
-              <select
-                aria-label="Mobile select store"
-                value={selectedBizBranchId}
-                onChange={(e) => onSelectBizBranch(e.target.value)}
-                className="flex-1 min-w-0 h-9 px-2.5 rounded-lg bg-royal-900 border border-white/20 text-white text-xs font-semibold"
-              >
-                <option value="ALL">{t('Maduka Yote', 'All Stores')}</option>
-                {scopedBizBranches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-            )}
-            {activeModule === 'MONEY_SERVICES' && canSelectAllMoneyBranches && (
-              <select
-                aria-label="Mobile select branch"
-                value={selectedBranchId}
-                onChange={(e) => onSelectBranch(e.target.value)}
-                className="flex-1 min-w-0 h-9 px-2.5 rounded-lg bg-royal-900 border border-white/20 text-white text-xs font-semibold"
-              >
-                <option value="ALL">{t('Matawi Yote', 'All Branches')} ({branches.length})</option>
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name} ({b.code})
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-        )}
 
         {/* Slim Desktop Notice Banner / Mobile Pending Sync Alert */}
         <div
