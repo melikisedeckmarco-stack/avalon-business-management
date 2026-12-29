@@ -6,6 +6,7 @@ import {
   MessageCircle,
   Package,
   Plus,
+  Printer,
   Receipt,
   ShoppingCart,
   Smartphone,
@@ -26,6 +27,7 @@ import {
   getSaleRefundedTotal,
   isPostedPosSale,
 } from '../../utils/posStorage.ts';
+import { saveUiSubState } from '../../utils/storage.ts';
 
 interface BusinessDashboardViewProps {
   user: UserAccount;
@@ -314,6 +316,22 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
               </button>
             );
           })}
+
+          {canViewCost && business.industry === 'STATIONERY' && (
+            <button
+              type="button"
+              onClick={() => {
+                saveUiSubState(`biz_reports_ui:${user.id}:${business.id}`, {
+                  reportTab: 'PRINT_WATCHER',
+                });
+                onNavigate('BIZ_REPORTS');
+              }}
+              className="min-h-[42px] px-3.5 rounded-xl bg-[#071942] hover:bg-[#0e2a66] text-amber-300 text-xs font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+            >
+              <Printer className="w-4 h-4" />
+              <span>{t('Print Watcher (PC)', 'Print Watcher (PC)')}</span>
+            </button>
+          )}
 
           {user.role !== 'AUDITOR' && (
             <button

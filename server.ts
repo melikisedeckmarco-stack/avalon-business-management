@@ -105,6 +105,7 @@ import {
   stopHotspotAndMessagingWorkers,
 } from './src/server/hotspotAndMessagingRoutes.ts';
 import { registerEmploymentContractsRoutes } from './src/server/employmentContractsRoutes.ts';
+import { registerPrintWatcherRoutes } from './src/server/printWatcherRoutes.ts';
 import {
   disconnectSessionSockets,
   disconnectUserSockets,
@@ -4969,6 +4970,9 @@ async function startServer() {
 
   // Mount OWNER-ONLY MASTER EMPLOYMENT CONTRACTS & LIABILITY LEDGER routes
   registerEmploymentContractsRoutes(app, requireAuth);
+
+  // Mount STATIONERY WINDOWS PC PRINT WATCHER & AUDIT routes
+  registerPrintWatcherRoutes(app, requireAuth);
 
   const httpServer = http.createServer(app);
   // Mount LIVE DEVICE PRESENCE, GPS LOCATION & REMOTE ALARM routes + WebSocket

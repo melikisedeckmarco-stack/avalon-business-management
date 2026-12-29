@@ -3325,6 +3325,7 @@ export default function App() {
                 }
               }}
               onSendDirectMessage={handleSendDirectMessage}
+              authFetch={authFetch}
             />
           )}
 

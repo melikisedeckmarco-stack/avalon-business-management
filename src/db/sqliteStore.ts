@@ -61,6 +61,11 @@ import type {
   EmploymentContractTemplate,
 } from '../contractTypes.ts';
 import type {
+  PrintWatcherDevice,
+  PrintWatcherJob,
+  PrintWatcherJobStatus,
+} from '../printWatcherTypes.ts';
+import type {
   AuditLogEntry,
   AvalonAppState,
   Branch,
@@ -2450,6 +2455,76 @@ function runMigrations(db: DatabaseSync): void {
       db.prepare(
         `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
       ).run('032_employment_contracts_and_liability', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied033 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('033_print_watcher_audit');
+  if (!applied033) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS print_watcher_devices (
+          id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL,
+          branch_id TEXT NOT NULL DEFAULT 'ALL',
+          name TEXT NOT NULL,
+          printer_filter TEXT NOT NULL DEFAULT '',
+          agent_token_hash TEXT NOT NULL,
+          token_prefix TEXT NOT NULL,
+          price_per_bw_page_tzs INTEGER NOT NULL DEFAULT 300,
+          price_per_color_page_tzs INTEGER NOT NULL DEFAULT 500,
+          active INTEGER NOT NULL DEFAULT 1,
+          last_seen_at TEXT,
+          last_ip TEXT,
+          last_hostname TEXT,
+          created_by_name TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_pw_devices_biz
+          ON print_watcher_devices(business_id, created_at DESC);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_pw_devices_token_hash
+          ON print_watcher_devices(agent_token_hash);
+
+        CREATE TABLE IF NOT EXISTS print_watcher_jobs (
+          id TEXT PRIMARY KEY,
+          device_id TEXT NOT NULL,
+          device_name TEXT NOT NULL DEFAULT '',
+          business_id TEXT NOT NULL,
+          branch_id TEXT NOT NULL DEFAULT 'ALL',
+          external_job_id TEXT NOT NULL,
+          dedup_key TEXT UNIQUE NOT NULL,
+          document_name TEXT NOT NULL DEFAULT '',
+          printer_name TEXT NOT NULL DEFAULT '',
+          pc_user TEXT NOT NULL DEFAULT '',
+          pages_printed INTEGER NOT NULL DEFAULT 1,
+          copies INTEGER NOT NULL DEFAULT 1,
+          total_pages INTEGER NOT NULL DEFAULT 1,
+          is_color INTEGER NOT NULL DEFAULT 0,
+          unit_price_tzs INTEGER NOT NULL DEFAULT 300,
+          expected_revenue_tzs INTEGER NOT NULL DEFAULT 300,
+          status TEXT NOT NULL DEFAULT 'UNBILLED',
+          pos_sale_id TEXT,
+          notes TEXT NOT NULL DEFAULT '',
+          printed_at TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY(device_id) REFERENCES print_watcher_devices(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_pw_jobs_biz_printed
+          ON print_watcher_jobs(business_id, printed_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_pw_jobs_status
+          ON print_watcher_jobs(business_id, status, printed_at DESC);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('033_print_watcher_audit', nowIso);
       db.exec('COMMIT;');
     } catch (err) {
       db.exec('ROLLBACK;');
@@ -14528,4 +14603,314 @@ export function deleteContractLossIncident(id: string): boolean {
   const res = db.prepare(`DELETE FROM employment_loss_incidents WHERE id = ?`).run(id);
   return Number(res.changes || 0) > 0;
 }
+
+// ============================================================================
+// STATIONERY PRINT WATCHER (WINDOWS PC AGENT & PAGE AUDIT)
+// ============================================================================
+
+function mapPrintWatcherDeviceRow(r: any): PrintWatcherDevice {
+  return {
+    id: String(r.id),
+    businessId: String(r.business_id),
+    branchId: String(r.branch_id || 'ALL'),
+    name: String(r.name),
+    printerFilter: String(r.printer_filter || ''),
+    tokenPrefix: String(r.token_prefix || ''),
+    pricePerBwPageTzs: Number(r.price_per_bw_page_tzs || 300),
+    pricePerColorPageTzs: Number(r.price_per_color_page_tzs || 500),
+    active: Number(r.active ?? 1) === 1,
+    lastSeenAt: r.last_seen_at ? String(r.last_seen_at) : null,
+    lastIp: r.last_ip ? String(r.last_ip) : null,
+    lastHostname: r.last_hostname ? String(r.last_hostname) : null,
+    createdByName: String(r.created_by_name || ''),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+function mapPrintWatcherJobRow(r: any): PrintWatcherJob {
+  return {
+    id: String(r.id),
+    deviceId: String(r.device_id),
+    deviceName: String(r.device_name || ''),
+    businessId: String(r.business_id),
+    branchId: String(r.branch_id || 'ALL'),
+    externalJobId: String(r.external_job_id || ''),
+    dedupKey: String(r.dedup_key),
+    documentName: String(r.document_name || ''),
+    printerName: String(r.printer_name || ''),
+    pcUser: String(r.pc_user || ''),
+    pagesPrinted: Number(r.pages_printed || 1),
+    copies: Number(r.copies || 1),
+    totalPages: Number(r.total_pages || 1),
+    isColor: Number(r.is_color || 0) === 1,
+    unitPriceTzs: Number(r.unit_price_tzs || 0),
+    expectedRevenueTzs: Number(r.expected_revenue_tzs || 0),
+    status: (r.status || 'UNBILLED') as PrintWatcherJobStatus,
+    posSaleId: r.pos_sale_id ? String(r.pos_sale_id) : null,
+    notes: String(r.notes || ''),
+    printedAt: String(r.printed_at),
+    createdAt: String(r.created_at),
+  };
+}
+
+export function listPrintWatcherDevices(businessId?: string): PrintWatcherDevice[] {
+  const db = ensureDb();
+  const rows = businessId
+    ? (db
+        .prepare(
+          `SELECT * FROM print_watcher_devices WHERE business_id = ? ORDER BY created_at DESC`
+        )
+        .all(businessId) as any[])
+    : (db
+        .prepare(`SELECT * FROM print_watcher_devices ORDER BY created_at DESC`)
+        .all() as any[]);
+  return rows.map(mapPrintWatcherDeviceRow);
+}
+
+export function getPrintWatcherDeviceById(id: string): PrintWatcherDevice | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(`SELECT * FROM print_watcher_devices WHERE id = ?`)
+    .get(id) as any;
+  return row ? mapPrintWatcherDeviceRow(row) : null;
+}
+
+export function findPrintWatcherDeviceWithHashByTokenHash(
+  tokenHash: string
+): (PrintWatcherDevice & { agentTokenHash: string }) | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(`SELECT * FROM print_watcher_devices WHERE agent_token_hash = ?`)
+    .get(tokenHash) as any;
+  if (!row) return null;
+  return {
+    ...mapPrintWatcherDeviceRow(row),
+    agentTokenHash: String(row.agent_token_hash),
+  };
+}
+
+export function createPrintWatcherDevice(
+  device: PrintWatcherDevice & { agentTokenHash: string }
+): PrintWatcherDevice {
+  const db = ensureDb();
+  db.prepare(`
+    INSERT INTO print_watcher_devices (
+      id, business_id, branch_id, name, printer_filter, agent_token_hash, token_prefix,
+      price_per_bw_page_tzs, price_per_color_page_tzs, active,
+      last_seen_at, last_ip, last_hostname, created_by_name, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    device.id,
+    device.businessId,
+    device.branchId,
+    device.name,
+    device.printerFilter,
+    device.agentTokenHash,
+    device.tokenPrefix,
+    device.pricePerBwPageTzs,
+    device.pricePerColorPageTzs,
+    device.active ? 1 : 0,
+    device.lastSeenAt,
+    device.lastIp,
+    device.lastHostname,
+    device.createdByName,
+    device.createdAt,
+    device.updatedAt
+  );
+  return getPrintWatcherDeviceById(device.id)!;
+}
+
+export function updatePrintWatcherDevice(
+  id: string,
+  patch: Partial<{
+    name: string;
+    branchId: string;
+    printerFilter: string;
+    pricePerBwPageTzs: number;
+    pricePerColorPageTzs: number;
+    active: boolean;
+    agentTokenHash: string;
+    tokenPrefix: string;
+  }>
+): PrintWatcherDevice | null {
+  const db = ensureDb();
+  const existing = db
+    .prepare(`SELECT * FROM print_watcher_devices WHERE id = ?`)
+    .get(id) as any;
+  if (!existing) return null;
+  const nowIso = new Date().toISOString();
+  db.prepare(`
+    UPDATE print_watcher_devices
+    SET name = ?, branch_id = ?, printer_filter = ?, price_per_bw_page_tzs = ?,
+        price_per_color_page_tzs = ?, active = ?, agent_token_hash = ?,
+        token_prefix = ?, updated_at = ?
+    WHERE id = ?
+  `).run(
+    patch.name ?? existing.name,
+    patch.branchId ?? existing.branch_id,
+    patch.printerFilter ?? existing.printer_filter,
+    patch.pricePerBwPageTzs ?? existing.price_per_bw_page_tzs,
+    patch.pricePerColorPageTzs ?? existing.price_per_color_page_tzs,
+    patch.active !== undefined ? (patch.active ? 1 : 0) : existing.active,
+    patch.agentTokenHash ?? existing.agent_token_hash,
+    patch.tokenPrefix ?? existing.token_prefix,
+    nowIso,
+    id
+  );
+  return getPrintWatcherDeviceById(id);
+}
+
+export function touchPrintWatcherDeviceSeen(
+  deviceId: string,
+  ip: string | null,
+  hostname: string | null
+): void {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  db.prepare(`
+    UPDATE print_watcher_devices
+    SET last_seen_at = ?,
+        last_ip = COALESCE(?, last_ip),
+        last_hostname = COALESCE(?, last_hostname),
+        updated_at = ?
+    WHERE id = ?
+  `).run(nowIso, ip, hostname, nowIso, deviceId);
+}
+
+export function deletePrintWatcherDevice(id: string): boolean {
+  const db = ensureDb();
+  const res = db.prepare(`DELETE FROM print_watcher_devices WHERE id = ?`).run(id);
+  return Number(res.changes || 0) > 0;
+}
+
+export function listPrintWatcherJobs(params: {
+  businessId?: string;
+  deviceId?: string;
+  limit?: number;
+}): PrintWatcherJob[] {
+  const db = ensureDb();
+  const limit = Math.min(500, Math.max(10, Number(params.limit || 200)));
+  if (params.businessId && params.deviceId) {
+    const rows = db
+      .prepare(
+        `SELECT * FROM print_watcher_jobs WHERE business_id = ? AND device_id = ? ORDER BY printed_at DESC LIMIT ?`
+      )
+      .all(params.businessId, params.deviceId, limit) as any[];
+    return rows.map(mapPrintWatcherJobRow);
+  }
+  if (params.businessId) {
+    const rows = db
+      .prepare(
+        `SELECT * FROM print_watcher_jobs WHERE business_id = ? ORDER BY printed_at DESC LIMIT ?`
+      )
+      .all(params.businessId, limit) as any[];
+    return rows.map(mapPrintWatcherJobRow);
+  }
+  const rows = db
+    .prepare(`SELECT * FROM print_watcher_jobs ORDER BY printed_at DESC LIMIT ?`)
+    .all(limit) as any[];
+  return rows.map(mapPrintWatcherJobRow);
+}
+
+export function getPrintWatcherJobById(id: string): PrintWatcherJob | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(`SELECT * FROM print_watcher_jobs WHERE id = ?`)
+    .get(id) as any;
+  return row ? mapPrintWatcherJobRow(row) : null;
+}
+
+export function insertPrintWatcherJobIdempotent(
+  job: PrintWatcherJob
+): { inserted: boolean; job: PrintWatcherJob } {
+  const db = ensureDb();
+  const res = db.prepare(`
+    INSERT INTO print_watcher_jobs (
+      id, device_id, device_name, business_id, branch_id, external_job_id, dedup_key,
+      document_name, printer_name, pc_user, pages_printed, copies, total_pages,
+      is_color, unit_price_tzs, expected_revenue_tzs, status, pos_sale_id, notes,
+      printed_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(dedup_key) DO NOTHING
+  `).run(
+    job.id,
+    job.deviceId,
+    job.deviceName,
+    job.businessId,
+    job.branchId,
+    job.externalJobId,
+    job.dedupKey,
+    job.documentName,
+    job.printerName,
+    job.pcUser,
+    job.pagesPrinted,
+    job.copies,
+    job.totalPages,
+    job.isColor ? 1 : 0,
+    job.unitPriceTzs,
+    job.expectedRevenueTzs,
+    job.status,
+    job.posSaleId,
+    job.notes,
+    job.printedAt,
+    job.createdAt
+  );
+  if (Number(res.changes || 0) > 0) {
+    return { inserted: true, job };
+  }
+  const existing = db
+    .prepare(`SELECT * FROM print_watcher_jobs WHERE dedup_key = ?`)
+    .get(job.dedupKey) as any;
+  return { inserted: false, job: mapPrintWatcherJobRow(existing) };
+}
+
+export function updatePrintWatcherJobStatus(
+  id: string,
+  status: PrintWatcherJobStatus,
+  posSaleId?: string | null,
+  notes?: string
+): PrintWatcherJob | null {
+  const db = ensureDb();
+  const existing = getPrintWatcherJobById(id);
+  if (!existing) return null;
+  db.prepare(`
+    UPDATE print_watcher_jobs
+    SET status = ?,
+        pos_sale_id = COALESCE(?, pos_sale_id),
+        notes = COALESCE(?, notes)
+    WHERE id = ?
+  `).run(status, posSaleId ?? null, notes ?? null, id);
+  return getPrintWatcherJobById(id);
+}
+
+export function bulkMarkPrintWatcherJobsReconciled(
+  businessId: string,
+  jobIds: string[],
+  note?: string
+): number {
+  const db = ensureDb();
+  if (jobIds.length === 0) return 0;
+  let updatedCount = 0;
+  const stmt = db.prepare(`
+    UPDATE print_watcher_jobs
+    SET status = 'BILLED',
+        notes = CASE WHEN ? != '' THEN ? ELSE notes END
+    WHERE id = ? AND business_id = ? AND status = 'UNBILLED'
+  `);
+  const safeNote = (note || '').slice(0, 180);
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    for (const jid of jobIds) {
+      const res = stmt.run(safeNote, safeNote, jid, businessId);
+      updatedCount += Number(res.changes || 0);
+    }
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+  return updatedCount;
+}
+
 

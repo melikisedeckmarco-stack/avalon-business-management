@@ -12,6 +12,7 @@ import {
 } from '../../utils/posStorage.ts';
 import { exportGenericCsv, loadUiSubState, saveUiSubState } from '../../utils/storage.ts';
 import type { DirectMessagePayload, DirectMessageResult } from '../../utils/messagingClient.ts';
+import { PrintWatcherPanel } from './PrintWatcherPanel.tsx';
 
 interface BusinessReportsViewProps {
   user: UserAccount;
@@ -22,6 +23,7 @@ interface BusinessReportsViewProps {
   state: BusinessAppState;
   onExportAudit: (businessId: string, reportType: string, count: number) => void;
   onSendDirectMessage?: (payload: DirectMessagePayload) => Promise<DirectMessageResult>;
+  authFetch?: (url: string, options?: RequestInit) => Promise<Response>;
 }
 
 type ReportTab =
@@ -35,7 +37,8 @@ type ReportTab =
   | 'PROFIT_COGS'
   | 'INVENTORY'
   | 'STOCK_VELOCITY'
-  | 'OPERATIONS';
+  | 'OPERATIONS'
+  | 'PRINT_WATCHER';
 
 export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
   user,
@@ -46,6 +49,7 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
   state,
   onExportAudit,
   onSendDirectMessage,
+  authFetch,
 }) => {
   const { t } = useLanguage();
   const canExport =
@@ -618,6 +622,7 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
     { id: 'INVENTORY', label: t('9. Thamani ya Stoo', '9. Inventory Valuation') },
     { id: 'STOCK_VELOCITY', label: t('10. Mzunguko (Fast vs Slow)', '10. Fast vs Slow Stock') },
     { id: 'OPERATIONS', label: t('11. PO, Wateja & Zamu', '11. POs, Customers & Shifts') },
+    { id: 'PRINT_WATCHER', label: t('12. Print Watcher (PC)', '12. Print Watcher (PC)'), hide: !canViewCost },
   ];
 
   return (
@@ -1434,6 +1439,15 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {reportTab === 'PRINT_WATCHER' && canViewCost && (
+        <PrintWatcherPanel
+          user={user}
+          business={business}
+          branches={branches}
+          authFetch={authFetch}
+        />
       )}
     </div>
   );
