@@ -20,6 +20,7 @@ import {
   Smartphone,
   Store,
   Trophy,
+  UserPlus,
   Users,
   Wifi,
   X,
@@ -106,7 +107,19 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
     () => loadRecentCustomerOrders().length
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
-  const [showAvalonPayPreviewModal, setShowAvalonPayPreviewModal] = useState<boolean>(false);
+  const [showAvalonPayPreviewModal, setShowAvalonPayPreviewModal] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return params.get('avalon_pay') === '1' || params.get('open') === 'avalon-pay';
+  });
+  const [avalonPayInitialTab, setAvalonPayInitialTab] = useState<'PREVIEW' | 'OPEN_ACCOUNT'>(
+    'OPEN_ACCOUNT'
+  );
+
+  const openAvalonPayModal = (tab: 'PREVIEW' | 'OPEN_ACCOUNT') => {
+    setAvalonPayInitialTab(tab);
+    setShowAvalonPayPreviewModal(true);
+  };
 
   const handleQuickBiometricLogin = async () => {
     if (isBiometricBusy) return;
@@ -233,6 +246,13 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
             >
               {t('Ukumbi', 'Community')}
             </a>
+            <button
+              type="button"
+              onClick={() => openAvalonPayModal('OPEN_ACCOUNT')}
+              className="text-amber-300 hover:text-amber-200 font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer underline-offset-4 hover:underline"
+            >
+              {t('Avalon Pay · Akaunti', 'Avalon Pay')}
+            </button>
             <a
               href="#malipo"
               className="hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 underline-offset-4 hover:underline"
@@ -331,6 +351,15 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                 >
                   <PackageCheck className="w-4 h-4 text-amber-300 shrink-0" />
                   <span>{t('Fuatilia Oda', 'Track Order')}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openAvalonPayModal('OPEN_ACCOUNT')}
+                  className="min-h-[48px] px-5 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 border border-emerald-300/40 text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors flex-1 sm:flex-none whitespace-nowrap"
+                >
+                  <UserPlus className="w-4 h-4 text-amber-300 shrink-0" />
+                  <span>{t('Fungua Akaunti (Avalon Pay)', 'Open Avalon Pay Account')}</span>
                 </button>
               </div>
             </div>
@@ -727,15 +756,20 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
             <div className="flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => setShowAvalonPayPreviewModal(true)}
-                className="min-h-[46px] px-5 rounded-xl border border-[#071942] bg-white hover:bg-slate-50 text-[#071942] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                onClick={() => openAvalonPayModal('OPEN_ACCOUNT')}
+                className="min-h-[46px] px-5 rounded-xl bg-[#071942] hover:bg-[#0d2763] text-amber-300 text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0"
               >
-                <ArrowLeftRight className="w-4 h-4 text-amber-600 shrink-0" />
-                <span>{t('Fungua Majaribio / Tazama Bei', 'Trial Account / Preview')}</span>
+                <UserPlus className="w-4 h-4 shrink-0" />
+                <span>{t('Fungua Akaunti (Majaribio)', 'Open Trial Account')}</span>
               </button>
-              <span className="text-[11px] text-slate-500 text-center lg:text-right">
-                {t('Akaunti ya majaribio · Bila pesa halisi', 'Trial accounts · No live funds yet')}
-              </span>
+              <button
+                type="button"
+                onClick={() => openAvalonPayModal('PREVIEW')}
+                className="min-h-[40px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-[#071942] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span>{t('Tazama Bei & Jaribu Miamala', 'Preview Fees & Actions')}</span>
+              </button>
             </div>
           </section>
 
@@ -1223,6 +1257,20 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                   type="button"
                   onClick={() => {
                     setMobileMenuOpen(false);
+                    openAvalonPayModal('OPEN_ACCOUNT');
+                  }}
+                  className="min-h-[52px] px-3 rounded-2xl bg-amber-50 border border-amber-300 text-[#071942] text-xs font-extrabold flex items-center justify-between gap-2.5 cursor-pointer col-span-2"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <UserPlus className="w-5 h-5 text-[#071942] shrink-0" />
+                    <span>{t('Avalon Pay · Fungua Akaunti (Majaribio)', 'Avalon Pay · Open Trial Account')}</span>
+                  </span>
+                  <ArrowRight className="w-4 h-4 text-amber-700 shrink-0" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
                     setShowPlaybookModal(true);
                   }}
                   className="min-h-[52px] px-3 rounded-2xl bg-slate-50 border border-slate-200 text-[#071942] text-xs font-bold flex items-center justify-between gap-2.5 cursor-pointer col-span-2"
@@ -1371,7 +1419,20 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
       />
       <PublicAvalonPayPreviewModal
         isOpen={showAvalonPayPreviewModal}
-        onClose={() => setShowAvalonPayPreviewModal(false)}
+        initialTab={avalonPayInitialTab}
+        onClose={() => {
+          setShowAvalonPayPreviewModal(false);
+          if (
+            typeof window !== 'undefined' &&
+            (window.location.search.includes('avalon_pay=') ||
+              window.location.search.includes('open=avalon-pay'))
+          ) {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('avalon_pay');
+            url.searchParams.delete('open');
+            window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+          }
+        }}
       />
       <PublicJobApplicationModal
         isOpen={showJobApplicationModal}

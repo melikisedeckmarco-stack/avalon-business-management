@@ -8,6 +8,7 @@ import {
   getAvalonPaySettings,
   listAvalonPayAccounts,
   listAvalonPayAudit,
+  updateAvalonPayAccountStatus,
   updateAvalonPaySettings,
   type AvalonPayMode,
 } from '../db/sqliteStore.ts';
@@ -250,7 +251,41 @@ export function registerAvalonPayRoutes(
     });
   });
 
-  // 6. Owner-only Delete Trial Account
+  // 6. Owner-only Update Account Status (TRIAL / ACTIVE / FROZEN)
+  app.patch('/api/owner/avalon-pay/accounts/:id', requireAuth, (req: AuthedRequest, res) => {
+    const owner = requireOwner(req, res);
+    if (!owner) return;
+    const id = String(req.params.id || '').trim();
+    if (!id) {
+      res.status(400).json({ error: 'Kitambulisho cha akaunti hakipo.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawStatus = String(body.status || '').trim().toUpperCase();
+    if (rawStatus !== 'TRIAL' && rawStatus !== 'ACTIVE' && rawStatus !== 'FROZEN') {
+      res.status(400).json({ error: 'Hali ya akaunti lazima iwe TRIAL, ACTIVE au FROZEN.' });
+      return;
+    }
+    const updated = updateAvalonPayAccountStatus(id, rawStatus);
+    if (!updated) {
+      res.status(404).json({ error: 'Akaunti haijapatikana.' });
+      return;
+    }
+    appendAvalonPayAudit({
+      actor: owner.name || owner.username || owner.email,
+      action: `ACCOUNT_STATUS_${rawStatus}`,
+      summary: `Owner amebadili hali ya akaunti ${updated.accountNo} (${updated.fullName}) kuwa ${rawStatus}`,
+      details: { accountId: id, accountNo: updated.accountNo, status: rawStatus },
+    });
+    res.json({
+      ok: true,
+      account: updated,
+      accounts: listAvalonPayAccounts(),
+      audit: listAvalonPayAudit(40),
+    });
+  });
+
+  // 7. Owner-only Delete Trial Account
   app.delete('/api/owner/avalon-pay/accounts/:id', requireAuth, (req: AuthedRequest, res) => {
     const owner = requireOwner(req, res);
     if (!owner) return;

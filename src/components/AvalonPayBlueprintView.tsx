@@ -14,10 +14,12 @@ import {
   Lock,
   Plus,
   RotateCcw,
+  Search,
   ShieldCheck,
   Trash2,
   Unlock,
   UserPlus,
+  Users,
   Wallet,
 } from 'lucide-react';
 import { useLanguage } from '../i18n.tsx';
@@ -349,6 +351,14 @@ interface OwnerAvalonPayAccount {
   createdAt: string;
 }
 
+interface OwnerAvalonPayAudit {
+  id: string;
+  actor: string;
+  action: string;
+  summary: string;
+  createdAt: string;
+}
+
 interface AvalonPayBlueprintViewProps {
   authFetch?: (url: string, options?: RequestInit) => Promise<Response>;
 }
@@ -358,8 +368,8 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
 }) => {
   const { t, lang } = useLanguage();
   const [activeTab, setActiveTab] = useState<
-    'SIMULATOR' | 'SANDBOX' | 'WALLETS' | 'AGENTS' | 'LEGAL'
-  >('SIMULATOR');
+    'PUBLIC_ACCOUNTS' | 'SIMULATOR' | 'SANDBOX' | 'WALLETS' | 'AGENTS' | 'LEGAL'
+  >(() => (authFetch ? 'PUBLIC_ACCOUNTS' : 'SIMULATOR'));
   const [sandbox, setSandbox] = useState<SandboxState>(() => loadSandboxState());
   const [bannerMsg, setBannerMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
@@ -368,6 +378,13 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
   // Server-backed Owner Regulatory Activation Gate & Real Trial Accounts
   const [regSettings, setRegSettings] = useState<OwnerAvalonPaySettings | null>(null);
   const [realAccounts, setRealAccounts] = useState<OwnerAvalonPayAccount[]>([]);
+  const [auditEntries, setAuditEntries] = useState<OwnerAvalonPayAudit[]>([]);
+  const [accountSearch, setAccountSearch] = useState('');
+  const [accountStatusFilter, setAccountStatusFilter] = useState<
+    'ALL' | 'TRIAL' | 'ACTIVE' | 'FROZEN'
+  >('ALL');
+  const [statusBusyId, setStatusBusyId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [regLoading, setRegLoading] = useState(false);
   const [showActivateForm, setShowActivateForm] = useState(false);
   const [licenseRefInput, setLicenseRefInput] = useState('');
@@ -385,9 +402,11 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
       const data = (await res.json()) as {
         settings: OwnerAvalonPaySettings;
         accounts: OwnerAvalonPayAccount[];
+        audit?: OwnerAvalonPayAudit[];
       };
       setRegSettings(data.settings);
       setRealAccounts(Array.isArray(data.accounts) ? data.accounts : []);
+      if (Array.isArray(data.audit)) setAuditEntries(data.audit);
       if (data.settings.licenseRef) setLicenseRefInput(data.settings.licenseRef);
       if (data.settings.trustBankName) setTrustBankInput(data.settings.trustBankName);
       if (data.settings.trustAccountRef) setTrustAccInput(data.settings.trustAccountRef);
@@ -421,6 +440,7 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
       const data = (await res.json().catch(() => ({}))) as {
         error?: string;
         settings?: OwnerAvalonPaySettings;
+        audit?: OwnerAvalonPayAudit[];
       };
       if (!res.ok || !data.settings) {
         setBannerMsg({
@@ -430,6 +450,7 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
         return;
       }
       setRegSettings(data.settings);
+      if (Array.isArray(data.audit)) setAuditEntries(data.audit);
       setShowActivateForm(false);
       setBannerMsg({
         type: 'ok',
@@ -454,6 +475,44 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
     }
   };
 
+  const handleUpdateRealAccountStatus = async (
+    id: string,
+    nextStatus: 'TRIAL' | 'ACTIVE' | 'FROZEN'
+  ) => {
+    if (!authFetch) return;
+    setStatusBusyId(id);
+    setBannerMsg(null);
+    try {
+      const res = await authFetch(`/api/owner/avalon-pay/accounts/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        accounts?: OwnerAvalonPayAccount[];
+        audit?: OwnerAvalonPayAudit[];
+      };
+      if (!res.ok) {
+        setBannerMsg({
+          type: 'err',
+          text: data.error || t('Imeshindwa kubadili hali ya akaunti.', 'Failed to update account status.'),
+        });
+        return;
+      }
+      if (Array.isArray(data.accounts)) setRealAccounts(data.accounts);
+      if (Array.isArray(data.audit)) setAuditEntries(data.audit);
+      setBannerMsg({
+        type: 'ok',
+        text: t(`Hali ya akaunti imebadilishwa kuwa ${nextStatus}.`, `Account status updated to ${nextStatus}.`),
+      });
+    } catch {
+      setBannerMsg({ type: 'err', text: t('Hitilafu ya mtandao.', 'Network error.') });
+    } finally {
+      setStatusBusyId(null);
+    }
+  };
+
   const handleDeleteRealAccount = async (id: string) => {
     if (!authFetch) return;
     try {
@@ -461,8 +520,13 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
         method: 'DELETE',
       });
       if (!res.ok) return;
-      const data = (await res.json()) as { accounts?: OwnerAvalonPayAccount[] };
+      const data = (await res.json()) as {
+        accounts?: OwnerAvalonPayAccount[];
+        audit?: OwnerAvalonPayAudit[];
+      };
       if (Array.isArray(data.accounts)) setRealAccounts(data.accounts);
+      if (Array.isArray(data.audit)) setAuditEntries(data.audit);
+      setConfirmDeleteId(null);
       setBannerMsg({
         type: 'ok',
         text: t('Akaunti ya majaribio imefutwa.', 'Trial account deleted.'),
@@ -471,6 +535,30 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
       setBannerMsg({ type: 'err', text: t('Imeshindwa kufuta.', 'Delete failed.') });
     }
   };
+
+  const filteredRealAccounts = useMemo(() => {
+    const q = accountSearch.trim().toLowerCase();
+    return realAccounts.filter((acc) => {
+      if (accountStatusFilter !== 'ALL' && acc.status !== accountStatusFilter) return false;
+      if (!q) return true;
+      return (
+        acc.fullName.toLowerCase().includes(q) ||
+        acc.accountNo.toLowerCase().includes(q) ||
+        acc.phone.toLowerCase().includes(q) ||
+        acc.nidaNumber.toLowerCase().includes(q)
+      );
+    });
+  }, [realAccounts, accountSearch, accountStatusFilter]);
+
+  const realAccountCounts = useMemo(
+    () => ({
+      total: realAccounts.length,
+      trial: realAccounts.filter((a) => a.status === 'TRIAL').length,
+      active: realAccounts.filter((a) => a.status === 'ACTIVE').length,
+      frozen: realAccounts.filter((a) => a.status === 'FROZEN').length,
+    }),
+    [realAccounts]
+  );
 
   // Simulator state
   const [simAmount, setSimAmount] = useState(250_000);
@@ -1437,7 +1525,20 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
                     )}
               </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('PUBLIC_ACCOUNTS');
+                  setBannerMsg(null);
+                }}
+                className="px-3 py-2 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[#071942] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Users className="w-3.5 h-3.5 text-amber-700" />
+                <span>
+                  {t(`Simamia Akaunti (${realAccounts.length})`, `Manage Accounts (${realAccounts.length})`)}
+                </span>
+              </button>
               <button
                 type="button"
                 disabled={regLoading}
@@ -1548,6 +1649,15 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
       {/* Navigation Tabs */}
       <div className="bg-white border border-slate-200 rounded-xl px-2 flex items-center gap-1 overflow-x-auto">
         {[
+          ...(authFetch
+            ? [
+                {
+                  id: 'PUBLIC_ACCOUNTS' as const,
+                  label: `${t('Akaunti za Wateja', 'Customer Accounts')} (${realAccounts.length})`,
+                  icon: Users,
+                },
+              ]
+            : []),
           {
             id: 'SIMULATOR' as const,
             label: t('Bei & Uchumi', 'Fees & Economics'),
@@ -1560,7 +1670,7 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
           },
           {
             id: 'WALLETS' as const,
-            label: `${t('Akaunti (Wallet)', 'Customer Wallets')} (${sandbox.wallets.length})`,
+            label: `${t('Wallet Sandbox', 'Sandbox Wallets')} (${sandbox.wallets.length})`,
             icon: Wallet,
           },
           {
@@ -1613,6 +1723,254 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
           >
             {t('Funga', 'Dismiss')}
           </button>
+        </div>
+      )}
+
+      {/* TAB 0 (OWNER): PUBLIC CUSTOMER ACCOUNTS MANAGEMENT (SQLITE) */}
+      {activeTab === 'PUBLIC_ACCOUNTS' && authFetch && (
+        <div className="space-y-4 text-xs">
+          {/* Summary Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5">
+              <div className="text-[11px] text-slate-500">{t('Jumla ya Akaunti', 'Total Accounts')}</div>
+              <div className="font-display font-bold text-xl text-[#071942] tabular-nums mt-0.5">
+                {realAccountCounts.total}
+              </div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5">
+              <div className="text-[11px] text-slate-500">{t('Majaribio (TRIAL)', 'Trial (TRIAL)')}</div>
+              <div className="font-display font-bold text-xl text-amber-700 tabular-nums mt-0.5">
+                {realAccountCounts.trial}
+              </div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5">
+              <div className="text-[11px] text-slate-500">{t('Zilizo Hai (ACTIVE)', 'Active (ACTIVE)')}</div>
+              <div className="font-display font-bold text-xl text-emerald-700 tabular-nums mt-0.5">
+                {realAccountCounts.active}
+              </div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5">
+              <div className="text-[11px] text-slate-500">{t('Zilizofungwa (FROZEN)', 'Frozen (FROZEN)')}</div>
+              <div className="font-display font-bold text-xl text-rose-700 tabular-nums mt-0.5">
+                {realAccountCounts.frozen}
+              </div>
+            </div>
+          </div>
+
+          {/* Search & Status Filter Bar */}
+          <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                value={accountSearch}
+                onChange={(e) => setAccountSearch(e.target.value)}
+                placeholder={t(
+                  'Tafuta jina, namba ya akaunti (AV-W-...), simu au NIDA...',
+                  'Search name, account number, phone or NIDA...'
+                )}
+                className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+              />
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
+              {(
+                [
+                  { id: 'ALL', label: t('Zote', 'All') },
+                  { id: 'TRIAL', label: t('Majaribio', 'Trial') },
+                  { id: 'ACTIVE', label: t('Hai', 'Active') },
+                  { id: 'FROZEN', label: t('Funga', 'Frozen') },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setAccountStatusFilter(f.id)}
+                  className={`px-3 py-1.5 text-[11px] font-semibold rounded-md cursor-pointer transition-colors ${
+                    accountStatusFilter === f.id
+                      ? 'bg-white text-[#071942] shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Accounts Table */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-bold text-slate-900">
+                  {t(
+                    'Akaunti Halisi Zilizofunguliwa na Wateja Kwenye Ukurasa wa Nje',
+                    'Registered Public Avalon Pay Accounts'
+                  )}
+                </h2>
+                <div className="text-[11px] text-slate-500">
+                  {t(
+                    'Owner anaweza kuwasha (ACTIVE), kurudisha majaribio (TRIAL), kufunga (FROZEN) au kufuta akaunti.',
+                    'Owner can activate, pause to trial, freeze, or delete registered customer accounts.'
+                  )}
+                </div>
+              </div>
+              <span className="font-mono text-xs font-bold text-[#071942] tabular-nums">
+                {filteredRealAccounts.length} / {realAccounts.length}
+              </span>
+            </div>
+
+            {filteredRealAccounts.length === 0 ? (
+              <div className="p-8 text-center text-slate-500">
+                {realAccounts.length === 0
+                  ? t(
+                      'Hakuna mteja aliyefungua akaunti kutoka ukurasa wa nje bado. Mtu akifungua kwenye "Avalon Pay · Fungua Akaunti", itaonekana hapa moja kwa moja.',
+                      'No public accounts registered yet. Public signups appear here automatically.'
+                    )
+                  : t('Hakuna akaunti iliyolingana na utafutaji wako.', 'No matching accounts found.')}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-slate-50/70 border-b border-slate-200 text-slate-500 font-semibold">
+                    <tr>
+                      <th className="py-2.5 px-4">{t('Akaunti', 'Account No.')}</th>
+                      <th className="py-2.5 px-4">{t('Jina & Simu', 'Name & Phone')}</th>
+                      <th className="py-2.5 px-4">NIDA</th>
+                      <th className="py-2.5 px-4">{t('Hali', 'Status')}</th>
+                      <th className="py-2.5 px-4">{t('Tarehe', 'Created')}</th>
+                      <th className="py-2.5 px-4 text-right">{t('Usimamizi (Owner)', 'Owner Actions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredRealAccounts.map((acc) => {
+                      const busy = statusBusyId === acc.id;
+                      return (
+                        <tr key={acc.id} className="hover:bg-slate-50">
+                          <td className="py-3 px-4 font-mono font-bold text-[#071942] whitespace-nowrap">
+                            {acc.accountNo}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-semibold text-slate-900">{acc.fullName}</div>
+                            <div className="font-mono text-[11px] text-slate-500">{acc.phone}</div>
+                          </td>
+                          <td className="py-3 px-4 font-mono text-[11px] text-slate-600">
+                            {acc.nidaNumber || '-'}
+                          </td>
+                          <td className="py-3 px-4 font-semibold text-[11px]">
+                            <span
+                              className={
+                                acc.status === 'ACTIVE'
+                                  ? 'text-emerald-700'
+                                  : acc.status === 'FROZEN'
+                                    ? 'text-rose-700'
+                                    : 'text-amber-700'
+                              }
+                            >
+                              {acc.status === 'ACTIVE'
+                                ? t('ACTIVE (Hai)', 'ACTIVE')
+                                : acc.status === 'FROZEN'
+                                  ? t('FROZEN (Imefungwa)', 'FROZEN')
+                                  : t('TRIAL (Majaribio)', 'TRIAL')}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 font-mono text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
+                            {acc.createdAt.slice(0, 10)}
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                              {acc.status !== 'ACTIVE' && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleUpdateRealAccountStatus(acc.id, 'ACTIVE')}
+                                  className="px-2.5 py-1 rounded-md border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  {t('Washa', 'Activate')}
+                                </button>
+                              )}
+                              {acc.status !== 'TRIAL' && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleUpdateRealAccountStatus(acc.id, 'TRIAL')}
+                                  className="px-2.5 py-1 rounded-md border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  {t('Majaribio', 'Trial')}
+                                </button>
+                              )}
+                              {acc.status !== 'FROZEN' && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleUpdateRealAccountStatus(acc.id, 'FROZEN')}
+                                  className="px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  {t('Funga', 'Freeze')}
+                                </button>
+                              )}
+                              {confirmDeleteId === acc.id ? (
+                                <span className="inline-flex items-center gap-1 ml-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDeleteRealAccount(acc.id)}
+                                    className="px-2 py-1 rounded-md bg-rose-700 text-white font-semibold cursor-pointer"
+                                  >
+                                    {t('Thibitisha Futa', 'Confirm')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="px-2 py-1 rounded-md border border-slate-300 text-slate-600 cursor-pointer"
+                                  >
+                                    {t('Ghairi', 'Cancel')}
+                                  </button>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(acc.id)}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                                  title={t('Futa akaunti', 'Delete account')}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Audit Trail */}
+          {auditEntries.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 py-3 border-b border-slate-200 bg-slate-50 font-bold text-slate-900">
+                {t('Kumbukumbu ya Matukio (Audit Trail)', 'Avalon Pay Audit Log')}
+              </div>
+              <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto">
+                {auditEntries.slice(0, 15).map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                  >
+                    <div className="text-slate-800">
+                      <span className="font-mono font-semibold text-[#071942] mr-2">
+                        {entry.action}
+                      </span>
+                      <span>{entry.summary}</span>
+                    </div>
+                    <span className="font-mono text-slate-400 tabular-nums">
+                      {entry.createdAt.slice(0, 16).replace('T', ' ')}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -2795,83 +3153,32 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
               </div>
             </div>
           </div>
-          {/* Real Registered Public Trial Accounts (SQLite) */}
+          {/* Link to Full Public Account Management Tab */}
           {authFetch && (
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-5 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
-                <div>
-                  <span className="font-bold text-slate-900">
-                    {t(
-                      'Akaunti Halisi Zilizofunguliwa Kwenye Ukurasa wa Nje (Server)',
-                      'Public Pre-Registered Accounts (SQLite)'
-                    )}
-                  </span>
-                  <div className="text-[11px] text-slate-500">
-                    {t(
-                      'Hizi ni akaunti za wateja halisi waliofungua nje (PIN zimefichwa/hashed kwa usalama).',
-                      'Real signups from the public page (PINs securely hashed).'
-                    )}
-                  </div>
-                </div>
-                <span className="font-mono text-xs font-bold text-[#071942] tabular-nums">
-                  {realAccounts.length}
-                </span>
-              </div>
-              {realAccounts.length === 0 ? (
-                <div className="p-6 text-center text-slate-500">
+            <div className="bg-amber-50/70 border border-amber-200 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="font-bold text-[#071942]">
                   {t(
-                    'Hakuna mteja aliyefungua akaunti ya majaribio kutoka ukurasa wa nje bado.',
-                    'No public trial accounts registered yet.'
+                    `Akaunti Halisi za Wateja (${realAccounts.length})`,
+                    `Registered Customer Accounts (${realAccounts.length})`
                   )}
                 </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead className="bg-slate-50/70 border-b border-slate-200 text-slate-500 font-semibold">
-                      <tr>
-                        <th className="py-2.5 px-4">{t('Akaunti', 'Account No.')}</th>
-                        <th className="py-2.5 px-4">{t('Jina & Simu', 'Name & Phone')}</th>
-                        <th className="py-2.5 px-4">NIDA</th>
-                        <th className="py-2.5 px-4">{t('Hali', 'Status')}</th>
-                        <th className="py-2.5 px-4 text-right">{t('Tarehe', 'Created')}</th>
-                        <th className="py-2.5 px-4 text-right">{t('Futa', 'Del')}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {realAccounts.map((acc) => (
-                        <tr key={acc.id} className="hover:bg-slate-50">
-                          <td className="py-2.5 px-4 font-mono font-bold text-[#071942]">
-                            {acc.accountNo}
-                          </td>
-                          <td className="py-2.5 px-4">
-                            <div className="font-semibold text-slate-900">{acc.fullName}</div>
-                            <div className="font-mono text-[11px] text-slate-500">{acc.phone}</div>
-                          </td>
-                          <td className="py-2.5 px-4 font-mono text-[11px] text-slate-600">
-                            {acc.nidaNumber || '-'}
-                          </td>
-                          <td className="py-2.5 px-4 font-semibold text-amber-700 text-[11px]">
-                            {acc.status}
-                          </td>
-                          <td className="py-2.5 px-4 text-right font-mono text-[11px] text-slate-500 tabular-nums">
-                            {acc.createdAt.slice(0, 10)}
-                          </td>
-                          <td className="py-2.5 px-4 text-right">
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteRealAccount(acc.id)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
-                              title={t('Futa akaunti ya majaribio', 'Delete trial account')}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                <div className="text-[11px] text-slate-600">
+                  {t(
+                    'Wateja waliofungua akaunti kupitia ukurasa wa nje wanasimamiwa kwenye tab ya kwanza.',
+                    'Customer accounts signed up publicly are managed in the Customer Accounts tab.'
+                  )}
                 </div>
-              )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('PUBLIC_ACCOUNTS')}
+                className="px-4 py-2 rounded-lg bg-[#071942] hover:bg-[#0d2763] text-amber-300 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>{t('Simamia Akaunti Halisi', 'Manage Public Accounts')}</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
             </div>
           )}
         </div>

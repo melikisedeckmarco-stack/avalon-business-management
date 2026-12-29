@@ -20,6 +20,7 @@ import { calculateAvalonPayFee } from './AvalonPayBlueprintView.tsx';
 interface PublicAvalonPayPreviewModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialTab?: 'PREVIEW' | 'OPEN_ACCOUNT';
 }
 
 interface AvalonPayPublicStatus {
@@ -33,9 +34,10 @@ interface AvalonPayPublicStatus {
 export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalProps> = ({
   isOpen,
   onClose,
+  initialTab = 'OPEN_ACCOUNT',
 }) => {
   const { t, lang } = useLanguage();
-  const [innerTab, setInnerTab] = useState<'PREVIEW' | 'OPEN_ACCOUNT'>('PREVIEW');
+  const [innerTab, setInnerTab] = useState<'PREVIEW' | 'OPEN_ACCOUNT'>(initialTab);
   const [liveStatus, setLiveStatus] = useState<AvalonPayPublicStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(false);
 
@@ -67,6 +69,7 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
+    setInnerTab(initialTab);
     setStatusLoading(true);
     setActionNotice(null);
     fetch('/api/public/avalon-pay/status')
@@ -83,7 +86,7 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
     return () => {
       active = false;
     };
-  }, [isOpen]);
+  }, [isOpen, initialTab]);
 
   if (!isOpen) return null;
 

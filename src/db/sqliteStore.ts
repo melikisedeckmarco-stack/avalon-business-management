@@ -15533,6 +15533,44 @@ export function createAvalonPayAccount(input: {
   };
 }
 
+export function findAvalonPayAccountById(
+  id: string
+): AvalonPayPublicAccountRecord | null {
+  const db = ensureDb();
+  const r = db
+    .prepare(
+      `SELECT id, account_no, full_name, phone, nida_number, balance_tzs, status, created_at, updated_at
+       FROM avalon_pay_accounts WHERE id = ? LIMIT 1`
+    )
+    .get(id) as Record<string, unknown> | undefined;
+  if (!r) return null;
+  return {
+    id: String(r.id),
+    accountNo: String(r.account_no),
+    fullName: String(r.full_name),
+    phone: String(r.phone),
+    nidaNumber: String(r.nida_number || ''),
+    balanceTzs: Number(r.balance_tzs || 0),
+    status:
+      r.status === 'ACTIVE' || r.status === 'FROZEN' ? r.status : 'TRIAL',
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+export function updateAvalonPayAccountStatus(
+  id: string,
+  status: 'TRIAL' | 'ACTIVE' | 'FROZEN'
+): AvalonPayPublicAccountRecord | null {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  const res = db
+    .prepare(`UPDATE avalon_pay_accounts SET status = ?, updated_at = ? WHERE id = ?`)
+    .run(status, nowIso, id);
+  if (Number(res.changes || 0) === 0) return null;
+  return findAvalonPayAccountById(id);
+}
+
 export function deleteAvalonPayAccount(id: string): boolean {
   const db = ensureDb();
   const res = db.prepare(`DELETE FROM avalon_pay_accounts WHERE id = ?`).run(id);

@@ -440,8 +440,8 @@ export const AppShell: React.FC<AppShellProps> = ({
           },
           {
             id: 'AVALON_PAY_BLUEPRINT' as AppModule,
-            swLabel: 'Avalon Pay (Dira 2036)',
-            enLabel: 'Avalon Pay (Sandbox)',
+            swLabel: 'Avalon Pay & Akaunti',
+            enLabel: 'Avalon Pay & Accounts',
             shortSw: 'Avalon Pay',
             shortEn: 'Avalon Pay',
             icon: ArrowLeftRight,
@@ -566,7 +566,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       : activeModule === 'EMPLOYMENT_CONTRACTS'
       ? t('Sheria ya Ajira & Fidia (Cap. 366)', 'Master Employment Contracts & Legal')
       : activeModule === 'AVALON_PAY_BLUEPRINT'
-      ? t('Mpango wa Miaka 10 · Sandbox Pekee', '10-Year Blueprint · Sandbox Only')
+      ? t('Akaunti za Wateja, Ruhusa ya BoT & Sandbox', 'Accounts, Activation & Sandbox')
       : activeBusiness && activeModule === 'BUSINESS_MANAGEMENT'
       ? activeBusiness.name
       : 'Money Services & Multi-Business';
@@ -587,7 +587,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       : activeModule === 'EMPLOYMENT_CONTRACTS'
       ? t('Mikataba ya Ajira (Owner)', 'Master Staff Contracts')
       : activeModule === 'AVALON_PAY_BLUEPRINT'
-      ? t('Avalon Pay (Dira 2036 · Sandbox)', 'Avalon Pay (Blueprint & Sandbox)')
+      ? t('Avalon Pay & Usimamizi wa Akaunti', 'Avalon Pay & Account Management')
       : activeModule === 'MONEY_SERVICES'
       ? (() => {
           const item = allowedMoneyNav.find((n) => n.id === activeRoute);
