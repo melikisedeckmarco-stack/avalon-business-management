@@ -2871,6 +2871,88 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied041 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('041_avalon_pay_comprehensive_kyc');
+  if (!applied041) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      const accountCols = db.prepare(`PRAGMA table_info(avalon_pay_accounts)`).all() as Array<{ name: string }>;
+      if (!accountCols.some((c) => c.name === 'dob')) {
+        db.exec(`ALTER TABLE avalon_pay_accounts ADD COLUMN dob TEXT NOT NULL DEFAULT '';`);
+      }
+      if (!accountCols.some((c) => c.name === 'id_type')) {
+        db.exec(`ALTER TABLE avalon_pay_accounts ADD COLUMN id_type TEXT NOT NULL DEFAULT 'NIDA';`);
+      }
+      if (!accountCols.some((c) => c.name === 'id_number')) {
+        db.exec(`ALTER TABLE avalon_pay_accounts ADD COLUMN id_number TEXT NOT NULL DEFAULT '';`);
+      }
+      if (!accountCols.some((c) => c.name === 'address')) {
+        db.exec(`ALTER TABLE avalon_pay_accounts ADD COLUMN address TEXT NOT NULL DEFAULT '';`);
+      }
+      if (!accountCols.some((c) => c.name === 'region')) {
+        db.exec(`ALTER TABLE avalon_pay_accounts ADD COLUMN region TEXT NOT NULL DEFAULT 'Dar es Salaam';`);
+      }
+
+      const agentCols = db.prepare(`PRAGMA table_info(avalon_pay_agents)`).all() as Array<{ name: string }>;
+      if (!agentCols.some((c) => c.name === 'dob')) {
+        db.exec(`ALTER TABLE avalon_pay_agents ADD COLUMN dob TEXT NOT NULL DEFAULT '';`);
+      }
+      if (!agentCols.some((c) => c.name === 'id_type')) {
+        db.exec(`ALTER TABLE avalon_pay_agents ADD COLUMN id_type TEXT NOT NULL DEFAULT 'NIDA';`);
+      }
+      if (!agentCols.some((c) => c.name === 'id_number')) {
+        db.exec(`ALTER TABLE avalon_pay_agents ADD COLUMN id_number TEXT NOT NULL DEFAULT '';`);
+      }
+      if (!agentCols.some((c) => c.name === 'address')) {
+        db.exec(`ALTER TABLE avalon_pay_agents ADD COLUMN address TEXT NOT NULL DEFAULT '';`);
+      }
+
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('041_avalon_pay_comprehensive_kyc', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied042 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('042_system_staff_comprehensive_kyc');
+  if (!applied042) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      const userCols = db.prepare(`PRAGMA table_info(app_users)`).all() as Array<{ name: string }>;
+      if (!userCols.some((c) => c.name === 'dob')) {
+        db.exec(`ALTER TABLE app_users ADD COLUMN dob TEXT NOT NULL DEFAULT '';`);
+      }
+      if (!userCols.some((c) => c.name === 'id_type')) {
+        db.exec(`ALTER TABLE app_users ADD COLUMN id_type TEXT NOT NULL DEFAULT 'NIDA';`);
+      }
+      if (!userCols.some((c) => c.name === 'id_number')) {
+        db.exec(`ALTER TABLE app_users ADD COLUMN id_number TEXT NOT NULL DEFAULT '';`);
+      }
+      if (!userCols.some((c) => c.name === 'address')) {
+        db.exec(`ALTER TABLE app_users ADD COLUMN address TEXT NOT NULL DEFAULT '';`);
+      }
+      if (!userCols.some((c) => c.name === 'region')) {
+        db.exec(`ALTER TABLE app_users ADD COLUMN region TEXT NOT NULL DEFAULT 'Dar es Salaam';`);
+      }
+
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('042_system_staff_comprehensive_kyc', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
