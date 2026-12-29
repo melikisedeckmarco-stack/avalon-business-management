@@ -3,20 +3,34 @@ import {
   appendAvalonPayAudit,
   countAvalonPayAccounts,
   createAvalonPayAccount,
+  createAvalonPayAgent,
+  createAvalonPayAgentSession,
   createAvalonPaySession,
+  deleteAllAvalonPayAgentSessions,
   deleteAllAvalonPaySessionsForAccount,
   deleteAvalonPayAccount,
+  deleteAvalonPayAgent,
+  deleteAvalonPayAgentSession,
   deleteAvalonPaySession,
   findAvalonPayAccountByPhone,
+  findAvalonPayAgentByPhone,
   getAvalonPaySessionAccount,
+  getAvalonPaySessionAgent,
   getAvalonPaySettings,
   listAvalonPayAccounts,
+  listAvalonPayAgents,
   listAvalonPayAudit,
+  listPublicAvalonPayAgents,
   updateAvalonPayAccountNida,
   updateAvalonPayAccountStatus,
+  updateAvalonPayAgent,
   updateAvalonPaySettings,
   verifyAndChangeAvalonPayAccountPin,
+  verifyAndChangeAvalonPayAgentPin,
+  verifyAvalonPayAgentLogin,
   verifyAvalonPayCustomerLogin,
+  type AvalonPayAgentRecord,
+  type AvalonPayAgentStatus,
   type AvalonPayMode,
 } from '../db/sqliteStore.ts';
 import type { UserAccount } from '../types.ts';
@@ -58,6 +72,41 @@ function readCustomerToken(req: express.Request): string {
   }
   const alt = req.headers['x-avalon-pay-token'];
   return typeof alt === 'string' ? alt.trim() : '';
+}
+
+function readAgentToken(req: express.Request): string {
+  const auth = String(req.headers.authorization || '').trim();
+  if (auth.toLowerCase().startsWith('bearer ')) {
+    return auth.slice(7).trim();
+  }
+  const alt = req.headers['x-avalon-pay-agent-token'];
+  return typeof alt === 'string' ? alt.trim() : '';
+}
+
+function maskNida(raw: string): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  if (clean.length <= 6) return '***';
+  return `${clean.slice(0, 4)}****${clean.slice(-3)}`;
+}
+
+function toSafeAgentSelfProfile(agent: AvalonPayAgentRecord) {
+  return {
+    agentCode: agent.agentCode,
+    tillNumber: agent.tillNumber,
+    businessName: agent.businessName,
+    ownerName: agent.ownerName,
+    phone: agent.phone,
+    nidaMasked: maskNida(agent.nidaNumber),
+    nidaVerified: agent.nidaNumber.trim().length >= 8,
+    region: agent.region,
+    districtArea: agent.districtArea,
+    floatBalanceTzs: agent.floatBalanceTzs,
+    dailyLimitTzs: agent.dailyLimitTzs,
+    status: agent.status,
+    createdAt: agent.createdAt,
+    updatedAt: agent.updatedAt,
+  };
 }
 
 function requireOwner(req: AuthedRequest, res: express.Response): UserAccount | null {
@@ -398,14 +447,172 @@ export function registerAvalonPayRoutes(
   app.post('/api/public/avalon-pay/deposit', handleGatedFinancialAction('DEPOSIT'));
   app.post('/api/public/avalon-pay/withdraw', handleGatedFinancialAction('WITHDRAW'));
   app.post('/api/public/avalon-pay/transfer', handleGatedFinancialAction('TRANSFER'));
+  app.post('/api/public/avalon-pay/agent/cash-in', handleGatedFinancialAction('AGENT_CASH_IN'));
+  app.post('/api/public/avalon-pay/agent/cash-out', handleGatedFinancialAction('AGENT_CASH_OUT'));
 
-  // 4. Owner-only State (Settings + Real Trial Accounts + Audit Trail)
+  // 3b. Public non-PII Directory of Official Registered Agents (excludes FROZEN, NIDA, guarantor, float)
+  app.get('/api/public/avalon-pay/agents', (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : '';
+    const settings = getAvalonPaySettings();
+    res.json({
+      agents: listPublicAvalonPayAgents(q),
+      regulatory: {
+        mode: settings.mode,
+        isRegistered: settings.isRegistered,
+        canTransact: false,
+      },
+    });
+  });
+
+  // 3c. Agent Portal Login (Agent Code AV-AG-..., 6-digit Till, or Phone + PIN)
+  app.post('/api/public/avalon-pay/agent/login', (req, res) => {
+    const ip = resolveClientIp(req);
+    if (!checkRateLimit(`avp-agent-login:${ip}`, 20, 15 * 60_000)) {
+      res.status(429).json({
+        code: 'RATE_LIMITED',
+        error: 'Umejaribu kuingia mara nyingi mno. Tafadhali subiri dakika chache.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const identifier = String(body.identifier || '').trim().slice(0, 64);
+    const pin = String(body.pin || '').trim();
+    if (!identifier || !/^\d{4,6}$/.test(pin)) {
+      res.status(400).json({
+        error: 'Weka Namba ya Till, Kodi ya Wakala (AV-AG-...) au Simu pamoja na PIN (tarakimu 4–6).',
+      });
+      return;
+    }
+
+    const result = verifyAvalonPayAgentLogin(identifier, pin);
+    if (!result.ok) {
+      if (result.code === 'LOCKED') {
+        res.status(429).json({
+          code: 'ACCOUNT_LOCKED',
+          lockedUntil: result.lockedUntil,
+          error:
+            'Akaunti ya wakala imefungwa kwa muda (dakika 15) baada ya majaribio 5 ya PIN isiyo sahihi.',
+        });
+        return;
+      }
+      if (result.code === 'FROZEN') {
+        res.status(403).json({
+          code: 'ACCOUNT_FROZEN',
+          error: 'Akaunti hii ya wakala imesitishwa (FROZEN) na Owner. Tafadhali wasiliana na makao makuu.',
+        });
+        return;
+      }
+      res.status(401).json({
+        code: 'INVALID_CREDENTIALS',
+        error: 'Namba ya wakala/till/simu au PIN si sahihi.',
+      });
+      return;
+    }
+
+    const session = createAvalonPayAgentSession(result.agent.id);
+    const settings = getAvalonPaySettings();
+    res.json({
+      ok: true,
+      token: session.token,
+      expiresAt: session.expiresAt,
+      lastLoginAt: result.lastLoginAt,
+      agent: toSafeAgentSelfProfile(result.agent),
+      regulatory: {
+        mode: settings.mode,
+        isRegistered: settings.isRegistered,
+        canTransact: false,
+      },
+    });
+  });
+
+  // 3d. Authenticated Agent Profile & Till Dashboard
+  app.get('/api/public/avalon-pay/agent/me', (req, res) => {
+    const token = readAgentToken(req);
+    const session = getAvalonPaySessionAgent(token);
+    if (!session) {
+      res.status(401).json({ error: 'Kipindi cha wakala kimeisha. Tafadhali ingia tena.' });
+      return;
+    }
+    if (session.agent.status === 'FROZEN') {
+      deleteAllAvalonPayAgentSessions(session.agent.id);
+      res.status(403).json({
+        code: 'ACCOUNT_FROZEN',
+        error: 'Akaunti hii ya wakala imesitishwa (FROZEN) na Owner.',
+      });
+      return;
+    }
+    const settings = getAvalonPaySettings();
+    res.json({
+      ok: true,
+      expiresAt: session.expiresAt,
+      lastLoginAt: session.lastLoginAt,
+      agent: toSafeAgentSelfProfile(session.agent),
+      regulatory: {
+        mode: settings.mode,
+        isRegistered: settings.isRegistered,
+        canTransact: false,
+      },
+    });
+  });
+
+  // 3e. Authenticated Agent Change PIN
+  app.post('/api/public/avalon-pay/agent/change-pin', (req, res) => {
+    const token = readAgentToken(req);
+    const session = getAvalonPaySessionAgent(token);
+    if (!session) {
+      res.status(401).json({ error: 'Kipindi cha wakala kimeisha. Tafadhali ingia tena.' });
+      return;
+    }
+    if (session.agent.status === 'FROZEN') {
+      deleteAllAvalonPayAgentSessions(session.agent.id);
+      res.status(403).json({
+        code: 'ACCOUNT_FROZEN',
+        error: 'Akaunti hii ya wakala imesitishwa (FROZEN) na Owner.',
+      });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const currentPin = String(body.currentPin || '').trim();
+    const newPin = String(body.newPin || '').trim();
+    if (!/^\d{4,6}$/.test(currentPin) || !/^\d{4,6}$/.test(newPin)) {
+      res.status(400).json({ error: 'PIN ya sasa na mpya lazima ziwe tarakimu 4 hadi 6.' });
+      return;
+    }
+    if (currentPin === newPin) {
+      res.status(400).json({ error: 'PIN mpya lazima iwe tofauti na PIN ya sasa.' });
+      return;
+    }
+    const changed = verifyAndChangeAvalonPayAgentPin(session.agent.id, currentPin, newPin);
+    if (!changed.ok) {
+      res.status(401).json({ error: 'PIN ya sasa si sahihi.' });
+      return;
+    }
+    deleteAllAvalonPayAgentSessions(session.agent.id, token);
+    appendAvalonPayAudit({
+      actor: `AGENT:${session.agent.agentCode}`,
+      action: 'AGENT_PIN_CHANGED',
+      summary: `Wakala ${session.agent.agentCode} (${session.agent.businessName}) amebadili PIN yake.`,
+      details: { agentCode: session.agent.agentCode, tillNumber: session.agent.tillNumber },
+    });
+    res.json({ ok: true, message: 'PIN ya wakala imebadilishwa kwa usalama.' });
+  });
+
+  // 3f. Agent Logout
+  app.post('/api/public/avalon-pay/agent/logout', (req, res) => {
+    const token = readAgentToken(req);
+    if (token) deleteAvalonPayAgentSession(token);
+    res.json({ ok: true });
+  });
+
+  // 4. Owner-only State (Settings + Real Trial Accounts + Official Agents + Audit Trail)
   app.get('/api/owner/avalon-pay/state', requireAuth, (req: AuthedRequest, res) => {
     const owner = requireOwner(req, res);
     if (!owner) return;
     res.json({
       settings: getAvalonPaySettings(),
       accounts: listAvalonPayAccounts(),
+      agents: listAvalonPayAgents(),
       audit: listAvalonPayAudit(40),
     });
   });
@@ -525,5 +732,213 @@ export function registerAvalonPayRoutes(
       summary: `Owner amefuta akaunti ya majaribio (${id})`,
     });
     res.json({ ok: true, accounts: listAvalonPayAccounts(), audit: listAvalonPayAudit(40) });
+  });
+
+  // 8. Owner-only Register Official Agent (NIDA required + official Agent Code & 6-digit Till + PIN)
+  app.post('/api/owner/avalon-pay/agents', requireAuth, (req: AuthedRequest, res) => {
+    const owner = requireOwner(req, res);
+    if (!owner) return;
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const businessName = String(body.businessName || '').trim().slice(0, 120);
+    const ownerName = String(body.ownerName || '').trim().slice(0, 120);
+    const phone = normalizePhone(body.phone);
+    const nidaNumber = String(body.nidaNumber || '').trim().slice(0, 40);
+    const region = String(body.region || '').trim().slice(0, 80) || 'Dar es Salaam';
+    const districtArea = String(body.districtArea || '').trim().slice(0, 120);
+    const guarantorName = String(body.guarantorName || '').trim().slice(0, 120);
+    const guarantorPhone = normalizePhone(body.guarantorPhone);
+    const pin = String(body.pin || '').trim();
+    const dailyLimitTzs = Number(body.dailyLimitTzs || 5_000_000);
+
+    if (businessName.length < 2) {
+      res.status(400).json({ error: 'Weka jina la duka / kituo cha wakala.' });
+      return;
+    }
+    if (ownerName.length < 3) {
+      res.status(400).json({ error: 'Weka jina kamili la wakala / msimamizi.' });
+      return;
+    }
+    const phoneDigits = phone.replace(/\D/g, '');
+    if (phoneDigits.length < 9 || phoneDigits.length > 15) {
+      res.status(400).json({ error: 'Weka namba sahihi ya simu ya wakala.' });
+      return;
+    }
+    const nidaDigits = nidaNumber.replace(/\D/g, '');
+    if (nidaDigits.length < 8) {
+      res.status(400).json({ error: 'Namba ya Kitambulisho cha Taifa (NIDA) ni lazima (angalau tarakimu 8).' });
+      return;
+    }
+    if (!/^\d{4,6}$/.test(pin)) {
+      res.status(400).json({ error: 'PIN ya awali ya wakala lazima iwe tarakimu 4 hadi 6.' });
+      return;
+    }
+    if (!Number.isFinite(dailyLimitTzs) || dailyLimitTzs < 100_000) {
+      res.status(400).json({ error: 'Ukomo wa miamala kwa siku lazima uwe angalau TZS 100,000.' });
+      return;
+    }
+
+    if (findAvalonPayAgentByPhone(phone)) {
+      res.status(409).json({
+        error: 'Namba hii ya simu tayari imesajiliwa kama wakala wa Avalon Pay.',
+      });
+      return;
+    }
+
+    const settings = getAvalonPaySettings();
+    const actor = owner.name || owner.username || owner.email;
+    const agent = createAvalonPayAgent({
+      businessName,
+      ownerName,
+      phone,
+      nidaNumber,
+      region,
+      districtArea,
+      guarantorName,
+      guarantorPhone,
+      dailyLimitTzs,
+      pin,
+      status: settings.isRegistered ? 'ACTIVE' : 'TRIAL',
+      createdBy: actor,
+    });
+
+    appendAvalonPayAudit({
+      actor,
+      action: 'AGENT_REGISTERED',
+      summary: `Owner amesajili wakala ${agent.agentCode} · Till ${agent.tillNumber} (${agent.businessName}, ${agent.region})`,
+      details: {
+        agentId: agent.id,
+        agentCode: agent.agentCode,
+        tillNumber: agent.tillNumber,
+        region: agent.region,
+        status: agent.status,
+      },
+    });
+
+    res.status(201).json({
+      ok: true,
+      agent,
+      agents: listAvalonPayAgents(),
+      audit: listAvalonPayAudit(40),
+    });
+  });
+
+  // 9. Owner-only Update Agent (status / limit / NIDA / details / PIN reset)
+  app.patch('/api/owner/avalon-pay/agents/:id', requireAuth, (req: AuthedRequest, res) => {
+    const owner = requireOwner(req, res);
+    if (!owner) return;
+    const id = String(req.params.id || '').trim();
+    if (!id) {
+      res.status(400).json({ error: 'Kitambulisho cha wakala hakipo.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const patch: {
+      status?: AvalonPayAgentStatus;
+      businessName?: string;
+      ownerName?: string;
+      nidaNumber?: string;
+      region?: string;
+      districtArea?: string;
+      guarantorName?: string;
+      guarantorPhone?: string;
+      dailyLimitTzs?: number;
+      newPin?: string;
+    } = {};
+
+    if (body.status !== undefined) {
+      const rawStatus = String(body.status || '').trim().toUpperCase();
+      if (rawStatus !== 'TRIAL' && rawStatus !== 'ACTIVE' && rawStatus !== 'FROZEN') {
+        res.status(400).json({ error: 'Hali ya wakala lazima iwe TRIAL, ACTIVE au FROZEN.' });
+        return;
+      }
+      patch.status = rawStatus;
+    }
+    if (body.businessName !== undefined) {
+      const v = String(body.businessName).trim().slice(0, 120);
+      if (v.length >= 2) patch.businessName = v;
+    }
+    if (body.ownerName !== undefined) {
+      const v = String(body.ownerName).trim().slice(0, 120);
+      if (v.length >= 3) patch.ownerName = v;
+    }
+    if (body.nidaNumber !== undefined) {
+      const v = String(body.nidaNumber).trim().slice(0, 40);
+      if (v.replace(/\D/g, '').length < 8) {
+        res.status(400).json({ error: 'Namba ya NIDA lazima iwe angalau tarakimu 8.' });
+        return;
+      }
+      patch.nidaNumber = v;
+    }
+    if (body.region !== undefined) patch.region = String(body.region).trim().slice(0, 80);
+    if (body.districtArea !== undefined) patch.districtArea = String(body.districtArea).trim().slice(0, 120);
+    if (body.guarantorName !== undefined) patch.guarantorName = String(body.guarantorName).trim().slice(0, 120);
+    if (body.guarantorPhone !== undefined) patch.guarantorPhone = normalizePhone(body.guarantorPhone);
+    if (body.dailyLimitTzs !== undefined) {
+      const limit = Number(body.dailyLimitTzs);
+      if (!Number.isFinite(limit) || limit < 100_000) {
+        res.status(400).json({ error: 'Ukomo wa siku lazima uwe angalau TZS 100,000.' });
+        return;
+      }
+      patch.dailyLimitTzs = limit;
+    }
+    if (body.newPin !== undefined && String(body.newPin).trim() !== '') {
+      const pin = String(body.newPin).trim();
+      if (!/^\d{4,6}$/.test(pin)) {
+        res.status(400).json({ error: 'PIN mpya lazima iwe tarakimu 4 hadi 6.' });
+        return;
+      }
+      patch.newPin = pin;
+    }
+
+    const updated = updateAvalonPayAgent(id, patch);
+    if (!updated) {
+      res.status(404).json({ error: 'Wakala hajapatikana.' });
+      return;
+    }
+
+    appendAvalonPayAudit({
+      actor: owner.name || owner.username || owner.email,
+      action: patch.newPin
+        ? 'AGENT_PIN_RESET'
+        : patch.status
+          ? `AGENT_STATUS_${patch.status}`
+          : 'AGENT_UPDATED',
+      summary: patch.newPin
+        ? `Owner ameweka upya PIN ya wakala ${updated.agentCode} (${updated.businessName})`
+        : patch.status
+          ? `Owner amebadili hali ya wakala ${updated.agentCode} (${updated.businessName}) kuwa ${updated.status}`
+          : `Owner amesasisha taarifa za wakala ${updated.agentCode} (${updated.businessName})`,
+      details: { agentId: id, agentCode: updated.agentCode, tillNumber: updated.tillNumber, status: updated.status },
+    });
+
+    res.json({
+      ok: true,
+      agent: updated,
+      agents: listAvalonPayAgents(),
+      audit: listAvalonPayAudit(40),
+    });
+  });
+
+  // 10. Owner-only Delete Agent
+  app.delete('/api/owner/avalon-pay/agents/:id', requireAuth, (req: AuthedRequest, res) => {
+    const owner = requireOwner(req, res);
+    if (!owner) return;
+    const id = String(req.params.id || '').trim();
+    if (!id) {
+      res.status(400).json({ error: 'Kitambulisho cha wakala hakipo.' });
+      return;
+    }
+    const deleted = deleteAvalonPayAgent(id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Wakala hajapatikana.' });
+      return;
+    }
+    appendAvalonPayAudit({
+      actor: owner.name || owner.username || owner.email,
+      action: 'AGENT_DELETED',
+      summary: `Owner amefuta akaunti ya wakala (${id})`,
+    });
+    res.json({ ok: true, agents: listAvalonPayAgents(), audit: listAvalonPayAudit(40) });
   });
 }

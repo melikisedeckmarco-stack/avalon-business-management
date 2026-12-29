@@ -2687,6 +2687,62 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied038 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('038_avalon_pay_agents');
+  if (!applied038) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS avalon_pay_agents (
+          id TEXT PRIMARY KEY,
+          agent_code TEXT UNIQUE NOT NULL,
+          till_number TEXT UNIQUE NOT NULL,
+          business_name TEXT NOT NULL,
+          owner_name TEXT NOT NULL,
+          phone TEXT UNIQUE NOT NULL,
+          nida_number TEXT NOT NULL,
+          region TEXT NOT NULL DEFAULT 'Dar es Salaam',
+          district_area TEXT NOT NULL DEFAULT '',
+          guarantor_name TEXT NOT NULL DEFAULT '',
+          guarantor_phone TEXT NOT NULL DEFAULT '',
+          pin_salt TEXT NOT NULL,
+          pin_hash TEXT NOT NULL,
+          float_balance_tzs INTEGER NOT NULL DEFAULT 0,
+          daily_limit_tzs INTEGER NOT NULL DEFAULT 5000000,
+          status TEXT NOT NULL DEFAULT 'TRIAL',
+          created_by TEXT NOT NULL DEFAULT 'OWNER',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_avalon_pay_agents_created
+          ON avalon_pay_agents(created_at DESC);
+        CREATE TABLE IF NOT EXISTS avalon_pay_agent_sessions (
+          token_hash TEXT PRIMARY KEY,
+          agent_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_avalon_pay_agent_sessions_agent
+          ON avalon_pay_agent_sessions(agent_id);
+        CREATE TABLE IF NOT EXISTS avalon_pay_agent_login_guards (
+          agent_id TEXT PRIMARY KEY,
+          failed_attempts INTEGER NOT NULL DEFAULT 0,
+          locked_until TEXT,
+          last_login_at TEXT
+        );
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('038_avalon_pay_agents', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -15888,6 +15944,495 @@ export function listAvalonPayAudit(limit = 30): AvalonPayAuditRecord[] {
     createdAt: String(r.created_at),
   }));
 }
+
+export type AvalonPayAgentStatus = 'TRIAL' | 'ACTIVE' | 'FROZEN';
+
+export interface AvalonPayAgentRecord {
+  id: string;
+  agentCode: string;
+  tillNumber: string;
+  businessName: string;
+  ownerName: string;
+  phone: string;
+  nidaNumber: string;
+  region: string;
+  districtArea: string;
+  guarantorName: string;
+  guarantorPhone: string;
+  floatBalanceTzs: number;
+  dailyLimitTzs: number;
+  status: AvalonPayAgentStatus;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AvalonPayPublicAgentDirectoryItem {
+  agentCode: string;
+  tillNumber: string;
+  businessName: string;
+  region: string;
+  districtArea: string;
+  status: 'TRIAL' | 'ACTIVE';
+}
+
+function mapAvalonPayAgentRow(r: Record<string, unknown>): AvalonPayAgentRecord {
+  return {
+    id: String(r.id),
+    agentCode: String(r.agent_code),
+    tillNumber: String(r.till_number),
+    businessName: String(r.business_name),
+    ownerName: String(r.owner_name),
+    phone: String(r.phone),
+    nidaNumber: String(r.nida_number || ''),
+    region: String(r.region || 'Dar es Salaam'),
+    districtArea: String(r.district_area || ''),
+    guarantorName: String(r.guarantor_name || ''),
+    guarantorPhone: String(r.guarantor_phone || ''),
+    floatBalanceTzs: Number(r.float_balance_tzs || 0),
+    dailyLimitTzs: Number(r.daily_limit_tzs || 5_000_000),
+    status: r.status === 'ACTIVE' || r.status === 'FROZEN' ? r.status : 'TRIAL',
+    createdBy: String(r.created_by || 'OWNER'),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+function generateUniqueAgentCodes(): { agentCode: string; tillNumber: string } {
+  const db = ensureDb();
+  const yr = new Date().getFullYear();
+  let agentCode = '';
+  for (let i = 0; i < 20; i++) {
+    const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
+    const candidate = `AV-AG-${yr}-${suffix}`;
+    const exists = db
+      .prepare(`SELECT 1 FROM avalon_pay_agents WHERE agent_code = ? LIMIT 1`)
+      .get(candidate);
+    if (!exists) {
+      agentCode = candidate;
+      break;
+    }
+  }
+  if (!agentCode) {
+    agentCode = `AV-AG-${yr}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  }
+
+  let tillNumber = '';
+  for (let i = 0; i < 30; i++) {
+    const num = crypto.randomInt(100000, 999999);
+    const candidate = String(num);
+    const exists = db
+      .prepare(`SELECT 1 FROM avalon_pay_agents WHERE till_number = ? LIMIT 1`)
+      .get(candidate);
+    if (!exists) {
+      tillNumber = candidate;
+      break;
+    }
+  }
+  if (!tillNumber) {
+    tillNumber = String(crypto.randomInt(1000000, 9999999));
+  }
+  return { agentCode, tillNumber };
+}
+
+export function listAvalonPayAgents(): AvalonPayAgentRecord[] {
+  const db = ensureDb();
+  const rows = db
+    .prepare(
+      `SELECT id, agent_code, till_number, business_name, owner_name, phone, nida_number,
+              region, district_area, guarantor_name, guarantor_phone,
+              float_balance_tzs, daily_limit_tzs, status, created_by, created_at, updated_at
+       FROM avalon_pay_agents ORDER BY created_at DESC LIMIT 200`
+    )
+    .all() as Array<Record<string, unknown>>;
+  return rows.map(mapAvalonPayAgentRow);
+}
+
+export function listPublicAvalonPayAgents(
+  query?: string
+): AvalonPayPublicAgentDirectoryItem[] {
+  const db = ensureDb();
+  const q = String(query || '').trim().toLowerCase();
+  const rows = (
+    q
+      ? db
+          .prepare(
+            `SELECT agent_code, till_number, business_name, region, district_area, status
+             FROM avalon_pay_agents
+             WHERE status != 'FROZEN'
+               AND (
+                 LOWER(business_name) LIKE ?
+                 OR LOWER(region) LIKE ?
+                 OR LOWER(district_area) LIKE ?
+                 OR LOWER(agent_code) LIKE ?
+                 OR till_number LIKE ?
+               )
+             ORDER BY status ASC, created_at DESC
+             LIMIT 100`
+          )
+          .all(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`)
+      : db
+          .prepare(
+            `SELECT agent_code, till_number, business_name, region, district_area, status
+             FROM avalon_pay_agents
+             WHERE status != 'FROZEN'
+             ORDER BY status ASC, created_at DESC
+             LIMIT 100`
+          )
+          .all()
+  ) as Array<Record<string, unknown>>;
+
+  return rows.map((r) => ({
+    agentCode: String(r.agent_code),
+    tillNumber: String(r.till_number),
+    businessName: String(r.business_name),
+    region: String(r.region || ''),
+    districtArea: String(r.district_area || ''),
+    status: r.status === 'ACTIVE' ? 'ACTIVE' : 'TRIAL',
+  }));
+}
+
+export function findAvalonPayAgentById(id: string): AvalonPayAgentRecord | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(
+      `SELECT id, agent_code, till_number, business_name, owner_name, phone, nida_number,
+              region, district_area, guarantor_name, guarantor_phone,
+              float_balance_tzs, daily_limit_tzs, status, created_by, created_at, updated_at
+       FROM avalon_pay_agents WHERE id = ? LIMIT 1`
+    )
+    .get(id) as Record<string, unknown> | undefined;
+  return row ? mapAvalonPayAgentRow(row) : null;
+}
+
+export function findAvalonPayAgentByPhone(
+  normalizedPhone: string
+): AvalonPayAgentRecord | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(
+      `SELECT id, agent_code, till_number, business_name, owner_name, phone, nida_number,
+              region, district_area, guarantor_name, guarantor_phone,
+              float_balance_tzs, daily_limit_tzs, status, created_by, created_at, updated_at
+       FROM avalon_pay_agents WHERE phone = ? LIMIT 1`
+    )
+    .get(normalizedPhone) as Record<string, unknown> | undefined;
+  return row ? mapAvalonPayAgentRow(row) : null;
+}
+
+export function createAvalonPayAgent(input: {
+  businessName: string;
+  ownerName: string;
+  phone: string;
+  nidaNumber: string;
+  region: string;
+  districtArea: string;
+  guarantorName: string;
+  guarantorPhone: string;
+  dailyLimitTzs: number;
+  pin: string;
+  status: 'TRIAL' | 'ACTIVE';
+  createdBy: string;
+}): AvalonPayAgentRecord {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  const id = `avag-${crypto.randomUUID()}`;
+  const { agentCode, tillNumber } = generateUniqueAgentCodes();
+  const pinSalt = crypto.randomBytes(16).toString('hex');
+  const pinHash = crypto.scryptSync(input.pin, pinSalt, 32).toString('hex');
+  const safeDailyLimit = Math.max(100_000, Math.min(500_000_000, Math.round(input.dailyLimitTzs)));
+  db.prepare(
+    `INSERT INTO avalon_pay_agents (
+       id, agent_code, till_number, business_name, owner_name, phone, nida_number,
+       region, district_area, guarantor_name, guarantor_phone,
+       pin_salt, pin_hash, float_balance_tzs, daily_limit_tzs, status, created_by, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    agentCode,
+    tillNumber,
+    input.businessName,
+    input.ownerName,
+    input.phone,
+    input.nidaNumber,
+    input.region,
+    input.districtArea,
+    input.guarantorName,
+    input.guarantorPhone,
+    pinSalt,
+    pinHash,
+    safeDailyLimit,
+    input.status,
+    input.createdBy,
+    nowIso,
+    nowIso
+  );
+  return findAvalonPayAgentById(id)!;
+}
+
+export function updateAvalonPayAgent(
+  id: string,
+  patch: {
+    status?: AvalonPayAgentStatus;
+    businessName?: string;
+    ownerName?: string;
+    nidaNumber?: string;
+    region?: string;
+    districtArea?: string;
+    guarantorName?: string;
+    guarantorPhone?: string;
+    dailyLimitTzs?: number;
+    newPin?: string;
+  }
+): AvalonPayAgentRecord | null {
+  const db = ensureDb();
+  const current = findAvalonPayAgentById(id);
+  if (!current) return null;
+  const nowIso = new Date().toISOString();
+  const safeDailyLimit =
+    patch.dailyLimitTzs !== undefined
+      ? Math.max(100_000, Math.min(500_000_000, Math.round(patch.dailyLimitTzs)))
+      : current.dailyLimitTzs;
+
+  db.prepare(
+    `UPDATE avalon_pay_agents
+     SET status = ?, business_name = ?, owner_name = ?, nida_number = ?,
+         region = ?, district_area = ?, guarantor_name = ?, guarantor_phone = ?,
+         daily_limit_tzs = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(
+    patch.status ?? current.status,
+    patch.businessName !== undefined ? patch.businessName : current.businessName,
+    patch.ownerName !== undefined ? patch.ownerName : current.ownerName,
+    patch.nidaNumber !== undefined ? patch.nidaNumber : current.nidaNumber,
+    patch.region !== undefined ? patch.region : current.region,
+    patch.districtArea !== undefined ? patch.districtArea : current.districtArea,
+    patch.guarantorName !== undefined ? patch.guarantorName : current.guarantorName,
+    patch.guarantorPhone !== undefined ? patch.guarantorPhone : current.guarantorPhone,
+    safeDailyLimit,
+    nowIso,
+    id
+  );
+
+  if (patch.newPin) {
+    const newSalt = crypto.randomBytes(16).toString('hex');
+    const newHash = crypto.scryptSync(patch.newPin, newSalt, 32).toString('hex');
+    db.prepare(
+      `UPDATE avalon_pay_agents SET pin_salt = ?, pin_hash = ?, updated_at = ? WHERE id = ?`
+    ).run(newSalt, newHash, nowIso, id);
+    db.prepare(`DELETE FROM avalon_pay_agent_login_guards WHERE agent_id = ?`).run(id);
+    deleteAllAvalonPayAgentSessions(id);
+  } else if (patch.status === 'FROZEN') {
+    deleteAllAvalonPayAgentSessions(id);
+  }
+
+  return findAvalonPayAgentById(id);
+}
+
+export function deleteAvalonPayAgent(id: string): boolean {
+  const db = ensureDb();
+  db.prepare(`DELETE FROM avalon_pay_agent_sessions WHERE agent_id = ?`).run(id);
+  db.prepare(`DELETE FROM avalon_pay_agent_login_guards WHERE agent_id = ?`).run(id);
+  const res = db.prepare(`DELETE FROM avalon_pay_agents WHERE id = ?`).run(id);
+  return Number(res.changes || 0) > 0;
+}
+
+function findAvalonPayAgentAuthRowByIdentifier(
+  rawIdentifier: string
+): Record<string, unknown> | undefined {
+  const db = ensureDb();
+  const trimmed = rawIdentifier.trim();
+  if (!trimmed) return undefined;
+  const cols = `id, agent_code, till_number, business_name, owner_name, phone, nida_number,
+                region, district_area, guarantor_name, guarantor_phone,
+                pin_salt, pin_hash, float_balance_tzs, daily_limit_tzs, status, created_by, created_at, updated_at`;
+  if (trimmed.toUpperCase().startsWith('AV-AG-')) {
+    return db
+      .prepare(`SELECT ${cols} FROM avalon_pay_agents WHERE UPPER(agent_code) = UPPER(?) LIMIT 1`)
+      .get(trimmed) as Record<string, unknown> | undefined;
+  }
+  const digitsOnly = trimmed.replace(/\D/g, '');
+  if (/^\d{6,7}$/.test(digitsOnly)) {
+    const byTill = db
+      .prepare(`SELECT ${cols} FROM avalon_pay_agents WHERE till_number = ? LIMIT 1`)
+      .get(digitsOnly) as Record<string, unknown> | undefined;
+    if (byTill) return byTill;
+  }
+  const normalizedPhone = trimmed.replace(/[^\d+]/g, '');
+  const exact = db
+    .prepare(`SELECT ${cols} FROM avalon_pay_agents WHERE phone = ? LIMIT 1`)
+    .get(normalizedPhone) as Record<string, unknown> | undefined;
+  if (exact) return exact;
+  if (digitsOnly.length >= 9) {
+    const tail = digitsOnly.slice(-9);
+    return db
+      .prepare(
+        `SELECT ${cols} FROM avalon_pay_agents WHERE REPLACE(REPLACE(phone, '+', ''), ' ', '') LIKE ? LIMIT 1`
+      )
+      .get(`%${tail}`) as Record<string, unknown> | undefined;
+  }
+  return undefined;
+}
+
+export function verifyAvalonPayAgentLogin(
+  identifier: string,
+  pin: string
+):
+  | { ok: true; agent: AvalonPayAgentRecord; lastLoginAt: string | null }
+  | { ok: false; code: 'INVALID_CREDENTIALS' | 'LOCKED' | 'FROZEN'; lockedUntil?: string } {
+  const db = ensureDb();
+  const row = findAvalonPayAgentAuthRowByIdentifier(identifier);
+  if (!row) return { ok: false, code: 'INVALID_CREDENTIALS' };
+
+  const id = String(row.id);
+  const now = Date.now();
+  const guard = db
+    .prepare(
+      `SELECT failed_attempts, locked_until, last_login_at
+       FROM avalon_pay_agent_login_guards WHERE agent_id = ? LIMIT 1`
+    )
+    .get(id) as
+    | { failed_attempts: number; locked_until: string | null; last_login_at: string | null }
+    | undefined;
+
+  if (guard?.locked_until) {
+    const lockMs = Date.parse(guard.locked_until);
+    if (Number.isFinite(lockMs) && lockMs > now) {
+      return { ok: false, code: 'LOCKED', lockedUntil: guard.locked_until };
+    }
+  }
+
+  const pinOk = verifyScryptPin(pin, String(row.pin_salt), String(row.pin_hash));
+  if (!pinOk) {
+    const nextAttempts =
+      guard?.locked_until && Date.parse(guard.locked_until) <= now
+        ? 1
+        : Number(guard?.failed_attempts || 0) + 1;
+    const lockUntil =
+      nextAttempts >= 5 ? new Date(now + 15 * 60_000).toISOString() : null;
+    db.prepare(
+      `INSERT INTO avalon_pay_agent_login_guards (agent_id, failed_attempts, locked_until, last_login_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(agent_id) DO UPDATE SET
+         failed_attempts = excluded.failed_attempts,
+         locked_until = excluded.locked_until`
+    ).run(id, nextAttempts, lockUntil, guard?.last_login_at || null);
+    if (lockUntil) return { ok: false, code: 'LOCKED', lockedUntil: lockUntil };
+    return { ok: false, code: 'INVALID_CREDENTIALS' };
+  }
+
+  const agent = mapAvalonPayAgentRow(row);
+  if (agent.status === 'FROZEN') {
+    return { ok: false, code: 'FROZEN' };
+  }
+
+  const nowIso = new Date(now).toISOString();
+  db.prepare(
+    `INSERT INTO avalon_pay_agent_login_guards (agent_id, failed_attempts, locked_until, last_login_at)
+     VALUES (?, 0, NULL, ?)
+     ON CONFLICT(agent_id) DO UPDATE SET
+       failed_attempts = 0,
+       locked_until = NULL,
+       last_login_at = excluded.last_login_at`
+  ).run(id, nowIso);
+
+  return { ok: true, agent, lastLoginAt: nowIso };
+}
+
+export function createAvalonPayAgentSession(agentId: string): {
+  token: string;
+  expiresAt: string;
+} {
+  const db = ensureDb();
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const expiresAt = new Date(now + 2 * 60 * 60_000).toISOString();
+  const token = `avags_${crypto.randomBytes(32).toString('base64url')}`;
+  const tokenHash = hashAvalonPaySessionToken(token);
+  db.prepare(`DELETE FROM avalon_pay_agent_sessions WHERE expires_at <= ?`).run(nowIso);
+  db.prepare(
+    `INSERT INTO avalon_pay_agent_sessions (token_hash, agent_id, created_at, expires_at)
+     VALUES (?, ?, ?, ?)`
+  ).run(tokenHash, agentId, nowIso, expiresAt);
+  return { token, expiresAt };
+}
+
+export function getAvalonPaySessionAgent(rawToken: string): {
+  agent: AvalonPayAgentRecord;
+  lastLoginAt: string | null;
+  expiresAt: string;
+} | null {
+  if (!rawToken) return null;
+  const db = ensureDb();
+  const tokenHash = hashAvalonPaySessionToken(rawToken);
+  const nowIso = new Date().toISOString();
+  const row = db
+    .prepare(
+      `SELECT a.id, a.agent_code, a.till_number, a.business_name, a.owner_name, a.phone, a.nida_number,
+              a.region, a.district_area, a.guarantor_name, a.guarantor_phone,
+              a.float_balance_tzs, a.daily_limit_tzs, a.status, a.created_by, a.created_at, a.updated_at,
+              s.expires_at, g.last_login_at
+       FROM avalon_pay_agent_sessions s
+       INNER JOIN avalon_pay_agents a ON a.id = s.agent_id
+       LEFT JOIN avalon_pay_agent_login_guards g ON g.agent_id = a.id
+       WHERE s.token_hash = ? AND s.expires_at > ?
+       LIMIT 1`
+    )
+    .get(tokenHash, nowIso) as Record<string, unknown> | undefined;
+  if (!row) return null;
+  return {
+    agent: mapAvalonPayAgentRow(row),
+    lastLoginAt: row.last_login_at ? String(row.last_login_at) : null,
+    expiresAt: String(row.expires_at),
+  };
+}
+
+export function deleteAvalonPayAgentSession(rawToken: string): void {
+  if (!rawToken) return;
+  const db = ensureDb();
+  db.prepare(`DELETE FROM avalon_pay_agent_sessions WHERE token_hash = ?`).run(
+    hashAvalonPaySessionToken(rawToken)
+  );
+}
+
+export function deleteAllAvalonPayAgentSessions(
+  agentId: string,
+  exceptRawToken?: string
+): void {
+  const db = ensureDb();
+  if (exceptRawToken) {
+    db.prepare(
+      `DELETE FROM avalon_pay_agent_sessions WHERE agent_id = ? AND token_hash != ?`
+    ).run(agentId, hashAvalonPaySessionToken(exceptRawToken));
+  } else {
+    db.prepare(`DELETE FROM avalon_pay_agent_sessions WHERE agent_id = ?`).run(agentId);
+  }
+}
+
+export function verifyAndChangeAvalonPayAgentPin(
+  agentId: string,
+  currentPin: string,
+  newPin: string
+): { ok: true; agent: AvalonPayAgentRecord } | { ok: false; code: 'NOT_FOUND' | 'WRONG_PIN' } {
+  const db = ensureDb();
+  const row = db
+    .prepare(
+      `SELECT id, pin_salt, pin_hash FROM avalon_pay_agents WHERE id = ? LIMIT 1`
+    )
+    .get(agentId) as Record<string, unknown> | undefined;
+  if (!row) return { ok: false, code: 'NOT_FOUND' };
+  if (!verifyScryptPin(currentPin, String(row.pin_salt), String(row.pin_hash))) {
+    return { ok: false, code: 'WRONG_PIN' };
+  }
+  const newSalt = crypto.randomBytes(16).toString('hex');
+  const newHash = crypto.scryptSync(newPin, newSalt, 32).toString('hex');
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `UPDATE avalon_pay_agents SET pin_salt = ?, pin_hash = ?, updated_at = ? WHERE id = ?`
+  ).run(newSalt, newHash, nowIso, agentId);
+  return { ok: true, agent: findAvalonPayAgentById(agentId)! };
+}
+
 
 
 

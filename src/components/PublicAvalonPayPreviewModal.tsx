@@ -16,6 +16,7 @@ import {
   LogIn,
   LogOut,
   ShieldCheck,
+  Store,
   User,
   UserPlus,
   Wallet,
@@ -25,8 +26,16 @@ import { useLanguage } from '../i18n.tsx';
 import { formatTzs } from '../utils/formatters.ts';
 import { calculateAvalonPayFee } from './AvalonPayBlueprintView.tsx';
 import { QrCodeBox } from './QrCodeBox.tsx';
+import {
+  AvalonPayAgentPortalTab,
+  AvalonPayPublicAgentsDirectory,
+} from './AvalonPayAgentPortalTab.tsx';
 
-export type AvalonPayPublicModalTab = 'PREVIEW' | 'OPEN_ACCOUNT' | 'MY_ACCOUNT';
+export type AvalonPayPublicModalTab =
+  | 'PREVIEW'
+  | 'OPEN_ACCOUNT'
+  | 'MY_ACCOUNT'
+  | 'AGENT_PORTAL';
 
 interface PublicAvalonPayPreviewModalProps {
   isOpen: boolean;
@@ -521,6 +530,21 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
           <button
             type="button"
             onClick={() => {
+              setInnerTab('AGENT_PORTAL');
+              setActionNotice(null);
+            }}
+            className={`px-3 py-3 text-xs font-semibold border-b-2 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+              innerTab === 'AGENT_PORTAL'
+                ? 'border-emerald-700 text-emerald-800'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Store className="w-3.5 h-3.5" />
+            <span>{t('Mlango wa Wakala', 'Agent Portal')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               setInnerTab('PREVIEW');
               setActionNotice(null);
             }}
@@ -730,6 +754,9 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
                       </p>
                     </div>
                   </div>
+
+                  {/* Live Directory of Official Registered Agents */}
+                  <AvalonPayPublicAgentsDirectory t={t} />
 
                   {/* Server-Gated Financial Buttons */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -1256,6 +1283,15 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
                 </button>
               </div>
             </div>
+          )}
+
+          {/* TAB 4: OFFICIAL AGENT PORTAL */}
+          {innerTab === 'AGENT_PORTAL' && (
+            <AvalonPayAgentPortalTab
+              isActive={isOpen && innerTab === 'AGENT_PORTAL'}
+              t={t}
+              onNotice={setActionNotice}
+            />
           )}
         </div>
 

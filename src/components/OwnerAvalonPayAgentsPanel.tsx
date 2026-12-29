@@ -1,0 +1,721 @@
+import React, { useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  Copy,
+  KeyRound,
+  Lock,
+  Search,
+  ShieldCheck,
+  Store,
+  Trash2,
+  UserPlus,
+} from 'lucide-react';
+import { formatTzs } from '../utils/formatters';
+
+export interface OwnerAvalonPayAgent {
+  id: string;
+  agentCode: string;
+  tillNumber: string;
+  businessName: string;
+  ownerName: string;
+  phone: string;
+  nidaNumber: string;
+  region: string;
+  districtArea: string;
+  guarantorName: string;
+  guarantorPhone: string;
+  floatBalanceTzs: number;
+  dailyLimitTzs: number;
+  status: 'TRIAL' | 'ACTIVE' | 'FROZEN';
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OwnerAvalonPayAuditItem {
+  id: string;
+  actor: string;
+  action: string;
+  summary: string;
+  createdAt: string;
+}
+
+interface OwnerAvalonPayAgentsPanelProps {
+  authFetch: (input: string, init?: RequestInit) => Promise<Response>;
+  agents: OwnerAvalonPayAgent[];
+  onAgentsChange: (next: OwnerAvalonPayAgent[]) => void;
+  onAuditChange?: (next: OwnerAvalonPayAuditItem[]) => void;
+  isRegistered: boolean;
+  t: (sw: string, en: string) => string;
+}
+
+export const OwnerAvalonPayAgentsPanel: React.FC<OwnerAvalonPayAgentsPanelProps> = ({
+  authFetch,
+  agents,
+  onAgentsChange,
+  onAuditChange,
+  isRegistered,
+  t,
+}) => {
+  const [businessName, setBusinessName] = useState('');
+  const [ownerName, setOwnerName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [nidaNumber, setNidaNumber] = useState('');
+  const [region, setRegion] = useState('Dar es Salaam');
+  const [districtArea, setDistrictArea] = useState('');
+  const [guarantorName, setGuarantorName] = useState('');
+  const [guarantorPhone, setGuarantorPhone] = useState('');
+  const [dailyLimitTzs, setDailyLimitTzs] = useState('5000000');
+  const [pin, setPin] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [createdAgent, setCreatedAgent] = useState<OwnerAvalonPayAgent | null>(null);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'TRIAL' | 'ACTIVE' | 'FROZEN'>('ALL');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [resetPinId, setResetPinId] = useState<string | null>(null);
+  const [resetPinValue, setResetPinValue] = useState('');
+
+  const handleCopy = async (key: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(null), 1600);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
+  const kpis = useMemo(() => {
+    const active = agents.filter((a) => a.status === 'ACTIVE').length;
+    const trial = agents.filter((a) => a.status === 'TRIAL').length;
+    const frozen = agents.filter((a) => a.status === 'FROZEN').length;
+    return { total: agents.length, active, trial, frozen };
+  }, [agents]);
+
+  const filteredAgents = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return agents.filter((a) => {
+      if (statusFilter !== 'ALL' && a.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        a.businessName.toLowerCase().includes(q) ||
+        a.ownerName.toLowerCase().includes(q) ||
+        a.agentCode.toLowerCase().includes(q) ||
+        a.tillNumber.toLowerCase().includes(q) ||
+        a.phone.toLowerCase().includes(q) ||
+        a.nidaNumber.toLowerCase().includes(q) ||
+        a.region.toLowerCase().includes(q)
+      );
+    });
+  }, [agents, searchQuery, statusFilter]);
+
+  const handleRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setCreatedAgent(null);
+    setSubmitting(true);
+    try {
+      const res = await authFetch('/api/owner/avalon-pay/agents', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          businessName: businessName.trim(),
+          ownerName: ownerName.trim(),
+          phone: phone.trim(),
+          nidaNumber: nidaNumber.trim(),
+          region: region.trim() || 'Dar es Salaam',
+          districtArea: districtArea.trim(),
+          guarantorName: guarantorName.trim(),
+          guarantorPhone: guarantorPhone.trim(),
+          dailyLimitTzs: Number(dailyLimitTzs) || 5_000_000,
+          pin: pin.trim(),
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        agent?: OwnerAvalonPayAgent;
+        agents?: OwnerAvalonPayAgent[];
+        audit?: OwnerAvalonPayAuditItem[];
+      };
+      if (!res.ok) {
+        setError(data.error || t('Imeshindwa kusajili wakala.', 'Could not register agent.'));
+        return;
+      }
+      if (Array.isArray(data.agents)) onAgentsChange(data.agents);
+      if (Array.isArray(data.audit) && onAuditChange) onAuditChange(data.audit);
+      if (data.agent) setCreatedAgent(data.agent);
+      setBusinessName('');
+      setOwnerName('');
+      setPhone('');
+      setNidaNumber('');
+      setDistrictArea('');
+      setGuarantorName('');
+      setGuarantorPhone('');
+      setPin('');
+    } catch {
+      setError(t('Tatizo la mtandao. Jaribu tena.', 'Network error. Please retry.'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleStatusChange = async (id: string, status: 'TRIAL' | 'ACTIVE' | 'FROZEN') => {
+    setBusyId(id);
+    setError(null);
+    try {
+      const res = await authFetch(`/api/owner/avalon-pay/agents/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        agents?: OwnerAvalonPayAgent[];
+        audit?: OwnerAvalonPayAuditItem[];
+      };
+      if (!res.ok) {
+        setError(data.error || t('Imeshindwa kubadili hali.', 'Could not update status.'));
+        return;
+      }
+      if (Array.isArray(data.agents)) onAgentsChange(data.agents);
+      if (Array.isArray(data.audit) && onAuditChange) onAuditChange(data.audit);
+    } catch {
+      setError(t('Tatizo la mtandao.', 'Network error.'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleResetPin = async (id: string) => {
+    if (!/^\d{4,6}$/.test(resetPinValue.trim())) {
+      setError(t('PIN mpya lazima iwe tarakimu 4 hadi 6.', 'New PIN must be 4 to 6 digits.'));
+      return;
+    }
+    setBusyId(id);
+    setError(null);
+    try {
+      const res = await authFetch(`/api/owner/avalon-pay/agents/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ newPin: resetPinValue.trim() }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        agents?: OwnerAvalonPayAgent[];
+        audit?: OwnerAvalonPayAuditItem[];
+      };
+      if (!res.ok) {
+        setError(data.error || t('Imeshindwa kubadili PIN.', 'Could not reset PIN.'));
+        return;
+      }
+      if (Array.isArray(data.agents)) onAgentsChange(data.agents);
+      if (Array.isArray(data.audit) && onAuditChange) onAuditChange(data.audit);
+      setResetPinId(null);
+      setResetPinValue('');
+    } catch {
+      setError(t('Tatizo la mtandao.', 'Network error.'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    setBusyId(id);
+    setError(null);
+    try {
+      const res = await authFetch(`/api/owner/avalon-pay/agents/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        agents?: OwnerAvalonPayAgent[];
+        audit?: OwnerAvalonPayAuditItem[];
+      };
+      if (!res.ok) {
+        setError(data.error || t('Imeshindwa kufuta wakala.', 'Could not delete agent.'));
+        return;
+      }
+      if (Array.isArray(data.agents)) onAgentsChange(data.agents);
+      if (Array.isArray(data.audit) && onAuditChange) onAuditChange(data.audit);
+      setConfirmDeleteId(null);
+    } catch {
+      setError(t('Tatizo la mtandao.', 'Network error.'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <section className="space-y-4">
+      <div className="bg-gradient-to-br from-[#071942] via-[#0c2863] to-[#081b44] text-white rounded-2xl p-5 border border-amber-400/35">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>{t('Sajili ya Mawakala Kwenye Seva (Owner Pekee)', 'Official Server Agent Registry (Owner Only)')}</span>
+            </div>
+            <h2 className="font-display font-extrabold text-lg sm:text-xl mt-1">
+              {t(
+                'Akaunti Rasmi za Mawakala — NIDA, Till & Kodi (AV-AG)',
+                'Official Agent Accounts — NIDA, Till & Code (AV-AG)'
+              )}
+            </h2>
+            <p className="text-xs text-blue-100 mt-1 max-w-2xl leading-relaxed">
+              {t(
+                'Kila wakala anayesajiliwa hapa anahifadhiwa kwenye seva na kupewa Kodi ya Wakala (AV-AG-XXXX) pamoja na Namba ya Till ya tarakimu 6 na PIN ya kuingia. Kuweka na kutoa pesa halisi zinabaki zimefungwa hadi leseni ya BoT ikamilike.',
+                'Each agent registered here is saved on the server with a unique Agent Code (AV-AG-XXXX), 6-digit Till number, and login PIN. Live cash-in/cash-out stay locked until BoT licensing completes.'
+              )}
+            </p>
+          </div>
+          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-400/15 border border-amber-300/40 text-amber-200 text-[11px] font-bold shrink-0">
+            <Lock className="w-3.5 h-3.5" />
+            <span>
+              {isRegistered
+                ? t('LIVE — Bank Rail Inasubiriwa', 'LIVE — Bank Rail Pending')
+                : t('Majaribio — Miamala Imefungwa', 'Pre-Licensed — Cash Locked')}
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-4">
+          <div className="rounded-xl bg-white/10 px-3 py-2">
+            <div className="text-[10px] uppercase tracking-wider text-blue-200">{t('Jumla', 'Total')}</div>
+            <div className="font-display text-lg font-extrabold text-white">{kpis.total}</div>
+          </div>
+          <div className="rounded-xl bg-emerald-500/20 border border-emerald-400/30 px-3 py-2">
+            <div className="text-[10px] uppercase tracking-wider text-emerald-200">{t('Hai (Active)', 'Active')}</div>
+            <div className="font-display text-lg font-extrabold text-emerald-100">{kpis.active}</div>
+          </div>
+          <div className="rounded-xl bg-amber-400/20 border border-amber-300/30 px-3 py-2">
+            <div className="text-[10px] uppercase tracking-wider text-amber-200">{t('Majaribio', 'Trial')}</div>
+            <div className="font-display text-lg font-extrabold text-amber-100">{kpis.trial}</div>
+          </div>
+          <div className="rounded-xl bg-red-500/20 border border-red-400/30 px-3 py-2">
+            <div className="text-[10px] uppercase tracking-wider text-red-200">{t('Imefungwa', 'Frozen')}</div>
+            <div className="font-display text-lg font-extrabold text-red-100">{kpis.frozen}</div>
+          </div>
+        </div>
+      </div>
+
+      {error && (
+        <div className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-semibold text-red-800">
+          {error}
+        </div>
+      )}
+
+      {createdAgent && (
+        <div className="rounded-2xl bg-emerald-50 border border-emerald-300 p-4 space-y-2.5 text-xs">
+          <div className="flex items-center gap-2 font-extrabold text-emerald-900">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>
+              {t(
+                `Wakala "${createdAgent.businessName}" amesajiliwa rasmi!`,
+                `Agent "${createdAgent.businessName}" registered successfully!`
+              )}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="rounded-xl bg-white border border-emerald-200 px-3 py-2 flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[10px] font-bold uppercase text-slate-500">{t('Namba ya Till', 'Till Number')}</div>
+                <div className="font-mono text-base font-extrabold text-[#071942]">{createdAgent.tillNumber}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopy(`new-till`, createdAgent.tillNumber)}
+                className="px-2 py-1.5 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-900 font-bold cursor-pointer inline-flex items-center gap-1"
+              >
+                <Copy className="w-3 h-3" />
+                <span>{copiedKey === 'new-till' ? t('Imenakiliwa', 'Copied') : t('Nakili', 'Copy')}</span>
+              </button>
+            </div>
+            <div className="rounded-xl bg-white border border-emerald-200 px-3 py-2 flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[10px] font-bold uppercase text-slate-500">{t('Kodi ya Wakala', 'Agent Code')}</div>
+                <div className="font-mono text-sm font-extrabold text-[#071942]">{createdAgent.agentCode}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopy(`new-code`, createdAgent.agentCode)}
+                className="px-2 py-1.5 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-900 font-bold cursor-pointer inline-flex items-center gap-1"
+              >
+                <Copy className="w-3 h-3" />
+                <span>{copiedKey === 'new-code' ? t('Imenakiliwa', 'Copied') : t('Nakili', 'Copy')}</span>
+              </button>
+            </div>
+            <div className="rounded-xl bg-white border border-emerald-200 px-3 py-2">
+              <div className="text-[10px] font-bold uppercase text-slate-500">{t('NIDA & Simu', 'NIDA & Phone')}</div>
+              <div className="font-mono font-bold text-slate-800">{createdAgent.phone}</div>
+              <div className="font-mono text-[11px] text-slate-600">{createdAgent.nidaNumber}</div>
+            </div>
+          </div>
+          <p className="text-[11px] text-emerald-800">
+            {t(
+              'Mpe wakala Namba ya Till/Kodi pamoja na PIN ya awali uliyoweka ili aingie kupitia "Mlango wa Wakala" na abadili PIN yake.',
+              'Share the Till/Agent Code and initial PIN with the agent so they can log in via the Agent Portal and change their PIN.'
+            )}
+          </p>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 text-xs">
+        <form
+          onSubmit={handleRegister}
+          className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3"
+        >
+          <div className="flex items-center gap-2">
+            <UserPlus className="w-4 h-4 text-[#071942]" />
+            <h3 className="font-display font-bold text-base text-[#071942]">
+              {t('Sajili Wakala Rasmi', 'Register Official Agent')}
+            </h3>
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11px] font-bold text-slate-700">{t('Jina la Duka / Kituo *', 'Shop / Kiosk Name *')}</label>
+            <input
+              required
+              value={businessName}
+              onChange={(e) => setBusinessName(e.target.value)}
+              placeholder="mf. Kariakoo Hub Wakala"
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11px] font-bold text-slate-700">{t('Jina Kamili la Wakala / Msimamizi *', 'Agent Full Name *')}</label>
+            <input
+              required
+              value={ownerName}
+              onChange={(e) => setOwnerName(e.target.value)}
+              placeholder="mf. Juma Ally Mwalimu"
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-slate-700">{t('Simu Rasmi *', 'Official Phone *')}</label>
+              <input
+                required
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="0712345678"
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-slate-700">{t('PIN ya Awali (4–6) *', 'Initial PIN (4–6) *')}</label>
+              <input
+                required
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                value={pin}
+                onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="••••"
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+              />
+            </div>
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11px] font-bold text-slate-700">{t('Namba ya Kitambulisho cha Taifa (NIDA) *', 'National ID Number (NIDA) *')}</label>
+            <input
+              required
+              value={nidaNumber}
+              onChange={(e) => setNidaNumber(e.target.value)}
+              placeholder="19900101-12345-00001-11"
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-slate-700">{t('Mkoa *', 'Region *')}</label>
+              <input
+                required
+                value={region}
+                onChange={(e) => setRegion(e.target.value)}
+                placeholder="Dar es Salaam"
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-slate-700">{t('Wilaya / Mtaa', 'District / Area')}</label>
+              <input
+                value={districtArea}
+                onChange={(e) => setDistrictArea(e.target.value)}
+                placeholder="Kariakoo"
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-slate-700">{t('Mdhamini', 'Guarantor')}</label>
+              <input
+                value={guarantorName}
+                onChange={(e) => setGuarantorName(e.target.value)}
+                placeholder={t('Jina kamili', 'Full name')}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-slate-700">{t('Simu Mdhamini', 'Guarantor Phone')}</label>
+              <input
+                value={guarantorPhone}
+                onChange={(e) => setGuarantorPhone(e.target.value)}
+                placeholder="0755000000"
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+              />
+            </div>
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11px] font-bold text-slate-700">{t('Ukomo wa Miamala kwa Siku (TZS)', 'Daily Transaction Limit (TZS)')}</label>
+            <input
+              type="number"
+              min={100000}
+              step={100000}
+              value={dailyLimitTzs}
+              onChange={(e) => setDailyLimitTzs(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full min-h-[42px] rounded-xl bg-[#071942] hover:bg-[#0d2763] disabled:opacity-60 text-amber-300 font-extrabold cursor-pointer transition-colors"
+          >
+            {submitting
+              ? t('Inasajili wakala...', 'Registering agent...')
+              : t('Sajili & Toa Namba ya Till', 'Register & Issue Till Number')}
+          </button>
+        </form>
+
+        <div className="lg:col-span-2 bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Store className="w-4 h-4 text-[#071942]" />
+              <h3 className="font-display font-bold text-base text-[#071942]">
+                {t('Mawakala Waliosajiliwa Kwenye Seva', 'Server-Registered Agents')} ({filteredAgents.length})
+              </h3>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={t('Tafuta till, kodi, NIDA, duka...', 'Search till, code, NIDA, shop...')}
+                  className="pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-900 w-52"
+                />
+              </div>
+              <select
+                value={statusFilter}
+                onChange={(e) =>
+                  setStatusFilter(e.target.value as 'ALL' | 'TRIAL' | 'ACTIVE' | 'FROZEN')
+                }
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold text-slate-800 bg-white"
+              >
+                <option value="ALL">{t('Hali Zote', 'All Status')}</option>
+                <option value="ACTIVE">{t('Hai (Active)', 'Active')}</option>
+                <option value="TRIAL">{t('Majaribio (Trial)', 'Trial')}</option>
+                <option value="FROZEN">{t('Imefungwa (Frozen)', 'Frozen')}</option>
+              </select>
+            </div>
+          </div>
+
+          {filteredAgents.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center text-slate-500">
+              {t(
+                'Hakuna wakala aliyesajiliwa bado kwenye seva. Tumia fomu ya kushoto kumsajili wakala kwa NIDA yake na kumpa Namba ya Till.',
+                'No server-registered agents yet. Use the form on the left to register an agent with NIDA and issue a Till number.'
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2.5 max-h-[540px] overflow-y-auto pr-1">
+              {filteredAgents.map((ag) => (
+                <div
+                  key={ag.id}
+                  className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-display font-bold text-sm text-[#071942]">
+                          {ag.businessName}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${
+                            ag.status === 'ACTIVE'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : ag.status === 'FROZEN'
+                                ? 'bg-red-100 text-red-800'
+                                : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {ag.status}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-600 mt-0.5">
+                        {ag.ownerName} · {ag.region}
+                        {ag.districtArea ? ` (${ag.districtArea})` : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy(`till-${ag.id}`, ag.tillNumber)}
+                        className="px-2 py-1 rounded-lg bg-[#071942] text-amber-300 font-mono text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                        title={t('Nakili Namba ya Till', 'Copy Till Number')}
+                      >
+                        <span>Till: {ag.tillNumber}</span>
+                        <Copy className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy(`code-${ag.id}`, ag.agentCode)}
+                        className="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-900 font-mono text-[11px] font-bold cursor-pointer"
+                        title={t('Nakili Kodi ya Wakala', 'Copy Agent Code')}
+                      >
+                        {copiedKey === `code-${ag.id}` ? t('Imenakiliwa', 'Copied') : ag.agentCode}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                    <div className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5">
+                      <div className="text-[10px] text-slate-500">{t('Simu', 'Phone')}</div>
+                      <div className="font-mono font-bold text-slate-800">{ag.phone}</div>
+                    </div>
+                    <div className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5">
+                      <div className="text-[10px] text-slate-500">NIDA</div>
+                      <div className="font-mono font-bold text-slate-800 break-all">{ag.nidaNumber}</div>
+                    </div>
+                    <div className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5">
+                      <div className="text-[10px] text-slate-500">{t('Float / Ukomo', 'Float / Limit')}</div>
+                      <div className="font-mono font-bold text-slate-800">
+                        {formatTzs(ag.floatBalanceTzs)}
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        {t('Ukomo:', 'Cap:')} {formatTzs(ag.dailyLimitTzs)}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5">
+                      <div className="text-[10px] text-slate-500">{t('Mdhamini', 'Guarantor')}</div>
+                      <div className="font-semibold text-slate-800 truncate">{ag.guarantorName || '-'}</div>
+                      <div className="font-mono text-[10px] text-slate-500">{ag.guarantorPhone || ''}</div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    {ag.status !== 'ACTIVE' && (
+                      <button
+                        type="button"
+                        disabled={busyId === ag.id}
+                        onClick={() => void handleStatusChange(ag.id, 'ACTIVE')}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        {t('Washa (Active)', 'Activate')}
+                      </button>
+                    )}
+                    {ag.status !== 'TRIAL' && (
+                      <button
+                        type="button"
+                        disabled={busyId === ag.id}
+                        onClick={() => void handleStatusChange(ag.id, 'TRIAL')}
+                        className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        {t('Majaribio', 'Trial')}
+                      </button>
+                    )}
+                    {ag.status !== 'FROZEN' && (
+                      <button
+                        type="button"
+                        disabled={busyId === ag.id}
+                        onClick={() => void handleStatusChange(ag.id, 'FROZEN')}
+                        className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        {t('Funga (Freeze)', 'Freeze')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetPinId(resetPinId === ag.id ? null : ag.id);
+                        setResetPinValue('');
+                      }}
+                      className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-bold cursor-pointer inline-flex items-center gap-1"
+                    >
+                      <KeyRound className="w-3 h-3" />
+                      <span>{t('Badili PIN', 'Reset PIN')}</span>
+                    </button>
+                    {confirmDeleteId === ag.id ? (
+                      <div className="inline-flex items-center gap-1 ml-auto">
+                        <span className="text-[11px] font-bold text-red-700">{t('Futa?', 'Delete?')}</span>
+                        <button
+                          type="button"
+                          disabled={busyId === ag.id}
+                          onClick={() => void handleDelete(ag.id)}
+                          className="px-2 py-1 rounded-lg bg-red-700 text-white font-bold cursor-pointer"
+                        >
+                          {t('Ndiyo', 'Yes')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-slate-700 font-bold cursor-pointer"
+                        >
+                          {t('Hapana', 'No')}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(ag.id)}
+                        className="px-2.5 py-1 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-bold cursor-pointer inline-flex items-center gap-1 ml-auto"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>{t('Futa', 'Delete')}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {resetPinId === ag.id && (
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200">
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={resetPinValue}
+                        onChange={(e) =>
+                          setResetPinValue(e.target.value.replace(/\D/g, '').slice(0, 6))
+                        }
+                        placeholder={t('Weka PIN mpya (4–6)', 'Enter new PIN (4–6)')}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono text-xs w-44 text-slate-900"
+                      />
+                      <button
+                        type="button"
+                        disabled={busyId === ag.id}
+                        onClick={() => void handleResetPin(ag.id)}
+                        className="px-3 py-1.5 rounded-lg bg-[#071942] text-amber-300 font-bold cursor-pointer"
+                      >
+                        {t('Hifadhi PIN Mpya', 'Save New PIN')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setResetPinId(null)}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-600 font-bold cursor-pointer"
+                      >
+                        {t('Ghairi', 'Cancel')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+};

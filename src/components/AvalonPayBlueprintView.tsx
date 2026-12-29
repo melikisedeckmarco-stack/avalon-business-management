@@ -25,6 +25,10 @@ import {
 import { useLanguage } from '../i18n.tsx';
 import { formatTzs } from '../utils/formatters.ts';
 import { QrCodeBox } from './QrCodeBox.tsx';
+import {
+  OwnerAvalonPayAgentsPanel,
+  type OwnerAvalonPayAgent,
+} from './OwnerAvalonPayAgentsPanel.tsx';
 
 interface SandboxAgent {
   id: string;
@@ -378,6 +382,7 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
   // Server-backed Owner Regulatory Activation Gate & Real Trial Accounts
   const [regSettings, setRegSettings] = useState<OwnerAvalonPaySettings | null>(null);
   const [realAccounts, setRealAccounts] = useState<OwnerAvalonPayAccount[]>([]);
+  const [realAgents, setRealAgents] = useState<OwnerAvalonPayAgent[]>([]);
   const [auditEntries, setAuditEntries] = useState<OwnerAvalonPayAudit[]>([]);
   const [accountSearch, setAccountSearch] = useState('');
   const [accountStatusFilter, setAccountStatusFilter] = useState<
@@ -402,10 +407,12 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
       const data = (await res.json()) as {
         settings: OwnerAvalonPaySettings;
         accounts: OwnerAvalonPayAccount[];
+        agents?: OwnerAvalonPayAgent[];
         audit?: OwnerAvalonPayAudit[];
       };
       setRegSettings(data.settings);
       setRealAccounts(Array.isArray(data.accounts) ? data.accounts : []);
+      if (Array.isArray(data.agents)) setRealAgents(data.agents);
       if (Array.isArray(data.audit)) setAuditEntries(data.audit);
       if (data.settings.licenseRef) setLicenseRefInput(data.settings.licenseRef);
       if (data.settings.trustBankName) setTrustBankInput(data.settings.trustBankName);
@@ -1675,7 +1682,7 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
           },
           {
             id: 'AGENTS' as const,
-            label: `${t('Mawakala (Owner Pekee)', 'Agent Registry')} (${sandbox.agents.length})`,
+            label: `${t('Mawakala (Owner Pekee)', 'Agent Registry')} (${authFetch ? realAgents.length : sandbox.agents.length})`,
             icon: UserPlus,
           },
           {
@@ -3186,7 +3193,28 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
 
       {/* TAB 3: OWNER-ONLY AGENT REGISTRY */}
       {activeTab === 'AGENTS' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 text-xs">
+        <div className="space-y-6">
+          {authFetch && (
+            <OwnerAvalonPayAgentsPanel
+              authFetch={authFetch}
+              agents={realAgents}
+              onAgentsChange={setRealAgents}
+              onAuditChange={setAuditEntries}
+              isRegistered={Boolean(regSettings?.isRegistered)}
+              t={t}
+            />
+          )}
+          {authFetch && (
+            <div className="border-t border-slate-200 pt-4">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-3">
+                {t(
+                  'Majaribio ya Float & Kamishoni (Sandbox ya Kwenye Kifaa Hiki Pekee)',
+                  'Float & Commission Simulator (Local Device Sandbox Only)'
+                )}
+              </div>
+            </div>
+          )}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 text-xs">
           <form
             onSubmit={handleRegisterAgent}
             className="bg-white border border-slate-200 rounded-xl p-5 space-y-3"
@@ -3340,6 +3368,7 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
                 </tbody>
               </table>
             </div>
+          </div>
           </div>
         </div>
       )}

@@ -774,6 +774,14 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => openAvalonPayModal('AGENT_PORTAL')}
+                className="min-h-[40px] px-4 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+              >
+                <Store className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <span>{t('Mlango wa Wakala (Till)', 'Agent Portal (Till)')}</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => openAvalonPayModal('PREVIEW')}
                 className="min-h-[40px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-[#071942] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
               >
