@@ -59,6 +59,7 @@ import type {
   ContractLossIncident,
   EmploymentContract,
   EmploymentContractTemplate,
+  JobApplicationRecord,
 } from '../contractTypes.ts';
 import type {
   PrintWatcherDevice,
@@ -2525,6 +2526,45 @@ function runMigrations(db: DatabaseSync): void {
       db.prepare(
         `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
       ).run('033_print_watcher_audit', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied034 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('034_job_applications');
+  if (!applied034) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS job_applications (
+          id TEXT PRIMARY KEY,
+          reference_code TEXT UNIQUE NOT NULL,
+          full_name TEXT NOT NULL,
+          phone TEXT NOT NULL,
+          id_type TEXT NOT NULL,
+          id_number TEXT NOT NULL,
+          position_applied TEXT NOT NULL,
+          preferred_location TEXT NOT NULL DEFAULT '',
+          guarantor_name TEXT NOT NULL,
+          guarantor_phone TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          payload_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_job_apps_status_created
+          ON job_applications(status, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_job_apps_phone
+          ON job_applications(phone, created_at DESC);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('034_job_applications', nowIso);
       db.exec('COMMIT;');
     } catch (err) {
       db.exec('ROLLBACK;');
@@ -15061,5 +15101,103 @@ export function bulkMarkPrintWatcherJobsReconciled(
   }
   return updatedCount;
 }
+
+// ============================================================================
+// PUBLIC JOB APPLICATIONS & OWNER HIRING INBOX
+// ============================================================================
+
+export function listJobApplications(): JobApplicationRecord[] {
+  const db = ensureDb();
+  const rows = db
+    .prepare(`SELECT payload_json FROM job_applications ORDER BY created_at DESC`)
+    .all() as Array<{ payload_json: string }>;
+  const out: JobApplicationRecord[] = [];
+  for (const r of rows) {
+    try {
+      out.push(JSON.parse(r.payload_json) as JobApplicationRecord);
+    } catch {
+      // Skip malformed row
+    }
+  }
+  return out;
+}
+
+export function getJobApplicationById(id: string): JobApplicationRecord | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(`SELECT payload_json FROM job_applications WHERE id = ?`)
+    .get(id) as { payload_json: string } | undefined;
+  if (!row) return null;
+  try {
+    return JSON.parse(row.payload_json) as JobApplicationRecord;
+  } catch {
+    return null;
+  }
+}
+
+export function getJobApplicationByReference(
+  referenceCode: string
+): JobApplicationRecord | null {
+  const db = ensureDb();
+  const normalized = referenceCode.trim().toUpperCase();
+  if (!normalized) return null;
+  const row = db
+    .prepare(`SELECT payload_json FROM job_applications WHERE reference_code = ?`)
+    .get(normalized) as { payload_json: string } | undefined;
+  if (!row) return null;
+  try {
+    return JSON.parse(row.payload_json) as JobApplicationRecord;
+  } catch {
+    return null;
+  }
+}
+
+export function upsertJobApplication(
+  application: JobApplicationRecord
+): JobApplicationRecord {
+  const db = ensureDb();
+  db.prepare(`
+    INSERT INTO job_applications (
+      id, reference_code, full_name, phone, id_type, id_number,
+      position_applied, preferred_location, guarantor_name, guarantor_phone,
+      status, created_at, updated_at, payload_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      full_name = excluded.full_name,
+      phone = excluded.phone,
+      id_type = excluded.id_type,
+      id_number = excluded.id_number,
+      position_applied = excluded.position_applied,
+      preferred_location = excluded.preferred_location,
+      guarantor_name = excluded.guarantor_name,
+      guarantor_phone = excluded.guarantor_phone,
+      status = excluded.status,
+      updated_at = excluded.updated_at,
+      payload_json = excluded.payload_json
+  `).run(
+    application.id,
+    application.referenceCode,
+    application.fullName,
+    application.phone,
+    application.idType,
+    application.idNumber,
+    application.positionApplied,
+    application.preferredLocation,
+    application.guarantorName,
+    application.guarantorPhone,
+    application.status,
+    application.createdAt,
+    application.updatedAt,
+    JSON.stringify(application)
+  );
+  return application;
+}
+
+export function deleteJobApplication(id: string): boolean {
+  const db = ensureDb();
+  const res = db.prepare(`DELETE FROM job_applications WHERE id = ?`).run(id);
+  return Number(res.changes || 0) > 0;
+}
+
 
 

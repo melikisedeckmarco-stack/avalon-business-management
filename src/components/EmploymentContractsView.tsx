@@ -1,17 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Briefcase,
+  Calendar,
   Check,
+  CheckCircle2,
   Download,
   Edit3,
   Eraser,
   Eye,
+  FileBadge2,
   FileCheck2,
   FileText,
   Gavel,
   Image as ImageIcon,
   Loader2,
+  MapPin,
   MessageCircle,
+  Phone,
   Plus,
   RotateCcw,
   Save,
@@ -19,6 +25,7 @@ import {
   Search,
   Trash2,
   UserCheck,
+  UserX,
   Wallet,
   X,
 } from 'lucide-react';
@@ -32,6 +39,8 @@ import type {
   EmploymentContractStatus,
   EmploymentContractTemplate,
   EmploymentContractType,
+  JobApplicationRecord,
+  JobApplicationStatus,
   OwnerContractsStateResponse,
 } from '../contractTypes.ts';
 import { useLanguage } from '../i18n.tsx';
@@ -228,6 +237,25 @@ const LOSS_CATEGORIES: Array<{
   { id: 'OTHER', sw: 'Hasara Nyingine', en: 'Other Loss' },
 ];
 
+const JOB_APP_STATUS_LABELS: Record<
+  JobApplicationStatus,
+  { sw: string; en: string; cls: string }
+> = {
+  PENDING: { sw: 'Ombi Jipya', en: 'New / Pending', cls: 'text-amber-700' },
+  SHORTLISTED: { sw: 'Orodha Fupi', en: 'Shortlisted', cls: 'text-blue-700' },
+  INTERVIEW_CALLED: { sw: 'Ameitwa Usaili', en: 'Called for Interview', cls: 'text-emerald-700' },
+  HIRED: { sw: 'Ameajiriwa', en: 'Hired', cls: 'text-emerald-800' },
+  REJECTED: { sw: 'Amekataliwa', en: 'Rejected', cls: 'text-rose-700' },
+};
+
+const ID_TYPE_LABELS: Record<string, string> = {
+  NIDA: 'NIDA (Taifa)',
+  VOTER_ID: 'Mpiga Kura',
+  DRIVING_LICENSE: 'Leseni ya Udereva',
+  PASSPORT: 'Pasipoti',
+  ZANZIBAR_ID: 'Zanzibar ID',
+};
+
 export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = ({
   user,
   authFetch,
@@ -238,18 +266,46 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
   onSendDirectMessage,
 }) => {
   const { t, lang } = useLanguage();
-  const [activeTab, setActiveTab] = useState<'CONTRACTS' | 'TEMPLATE' | 'LOSS_LEDGER'>(
-    'CONTRACTS'
-  );
+  const [activeTab, setActiveTab] = useState<
+    'CONTRACTS' | 'APPLICATIONS' | 'TEMPLATE' | 'LOSS_LEDGER'
+  >('CONTRACTS');
   const [loading, setLoading] = useState(true);
   const [template, setTemplate] = useState<EmploymentContractTemplate | null>(null);
   const [contracts, setContracts] = useState<EmploymentContract[]>([]);
   const [incidents, setIncidents] = useState<ContractLossIncident[]>([]);
+  const [applications, setApplications] = useState<JobApplicationRecord[]>([]);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | EmploymentContractStatus>('ALL');
+  const [appSearchQuery, setAppSearchQuery] = useState('');
+  const [appStatusFilter, setAppStatusFilter] = useState<'ALL' | JobApplicationStatus>('ALL');
+
+  // Job Application Review Modals
+  const [viewingApplication, setViewingApplication] = useState<JobApplicationRecord | null>(null);
+  const [zoomedAppImage, setZoomedAppImage] = useState<{ title: string; url: string } | null>(null);
+  const [appOwnerNoteDraft, setAppOwnerNoteDraft] = useState('');
+  const [appActionBusy, setAppActionBusy] = useState(false);
+
+  // Interview Invitation Modal
+  const [interviewModalApp, setInterviewModalApp] = useState<JobApplicationRecord | null>(null);
+  const [interviewDateInput, setInterviewDateInput] = useState(() =>
+    new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
+  );
+  const [interviewTimeInput, setInterviewTimeInput] = useState('09:30');
+  const [interviewVenueInput, setInterviewVenueInput] = useState('Ofisi Kuu AVALON');
+  const [interviewNotifyChannels, setInterviewNotifyChannels] = useState<{
+    whatsapp: boolean;
+    sms: boolean;
+    email: boolean;
+  }>({ whatsapp: true, sms: true, email: false });
+
+  // Reject Application Modal
+  const [rejectModalApp, setRejectModalApp] = useState<JobApplicationRecord | null>(null);
+  const [rejectReasonInput, setRejectReasonInput] = useState('');
+  const [rejectSendPoliteNotice, setRejectSendPoliteNotice] = useState(false);
+  const [sourceApplicationId, setSourceApplicationId] = useState<string | null>(null);
 
   // Contract Form Modal (Create / Edit)
   const [formOpen, setFormOpen] = useState(false);
@@ -345,6 +401,7 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
       setDraftTpl(data.template);
       setContracts(data.contracts || []);
       setIncidents(data.incidents || []);
+      setApplications(data.applications || []);
     } catch {
       setNotice({
         type: 'err',
@@ -391,14 +448,16 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
     const legalCasesCount = incidents.filter(
       (inc) => inc.status === 'LEGAL_ESCALATED'
     ).length;
+    const pendingAppsCount = applications.filter((a) => a.status === 'PENDING').length;
     return {
       activeCount,
       pendingCount,
       activePayrollTzs,
       totalLossRemainingTzs,
       legalCasesCount,
+      pendingAppsCount,
     };
-  }, [contracts, incidents]);
+  }, [applications, contracts, incidents]);
 
   const filteredContracts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -416,7 +475,27 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
     });
   }, [contracts, searchQuery, statusFilter]);
 
+  const filteredApplications = useMemo(() => {
+    const q = appSearchQuery.trim().toLowerCase();
+    return applications.filter((a) => {
+      if (appStatusFilter !== 'ALL' && a.status !== appStatusFilter) return false;
+      if (!q) return true;
+      return (
+        a.fullName.toLowerCase().includes(q) ||
+        a.referenceCode.toLowerCase().includes(q) ||
+        a.phone.toLowerCase().includes(q) ||
+        a.positionApplied.toLowerCase().includes(q) ||
+        a.preferredLocation.toLowerCase().includes(q) ||
+        a.skillsSummary.toLowerCase().includes(q) ||
+        a.idNumber.toLowerCase().includes(q) ||
+        a.regionDistrict.toLowerCase().includes(q) ||
+        a.guarantorName.toLowerCase().includes(q)
+      );
+    });
+  }, [appSearchQuery, appStatusFilter, applications]);
+
   const openNewContractForm = () => {
+    setSourceApplicationId(null);
     setEditingContractId(null);
     setSelectedStaffId('');
     setVentureCategory(ventureSuggestions[0]?.category || 'Biashara / Mradi Mpya');
@@ -553,6 +632,16 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
         });
         return;
       }
+      if (sourceApplicationId && !editingContractId) {
+        await authFetch(`/api/owner/contracts/applications/${sourceApplicationId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            status: 'HIRED',
+            linkedContractId: data.contract.id,
+          }),
+        }).catch(() => null);
+        setSourceApplicationId(null);
+      }
       setFormOpen(false);
       setNotice({
         type: 'ok',
@@ -570,6 +659,229 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
       setViewingContract(data.contract);
     } finally {
       setSavingContract(false);
+    }
+  };
+
+  const openContractFromApplication = (appRecord: JobApplicationRecord) => {
+    setSourceApplicationId(appRecord.id);
+    setEditingContractId(null);
+    setSelectedStaffId('');
+    const matchedVenture = ventureSuggestions.find((v) =>
+      appRecord.preferredLocation.toLowerCase().includes(v.name.toLowerCase())
+    );
+    setVentureCategory(matchedVenture?.category || 'Duka / Biashara POS');
+    setVentureName(
+      matchedVenture?.name ||
+        appRecord.preferredLocation ||
+        ventureSuggestions[0]?.name ||
+        'AVALON'
+    );
+    setBranchName(
+      matchedVenture?.branch ||
+        appRecord.preferredLocation ||
+        ventureSuggestions[0]?.branch ||
+        ''
+    );
+    setJobTitle(appRecord.positionApplied);
+    setEmployeeName(appRecord.fullName);
+    setEmployeePhone(appRecord.phone);
+    setEmployeeEmail(appRecord.email || '');
+    setNidaNumber(`${appRecord.idType}: ${appRecord.idNumber}`);
+    setPhysicalAddress(
+      [appRecord.physicalAddress, appRecord.wardStreet, appRecord.regionDistrict]
+        .filter(Boolean)
+        .join(', ')
+    );
+    setGuarantorName(appRecord.guarantorName);
+    setGuarantorPhone(appRecord.guarantorPhone);
+    setGuarantorNida(appRecord.guarantorIdNumber || '');
+    setGuarantorRelation(appRecord.guarantorRelationship || 'Mdhamini');
+    setContractType('PROBATION');
+    setStartDate(new Date().toISOString().slice(0, 10));
+    setEndDate('');
+    setProbationMonths(String(template?.defaultProbationMonths ?? 3));
+    setNoticeDays(String(template?.defaultNoticeDays ?? 28));
+    setMonthlySalaryTzs('200000');
+    setDeductionConsent(true);
+    setMaxMonthlyDeductionPct(String(template?.defaultMaxMonthlyDeductionPct ?? 33));
+    setCustomTerms('');
+    setFormOwnerSig(template?.defaultEmployerSignatureDataUrl || null);
+    setFormEmpSig(null);
+    setViewingApplication(null);
+    setFormOpen(true);
+  };
+
+  const patchJobApplication = async (
+    appId: string,
+    patch: {
+      status?: JobApplicationStatus;
+      interviewDate?: string;
+      interviewTime?: string;
+      interviewVenue?: string;
+      ownerNotes?: string;
+      rejectionReason?: string;
+    }
+  ): Promise<JobApplicationRecord | null> => {
+    setAppActionBusy(true);
+    try {
+      const res = await authFetch(`/api/owner/contracts/applications/${appId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        application?: JobApplicationRecord;
+        error?: string;
+      };
+      if (!res.ok || !data.application) {
+        setNotice({
+          type: 'err',
+          text: data.error || t('Imeshindwa kusasisha ombi la kazi.', 'Failed to update job application.'),
+        });
+        return null;
+      }
+      setApplications((prev) =>
+        prev.map((item) => (item.id === data.application!.id ? data.application! : item))
+      );
+      if (viewingApplication?.id === data.application.id) {
+        setViewingApplication(data.application);
+      }
+      return data.application;
+    } finally {
+      setAppActionBusy(false);
+    }
+  };
+
+  const handleOpenInterviewModal = (appRecord: JobApplicationRecord) => {
+    setInterviewModalApp(appRecord);
+    setInterviewDateInput(
+      appRecord.interviewDate || new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
+    );
+    setInterviewTimeInput(appRecord.interviewTime || '09:30');
+    setInterviewVenueInput(
+      appRecord.interviewVenue || appRecord.preferredLocation || 'Ofisi Kuu AVALON'
+    );
+    setInterviewNotifyChannels({
+      whatsapp: true,
+      sms: true,
+      email: Boolean(appRecord.email),
+    });
+  };
+
+  const handleConfirmInterviewCall = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!interviewModalApp) return;
+    const updated = await patchJobApplication(interviewModalApp.id, {
+      status: 'INTERVIEW_CALLED',
+      interviewDate: interviewDateInput,
+      interviewTime: interviewTimeInput,
+      interviewVenue: interviewVenueInput,
+    });
+    if (!updated) return;
+
+    const sentNotes: string[] = [];
+    if (onSendDirectMessage) {
+      const inviteBody = [
+        `Habari ${updated.fullName},`,
+        `Maombi yako ya kazi AVALON (${updated.referenceCode}) kwa nafasi ya ${updated.positionApplied} yamekubaliwa kwa hatua ya USAILI.`,
+        `Tarehe: ${updated.interviewDate || '-'} · Muda: ${updated.interviewTime || '-'}`,
+        `Mahali: ${updated.interviewVenue || '-'}`,
+        `Tafadhali njoo na kitambulisho chako halisi (${updated.idType}: ${updated.idNumber}).`,
+      ].join('\n');
+
+      if (interviewNotifyChannels.whatsapp && updated.phone) {
+        const r = await onSendDirectMessage({
+          channel: 'WHATSAPP',
+          recipient: updated.phone,
+          subject: `Wito wa Usaili AVALON · ${updated.referenceCode}`,
+          body: inviteBody,
+          relatedEntityType: 'GENERAL',
+          relatedEntityId: updated.id,
+          messageKind: 'GENERAL',
+        });
+        if (r.ok) sentNotes.push('WhatsApp');
+      }
+      if (interviewNotifyChannels.sms && updated.phone) {
+        const r = await onSendDirectMessage({
+          channel: 'SMS',
+          recipient: updated.phone,
+          subject: `Wito wa Usaili AVALON`,
+          body: `Habari ${updated.fullName}, umeitwa usaili AVALON (${updated.positionApplied}) tarehe ${updated.interviewDate} saa ${updated.interviewTime} mahali: ${updated.interviewVenue}. Njoo na kitambulisho halisi. Kumb: ${updated.referenceCode}`,
+          relatedEntityType: 'GENERAL',
+          relatedEntityId: updated.id,
+          messageKind: 'GENERAL',
+        });
+        if (r.ok) sentNotes.push('SMS');
+      }
+      if (interviewNotifyChannels.email && updated.email) {
+        const r = await onSendDirectMessage({
+          channel: 'EMAIL',
+          recipient: updated.email,
+          subject: `Wito wa Usaili AVALON (${updated.referenceCode})`,
+          body: inviteBody,
+          relatedEntityType: 'GENERAL',
+          relatedEntityId: updated.id,
+          messageKind: 'GENERAL',
+        });
+        if (r.ok) sentNotes.push('Email');
+      }
+    }
+
+    setInterviewModalApp(null);
+    setNotice({
+      type: 'ok',
+      text:
+        sentNotes.length > 0
+          ? t(
+              `${updated.fullName} ameitwa usaili na ujumbe umetumwa (${sentNotes.join(', ')}).`,
+              `${updated.fullName} called for interview (${sentNotes.join(', ')} sent).`
+            )
+          : t(
+              `${updated.fullName} amerekodiwa kuwa ameitwa usaili (${updated.interviewDate}).`,
+              `${updated.fullName} marked as called for interview.`
+            ),
+    });
+  };
+
+  const handleConfirmRejectApplication = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectModalApp) return;
+    const updated = await patchJobApplication(rejectModalApp.id, {
+      status: 'REJECTED',
+      rejectionReason: rejectReasonInput.trim(),
+    });
+    if (!updated) return;
+
+    if (rejectSendPoliteNotice && onSendDirectMessage && updated.phone) {
+      await onSendDirectMessage({
+        channel: 'SMS',
+        recipient: updated.phone,
+        subject: `Mrejesho wa Maombi AVALON`,
+        body: `Habari ${updated.fullName}, asante kwa kuomba kazi AVALON (${updated.referenceCode}). Kwa awamu hii nafasi zimejaa, tutahifadhi wasifu wako kwa fursa zijazo.`,
+        relatedEntityType: 'GENERAL',
+        relatedEntityId: updated.id,
+        messageKind: 'GENERAL',
+      });
+    }
+
+    setRejectModalApp(null);
+    setRejectReasonInput('');
+    setNotice({
+      type: 'ok',
+      text: t(`Ombi la ${updated.fullName} limekataliwa.`, `Application from ${updated.fullName} rejected.`),
+    });
+  };
+
+  const handleDeleteJobApplication = async (appRecord: JobApplicationRecord) => {
+    const res = await authFetch(`/api/owner/contracts/applications/${appRecord.id}`, {
+      method: 'DELETE',
+    });
+    if (res.ok) {
+      if (viewingApplication?.id === appRecord.id) setViewingApplication(null);
+      setApplications((prev) => prev.filter((item) => item.id !== appRecord.id));
+      setNotice({
+        type: 'ok',
+        text: t(`Ombi ${appRecord.referenceCode} limefutwa.`, `Application ${appRecord.referenceCode} deleted.`),
+      });
     }
   };
 
@@ -1071,6 +1383,17 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
                 Icon: FileCheck2,
               },
               {
+                id: 'APPLICATIONS' as const,
+                label:
+                  kpiSummary.pendingAppsCount > 0
+                    ? t(
+                        `Maombi ya Kazi (${applications.length}) · ${kpiSummary.pendingAppsCount} Mapya`,
+                        `Applications (${applications.length}) · ${kpiSummary.pendingAppsCount} New`
+                      )
+                    : t(`Maombi ya Kazi (${applications.length})`, `Job Applications (${applications.length})`),
+                Icon: Briefcase,
+              },
+              {
                 id: 'TEMPLATE' as const,
                 label: t('Muundo Mkuu wa Mkataba', 'Master Contract Template'),
                 Icon: Scale,
@@ -1130,7 +1453,58 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
             </select>
           </div>
         )}
+
+        {activeTab === 'APPLICATIONS' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={appSearchQuery}
+                onChange={(e) => setAppSearchQuery(e.target.value)}
+                placeholder={t('Tafuta mwombaji, ujuzi, ID, mdhamini...', 'Search applicant, skills, ID, guarantor...')}
+                className="min-h-[38px] pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-900 w-64 focus:outline-none focus:ring-2 focus:ring-amber-400"
+              />
+            </div>
+            <select
+              value={appStatusFilter}
+              onChange={(e) =>
+                setAppStatusFilter(e.target.value as 'ALL' | JobApplicationStatus)
+              }
+              className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-400"
+            >
+              <option value="ALL">{t('Maombi Yote', 'All Applications')}</option>
+              <option value="PENDING">{t('Mapya (Pending)', 'Pending')}</option>
+              <option value="SHORTLISTED">{t('Orodha Fupi', 'Shortlisted')}</option>
+              <option value="INTERVIEW_CALLED">{t('Walioitwa Usaili', 'Interview Called')}</option>
+              <option value="HIRED">{t('Walioajiriwa', 'Hired')}</option>
+              <option value="REJECTED">{t('Yaliyokataliwa', 'Rejected')}</option>
+            </select>
+          </div>
+        )}
       </div>
+
+      {/* Pending Applications Alert Strip when viewing other tabs */}
+      {activeTab !== 'APPLICATIONS' && kpiSummary.pendingAppsCount > 0 && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2 text-amber-950 font-medium">
+            <Briefcase className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              {t(
+                `Kuna maombi mapya ${kpiSummary.pendingAppsCount} ya kazi yaliyotumwa kutoka nje (na picha, ID & mdhamini) yanasubiri uamuzi wako.`,
+                `${kpiSummary.pendingAppsCount} new public job applications are awaiting your review.`
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('APPLICATIONS')}
+            className="px-3.5 py-1.5 rounded-lg bg-[#071942] text-amber-300 font-bold cursor-pointer whitespace-nowrap shrink-0"
+          >
+            {t('Fungua Maombi ya Kazi', 'Review Applications')}
+          </button>
+        </div>
+      )}
 
       {/* TAB 1: CONTRACTS REGISTRY */}
       {activeTab === 'CONTRACTS' && (
@@ -1278,6 +1652,209 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
                               aria-label={t('Hariri', 'Edit')}
                             >
                               <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 1B: PUBLIC JOB APPLICATIONS INBOX */}
+      {activeTab === 'APPLICATIONS' && (
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          {loading ? (
+            <div className="p-10 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>{t('Inapakia maombi ya kazi...', 'Loading job applications...')}</span>
+            </div>
+          ) : filteredApplications.length === 0 ? (
+            <div className="p-10 text-center space-y-2.5">
+              <Briefcase className="w-9 h-9 text-slate-300 mx-auto" />
+              <div className="text-sm font-semibold text-slate-900">
+                {applications.length === 0
+                  ? t(
+                      'Hakuna maombi ya kazi yaliyotumwa bado kutoka ukurasa wa nje.',
+                      'No public job applications submitted yet.'
+                    )
+                  : t('Hakuna maombi yanayolingana na utafutaji huu.', 'No matching applications found.')}
+              </div>
+              <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+                {t(
+                  'Watu wakijaza Sanduku la Kuomba Kazi kwenye ukurasa wa nje (pamoja na picha, NIDA/Mpiga Kura, ujuzi, anwani na mdhamini), maombi yote yatatokea hapa mara moja.',
+                  'When candidates submit the Job Application Box on the public landing page, all profiles, IDs, photos, and guarantors appear here immediately.'
+                )}
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 font-semibold">
+                    <th className="py-3 px-4">{t('Mwombaji & Makazi', 'Applicant & Address')}</th>
+                    <th className="py-3 px-4">{t('Nafasi, Elimu & Ujuzi', 'Role & Skills')}</th>
+                    <th className="py-3 px-4">{t('Kitambulisho & Picha', 'Official ID & Photo')}</th>
+                    <th className="py-3 px-4">{t('Mdhamini (Guarantor)', 'Guarantor')}</th>
+                    <th className="py-3 px-4">{t('Hali', 'Status')}</th>
+                    <th className="py-3 px-4 text-right">{t('Uamuzi wa Owner', 'Owner Decision')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredApplications.map((appItem) => {
+                    const stMeta = JOB_APP_STATUS_LABELS[appItem.status];
+                    return (
+                      <tr key={appItem.id} className="hover:bg-slate-50/80 transition-colors">
+                        <td className="py-3 px-4 align-top">
+                          <div className="flex items-start gap-3">
+                            {appItem.applicantPhotoDataUrl ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setZoomedAppImage({
+                                    title: `${appItem.fullName} (${t('Picha ya Mwombaji', 'Applicant Photo')})`,
+                                    url: appItem.applicantPhotoDataUrl,
+                                  })
+                                }
+                                className="w-11 h-11 rounded-lg border border-slate-200 overflow-hidden shrink-0 cursor-pointer hover:ring-2 hover:ring-amber-400"
+                              >
+                                <img
+                                  src={appItem.applicantPhotoDataUrl}
+                                  alt={appItem.fullName}
+                                  className="w-full h-full object-cover"
+                                />
+                              </button>
+                            ) : (
+                              <div className="w-11 h-11 rounded-lg bg-slate-100 border border-slate-200 shrink-0" />
+                            )}
+                            <div className="min-w-0">
+                              <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                                {appItem.referenceCode} · {appItem.createdAt.slice(0, 10)}
+                              </div>
+                              <div className="font-semibold text-slate-900 mt-0.5">
+                                {appItem.fullName}
+                              </div>
+                              <div className="font-mono text-[11px] text-slate-700 tabular-nums">
+                                {appItem.phone}
+                              </div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                {appItem.regionDistrict}
+                                {appItem.wardStreet ? ` · ${appItem.wardStreet}` : ''}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-4 align-top max-w-xs">
+                          <div className="font-semibold text-slate-900">{appItem.positionApplied}</div>
+                          <div className="text-[11px] text-slate-600 mt-0.5">
+                            {appItem.preferredLocation || '-'} · {appItem.educationLevel || '-'}
+                          </div>
+                          <p className="text-[11px] text-slate-500 mt-1 line-clamp-2">
+                            {appItem.skillsSummary}
+                          </p>
+                        </td>
+
+                        <td className="py-3 px-4 align-top">
+                          <div className="font-semibold text-slate-800">
+                            {ID_TYPE_LABELS[appItem.idType] || appItem.idType}
+                          </div>
+                          <div className="font-mono text-[11px] text-slate-600 tabular-nums mt-0.5">
+                            {appItem.idNumber}
+                          </div>
+                          {appItem.idPhotoDataUrl && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setZoomedAppImage({
+                                  title: `${appItem.fullName} (${ID_TYPE_LABELS[appItem.idType] || appItem.idType}: ${appItem.idNumber})`,
+                                  url: appItem.idPhotoDataUrl,
+                                })
+                              }
+                              className="mt-1.5 text-[11px] font-semibold text-[#071942] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <FileBadge2 className="w-3.5 h-3.5 text-amber-600" />
+                              <span>{t('Tazama Picha ya ID', 'View ID Photo')}</span>
+                            </button>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-4 align-top">
+                          <div className="font-semibold text-slate-900">{appItem.guarantorName}</div>
+                          <div className="font-mono text-[11px] text-slate-600 tabular-nums">
+                            {appItem.guarantorPhone}
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            {appItem.guarantorRelationship}
+                            {appItem.guarantorOccupation ? ` · ${appItem.guarantorOccupation}` : ''}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-4 align-top">
+                          <div className={`font-semibold ${stMeta.cls}`}>
+                            {lang === 'sw' ? stMeta.sw : stMeta.en}
+                          </div>
+                          {appItem.status === 'INTERVIEW_CALLED' && appItem.interviewDate && (
+                            <div className="text-[11px] text-emerald-700 font-mono mt-0.5 tabular-nums">
+                              {appItem.interviewDate} {appItem.interviewTime}
+                            </div>
+                          )}
+                          {appItem.status === 'HIRED' && appItem.linkedContractId && (
+                            <div className="text-[11px] text-slate-500 mt-0.5">
+                              {t('Mkataba umeandaliwa', 'Contract drafted')}
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-4 align-top">
+                          <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setViewingApplication(appItem);
+                                setAppOwnerNoteDraft(appItem.ownerNotes || '');
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>{t('Kagua', 'Inspect')}</span>
+                            </button>
+                            {appItem.status !== 'HIRED' && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenInterviewModal(appItem)}
+                                className="px-2.5 py-1.5 rounded-lg bg-[#071942] hover:bg-[#0d2763] text-amber-300 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              >
+                                <Calendar className="w-3.5 h-3.5" />
+                                <span>{t('Muite Usaili', 'Invite')}</span>
+                              </button>
+                            )}
+                            {appItem.status !== 'REJECTED' && appItem.status !== 'HIRED' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRejectModalApp(appItem);
+                                  setRejectReasonInput(appItem.rejectionReason || '');
+                                  setRejectSendPoliteNotice(false);
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              >
+                                <UserX className="w-3.5 h-3.5" />
+                                <span>{t('Kataa', 'Reject')}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openContractFromApplication(appItem)}
+                              className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              title={t('Ajiri na Andaa Mkataba wa Ajira', 'Hire & Draft Employment Contract')}
+                            >
+                              <FileCheck2 className="w-3.5 h-3.5" />
+                              <span>{t('Ajiri / Mkataba', 'Hire -> Contract')}</span>
                             </button>
                           </div>
                         </td>
@@ -2526,6 +3103,567 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {/* MODAL 6: JOB APPLICATION FULL DOSSIER (PHOTOS, ID, SKILLS, ADDRESS, GUARANTOR) */}
+      {viewingApplication && (
+        <div
+          className="fixed inset-0 z-[125] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+          onClick={() => setViewingApplication(null)}
+        >
+          <div
+            className="w-full max-w-4xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[93vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#071942] text-white px-5 py-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div>
+                <div className="font-mono text-[11px] text-amber-300 tabular-nums">
+                  {viewingApplication.referenceCode} ·{' '}
+                  {lang === 'sw'
+                    ? JOB_APP_STATUS_LABELS[viewingApplication.status].sw
+                    : JOB_APP_STATUS_LABELS[viewingApplication.status].en}
+                </div>
+                <h2 className="font-display font-bold text-base sm:text-lg text-white">
+                  {viewingApplication.fullName} — {viewingApplication.positionApplied}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingApplication(null)}
+                className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-5 text-xs bg-slate-50">
+              {/* Top Row: Applicant Photo + ID Document Photo */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="bg-white rounded-xl border border-slate-200 p-4 flex items-center gap-4">
+                  {viewingApplication.applicantPhotoDataUrl ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setZoomedAppImage({
+                          title: `${viewingApplication.fullName} (${t('Picha ya Mwombaji', 'Applicant Photo')})`,
+                          url: viewingApplication.applicantPhotoDataUrl,
+                        })
+                      }
+                      className="w-24 h-24 rounded-xl border border-slate-300 overflow-hidden shrink-0 cursor-pointer hover:ring-2 hover:ring-amber-400"
+                    >
+                      <img
+                        src={viewingApplication.applicantPhotoDataUrl}
+                        alt={viewingApplication.fullName}
+                        className="w-full h-full object-cover"
+                      />
+                    </button>
+                  ) : null}
+                  <div className="space-y-1 min-w-0">
+                    <div className="text-[11px] font-bold text-slate-500 uppercase">
+                      {t('Mwombaji Kazi', 'Applicant')}
+                    </div>
+                    <div className="font-display font-bold text-base text-[#071942]">
+                      {viewingApplication.fullName}
+                    </div>
+                    <div className="font-mono font-semibold text-slate-800 tabular-nums">
+                      {viewingApplication.phone}
+                    </div>
+                    {viewingApplication.email && (
+                      <div className="text-slate-600 truncate">{viewingApplication.email}</div>
+                    )}
+                    <div className="text-[11px] text-slate-500">
+                      {t('Jinsia:', 'Gender:')}{' '}
+                      {viewingApplication.gender === 'FEMALE'
+                        ? t('Mwanamke', 'Female')
+                        : viewingApplication.gender === 'MALE'
+                          ? t('Mwanaume', 'Male')
+                          : '-'}
+                      {viewingApplication.dateOfBirth ? ` · DOB: ${viewingApplication.dateOfBirth}` : ''}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-xl border border-slate-200 p-4 flex items-center gap-4">
+                  {viewingApplication.idPhotoDataUrl ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setZoomedAppImage({
+                          title: `${viewingApplication.fullName} (${ID_TYPE_LABELS[viewingApplication.idType] || viewingApplication.idType}: ${viewingApplication.idNumber})`,
+                          url: viewingApplication.idPhotoDataUrl,
+                        })
+                      }
+                      className="w-32 h-24 rounded-xl border border-slate-300 overflow-hidden shrink-0 cursor-pointer hover:ring-2 hover:ring-amber-400"
+                    >
+                      <img
+                        src={viewingApplication.idPhotoDataUrl}
+                        alt="ID"
+                        className="w-full h-full object-cover"
+                      />
+                    </button>
+                  ) : null}
+                  <div className="space-y-1 min-w-0">
+                    <div className="text-[11px] font-bold text-slate-500 uppercase">
+                      {t('Kitambulisho Rasmi', 'Official ID Document')}
+                    </div>
+                    <div className="font-bold text-slate-900">
+                      {ID_TYPE_LABELS[viewingApplication.idType] || viewingApplication.idType}
+                    </div>
+                    <div className="font-mono font-bold text-sm text-[#071942] break-all tabular-nums">
+                      {viewingApplication.idNumber}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setZoomedAppImage({
+                          title: `${viewingApplication.fullName} (${viewingApplication.idNumber})`,
+                          url: viewingApplication.idPhotoDataUrl,
+                        })
+                      }
+                      className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                    >
+                      {t('Bonyeza kukuza picha ya ID', 'Tap to enlarge ID photo')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Address, Skills & Experience */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
+                  <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                    <MapPin className="w-4 h-4 text-amber-600" />
+                    <span>{t('Anwani & Nafasi Aliyoomba', 'Address & Role Applied')}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">{t('Nafasi:', 'Position:')}</span>{' '}
+                    <strong className="text-slate-900">{viewingApplication.positionApplied}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">{t('Tawi Analopendelea:', 'Preferred Branch:')}</span>{' '}
+                    <strong className="text-slate-900">{viewingApplication.preferredLocation || '-'}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">{t('Mkoa / Wilaya:', 'Region / District:')}</span>{' '}
+                    <strong className="text-slate-900">{viewingApplication.regionDistrict}</strong>
+                    {viewingApplication.wardStreet ? ` · ${viewingApplication.wardStreet}` : ''}
+                  </div>
+                  <div>
+                    <span className="text-slate-500">{t('Anwani Halisi:', 'Street Address:')}</span>{' '}
+                    <span className="text-slate-800">{viewingApplication.physicalAddress}</span>
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
+                  <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                    <UserCheck className="w-4 h-4 text-amber-600" />
+                    <span>{t('Elimu, Ujuzi & Uzoefu', 'Education, Skills & Experience')}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">{t('Elimu:', 'Education:')}</span>{' '}
+                    <strong className="text-slate-900">{viewingApplication.educationLevel || '-'}</strong>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">{t('Ujuzi:', 'Skills:')}</div>
+                    <p className="text-slate-900 font-medium leading-relaxed">
+                      {viewingApplication.skillsSummary}
+                    </p>
+                  </div>
+                  {viewingApplication.experienceSummary && (
+                    <div>
+                      <div className="text-slate-500">{t('Uzoefu:', 'Experience:')}</div>
+                      <p className="text-slate-800 leading-relaxed">
+                        {viewingApplication.experienceSummary}
+                      </p>
+                    </div>
+                  )}
+                  {viewingApplication.motivationNote && (
+                    <div>
+                      <div className="text-slate-500">{t('Maelezo binafsi:', 'Note:')}</div>
+                      <p className="text-slate-700 italic">{viewingApplication.motivationNote}</p>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Guarantor Section */}
+              <div className="bg-amber-50/70 rounded-xl border border-amber-200 p-4 space-y-2">
+                <div className="flex items-center gap-1.5 font-bold text-[#071942]">
+                  <Phone className="w-4 h-4 text-amber-700" />
+                  <span>{t('Taarifa za Mdhamini (Guarantor Details)', 'Verified Guarantor Details')}</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <div className="text-[11px] text-slate-500">{t('Jina la Mdhamini', 'Guarantor Name')}</div>
+                    <div className="font-bold text-slate-900">{viewingApplication.guarantorName}</div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">{t('Simu ya Mdhamini', 'Guarantor Phone')}</div>
+                    <div className="font-mono font-bold text-[#071942] tabular-nums">
+                      {viewingApplication.guarantorPhone}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">{t('Uhusiano & Kazi', 'Relation & Occupation')}</div>
+                    <div className="font-semibold text-slate-900">
+                      {viewingApplication.guarantorRelationship}
+                      {viewingApplication.guarantorOccupation
+                        ? ` · ${viewingApplication.guarantorOccupation}`
+                        : ''}
+                    </div>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <div className="text-[11px] text-slate-500">{t('Makazi ya Mdhamini', 'Guarantor Address')}</div>
+                    <div className="font-medium text-slate-800">{viewingApplication.guarantorAddress}</div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">{t('Kitambulisho cha Mdhamini', 'Guarantor ID')}</div>
+                    <div className="font-mono text-slate-800 tabular-nums">
+                      {viewingApplication.guarantorIdNumber
+                        ? `${viewingApplication.guarantorIdType || 'ID'}: ${viewingApplication.guarantorIdNumber}`
+                        : '-'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Owner Private Notes */}
+              <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-900">
+                    {t('Maelezo / Maoni ya Mmiliki (Siri)', 'Private Owner Review Notes')}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={appActionBusy}
+                    onClick={async () => {
+                      const saved = await patchJobApplication(viewingApplication.id, {
+                        ownerNotes: appOwnerNoteDraft,
+                      });
+                      if (saved) {
+                        setNotice({
+                          type: 'ok',
+                          text: t('Maoni yamehifadhiwa.', 'Notes saved.'),
+                        });
+                      }
+                    }}
+                    className="px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{t('Hifadhi Maoni', 'Save Notes')}</span>
+                  </button>
+                </div>
+                <textarea
+                  rows={2}
+                  value={appOwnerNoteDraft}
+                  onChange={(e) => setAppOwnerNoteDraft(e.target.value)}
+                  placeholder={t(
+                    'Mfano: Nimeongea na mdhamini amethibitisha anamfahamu vizuri...',
+                    'e.g. Verified with guarantor, strong printing experience...'
+                  )}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                />
+              </div>
+
+              {/* Decision Footer */}
+              <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={appActionBusy}
+                    onClick={() =>
+                      void patchJobApplication(viewingApplication.id, {
+                        status: 'SHORTLISTED',
+                      }).then((saved) => {
+                        if (saved) {
+                          setNotice({
+                            type: 'ok',
+                            text: t(
+                              `${saved.fullName} amewekwa kwenye Orodha Fupi (Shortlist).`,
+                              `${saved.fullName} shortlisted.`
+                            ),
+                          });
+                        }
+                      })
+                    }
+                    className="px-3 py-2 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>{t('Weka Orodha Fupi', 'Shortlist')}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={appActionBusy}
+                    onClick={() => handleOpenInterviewModal(viewingApplication)}
+                    className="px-3.5 py-2 rounded-lg bg-[#071942] hover:bg-[#0d2763] text-amber-300 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Calendar className="w-3.5 h-3.5" />
+                    <span>{t('Muite Usaili (Tuma Wito)', 'Call for Interview')}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={appActionBusy}
+                    onClick={() => openContractFromApplication(viewingApplication)}
+                    className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FileCheck2 className="w-3.5 h-3.5" />
+                    <span>{t('Ajiri & Tengeneza Mkataba', 'Hire & Create Contract')}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={appActionBusy}
+                    onClick={() => {
+                      setRejectModalApp(viewingApplication);
+                      setRejectReasonInput(viewingApplication.rejectionReason || '');
+                      setRejectSendPoliteNotice(false);
+                    }}
+                    className="px-3 py-2 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <UserX className="w-3.5 h-3.5" />
+                    <span>{t('Kataa', 'Reject')}</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteJobApplication(viewingApplication)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 hover:bg-rose-50 text-slate-600 hover:text-rose-700 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{t('Futa Ombi', 'Delete')}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 7: INTERVIEW INVITATION DISPATCH */}
+      {interviewModalApp && (
+        <div
+          className="fixed inset-0 z-[130] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setInterviewModalApp(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#071942] text-white px-5 py-3.5 flex items-center justify-between">
+              <div>
+                <div className="font-bold text-sm text-amber-300">
+                  {t('Muite Mwombaji Kwenye Usaili', 'Invite Candidate to Interview')}
+                </div>
+                <div className="text-[11px] text-blue-100">
+                  {interviewModalApp.fullName} · {interviewModalApp.phone}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInterviewModalApp(null)}
+                className="w-7 h-7 rounded-lg bg-white/10 text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleConfirmInterviewCall(e)} className="p-5 space-y-3.5 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Tarehe ya Usaili *', 'Interview Date *')}</span>
+                  <input
+                    required
+                    type="date"
+                    value={interviewDateInput}
+                    onChange={(e) => setInterviewDateInput(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Muda / Saa *', 'Time *')}</span>
+                  <input
+                    required
+                    type="time"
+                    value={interviewTimeInput}
+                    onChange={(e) => setInterviewTimeInput(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+                  />
+                </label>
+              </div>
+              <label className="space-y-1 block">
+                <span className="font-semibold text-slate-700">{t('Mahali pa Usaili *', 'Interview Venue / Office *')}</span>
+                <input
+                  required
+                  type="text"
+                  value={interviewVenueInput}
+                  onChange={(e) => setInterviewVenueInput(e.target.value)}
+                  placeholder="Mfano: Ofisi ya AVALON Stationery Bukoba / Nyankumbu Geita"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                />
+              </label>
+
+              {onSendDirectMessage && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+                  <div className="font-semibold text-slate-700">
+                    {t('Mtumie Wito Moja kwa Moja:', 'Send Invitation Automatically via:')}
+                  </div>
+                  <div className="flex flex-wrap gap-3">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={interviewNotifyChannels.whatsapp}
+                        onChange={(e) =>
+                          setInterviewNotifyChannels((p) => ({ ...p, whatsapp: e.target.checked }))
+                        }
+                        className="accent-[#071942]"
+                      />
+                      <span>WhatsApp</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={interviewNotifyChannels.sms}
+                        onChange={(e) =>
+                          setInterviewNotifyChannels((p) => ({ ...p, sms: e.target.checked }))
+                        }
+                        className="accent-[#071942]"
+                      />
+                      <span>SMS</span>
+                    </label>
+                    {interviewModalApp.email && (
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={interviewNotifyChannels.email}
+                          onChange={(e) =>
+                            setInterviewNotifyChannels((p) => ({ ...p, email: e.target.checked }))
+                          }
+                          className="accent-[#071942]"
+                        />
+                        <span>Email</span>
+                      </label>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setInterviewModalApp(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 font-semibold cursor-pointer"
+                >
+                  {t('Ghairi', 'Cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={appActionBusy}
+                  className="px-4 py-2 rounded-lg bg-[#071942] text-amber-300 font-bold cursor-pointer"
+                >
+                  {appActionBusy ? t('Inahifadhi...', 'Saving...') : t('Thibitisha & Muite Usaili', 'Send Interview Call')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 8: REJECT JOB APPLICATION */}
+      {rejectModalApp && (
+        <div
+          className="fixed inset-0 z-[130] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setRejectModalApp(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-rose-900 text-white px-5 py-3.5 flex items-center justify-between">
+              <div className="font-bold text-sm">
+                {t('Kataa Ombi la Kazi', 'Decline Application')} · {rejectModalApp.fullName}
+              </div>
+              <button
+                type="button"
+                onClick={() => setRejectModalApp(null)}
+                className="w-7 h-7 rounded-lg bg-white/10 text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleConfirmRejectApplication(e)} className="p-5 space-y-3.5 text-xs">
+              <label className="space-y-1 block">
+                <span className="font-semibold text-slate-700">
+                  {t('Sababu ya Kutochaguliwa (Hiari)', 'Reason / Note (Optional)')}
+                </span>
+                <textarea
+                  rows={3}
+                  value={rejectReasonInput}
+                  onChange={(e) => setRejectReasonInput(e.target.value)}
+                  placeholder="Mfano: Nafasi ya kituo hiki imeshapata mtu / Uzoefu wa dawa unahitajika..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                />
+              </label>
+
+              {onSendDirectMessage && rejectModalApp.phone && (
+                <label className="flex items-center gap-2 cursor-pointer text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={rejectSendPoliteNotice}
+                    onChange={(e) => setRejectSendPoliteNotice(e.target.checked)}
+                    className="accent-rose-700"
+                  />
+                  <span>
+                    {t('Tuma SMS ya heshima kumtaarifu kuwa hakuchaguliwa awamu hii', 'Send polite SMS notice to applicant')}
+                  </span>
+                </label>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setRejectModalApp(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 font-semibold cursor-pointer"
+                >
+                  {t('Ghairi', 'Cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={appActionBusy}
+                  className="px-4 py-2 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-semibold cursor-pointer"
+                >
+                  {appActionBusy ? t('Inahifadhi...', 'Saving...') : t('Thibitisha Kukataa', 'Confirm Reject')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 9: ZOOMED APPLICANT / ID PHOTO PREVIEW */}
+      {zoomedAppImage && (
+        <div
+          className="fixed inset-0 z-[140] bg-slate-950/90 flex flex-col items-center justify-center p-4"
+          onClick={() => setZoomedAppImage(null)}
+        >
+          <div className="w-full max-w-3xl flex items-center justify-between text-white pb-3">
+            <span className="font-semibold text-sm">{zoomedAppImage.title}</span>
+            <button
+              type="button"
+              onClick={() => setZoomedAppImage(null)}
+              className="w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <img
+            src={zoomedAppImage.url}
+            alt={zoomedAppImage.title}
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-full max-h-[82vh] rounded-xl border border-white/20 object-contain bg-white"
+          />
         </div>
       )}
     </div>

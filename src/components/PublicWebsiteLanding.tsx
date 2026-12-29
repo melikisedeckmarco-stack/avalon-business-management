@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
+  Briefcase,
   Building2,
   Download,
   Fingerprint,
@@ -35,6 +36,7 @@ import { AvalonAnthemControl } from './AvalonAnthemControl';
 import { AvalonOfficialSeal } from './AvalonOfficialSeal';
 import { PublicSearchModal } from './PublicSearchModal';
 import { AvalonBusinessPlaybookModal } from './AvalonBusinessPlaybookModal';
+import { PublicJobApplicationModal } from './PublicJobApplicationModal';
 import { downloadAvalonPlaybookPdf } from '../utils/avalonPlaybookPdf';
 import { loadRecentCustomerOrders } from '../utils/customerOrdersStorage';
 import { signInWithFingerprintPasskey } from '../utils/webauthnClient';
@@ -81,6 +83,11 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
   const [showPublicSearchModal, setShowPublicSearchModal] = useState<boolean>(false);
   const [showAvalonQrModal, setShowAvalonQrModal] = useState<boolean>(false);
   const [showPlaybookModal, setShowPlaybookModal] = useState<boolean>(false);
+  const [showJobApplicationModal, setShowJobApplicationModal] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return params.get('jobs') === '1' || params.get('apply') === '1';
+  });
   const [isBiometricBusy, setIsBiometricBusy] = useState<boolean>(false);
   const [biometricError, setBiometricError] = useState<string | null>(null);
   const directAvalonUrl =
@@ -210,6 +217,13 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                 {t('Cheza Spin', 'Spin Game')}
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setShowJobApplicationModal(true)}
+              className="hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer underline-offset-4 hover:underline"
+            >
+              {t('Omba Kazi', 'Jobs')}
+            </button>
             <a
               href="#community-chat"
               className="hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 underline-offset-4 hover:underline"
@@ -622,6 +636,60 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                   <span>{t('Pakua / Chapisha Bango la QR', 'Download / Print QR Poster')}</span>
                 </button>
               </div>
+            </div>
+          </section>
+
+          {/* Public Job Application Box (Sanduku la Kuomba Kazi) */}
+          <section
+            id="ajira"
+            className="scroll-mt-20 rounded-2xl bg-white p-5 sm:p-7 border border-slate-200 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-5"
+          >
+            <div className="space-y-2.5 max-w-2xl">
+              <div className="inline-flex items-center gap-2 text-xs font-extrabold text-amber-700 uppercase tracking-wider">
+                <Briefcase className="w-4 h-4 shrink-0" />
+                <span>{t('Sanduku la Maombi ya Kazi · AVALON Careers', 'AVALON Job Application Box')}</span>
+              </div>
+              <h3 className="font-display text-lg sm:text-2xl font-extrabold text-[#071942] leading-snug">
+                {t(
+                  'Unatafuta Kazi? Fungua Sanduku Hili Ujaze Maombi Moja kwa Moja kwa Mmiliki',
+                  'Looking for Work? Open This Box to Apply Directly to the Owner'
+                )}
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                {t(
+                  'Jaza taarifa zako binafsi, ujuzi ulionao, anwani kamili ya makazi, picha yako ya uso/passport, picha na namba ya kitambulisho (NIDA au Mpiga Kura) pamoja na taarifa za mdhamini wako. Mmiliki akiridhishwa atakuita kwenye usaili moja kwa moja.',
+                  'Submit your profile, skills, residential address, photo, National ID (NIDA) or Voter ID, and guarantor details for direct review and interview invitation.'
+                )}
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[11px] font-semibold text-slate-700">
+                <div className="rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-2">
+                  1. {t('Taarifa & Anwani', 'Profile & Address')}
+                </div>
+                <div className="rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-2">
+                  2. {t('Ujuzi & Uzoefu', 'Skills & Experience')}
+                </div>
+                <div className="rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-2">
+                  3. {t('NIDA / Mpiga Kura + Picha', 'ID Card + Photo')}
+                </div>
+                <div className="rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-2">
+                  4. {t('Mdhamini Halali', 'Verified Guarantor')}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowJobApplicationModal(true)}
+                className="min-h-[48px] px-6 rounded-xl bg-[#071942] hover:bg-[#0d2763] text-amber-300 text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors whitespace-nowrap"
+              >
+                <Briefcase className="w-4 h-4 shrink-0" />
+                <span>{t('Fungua Sanduku & Omba Kazi', 'Open Box & Apply Now')}</span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </button>
+              <span className="text-[11px] text-slate-500 text-center lg:text-right">
+                {t('Pia unaweza kufuatilia hali ya ombi lako hapa hapa', 'Also track your application status inside')}
+              </span>
             </div>
           </section>
 
@@ -1095,6 +1163,20 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
                   type="button"
                   onClick={() => {
                     setMobileMenuOpen(false);
+                    setShowJobApplicationModal(true);
+                  }}
+                  className="min-h-[52px] px-3 rounded-2xl bg-emerald-50 border border-emerald-300 text-[#071942] text-xs font-extrabold flex items-center justify-between gap-2.5 cursor-pointer col-span-2"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Briefcase className="w-5 h-5 text-emerald-700 shrink-0" />
+                    <span>{t('Sanduku la Maombi ya Kazi (Omba Kazi / Fuatilia)', 'Job Application Box (Apply / Track)')}</span>
+                  </span>
+                  <ArrowRight className="w-4 h-4 text-emerald-700 shrink-0" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
                     setShowPlaybookModal(true);
                   }}
                   className="min-h-[52px] px-3 rounded-2xl bg-slate-50 border border-slate-200 text-[#071942] text-xs font-bold flex items-center justify-between gap-2.5 cursor-pointer col-span-2"
@@ -1240,6 +1322,25 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
       <AvalonBusinessPlaybookModal
         isOpen={showPlaybookModal}
         onClose={() => setShowPlaybookModal(false)}
+      />
+      <PublicJobApplicationModal
+        isOpen={showJobApplicationModal}
+        onClose={() => {
+          setShowJobApplicationModal(false);
+          if (
+            typeof window !== 'undefined' &&
+            (window.location.search.includes('jobs=') || window.location.search.includes('apply='))
+          ) {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('jobs');
+            url.searchParams.delete('apply');
+            window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+          }
+        }}
+        branchSuggestions={[
+          ...(liveProfile?.agencyBranches.map((b) => `${b.name}${b.region ? ` (${b.region})` : ''}`) || []),
+          ...(liveProfile?.businesses.map((biz) => biz.name) || []),
+        ]}
       />
       <AvalonAnthemControl variant="corner" hasMobileBottomBar />
     </div>

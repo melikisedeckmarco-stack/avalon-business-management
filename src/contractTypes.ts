@@ -131,8 +131,67 @@ export interface ContractLossIncident {
   updatedAt: string;
 }
 
+export type ApplicantIdType =
+  | 'NIDA'
+  | 'VOTER_ID'
+  | 'DRIVING_LICENSE'
+  | 'PASSPORT'
+  | 'ZANZIBAR_ID';
+
+export type JobApplicationStatus =
+  | 'PENDING'
+  | 'SHORTLISTED'
+  | 'INTERVIEW_CALLED'
+  | 'HIRED'
+  | 'REJECTED';
+
+export interface JobApplicationRecord {
+  id: string;
+  referenceCode: string;
+  fullName: string;
+  phone: string;
+  email: string;
+  gender: 'MALE' | 'FEMALE' | 'UNSPECIFIED';
+  dateOfBirth: string;
+  regionDistrict: string;
+  wardStreet: string;
+  physicalAddress: string;
+  positionApplied: string;
+  preferredLocation: string;
+  educationLevel: string;
+  skillsSummary: string;
+  experienceSummary: string;
+  motivationNote: string;
+  idType: ApplicantIdType;
+  idNumber: string;
+  applicantPhotoDataUrl: string;
+  idPhotoDataUrl: string;
+  guarantorName: string;
+  guarantorPhone: string;
+  guarantorRelationship: string;
+  guarantorOccupation: string;
+  guarantorAddress: string;
+  guarantorIdType: ApplicantIdType | '';
+  guarantorIdNumber: string;
+  declarationAccepted: boolean;
+  status: JobApplicationStatus;
+  interviewDate: string;
+  interviewTime: string;
+  interviewVenue: string;
+  ownerNotes: string;
+  rejectionReason: string;
+  linkedContractId: string | null;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  submittedIp?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface OwnerContractsStateResponse {
   template: EmploymentContractTemplate;
   contracts: EmploymentContract[];
   incidents: ContractLossIncident[];
+  applications?: JobApplicationRecord[];
 }
+

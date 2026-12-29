@@ -5,17 +5,23 @@ import {
   buildDefaultEmploymentContractTemplate,
   deleteContractLossIncident,
   deleteEmploymentContract,
+  deleteJobApplication,
   getContractLossIncidentById,
   getEmploymentContractById,
   getEmploymentContractTemplate,
+  getJobApplicationById,
+  getJobApplicationByReference,
   listContractLossIncidents,
   listEmploymentContracts,
+  listJobApplications,
   updateEmploymentContractTemplate,
   upsertContractLossIncident,
   upsertEmploymentContract,
+  upsertJobApplication,
   withDbTransaction,
 } from '../db/sqliteStore.ts';
 import type {
+  ApplicantIdType,
   ContractClauseItem,
   ContractDeductionEntry,
   ContractLossIncident,
@@ -25,8 +31,11 @@ import type {
   EmploymentContractStatus,
   EmploymentContractTemplate,
   EmploymentContractType,
+  JobApplicationRecord,
+  JobApplicationStatus,
 } from '../contractTypes.ts';
 import type { UserAccount } from '../types.ts';
+import { resolveClientIp } from './authSecurity.ts';
 
 interface AuthedRequest extends express.Request {
   authUser?: UserAccount;
@@ -152,11 +161,319 @@ function requireOwner(req: AuthedRequest, res: express.Response): UserAccount | 
   return user;
 }
 
+const jobAppRateBuckets = new Map<string, number[]>();
+
+function checkJobAppRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
+  const now = Date.now();
+  if (jobAppRateBuckets.size > 2000) {
+    for (const [k, list] of jobAppRateBuckets.entries()) {
+      const fresh = list.filter((ts) => now - ts < windowMs);
+      if (fresh.length === 0) jobAppRateBuckets.delete(k);
+      else jobAppRateBuckets.set(k, fresh);
+    }
+  }
+  const existing = (jobAppRateBuckets.get(key) || []).filter((ts) => now - ts < windowMs);
+  if (existing.length >= maxRequests) {
+    jobAppRateBuckets.set(key, existing);
+    return false;
+  }
+  existing.push(now);
+  jobAppRateBuckets.set(key, existing);
+  return true;
+}
+
+function sanitizeApplicantIdType(raw: unknown): ApplicantIdType | null {
+  const s = asStr(raw).trim().toUpperCase();
+  if (
+    s === 'NIDA' ||
+    s === 'VOTER_ID' ||
+    s === 'DRIVING_LICENSE' ||
+    s === 'PASSPORT' ||
+    s === 'ZANZIBAR_ID'
+  ) {
+    return s;
+  }
+  return null;
+}
+
+function sanitizeJobAppStatus(raw: unknown): JobApplicationStatus | null {
+  const s = asStr(raw).trim().toUpperCase();
+  if (
+    s === 'PENDING' ||
+    s === 'SHORTLISTED' ||
+    s === 'INTERVIEW_CALLED' ||
+    s === 'HIRED' ||
+    s === 'REJECTED'
+  ) {
+    return s;
+  }
+  return null;
+}
+
+function sanitizeApplicantImageDataUrl(raw: unknown, label: string): string {
+  const s = asStr(raw).trim();
+  if (!s) {
+    throw new Error(`Tafadhali pakia ${label}.`);
+  }
+  if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(s)) {
+    throw new Error(`Muundo wa ${label} si sahihi (tumia JPG, PNG au WebP).`);
+  }
+  if (s.length > 380_000) {
+    throw new Error(`Ukubwa wa ${label} umezidi kiwango kinachoruhusiwa.`);
+  }
+  return s;
+}
+
+function normalizePhoneDigits(phone: string): string {
+  return phone.replace(/\D+/g, '');
+}
+
+function generateApplicationReference(): string {
+  const yr = new Date().getFullYear();
+  const suffix = crypto.randomBytes(3).toString('hex').toUpperCase().slice(0, 5);
+  return `AVL-AJIRA-${yr}-${suffix}`;
+}
+
 export function registerEmploymentContractsRoutes(
   app: express.Express,
   requireAuth: RequireAuthMiddleware
 ): void {
-  // 1. Get full Owner contracts state (Master Template, All Contracts, All Loss/Legal Incidents)
+  // 0A. Public Job Application Submission (Website Landing -> Hiring Box)
+  app.post('/api/public/job-applications', (req, res) => {
+    const ip = resolveClientIp(req);
+    if (!checkJobAppRateLimit(`job-apply:${ip}`, 8, 60 * 60_000)) {
+      res.status(429).json({
+        error: 'Umetuma maombi mengi kwa muda mfupi. Tafadhali jaribu tena baada ya muda.',
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+
+    const fullName = sanitizeText(body.fullName, 120);
+    const phone = sanitizeText(body.phone, 40);
+    const phoneDigits = normalizePhoneDigits(phone);
+    const email = sanitizeText(body.email, 120);
+    const genderRaw = asStr(body.gender).trim().toUpperCase();
+    const gender: JobApplicationRecord['gender'] =
+      genderRaw === 'MALE' || genderRaw === 'FEMALE' ? genderRaw : 'UNSPECIFIED';
+    const dateOfBirth = sanitizeText(body.dateOfBirth, 24);
+    const regionDistrict = sanitizeText(body.regionDistrict, 120);
+    const wardStreet = sanitizeText(body.wardStreet, 140);
+    const physicalAddress = sanitizeText(body.physicalAddress, 260);
+    const positionApplied = sanitizeText(body.positionApplied, 120);
+    const preferredLocation = sanitizeText(body.preferredLocation, 140);
+    const educationLevel = sanitizeText(body.educationLevel, 100);
+    const skillsSummary = sanitizeText(body.skillsSummary, 1000);
+    const experienceSummary = sanitizeText(body.experienceSummary, 1000);
+    const motivationNote = sanitizeText(body.motivationNote, 800);
+
+    const idType = sanitizeApplicantIdType(body.idType);
+    const idNumber = sanitizeText(body.idNumber, 60).toUpperCase();
+
+    const guarantorName = sanitizeText(body.guarantorName, 120);
+    const guarantorPhone = sanitizeText(body.guarantorPhone, 40);
+    const guarantorPhoneDigits = normalizePhoneDigits(guarantorPhone);
+    const guarantorRelationship = sanitizeText(body.guarantorRelationship, 80);
+    const guarantorOccupation = sanitizeText(body.guarantorOccupation, 120);
+    const guarantorAddress = sanitizeText(body.guarantorAddress, 220);
+    const guarantorIdType = sanitizeApplicantIdType(body.guarantorIdType) || '';
+    const guarantorIdNumber = sanitizeText(body.guarantorIdNumber, 60).toUpperCase();
+    const declarationAccepted = body.declarationAccepted === true;
+
+    if (fullName.length < 3) {
+      res.status(400).json({ error: 'Weka jina lako kamili (angalau herufi 3).' });
+      return;
+    }
+    if (phoneDigits.length < 9) {
+      res.status(400).json({ error: 'Weka namba sahihi ya simu ya mwombaji.' });
+      return;
+    }
+    if (regionDistrict.length < 2 || physicalAddress.length < 4) {
+      res.status(400).json({
+        error: 'Weka Mkoa/Wilaya na anwani ya makazi unapoishi kwa uwazi.',
+      });
+      return;
+    }
+    if (positionApplied.length < 2) {
+      res.status(400).json({ error: 'Chagua au andika nafasi ya kazi unayoomba.' });
+      return;
+    }
+    if (skillsSummary.length < 4) {
+      res.status(400).json({ error: 'Eleza ujuzi wako au kazi unazoweza kufanya.' });
+      return;
+    }
+    if (!idType || idNumber.length < 5) {
+      res.status(400).json({
+        error: 'Chagua aina ya kitambulisho (NIDA/Mpiga Kura/Leseni/Pasipoti) na uweke namba yake sahihi.',
+      });
+      return;
+    }
+    if (guarantorName.length < 3 || guarantorPhoneDigits.length < 9) {
+      res.status(400).json({
+        error: 'Taarifa za Mdhamini ni lazima: weka jina kamili na namba ya simu ya mdhamini.',
+      });
+      return;
+    }
+    if (guarantorRelationship.length < 2 || guarantorAddress.length < 3) {
+      res.status(400).json({
+        error: 'Weka uhusiano wako na mdhamini pamoja na anwani ya makazi ya mdhamini.',
+      });
+      return;
+    }
+    if (!declarationAccepted) {
+      res.status(400).json({
+        error: 'Thibitisha kuwa taarifa ulizojaza ni sahihi kabla ya kutuma maombi.',
+      });
+      return;
+    }
+
+    let applicantPhotoDataUrl = '';
+    let idPhotoDataUrl = '';
+    try {
+      applicantPhotoDataUrl = sanitizeApplicantImageDataUrl(
+        body.applicantPhotoDataUrl,
+        'picha yako (Passport / Uso)'
+      );
+      idPhotoDataUrl = sanitizeApplicantImageDataUrl(
+        body.idPhotoDataUrl,
+        'picha ya kitambulisho chako'
+      );
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Picha hazikukubalika.',
+      });
+      return;
+    }
+
+    // Short duplicate submission protection (same phone + position within 2 minutes)
+    const nowMs = Date.now();
+    const recentDup = listJobApplications().find((item) => {
+      const createdMs = new Date(item.createdAt).getTime();
+      return (
+        Number.isFinite(createdMs) &&
+        nowMs - createdMs < 2 * 60_000 &&
+        normalizePhoneDigits(item.phone).slice(-9) === phoneDigits.slice(-9) &&
+        item.positionApplied.toLowerCase() === positionApplied.toLowerCase()
+      );
+    });
+    if (recentDup) {
+      res.status(409).json({
+        error: `Maombi yako (${recentDup.referenceCode}) tayari yamepokelewa hivi punde. Tunza namba yako ya kumbukumbu.`,
+        referenceCode: recentDup.referenceCode,
+      });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    let referenceCode = generateApplicationReference();
+    while (getJobApplicationByReference(referenceCode)) {
+      referenceCode = generateApplicationReference();
+    }
+
+    const record: JobApplicationRecord = {
+      id: `jobapp-${crypto.randomUUID().slice(0, 12)}`,
+      referenceCode,
+      fullName,
+      phone,
+      email,
+      gender,
+      dateOfBirth,
+      regionDistrict,
+      wardStreet,
+      physicalAddress,
+      positionApplied,
+      preferredLocation,
+      educationLevel,
+      skillsSummary,
+      experienceSummary,
+      motivationNote,
+      idType,
+      idNumber,
+      applicantPhotoDataUrl,
+      idPhotoDataUrl,
+      guarantorName,
+      guarantorPhone,
+      guarantorRelationship,
+      guarantorOccupation,
+      guarantorAddress,
+      guarantorIdType,
+      guarantorIdNumber,
+      declarationAccepted: true,
+      status: 'PENDING',
+      interviewDate: '',
+      interviewTime: '',
+      interviewVenue: '',
+      ownerNotes: '',
+      rejectionReason: '',
+      linkedContractId: null,
+      reviewedBy: null,
+      reviewedAt: null,
+      submittedIp: ip,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const saved = upsertJobApplication(record);
+    res.status(201).json({
+      ok: true,
+      referenceCode: saved.referenceCode,
+      fullName: saved.fullName,
+      positionApplied: saved.positionApplied,
+      preferredLocation: saved.preferredLocation,
+      status: saved.status,
+      createdAt: saved.createdAt,
+    });
+  });
+
+  // 0B. Public Application Status Tracker (requires BOTH referenceCode and last 9 digits of phone)
+  app.get('/api/public/job-applications/status', (req, res) => {
+    const ip = resolveClientIp(req);
+    if (!checkJobAppRateLimit(`job-status:${ip}`, 25, 15 * 60_000)) {
+      res.status(429).json({
+        error: 'Majaribio mengi sana. Subiri kidogo kabla ya kuangalia tena.',
+      });
+      return;
+    }
+
+    const ref = sanitizeText(req.query.ref, 40).toUpperCase();
+    const phoneDigits = normalizePhoneDigits(asStr(req.query.phone));
+    if (!ref || phoneDigits.length < 9) {
+      res.status(400).json({
+        error: 'Weka namba ya maombi (AVL-AJIRA-...) na namba yako ya simu.',
+      });
+      return;
+    }
+
+    const found = getJobApplicationByReference(ref);
+    if (!found || normalizePhoneDigits(found.phone).slice(-9) !== phoneDigits.slice(-9)) {
+      res.status(404).json({
+        error: 'Maombi hayakupatikana kwa namba hizo. Hakikisha namba ya maombi na simu ni sahihi.',
+      });
+      return;
+    }
+
+    // Never expose ID numbers, photos, addresses, or guarantor PII on public status check
+    res.json({
+      ok: true,
+      referenceCode: found.referenceCode,
+      fullName: found.fullName,
+      positionApplied: found.positionApplied,
+      preferredLocation: found.preferredLocation,
+      status: found.status,
+      interviewDate: found.status === 'INTERVIEW_CALLED' ? found.interviewDate : '',
+      interviewTime: found.status === 'INTERVIEW_CALLED' ? found.interviewTime : '',
+      interviewVenue: found.status === 'INTERVIEW_CALLED' ? found.interviewVenue : '',
+      rejectionReason: found.status === 'REJECTED' ? found.rejectionReason : '',
+      createdAt: found.createdAt,
+      updatedAt: found.updatedAt,
+    });
+  });
+
+  // 1. Get full Owner contracts state (Master Template, All Contracts, Loss Incidents, Job Applications)
   app.get('/api/owner/contracts/state', requireAuth, (req: AuthedRequest, res) => {
     const user = requireOwner(req, res);
     if (!user) return;
@@ -164,7 +481,108 @@ export function registerEmploymentContractsRoutes(
       template: getEmploymentContractTemplate(),
       contracts: listEmploymentContracts(),
       incidents: listContractLossIncidents(),
+      applications: listJobApplications(),
     });
+  });
+
+  // 1B. List Job Applications (Owner only)
+  app.get('/api/owner/contracts/applications', requireAuth, (req: AuthedRequest, res) => {
+    const user = requireOwner(req, res);
+    if (!user) return;
+    res.json({
+      ok: true,
+      applications: listJobApplications(),
+    });
+  });
+
+  // 1C. Review / Decide on a Job Application (Shortlist, Call for Interview, Hire, Reject)
+  app.patch('/api/owner/contracts/applications/:id', requireAuth, (req: AuthedRequest, res) => {
+    const user = requireOwner(req, res);
+    if (!user) return;
+
+    const appId = asStr(req.params.id).trim();
+    const existing = getJobApplicationById(appId);
+    if (!existing) {
+      res.status(404).json({ error: 'Ombi la kazi halikupatikana.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const nextStatus = sanitizeJobAppStatus(body.status) || existing.status;
+    const nowIso = new Date().toISOString();
+
+    const updated: JobApplicationRecord = {
+      ...existing,
+      status: nextStatus,
+      interviewDate:
+        body.interviewDate !== undefined
+          ? sanitizeText(body.interviewDate, 32)
+          : existing.interviewDate,
+      interviewTime:
+        body.interviewTime !== undefined
+          ? sanitizeText(body.interviewTime, 32)
+          : existing.interviewTime,
+      interviewVenue:
+        body.interviewVenue !== undefined
+          ? sanitizeText(body.interviewVenue, 180)
+          : existing.interviewVenue,
+      ownerNotes:
+        body.ownerNotes !== undefined
+          ? sanitizeText(body.ownerNotes, 800)
+          : existing.ownerNotes,
+      rejectionReason:
+        body.rejectionReason !== undefined
+          ? sanitizeText(body.rejectionReason, 500)
+          : existing.rejectionReason,
+      linkedContractId:
+        body.linkedContractId !== undefined
+          ? sanitizeText(body.linkedContractId, 80) || null
+          : existing.linkedContractId,
+      reviewedBy: user.name,
+      reviewedAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const saved = upsertJobApplication(updated);
+    appendMoneyAuditDirect({
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      branchId: 'ALL',
+      deviceId: req.authDeviceId || user.deviceId,
+      action: 'SETTINGS_UPDATED',
+      summary: `Job application ${saved.referenceCode} (${saved.fullName}) updated to ${saved.status}`,
+      severity: 'INFO',
+    });
+
+    res.json({ ok: true, application: saved });
+  });
+
+  // 1D. Delete Job Application (Owner only)
+  app.delete('/api/owner/contracts/applications/:id', requireAuth, (req: AuthedRequest, res) => {
+    const user = requireOwner(req, res);
+    if (!user) return;
+    const appId = asStr(req.params.id).trim();
+    const existing = getJobApplicationById(appId);
+    const deleted = deleteJobApplication(appId);
+    if (!deleted) {
+      res.status(404).json({ error: 'Ombi la kazi halikupatikana.' });
+      return;
+    }
+    appendMoneyAuditDirect({
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      branchId: 'ALL',
+      deviceId: req.authDeviceId || user.deviceId,
+      action: 'SETTINGS_UPDATED',
+      summary: `Owner deleted job application ${existing?.referenceCode || appId}`,
+      severity: 'INFO',
+    });
+    res.json({ ok: true, deletedId: appId });
   });
 
   // 2. Update or Reset Master Universal Contract Template
