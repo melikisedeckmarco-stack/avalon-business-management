@@ -314,14 +314,111 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [internalPlaybookOpen, setInternalPlaybookOpen] = useState(false);
   const [sealModalOpen, setSealModalOpen] = useState(false);
   const topRibbonRef = useRef<HTMLDivElement | null>(null);
+  const ribbonDragRef = useRef<{
+    active: boolean;
+    startX: number;
+    startScrollLeft: number;
+    moved: boolean;
+  }>({ active: false, startX: 0, startScrollLeft: 0, moved: false });
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+
+  const syncRibbonScrollState = () => {
+    const el = topRibbonRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 2);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 2);
+  };
+
   const scrollTopRibbon = (direction: 'left' | 'right') => {
     const el = topRibbonRef.current;
     if (!el) return;
     el.scrollBy({
-      left: direction === 'left' ? -220 : 220,
+      left: direction === 'left' ? -240 : 240,
       behavior: 'smooth',
     });
   };
+
+  useEffect(() => {
+    const el = topRibbonRef.current;
+    if (!el) return;
+    syncRibbonScrollState();
+
+    const onScroll = () => syncRibbonScrollState();
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 2) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && !e.ctrlKey) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+      }
+    };
+    const onResize = () => syncRibbonScrollState();
+
+    el.addEventListener('scroll', onScroll, { passive: true });
+    el.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('resize', onResize);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(syncRibbonScrollState);
+      observer.observe(el);
+    }
+
+    return () => {
+      el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('wheel', onWheel);
+      window.removeEventListener('resize', onResize);
+      observer?.disconnect();
+    };
+  }, [activeModule, activeRoute, activeBizRoute, user.role, isOffline, pendingSyncCount]);
+
+  const handleRibbonMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target && target.closest('select, option, input')) return;
+    const el = topRibbonRef.current;
+    if (!el) return;
+    ribbonDragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startScrollLeft: el.scrollLeft,
+      moved: false,
+    };
+  };
+
+  const handleRibbonMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const drag = ribbonDragRef.current;
+    const el = topRibbonRef.current;
+    if (!drag.active || !el) return;
+    const dx = e.clientX - drag.startX;
+    if (Math.abs(dx) > 6) {
+      drag.moved = true;
+    }
+    if (drag.moved) {
+      el.scrollLeft = drag.startScrollLeft - dx;
+    }
+  };
+
+  const handleRibbonMouseUpOrLeave = () => {
+    const drag = ribbonDragRef.current;
+    if (!drag.active) return;
+    drag.active = false;
+    if (drag.moved) {
+      // Clear moved flag right after click capture runs
+      window.setTimeout(() => {
+        ribbonDragRef.current.moved = false;
+      }, 0);
+    }
+  };
+
+  const handleRibbonClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (ribbonDragRef.current.moved) {
+      e.preventDefault();
+      e.stopPropagation();
+      ribbonDragRef.current.moved = false;
+    }
+  };
+
   const showAvalonQrModal = qrModalOpen ?? internalQrOpen;
   const openAvalonQrModal = () => {
     if (onOpenQrModal) onOpenQrModal();
@@ -1076,20 +1173,30 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
 
           {/* Row 2: Horizontally Scrollable Controls & Quick Actions Ribbon (Left <-> Right) */}
-          <div className="border-t border-slate-100 bg-slate-50/90 px-1.5 sm:px-3 lg:px-4 min-h-[46px] flex items-center gap-1">
+          <div className="border-t border-slate-100 bg-slate-50/95 px-1 sm:px-2.5 lg:px-4 pt-1 pb-1.5 flex items-center gap-1">
             <button
               type="button"
               onClick={() => scrollTopRibbon('left')}
+              disabled={!canScrollLeft}
               aria-label={t('Sogeza kushoto', 'Scroll left')}
               title={t('Sogeza kushoto', 'Scroll left')}
-              className="hidden sm:flex w-7 h-7 rounded-md items-center justify-center text-slate-500 hover:text-royal-950 hover:bg-slate-200/70 transition-colors cursor-pointer shrink-0"
+              className={`flex w-8 h-8 rounded-lg items-center justify-center border transition-colors shrink-0 ${
+                canScrollLeft
+                  ? 'border-slate-300 bg-white text-royal-950 hover:bg-amber-50 hover:border-amber-300 cursor-pointer shadow-xs'
+                  : 'border-transparent bg-transparent text-slate-300 cursor-default'
+              }`}
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
 
             <div
               ref={topRibbonRef}
-              className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar scroll-smooth py-1 px-0.5"
+              onMouseDown={handleRibbonMouseDown}
+              onMouseMove={handleRibbonMouseMove}
+              onMouseUp={handleRibbonMouseUpOrLeave}
+              onMouseLeave={handleRibbonMouseUpOrLeave}
+              onClickCapture={handleRibbonClickCapture}
+              className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto ribbon-scrollbar touch-pan-x py-1 px-0.5 select-none"
             >
               {activeModule === 'MONEY_SERVICES' && canSelectAllMoneyBranches && (
                 <select
@@ -1251,9 +1358,14 @@ export const AppShell: React.FC<AppShellProps> = ({
             <button
               type="button"
               onClick={() => scrollTopRibbon('right')}
+              disabled={!canScrollRight}
               aria-label={t('Sogeza kulia', 'Scroll right')}
               title={t('Sogeza kulia', 'Scroll right')}
-              className="hidden sm:flex w-7 h-7 rounded-md items-center justify-center text-slate-500 hover:text-royal-950 hover:bg-slate-200/70 transition-colors cursor-pointer shrink-0"
+              className={`flex w-8 h-8 rounded-lg items-center justify-center border transition-colors shrink-0 ${
+                canScrollRight
+                  ? 'border-slate-300 bg-white text-royal-950 hover:bg-amber-50 hover:border-amber-300 cursor-pointer shadow-xs'
+                  : 'border-transparent bg-transparent text-slate-300 cursor-default'
+              }`}
             >
               <ChevronRight className="w-4 h-4" />
             </button>
