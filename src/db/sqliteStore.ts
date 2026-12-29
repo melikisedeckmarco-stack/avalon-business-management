@@ -2654,6 +2654,39 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied037 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('037_avalon_pay_customer_sessions');
+  if (!applied037) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS avalon_pay_sessions (
+          token_hash TEXT PRIMARY KEY,
+          account_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_avalon_pay_sessions_account
+          ON avalon_pay_sessions(account_id);
+        CREATE TABLE IF NOT EXISTS avalon_pay_login_guards (
+          account_id TEXT PRIMARY KEY,
+          failed_attempts INTEGER NOT NULL DEFAULT 0,
+          locked_until TEXT,
+          last_login_at TEXT
+        );
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('037_avalon_pay_customer_sessions', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -15571,8 +15604,248 @@ export function updateAvalonPayAccountStatus(
   return findAvalonPayAccountById(id);
 }
 
+function mapAvalonPayPublicRow(
+  r: Record<string, unknown>
+): AvalonPayPublicAccountRecord {
+  return {
+    id: String(r.id),
+    accountNo: String(r.account_no),
+    fullName: String(r.full_name),
+    phone: String(r.phone),
+    nidaNumber: String(r.nida_number || ''),
+    balanceTzs: Number(r.balance_tzs || 0),
+    status:
+      r.status === 'ACTIVE' || r.status === 'FROZEN' ? r.status : 'TRIAL',
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+function hashAvalonPaySessionToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+function verifyScryptPin(pin: string, salt: string, storedHex: string): boolean {
+  const derived = crypto.scryptSync(pin, salt, 32);
+  const stored = Buffer.from(storedHex, 'hex');
+  if (derived.length !== stored.length) return false;
+  return crypto.timingSafeEqual(derived, stored);
+}
+
+function findAvalonPayAuthRowByIdentifier(
+  rawIdentifier: string
+): Record<string, unknown> | undefined {
+  const db = ensureDb();
+  const trimmed = rawIdentifier.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.toUpperCase().startsWith('AV-W-')) {
+    return db
+      .prepare(
+        `SELECT id, account_no, full_name, phone, nida_number, pin_salt, pin_hash, balance_tzs, status, created_at, updated_at
+         FROM avalon_pay_accounts WHERE UPPER(account_no) = UPPER(?) LIMIT 1`
+      )
+      .get(trimmed) as Record<string, unknown> | undefined;
+  }
+  const normalizedPhone = trimmed.replace(/[^\d+]/g, '');
+  const exact = db
+    .prepare(
+      `SELECT id, account_no, full_name, phone, nida_number, pin_salt, pin_hash, balance_tzs, status, created_at, updated_at
+       FROM avalon_pay_accounts WHERE phone = ? LIMIT 1`
+    )
+    .get(normalizedPhone) as Record<string, unknown> | undefined;
+  if (exact) return exact;
+  // Also match local vs +255 formats using the last 9 digits
+  const digits = normalizedPhone.replace(/\D/g, '');
+  if (digits.length >= 9) {
+    const tail = digits.slice(-9);
+    return db
+      .prepare(
+        `SELECT id, account_no, full_name, phone, nida_number, pin_salt, pin_hash, balance_tzs, status, created_at, updated_at
+         FROM avalon_pay_accounts WHERE REPLACE(REPLACE(phone, '+', ''), ' ', '') LIKE ? LIMIT 1`
+      )
+      .get(`%${tail}`) as Record<string, unknown> | undefined;
+  }
+  return undefined;
+}
+
+export function verifyAvalonPayCustomerLogin(
+  identifier: string,
+  pin: string
+):
+  | { ok: true; account: AvalonPayPublicAccountRecord; lastLoginAt: string | null }
+  | { ok: false; code: 'INVALID_CREDENTIALS' | 'LOCKED' | 'FROZEN'; lockedUntil?: string } {
+  const db = ensureDb();
+  const row = findAvalonPayAuthRowByIdentifier(identifier);
+  if (!row) return { ok: false, code: 'INVALID_CREDENTIALS' };
+
+  const id = String(row.id);
+  const now = Date.now();
+  const guard = db
+    .prepare(
+      `SELECT failed_attempts, locked_until, last_login_at
+       FROM avalon_pay_login_guards WHERE account_id = ? LIMIT 1`
+    )
+    .get(id) as
+    | { failed_attempts: number; locked_until: string | null; last_login_at: string | null }
+    | undefined;
+
+  if (guard?.locked_until) {
+    const lockMs = Date.parse(guard.locked_until);
+    if (Number.isFinite(lockMs) && lockMs > now) {
+      return { ok: false, code: 'LOCKED', lockedUntil: guard.locked_until };
+    }
+  }
+
+  const pinOk = verifyScryptPin(pin, String(row.pin_salt), String(row.pin_hash));
+  if (!pinOk) {
+    const nextAttempts =
+      guard?.locked_until && Date.parse(guard.locked_until) <= now
+        ? 1
+        : Number(guard?.failed_attempts || 0) + 1;
+    const lockUntil =
+      nextAttempts >= 5 ? new Date(now + 15 * 60_000).toISOString() : null;
+    db.prepare(
+      `INSERT INTO avalon_pay_login_guards (account_id, failed_attempts, locked_until, last_login_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(account_id) DO UPDATE SET
+         failed_attempts = excluded.failed_attempts,
+         locked_until = excluded.locked_until`
+    ).run(id, nextAttempts, lockUntil, guard?.last_login_at || null);
+    if (lockUntil) return { ok: false, code: 'LOCKED', lockedUntil: lockUntil };
+    return { ok: false, code: 'INVALID_CREDENTIALS' };
+  }
+
+  const account = mapAvalonPayPublicRow(row);
+  if (account.status === 'FROZEN') {
+    return { ok: false, code: 'FROZEN' };
+  }
+
+  const nowIso = new Date(now).toISOString();
+  db.prepare(
+    `INSERT INTO avalon_pay_login_guards (account_id, failed_attempts, locked_until, last_login_at)
+     VALUES (?, 0, NULL, ?)
+     ON CONFLICT(account_id) DO UPDATE SET
+       failed_attempts = 0,
+       locked_until = NULL,
+       last_login_at = excluded.last_login_at`
+  ).run(id, nowIso);
+
+  return { ok: true, account, lastLoginAt: nowIso };
+}
+
+export function createAvalonPaySession(accountId: string): {
+  token: string;
+  expiresAt: string;
+} {
+  const db = ensureDb();
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const expiresAt = new Date(now + 2 * 60 * 60_000).toISOString();
+  const token = `avps_${crypto.randomBytes(32).toString('base64url')}`;
+  const tokenHash = hashAvalonPaySessionToken(token);
+  db.prepare(`DELETE FROM avalon_pay_sessions WHERE expires_at <= ?`).run(nowIso);
+  db.prepare(
+    `INSERT INTO avalon_pay_sessions (token_hash, account_id, created_at, expires_at)
+     VALUES (?, ?, ?, ?)`
+  ).run(tokenHash, accountId, nowIso, expiresAt);
+  return { token, expiresAt };
+}
+
+export function getAvalonPaySessionAccount(rawToken: string): {
+  account: AvalonPayPublicAccountRecord;
+  lastLoginAt: string | null;
+  expiresAt: string;
+} | null {
+  if (!rawToken) return null;
+  const db = ensureDb();
+  const tokenHash = hashAvalonPaySessionToken(rawToken);
+  const nowIso = new Date().toISOString();
+  const row = db
+    .prepare(
+      `SELECT a.id, a.account_no, a.full_name, a.phone, a.nida_number, a.balance_tzs, a.status,
+              a.created_at, a.updated_at, s.expires_at, g.last_login_at
+       FROM avalon_pay_sessions s
+       INNER JOIN avalon_pay_accounts a ON a.id = s.account_id
+       LEFT JOIN avalon_pay_login_guards g ON g.account_id = a.id
+       WHERE s.token_hash = ? AND s.expires_at > ?
+       LIMIT 1`
+    )
+    .get(tokenHash, nowIso) as Record<string, unknown> | undefined;
+  if (!row) return null;
+  return {
+    account: mapAvalonPayPublicRow(row),
+    lastLoginAt: row.last_login_at ? String(row.last_login_at) : null,
+    expiresAt: String(row.expires_at),
+  };
+}
+
+export function deleteAvalonPaySession(rawToken: string): void {
+  if (!rawToken) return;
+  const db = ensureDb();
+  db.prepare(`DELETE FROM avalon_pay_sessions WHERE token_hash = ?`).run(
+    hashAvalonPaySessionToken(rawToken)
+  );
+}
+
+export function deleteAllAvalonPaySessionsForAccount(
+  accountId: string,
+  exceptRawToken?: string
+): void {
+  const db = ensureDb();
+  if (exceptRawToken) {
+    db.prepare(
+      `DELETE FROM avalon_pay_sessions WHERE account_id = ? AND token_hash != ?`
+    ).run(accountId, hashAvalonPaySessionToken(exceptRawToken));
+  } else {
+    db.prepare(`DELETE FROM avalon_pay_sessions WHERE account_id = ?`).run(accountId);
+  }
+}
+
+export function updateAvalonPayAccountNida(
+  accountId: string,
+  nidaNumber: string
+): AvalonPayPublicAccountRecord | null {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  const res = db
+    .prepare(
+      `UPDATE avalon_pay_accounts SET nida_number = ?, updated_at = ? WHERE id = ?`
+    )
+    .run(nidaNumber, nowIso, accountId);
+  if (Number(res.changes || 0) === 0) return null;
+  return findAvalonPayAccountById(accountId);
+}
+
+export function verifyAndChangeAvalonPayAccountPin(
+  accountId: string,
+  currentPin: string,
+  newPin: string
+): { ok: true; account: AvalonPayPublicAccountRecord } | { ok: false; code: 'NOT_FOUND' | 'WRONG_PIN' } {
+  const db = ensureDb();
+  const row = db
+    .prepare(
+      `SELECT id, account_no, full_name, phone, nida_number, pin_salt, pin_hash, balance_tzs, status, created_at, updated_at
+       FROM avalon_pay_accounts WHERE id = ? LIMIT 1`
+    )
+    .get(accountId) as Record<string, unknown> | undefined;
+  if (!row) return { ok: false, code: 'NOT_FOUND' };
+  if (!verifyScryptPin(currentPin, String(row.pin_salt), String(row.pin_hash))) {
+    return { ok: false, code: 'WRONG_PIN' };
+  }
+  const newSalt = crypto.randomBytes(16).toString('hex');
+  const newHash = crypto.scryptSync(newPin, newSalt, 32).toString('hex');
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `UPDATE avalon_pay_accounts SET pin_salt = ?, pin_hash = ?, updated_at = ? WHERE id = ?`
+  ).run(newSalt, newHash, nowIso, accountId);
+  const updated = findAvalonPayAccountById(accountId)!;
+  return { ok: true, account: updated };
+}
+
 export function deleteAvalonPayAccount(id: string): boolean {
   const db = ensureDb();
+  db.prepare(`DELETE FROM avalon_pay_sessions WHERE account_id = ?`).run(id);
+  db.prepare(`DELETE FROM avalon_pay_login_guards WHERE account_id = ?`).run(id);
   const res = db.prepare(`DELETE FROM avalon_pay_accounts WHERE id = ?`).run(id);
   return Number(res.changes || 0) > 0;
 }

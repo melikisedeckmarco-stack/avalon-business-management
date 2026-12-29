@@ -39,7 +39,10 @@ import { AvalonOfficialSeal } from './AvalonOfficialSeal';
 import { PublicSearchModal } from './PublicSearchModal';
 import { AvalonBusinessPlaybookModal } from './AvalonBusinessPlaybookModal';
 import { PublicJobApplicationModal } from './PublicJobApplicationModal';
-import { PublicAvalonPayPreviewModal } from './PublicAvalonPayPreviewModal';
+import {
+  PublicAvalonPayPreviewModal,
+  type AvalonPayPublicModalTab,
+} from './PublicAvalonPayPreviewModal';
 import { downloadAvalonPlaybookPdf } from '../utils/avalonPlaybookPdf';
 import { loadRecentCustomerOrders } from '../utils/customerOrdersStorage';
 import { signInWithFingerprintPasskey } from '../utils/webauthnClient';
@@ -112,11 +115,10 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
     const params = new URLSearchParams(window.location.search);
     return params.get('avalon_pay') === '1' || params.get('open') === 'avalon-pay';
   });
-  const [avalonPayInitialTab, setAvalonPayInitialTab] = useState<'PREVIEW' | 'OPEN_ACCOUNT'>(
-    'OPEN_ACCOUNT'
-  );
+  const [avalonPayInitialTab, setAvalonPayInitialTab] =
+    useState<AvalonPayPublicModalTab>('OPEN_ACCOUNT');
 
-  const openAvalonPayModal = (tab: 'PREVIEW' | 'OPEN_ACCOUNT') => {
+  const openAvalonPayModal = (tab: AvalonPayPublicModalTab) => {
     setAvalonPayInitialTab(tab);
     setShowAvalonPayPreviewModal(true);
   };
@@ -761,6 +763,14 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
               >
                 <UserPlus className="w-4 h-4 shrink-0" />
                 <span>{t('Fungua Akaunti (Majaribio)', 'Open Trial Account')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openAvalonPayModal('MY_ACCOUNT')}
+                className="min-h-[42px] px-4 rounded-xl border border-[#071942]/25 bg-amber-50 hover:bg-amber-100 text-[#071942] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+              >
+                <LogIn className="w-3.5 h-3.5 text-[#071942] shrink-0" />
+                <span>{t('Ingia Akaunti / Angalia Salio', 'Log In / Check Balance')}</span>
               </button>
               <button
                 type="button"

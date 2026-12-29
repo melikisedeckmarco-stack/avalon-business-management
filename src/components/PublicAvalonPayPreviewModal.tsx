@@ -1,14 +1,22 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
   Calculator,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
+  Eye,
+  EyeOff,
+  KeyRound,
   Loader2,
+  LogIn,
+  LogOut,
   ShieldCheck,
+  User,
   UserPlus,
   Wallet,
   X,
@@ -16,11 +24,14 @@ import {
 import { useLanguage } from '../i18n.tsx';
 import { formatTzs } from '../utils/formatters.ts';
 import { calculateAvalonPayFee } from './AvalonPayBlueprintView.tsx';
+import { QrCodeBox } from './QrCodeBox.tsx';
+
+export type AvalonPayPublicModalTab = 'PREVIEW' | 'OPEN_ACCOUNT' | 'MY_ACCOUNT';
 
 interface PublicAvalonPayPreviewModalProps {
   isOpen: boolean;
   onClose: () => void;
-  initialTab?: 'PREVIEW' | 'OPEN_ACCOUNT';
+  initialTab?: AvalonPayPublicModalTab;
 }
 
 interface AvalonPayPublicStatus {
@@ -31,13 +42,26 @@ interface AvalonPayPublicStatus {
   accountCount: number;
 }
 
+interface CustomerWalletProfile {
+  accountNo: string;
+  fullName: string;
+  phone: string;
+  nidaNumber: string;
+  balanceTzs: number;
+  status: 'TRIAL' | 'ACTIVE' | 'FROZEN';
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+const CUSTOMER_TOKEN_STORAGE_KEY = 'avalon_pay_customer_token_v1';
+
 export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalProps> = ({
   isOpen,
   onClose,
   initialTab = 'OPEN_ACCOUNT',
 }) => {
   const { t, lang } = useLanguage();
-  const [innerTab, setInnerTab] = useState<'PREVIEW' | 'OPEN_ACCOUNT'>(initialTab);
+  const [innerTab, setInnerTab] = useState<AvalonPayPublicModalTab>(initialTab);
   const [liveStatus, setLiveStatus] = useState<AvalonPayPublicStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(false);
 
@@ -45,7 +69,7 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
   const [sampleAmount, setSampleAmount] = useState(10_000);
   const [feeMode, setFeeMode] = useState<'SENDER_PAYS' | 'DEDUCT_FROM_AMOUNT'>('SENDER_PAYS');
 
-  // Action feedback (from server 403/503 gate)
+  // Action feedback (from server 403/503 gate or wallet updates)
   const [actionBusy, setActionBusy] = useState(false);
   const [actionNotice, setActionNotice] = useState<{
     type: 'ok' | 'blocked' | 'err';
@@ -66,6 +90,75 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
     message: string;
   } | null>(null);
 
+  // Customer Login & Wallet Dashboard state
+  const [customerToken, setCustomerToken] = useState<string>(() => {
+    try {
+      return typeof window !== 'undefined'
+        ? sessionStorage.getItem(CUSTOMER_TOKEN_STORAGE_KEY) || ''
+        : '';
+    } catch {
+      return '';
+    }
+  });
+  const [walletProfile, setWalletProfile] = useState<CustomerWalletProfile | null>(null);
+  const [walletLoading, setWalletLoading] = useState(false);
+  const [loginIdentifier, setLoginIdentifier] = useState('');
+  const [loginPin, setLoginPin] = useState('');
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [showBalance, setShowBalance] = useState(true);
+  const [copiedField, setCopiedField] = useState<'acc' | 'phone' | null>(null);
+
+  // Profile NIDA editor
+  const [nidaEditValue, setNidaEditValue] = useState('');
+  const [savingNida, setSavingNida] = useState(false);
+
+  // Change PIN form
+  const [showPinForm, setShowPinForm] = useState(false);
+  const [currentPinInput, setCurrentPinInput] = useState('');
+  const [newPinInput, setNewPinInput] = useState('');
+  const [confirmNewPinInput, setConfirmNewPinInput] = useState('');
+  const [changingPin, setChangingPin] = useState(false);
+
+  const persistCustomerToken = useCallback((token: string) => {
+    setCustomerToken(token);
+    try {
+      if (token) sessionStorage.setItem(CUSTOMER_TOKEN_STORAGE_KEY, token);
+      else sessionStorage.removeItem(CUSTOMER_TOKEN_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const loadCustomerProfile = useCallback(
+    async (tokenToUse: string) => {
+      if (!tokenToUse) {
+        setWalletProfile(null);
+        return;
+      }
+      setWalletLoading(true);
+      try {
+        const res = await fetch('/api/public/avalon-pay/me', {
+          headers: { Authorization: `Bearer ${tokenToUse}` },
+        });
+        if (!res.ok) {
+          persistCustomerToken('');
+          setWalletProfile(null);
+          return;
+        }
+        const data = (await res.json()) as { account?: CustomerWalletProfile };
+        if (data.account) {
+          setWalletProfile(data.account);
+          setNidaEditValue(data.account.nidaNumber || '');
+        }
+      } catch {
+        // Keep safe state on transient offline errors
+      } finally {
+        setWalletLoading(false);
+      }
+    },
+    [persistCustomerToken]
+  );
+
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
@@ -83,10 +176,13 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
       .finally(() => {
         if (active) setStatusLoading(false);
       });
+    if (customerToken) {
+      void loadCustomerProfile(customerToken);
+    }
     return () => {
       active = false;
     };
-  }, [isOpen, initialTab]);
+  }, [isOpen, initialTab, customerToken, loadCustomerProfile]);
 
   if (!isOpen) return null;
 
@@ -95,6 +191,14 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
   const senderDebit = feeMode === 'SENDER_PAYS' ? sampleAmount + feeMeta.fee : sampleAmount;
   const receiverGets =
     feeMode === 'SENDER_PAYS' ? sampleAmount : Math.max(0, sampleAmount - feeMeta.fee);
+
+  const copyText = (value: string, field: 'acc' | 'phone') => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(value).catch(() => {});
+    }
+    setCopiedField(field);
+    window.setTimeout(() => setCopiedField(null), 1800);
+  };
 
   const handleServerGatedAction = async (
     endpoint: 'deposit' | 'withdraw' | 'transfer'
@@ -167,6 +271,7 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
         status: data.account.status,
         message: data.message || '',
       });
+      setLoginIdentifier(data.account.accountNo);
       setFullName('');
       setPhone('');
       setNidaNumber('');
@@ -181,6 +286,153 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
       });
     } finally {
       setSubmittingAccount(false);
+    }
+  };
+
+  const handleCustomerLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionNotice(null);
+    setLoginBusy(true);
+    try {
+      const res = await fetch('/api/public/avalon-pay/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: loginIdentifier.trim(),
+          pin: loginPin.trim(),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        token?: string;
+        account?: CustomerWalletProfile;
+        error?: string;
+      };
+      if (!res.ok || !data.token || !data.account) {
+        setActionNotice({
+          type: 'err',
+          text: data.error || t('Imeshindwa kuingia. Hakiki taarifa zako.', 'Sign in failed.'),
+        });
+        return;
+      }
+      persistCustomerToken(data.token);
+      setWalletProfile(data.account);
+      setNidaEditValue(data.account.nidaNumber || '');
+      setLoginPin('');
+      setActionNotice({
+        type: 'ok',
+        text: t(
+          `Karibu, ${data.account.fullName}! Umeingia kwenye akaunti ${data.account.accountNo}.`,
+          `Welcome, ${data.account.fullName}! Signed into ${data.account.accountNo}.`
+        ),
+      });
+    } catch {
+      setActionNotice({
+        type: 'err',
+        text: t('Hitilafu ya mtandao. Jaribu tena.', 'Network error. Please retry.'),
+      });
+    } finally {
+      setLoginBusy(false);
+    }
+  };
+
+  const handleCustomerLogout = async () => {
+    const tok = customerToken;
+    persistCustomerToken('');
+    setWalletProfile(null);
+    setShowPinForm(false);
+    setActionNotice(null);
+    if (tok) {
+      await fetch('/api/public/avalon-pay/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tok}` },
+      }).catch(() => {});
+    }
+  };
+
+  const handleSaveNida = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customerToken) return;
+    setSavingNida(true);
+    setActionNotice(null);
+    try {
+      const res = await fetch('/api/public/avalon-pay/me', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${customerToken}`,
+        },
+        body: JSON.stringify({ nidaNumber: nidaEditValue.trim() }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        account?: CustomerWalletProfile;
+        error?: string;
+      };
+      if (!res.ok || !data.account) {
+        setActionNotice({
+          type: 'err',
+          text: data.error || t('Imeshindwa kuhifadhi NIDA.', 'Failed to update NIDA.'),
+        });
+        return;
+      }
+      setWalletProfile(data.account);
+      setActionNotice({
+        type: 'ok',
+        text: t('Namba ya NIDA imesasishwa kikamilifu.', 'NIDA number saved.'),
+      });
+    } catch {
+      setActionNotice({ type: 'err', text: t('Hitilafu ya mtandao.', 'Network error.') });
+    } finally {
+      setSavingNida(false);
+    }
+  };
+
+  const handleChangePin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customerToken) return;
+    if (newPinInput !== confirmNewPinInput) {
+      setActionNotice({
+        type: 'err',
+        text: t('PIN mpya na uthibitisho hazilingani.', 'New PIN and confirmation do not match.'),
+      });
+      return;
+    }
+    setChangingPin(true);
+    setActionNotice(null);
+    try {
+      const res = await fetch('/api/public/avalon-pay/change-pin', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${customerToken}`,
+        },
+        body: JSON.stringify({
+          currentPin: currentPinInput.trim(),
+          newPin: newPinInput.trim(),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok) {
+        setActionNotice({
+          type: 'err',
+          text: data.error || t('Imeshindwa kubadili PIN.', 'Failed to change PIN.'),
+        });
+        return;
+      }
+      setCurrentPinInput('');
+      setNewPinInput('');
+      setConfirmNewPinInput('');
+      setShowPinForm(false);
+      setActionNotice({
+        type: 'ok',
+        text: data.message || t('PIN yako imebadilishwa kikamilifu.', 'PIN updated.'),
+      });
+    } catch {
+      setActionNotice({ type: 'err', text: t('Hitilafu ya mtandao.', 'Network error.') });
+    } finally {
+      setChangingPin(false);
     }
   };
 
@@ -219,6 +471,7 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
           <button
             type="button"
             onClick={onClose}
+            aria-label={t('Funga', 'Close')}
             className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
@@ -226,21 +479,25 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
         </div>
 
         {/* Inner Tabs */}
-        <div className="px-5 bg-white border-b border-slate-200 flex items-center gap-1 shrink-0">
+        <div className="px-4 bg-white border-b border-slate-200 flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
           <button
             type="button"
             onClick={() => {
-              setInnerTab('PREVIEW');
+              setInnerTab('MY_ACCOUNT');
               setActionNotice(null);
             }}
-            className={`px-3.5 py-3 text-xs font-semibold border-b-2 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
-              innerTab === 'PREVIEW'
+            className={`px-3 py-3 text-xs font-semibold border-b-2 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+              innerTab === 'MY_ACCOUNT'
                 ? 'border-[#071942] text-[#071942]'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            <Calculator className="w-3.5 h-3.5" />
-            <span>{t('Bei & Huduma', 'Fees & Actions')}</span>
+            <User className="w-3.5 h-3.5" />
+            <span>
+              {walletProfile
+                ? t('Akaunti Yangu & Salio', 'My Wallet & Balance')
+                : t('Ingia (Angalia Salio)', 'Sign In (Balance)')}
+            </span>
           </button>
           <button
             type="button"
@@ -248,7 +505,7 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
               setInnerTab('OPEN_ACCOUNT');
               setActionNotice(null);
             }}
-            className={`px-3.5 py-3 text-xs font-semibold border-b-2 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`px-3 py-3 text-xs font-semibold border-b-2 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
               innerTab === 'OPEN_ACCOUNT'
                 ? 'border-[#071942] text-[#071942]'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -261,6 +518,21 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
                 : t('Fungua Akaunti (Majaribio)', 'Open Trial Account')}
             </span>
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setInnerTab('PREVIEW');
+              setActionNotice(null);
+            }}
+            className={`px-3 py-3 text-xs font-semibold border-b-2 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+              innerTab === 'PREVIEW'
+                ? 'border-[#071942] text-[#071942]'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Calculator className="w-3.5 h-3.5" />
+            <span>{t('Bei & Kikokotoo', 'Fees & Calculator')}</span>
+          </button>
         </div>
 
         {/* Scrollable Body */}
@@ -272,8 +544,8 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
               <div className="text-slate-800 leading-relaxed">
                 <strong>{t('Modi ya Majaribio:', 'Trial Mode:')}</strong>{' '}
                 {t(
-                  'Unaweza kufungua akaunti ya majaribio sasa ili uhifadhi nafasi yako. Kuweka pesa (Deposit), Kutuma na Kutoa pesa (Withdraw) bado zimefungwa kwa sababu Avalon Pay haijasajiliwa rasmi na Benki Kuu (BoT).',
-                  'You can open a trial account now. Deposit, Send, and Withdraw remain blocked by the server until BoT licensing is complete.'
+                  'Unaweza kufungua akaunti, kuingia na kuangalia salio au namba yako ya akaunti. Kuweka pesa (Deposit), Kutuma na Kutoa pesa (Withdraw) bado zimefungwa kwa sababu Avalon Pay haijasajiliwa rasmi na Benki Kuu (BoT).',
+                  'You can open an account, sign in, and view your balance and account number. Deposit, Send, and Withdraw remain blocked by the server until BoT licensing is complete.'
                 )}
               </div>
             </div>
@@ -301,7 +573,11 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
               }`}
             >
               <div className="flex items-start gap-2 leading-relaxed">
-                <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                {actionNotice.type === 'ok' ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                ) : (
+                  <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                )}
                 <span className="font-semibold">{actionNotice.text}</span>
               </div>
               <button
@@ -314,160 +590,349 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
             </div>
           )}
 
-          {/* TAB 1: PREVIEW + GATED ACTIONS */}
-          {innerTab === 'PREVIEW' && (
+          {/* TAB 1: CUSTOMER WALLET LOGIN & DASHBOARD */}
+          {innerTab === 'MY_ACCOUNT' && (
             <div className="space-y-4">
-              {/* Two Planned Ways */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-1.5">
-                  <div className="font-bold text-[#071942] inline-flex items-center gap-1.5">
-                    <ArrowLeftRight className="w-4 h-4 text-amber-600" />
-                    <span>{t('Bila Akaunti (PIN + NIDA)', 'Cash-to-Cash (PIN + ID)')}</span>
-                  </div>
-                  <p className="text-slate-600 leading-relaxed">
-                    {t(
-                      'Mtumaji anakwenda kwa wakala na cash, anapewa namba ya muamala + PIN ya siri. Mpokeaji anaenda kwa wakala mwingine na PIN + kitambulisho halisi.',
-                      'Sender pays cash at an agent and receives a Ref + secret PIN. Receiver collects cash with PIN + matching original ID.'
-                    )}
-                  </p>
+              {walletLoading && !walletProfile ? (
+                <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-500 flex flex-col items-center gap-2">
+                  <Loader2 className="w-6 h-6 animate-spin text-[#071942]" />
+                  <span>{t('Inapakia akaunti yako...', 'Loading your wallet...')}</span>
                 </div>
-                <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-1.5">
-                  <div className="font-bold text-[#071942] inline-flex items-center gap-1.5">
-                    <Wallet className="w-4 h-4 text-amber-600" />
-                    <span>{t('Akaunti ya Avalon (Wallet)', 'Avalon Customer Wallet')}</span>
-                  </div>
-                  <p className="text-slate-600 leading-relaxed">
-                    {t(
-                      'Fungua akaunti ya majaribio sasa; ikishasajiliwa utaweza ku-deposit bure, kutuma akaunti kwenda akaunti, na ku-withdraw cash kwa wakala.',
-                      'Open a trial wallet today; once licensed, deposit free, send wallet-to-wallet, and withdraw cash at any Avalon agent.'
-                    )}
-                  </p>
-                </div>
-              </div>
+              ) : walletProfile ? (
+                <>
+                  {/* Digital Wallet Card */}
+                  <div className="rounded-2xl bg-gradient-to-br from-[#071942] via-[#0d2b6b] to-[#051330] text-white p-5 border border-amber-400/40 shadow-lg space-y-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="font-mono text-[10px] tracking-widest text-amber-300 uppercase">
+                          {t('Kadi ya Akaunti · Avalon Pay', 'Avalon Pay Wallet Card')}
+                        </div>
+                        <div className="font-display font-bold text-base truncate">
+                          {walletProfile.fullName}
+                        </div>
+                        <div className="text-[11px] text-blue-100/85">
+                          {walletProfile.status === 'ACTIVE'
+                            ? t('Hali: Hai (ACTIVE)', 'Status: ACTIVE')
+                            : walletProfile.status === 'FROZEN'
+                              ? t('Hali: Imefungwa (FROZEN)', 'Status: FROZEN')
+                              : t('Hali: Majaribio (TRIAL)', 'Status: TRIAL')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleCustomerLogout()}
+                        className="px-3 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-600 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>{t('Toka', 'Sign Out')}</span>
+                      </button>
+                    </div>
 
-              {/* Fee Preview Calculator */}
-              <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-bold text-[#071942]">
-                    {t('Kikokotoo cha Ada (1,000 / 2,000 / 5,000)', 'Flat-Fee Calculator')}
-                  </span>
-                  <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                    {liveStatus?.accountCount || 0} {t('akaunti za majaribio', 'accounts')}
-                  </span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {/* Balance Row */}
+                    <div className="bg-white/10 border border-white/15 rounded-xl px-4 py-3 flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-[10px] text-blue-100/80 uppercase tracking-wide">
+                          {t('Salio Lako la Sasa', 'Current Balance')}
+                        </div>
+                        <div className="font-display font-extrabold text-2xl text-amber-300 tabular-nums mt-0.5">
+                          {showBalance ? formatTzs(walletProfile.balanceTzs) : 'TZS ••••••'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowBalance((v) => !v)}
+                        aria-label={showBalance ? 'Hide balance' : 'Show balance'}
+                        className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
+                      >
+                        {showBalance ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+
+                    {/* Account No. & Phone (Exact Identifiers for Agent Deposits) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
+                      <div className="bg-white/10 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-blue-200 text-[10px]">
+                            {t('Namba ya Akaunti (Kumpa Wakala)', 'Account No. (For Agent)')}
+                          </div>
+                          <div className="font-mono font-bold text-white text-xs tracking-wider truncate">
+                            {walletProfile.accountNo}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => copyText(walletProfile.accountNo, 'acc')}
+                          className="p-1.5 rounded bg-white/15 hover:bg-white/25 text-amber-300 cursor-pointer shrink-0"
+                          title={t('Nakili namba ya akaunti', 'Copy account number')}
+                        >
+                          {copiedField === 'acc' ? (
+                            <Check className="w-3.5 h-3.5" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+
+                      <div className="bg-white/10 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-blue-200 text-[10px]">
+                            {t('Simu Iliyosajiliwa (Mbadala)', 'Registered Phone')}
+                          </div>
+                          <div className="font-mono font-bold text-white text-xs truncate">
+                            {walletProfile.phone}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => copyText(walletProfile.phone, 'phone')}
+                          className="p-1.5 rounded bg-white/15 hover:bg-white/25 text-amber-300 cursor-pointer shrink-0"
+                          title={t('Nakili namba ya simu', 'Copy phone number')}
+                        >
+                          {copiedField === 'phone' ? (
+                            <Check className="w-3.5 h-3.5" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Deposit Guide + QR Code for Agent Counter */}
+                  <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-col sm:flex-row items-center gap-4">
+                    <QrCodeBox
+                      value={`AVALONPAY:${walletProfile.accountNo}:${walletProfile.phone}`}
+                      size={92}
+                      caption={walletProfile.accountNo}
+                    />
+                    <div className="space-y-1.5 text-slate-700 leading-relaxed flex-1">
+                      <div className="font-bold text-[#071942]">
+                        {t(
+                          'Jinsi ya Kuweka Pesa Kwa Wakala wa Avalon (Ikishafunguliwa)',
+                          'How to Deposit at an Avalon Agent (Once Licensed)'
+                        )}
+                      </div>
+                      <p>
+                        {t(
+                          `Ukienda kwa wakala wa Avalon kuweka pesa (Deposit), mpe namba yako ya akaunti (${walletProfile.accountNo}), namba ya simu (${walletProfile.phone}), au mwonyeshe QR hii. Pesa zitaingia moja kwa moja kwenye salio lako.`,
+                          `Give the Avalon agent your account number (${walletProfile.accountNo}), phone (${walletProfile.phone}), or let them scan this QR. Funds will credit directly to your wallet.`
+                        )}
+                      </p>
+                      <p className="text-[11px] text-amber-800 font-semibold">
+                        {t(
+                          'Kumbuka: Kwa sasa kuweka, kutuma na kutoa pesa vimefungwa na seva hadi usajili wa BoT utakapokamilika.',
+                          'Note: Deposit, Send, and Withdraw are locked on the server until BoT licensing completes.'
+                        )}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Server-Gated Financial Buttons */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => void handleServerGatedAction('deposit')}
+                      className="py-2.5 px-3 rounded-xl border border-emerald-200 bg-white hover:bg-emerald-50 text-emerald-800 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <ArrowDownLeft className="w-4 h-4 shrink-0" />
+                      <span>{t('Weka Pesa (Deposit)', 'Deposit')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => void handleServerGatedAction('transfer')}
+                      className="py-2.5 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-[#071942] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <ArrowLeftRight className="w-4 h-4 shrink-0" />
+                      <span>{t('Tuma Pesa (Send)', 'Send Money')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => void handleServerGatedAction('withdraw')}
+                      className="py-2.5 px-3 rounded-xl border border-blue-200 bg-white hover:bg-blue-50 text-blue-800 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <ArrowUpRight className="w-4 h-4 shrink-0" />
+                      <span>{t('Toa Pesa (Withdraw)', 'Withdraw')}</span>
+                    </button>
+                  </div>
+
+                  {/* Profile NIDA Update */}
+                  <form
+                    onSubmit={handleSaveNida}
+                    className="bg-white rounded-xl border border-slate-200 p-4 space-y-2.5"
+                  >
+                    <div className="font-bold text-[#071942]">
+                      {t('Taarifa za Utambulisho (NIDA)', 'Identity Details (NIDA)')}
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        value={nidaEditValue}
+                        onChange={(e) => setNidaEditValue(e.target.value)}
+                        placeholder="19950101-12345-00001-12"
+                        className="flex-1 px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingNida}
+                        className="px-4 py-2 rounded-lg bg-[#071942] hover:bg-[#0d2763] text-amber-300 font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      >
+                        {savingNida
+                          ? t('Inahifadhi...', 'Saving...')
+                          : t('Hifadhi NIDA', 'Save NIDA')}
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Change PIN */}
+                  <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-bold text-[#071942] inline-flex items-center gap-1.5">
+                        <KeyRound className="w-4 h-4 text-amber-600" />
+                        <span>{t('Usalama wa PIN', 'PIN Security')}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowPinForm((v) => !v)}
+                        className="text-[11px] font-semibold text-[#071942] underline cursor-pointer"
+                      >
+                        {showPinForm
+                          ? t('Funga', 'Close')
+                          : t('Badili PIN Yangu', 'Change PIN')}
+                      </button>
+                    </div>
+                    {showPinForm && (
+                      <form onSubmit={handleChangePin} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
+                        <input
+                          required
+                          type="password"
+                          inputMode="numeric"
+                          pattern="\d{4,6}"
+                          maxLength={6}
+                          value={currentPinInput}
+                          onChange={(e) =>
+                            setCurrentPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))
+                          }
+                          placeholder={t('PIN ya Sasa', 'Current PIN')}
+                          className="px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+                        />
+                        <input
+                          required
+                          type="password"
+                          inputMode="numeric"
+                          pattern="\d{4,6}"
+                          maxLength={6}
+                          value={newPinInput}
+                          onChange={(e) =>
+                            setNewPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))
+                          }
+                          placeholder={t('PIN Mpya (4–6)', 'New PIN (4–6)')}
+                          className="px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+                        />
+                        <input
+                          required
+                          type="password"
+                          inputMode="numeric"
+                          pattern="\d{4,6}"
+                          maxLength={6}
+                          value={confirmNewPinInput}
+                          onChange={(e) =>
+                            setConfirmNewPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))
+                          }
+                          placeholder={t('Rudia PIN Mpya', 'Confirm New PIN')}
+                          className="px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+                        />
+                        <button
+                          type="submit"
+                          disabled={changingPin}
+                          className="sm:col-span-3 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer disabled:opacity-60"
+                        >
+                          {changingPin
+                            ? t('Inabadilisha PIN...', 'Updating PIN...')
+                            : t('Thibitisha & Badili PIN', 'Update PIN')}
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <form
+                  onSubmit={handleCustomerLogin}
+                  className="bg-white rounded-xl border border-slate-200 p-5 space-y-3.5"
+                >
                   <div>
-                    <label className="text-[11px] font-semibold text-slate-600 block mb-1">
-                      {t('Kiasi Cha Mfano (TZS)', 'Sample Amount (TZS)')}
+                    <h3 className="font-display font-bold text-base text-[#071942]">
+                      {t('Ingia Kwenye Akaunti Yako ya Avalon Pay', 'Sign In to Your Avalon Pay Wallet')}
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {t(
+                        'Weka namba yako ya simu au namba ya akaunti (AV-W-...) na PIN ili kuona salio lako na namba ya kuweka pesa kwa wakala.',
+                        'Enter your phone number or account number (AV-W-...) and PIN to view your balance and agent deposit ID.'
+                      )}
+                    </p>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-700 block mb-1">
+                      {t('Namba ya Simu au Namba ya Akaunti *', 'Phone or Account Number *')}
                     </label>
                     <input
-                      type="number"
-                      min={1000}
-                      max={10000000}
-                      step={1000}
-                      value={sampleAmount}
-                      onChange={(e) =>
-                        setSampleAmount(
-                          Math.min(10_000_000, Math.max(0, Number(e.target.value) || 0))
-                        )
-                      }
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold text-[#071942] tabular-nums"
+                      required
+                      value={loginIdentifier}
+                      onChange={(e) => setLoginIdentifier(e.target.value)}
+                      placeholder="0712345678 / AV-W-2026-XXXX"
+                      className="w-full px-3 py-2.5 rounded-lg border border-slate-300 font-mono text-slate-900"
                     />
                   </div>
-                  <div className="flex flex-col justify-end">
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setFeeMode('SENDER_PAYS')}
-                        className={`px-2 py-2 rounded-lg border text-[11px] font-semibold cursor-pointer ${
-                          feeMode === 'SENDER_PAYS'
-                            ? 'bg-[#071942] text-amber-300 border-[#071942]'
-                            : 'bg-slate-50 text-slate-700 border-slate-200'
-                        }`}
-                      >
-                        {t('Mtumaji Alipe', 'Sender Pays')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setFeeMode('DEDUCT_FROM_AMOUNT')}
-                        className={`px-2 py-2 rounded-lg border text-[11px] font-semibold cursor-pointer ${
-                          feeMode === 'DEDUCT_FROM_AMOUNT'
-                            ? 'bg-[#071942] text-amber-300 border-[#071942]'
-                            : 'bg-slate-50 text-slate-700 border-slate-200'
-                        }`}
-                      >
-                        {t('Kata Kwenye Kiasi', 'Deduct Fee')}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-                <div className="rounded-lg bg-slate-50 border border-slate-200 px-3.5 py-2.5 grid grid-cols-3 gap-2 text-center">
                   <div>
-                    <div className="text-[10px] text-slate-500">{t('Mtumaji Anakatwa', 'Sender Debit')}</div>
-                    <div className="font-mono font-bold text-slate-900 tabular-nums">
-                      {formatTzs(senderDebit)}
-                    </div>
+                    <label className="text-[11px] font-semibold text-slate-700 block mb-1">
+                      {t('PIN Yako ya Siri (Tarakimu 4–6) *', 'Secret PIN (4–6 digits) *')}
+                    </label>
+                    <input
+                      required
+                      type="password"
+                      inputMode="numeric"
+                      pattern="\d{4,6}"
+                      maxLength={6}
+                      value={loginPin}
+                      onChange={(e) =>
+                        setLoginPin(e.target.value.replace(/\D/g, '').slice(0, 6))
+                      }
+                      placeholder="••••"
+                      className="w-full px-3 py-2.5 rounded-lg border border-slate-300 font-mono tracking-widest text-slate-900"
+                    />
                   </div>
-                  <div>
-                    <div className="text-[10px] text-slate-500">{t('Ada', 'Fee')}</div>
-                    <div className="font-mono font-bold text-amber-700 tabular-nums">
-                      {formatTzs(feeMeta.fee)}
-                    </div>
+                  <button
+                    type="submit"
+                    disabled={loginBusy}
+                    className="w-full py-3 rounded-xl bg-[#071942] hover:bg-[#0d2763] disabled:opacity-60 text-amber-300 font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {loginBusy ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <LogIn className="w-4 h-4" />
+                    )}
+                    <span>{t('Ingia & Angalia Salio', 'Sign In & View Balance')}</span>
+                  </button>
+                  <div className="text-center pt-1 text-[11px] text-slate-500">
+                    {t('Huna akaunti bado?', 'Need an account?')}{' '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInnerTab('OPEN_ACCOUNT');
+                        setActionNotice(null);
+                      }}
+                      className="font-bold text-[#071942] underline cursor-pointer"
+                    >
+                      {t('Fungua Akaunti (Majaribio)', 'Open Trial Account')}
+                    </button>
                   </div>
-                  <div>
-                    <div className="text-[10px] text-slate-500">{t('Mpokeaji Anapata', 'Receiver Gets')}</div>
-                    <div className="font-mono font-bold text-emerald-700 tabular-nums">
-                      {formatTzs(receiverGets)}
-                    </div>
-                  </div>
-                </div>
-                <div className="text-[10px] text-slate-500">
-                  {lang === 'sw' ? feeMeta.tierSw : feeMeta.tierEn}
-                </div>
-              </div>
-
-              {/* Action Buttons (Server-Gated Deposit / Send / Withdraw) */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <button
-                  type="button"
-                  disabled={actionBusy}
-                  onClick={() => void handleServerGatedAction('deposit')}
-                  className="py-2.5 px-3 rounded-xl border border-emerald-200 bg-white hover:bg-emerald-50 text-emerald-800 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  <ArrowDownLeft className="w-4 h-4 shrink-0" />
-                  <span>{t('Weka Pesa (Deposit)', 'Deposit')}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={actionBusy}
-                  onClick={() => void handleServerGatedAction('transfer')}
-                  className="py-2.5 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-[#071942] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  <ArrowLeftRight className="w-4 h-4 shrink-0" />
-                  <span>{t('Tuma Pesa (Send)', 'Send Money')}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={actionBusy}
-                  onClick={() => void handleServerGatedAction('withdraw')}
-                  className="py-2.5 px-3 rounded-xl border border-blue-200 bg-white hover:bg-blue-50 text-blue-800 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  <ArrowUpRight className="w-4 h-4 shrink-0" />
-                  <span>{t('Toa Pesa (Withdraw)', 'Withdraw')}</span>
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => setInnerTab('OPEN_ACCOUNT')}
-                className="w-full py-3 rounded-xl bg-[#071942] hover:bg-[#0d2763] text-amber-300 font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <UserPlus className="w-4 h-4 shrink-0" />
-                <span>
-                  {isRegistered
-                    ? t('Fungua Akaunti Yako Sasa', 'Open Your Account Now')
-                    : t('Fungua Akaunti ya Majaribio Sasa', 'Open Trial Account Now')}
-                </span>
-              </button>
+                </form>
+              )}
             </div>
           )}
 
@@ -480,8 +945,30 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
                   <h3 className="font-display font-bold text-lg text-[#071942]">
                     {t('Akaunti Imefunguliwa!', 'Account Created!')}
                   </h3>
-                  <div className="font-mono font-bold text-xl text-[#071942] tracking-wider tabular-nums">
-                    {createdAccount.accountNo}
+                  <div className="space-y-1">
+                    <div className="text-[11px] text-slate-500">
+                      {t(
+                        'Hifadhi namba hii — ndiyo ya kumpa wakala wa Avalon:',
+                        'Save this number — give it to an Avalon agent:'
+                      )}
+                    </div>
+                    <div className="inline-flex items-center gap-2">
+                      <span className="font-mono font-bold text-xl text-[#071942] tracking-wider tabular-nums">
+                        {createdAccount.accountNo}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => copyText(createdAccount.accountNo, 'acc')}
+                        className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-[#071942] cursor-pointer"
+                        title={t('Nakili', 'Copy')}
+                      >
+                        {copiedField === 'acc' ? (
+                          <Check className="w-4 h-4 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
                   </div>
                   <div className="text-slate-700 font-semibold">{createdAccount.fullName}</div>
                   <p className="text-slate-600 leading-relaxed max-w-md mx-auto">
@@ -491,12 +978,14 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
                     <button
                       type="button"
                       onClick={() => {
+                        setLoginIdentifier(createdAccount.accountNo);
                         setCreatedAccount(null);
-                        setInnerTab('PREVIEW');
+                        setInnerTab('MY_ACCOUNT');
                       }}
-                      className="px-4 py-2 rounded-lg bg-[#071942] text-amber-300 font-semibold cursor-pointer"
+                      className="px-4 py-2 rounded-lg bg-[#071942] text-amber-300 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      {t('Rudi Kwenye Huduma', 'Back to Services')}
+                      <LogIn className="w-3.5 h-3.5" />
+                      <span>{t('Ingia & Angalia Akaunti Yangu', 'Sign In to My Account')}</span>
                     </button>
                     <button
                       type="button"
@@ -620,6 +1109,152 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
                   </button>
                 </form>
               )}
+            </div>
+          )}
+
+          {/* TAB 3: PREVIEW + GATED ACTIONS */}
+          {innerTab === 'PREVIEW' && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-1.5">
+                  <div className="font-bold text-[#071942] inline-flex items-center gap-1.5">
+                    <ArrowLeftRight className="w-4 h-4 text-amber-600" />
+                    <span>{t('Bila Akaunti (PIN + NIDA)', 'Cash-to-Cash (PIN + ID)')}</span>
+                  </div>
+                  <p className="text-slate-600 leading-relaxed">
+                    {t(
+                      'Mtumaji anakwenda kwa wakala na cash, anapewa namba ya muamala + PIN ya siri. Mpokeaji anaenda kwa wakala mwingine na PIN + kitambulisho halisi.',
+                      'Sender pays cash at an agent and receives a Ref + secret PIN. Receiver collects cash with PIN + matching original ID.'
+                    )}
+                  </p>
+                </div>
+                <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-1.5">
+                  <div className="font-bold text-[#071942] inline-flex items-center gap-1.5">
+                    <Wallet className="w-4 h-4 text-amber-600" />
+                    <span>{t('Akaunti ya Avalon (Wallet)', 'Avalon Customer Wallet')}</span>
+                  </div>
+                  <p className="text-slate-600 leading-relaxed">
+                    {t(
+                      'Fungua akaunti na uingie kuona namba yako ya akaunti (AV-W-...) pamoja na salio lako. Kuweka, kutuma na kutoa pesa vitafunguka baada ya usajili wa BoT.',
+                      'Open a wallet and sign in to view your account number (AV-W-...) and balance. Cash services unlock after BoT licensing.'
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-[#071942]">
+                    {t('Kikokotoo cha Ada (1,000 / 2,000 / 5,000)', 'Flat-Fee Calculator')}
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                    {liveStatus?.accountCount || 0} {t('akaunti za majaribio', 'accounts')}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-600 block mb-1">
+                      {t('Kiasi Cha Mfano (TZS)', 'Sample Amount (TZS)')}
+                    </label>
+                    <input
+                      type="number"
+                      min={1000}
+                      max={10000000}
+                      step={1000}
+                      value={sampleAmount}
+                      onChange={(e) =>
+                        setSampleAmount(
+                          Math.min(10_000_000, Math.max(0, Number(e.target.value) || 0))
+                        )
+                      }
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold text-[#071942] tabular-nums"
+                    />
+                  </div>
+                  <div className="flex flex-col justify-end">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setFeeMode('SENDER_PAYS')}
+                        className={`px-2 py-2 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                          feeMode === 'SENDER_PAYS'
+                            ? 'bg-[#071942] text-amber-300 border-[#071942]'
+                            : 'bg-slate-50 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {t('Mtumaji Alipe', 'Sender Pays')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFeeMode('DEDUCT_FROM_AMOUNT')}
+                        className={`px-2 py-2 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                          feeMode === 'DEDUCT_FROM_AMOUNT'
+                            ? 'bg-[#071942] text-amber-300 border-[#071942]'
+                            : 'bg-slate-50 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {t('Kata Kwenye Kiasi', 'Deduct Fee')}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <div className="rounded-lg bg-slate-50 border border-slate-200 px-3.5 py-2.5 grid grid-cols-3 gap-2 text-center">
+                  <div>
+                    <div className="text-[10px] text-slate-500">
+                      {t('Mtumaji Anakatwa', 'Sender Debit')}
+                    </div>
+                    <div className="font-mono font-bold text-slate-900 tabular-nums">
+                      {formatTzs(senderDebit)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500">{t('Ada', 'Fee')}</div>
+                    <div className="font-mono font-bold text-amber-700 tabular-nums">
+                      {formatTzs(feeMeta.fee)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500">
+                      {t('Mpokeaji Anapata', 'Receiver Gets')}
+                    </div>
+                    <div className="font-mono font-bold text-emerald-700 tabular-nums">
+                      {formatTzs(receiverGets)}
+                    </div>
+                  </div>
+                </div>
+                <div className="text-[10px] text-slate-500">
+                  {lang === 'sw' ? feeMeta.tierSw : feeMeta.tierEn}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => void handleServerGatedAction('deposit')}
+                  className="py-2.5 px-3 rounded-xl border border-emerald-200 bg-white hover:bg-emerald-50 text-emerald-800 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <ArrowDownLeft className="w-4 h-4 shrink-0" />
+                  <span>{t('Weka Pesa (Deposit)', 'Deposit')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => void handleServerGatedAction('transfer')}
+                  className="py-2.5 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-[#071942] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <ArrowLeftRight className="w-4 h-4 shrink-0" />
+                  <span>{t('Tuma Pesa (Send)', 'Send Money')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => void handleServerGatedAction('withdraw')}
+                  className="py-2.5 px-3 rounded-xl border border-blue-200 bg-white hover:bg-blue-50 text-blue-800 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <ArrowUpRight className="w-4 h-4 shrink-0" />
+                  <span>{t('Toa Pesa (Withdraw)', 'Withdraw')}</span>
+                </button>
+              </div>
             </div>
           )}
         </div>
