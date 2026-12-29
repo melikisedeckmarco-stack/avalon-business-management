@@ -21,6 +21,7 @@ import { PublicWifiPortal } from './components/PublicWifiPortal';
 import { MessagingCenterView } from './components/MessagingCenterView';
 import { SpinLotteryAdminView } from './components/SpinLotteryAdminView';
 import { CustomerOrdersAdminView } from './components/CustomerOrdersAdminView';
+import { EmploymentContractsView } from './components/EmploymentContractsView';
 import { auth, signInWithGoogle, signOutFirebase } from './firebase';
 import {
   loadCloudVaultFromFirestore,
@@ -558,6 +559,7 @@ export default function App() {
     activeModule === 'BUSINESS_MANAGEMENT'
       ? activeBizRoute
       : activeModule === 'OWNER_CONSOLIDATED' ||
+        activeModule === 'EMPLOYMENT_CONTRACTS' ||
         activeModule === 'GPS_CENTER' ||
         activeModule === 'HOTSPOT_WIFI' ||
         activeModule === 'MESSAGING_CENTER'
@@ -2469,7 +2471,12 @@ export default function App() {
   // Enforce safe module & route boundaries (computed before early returns so hooks never change count)
   const safeModule: AppModule = !user
     ? activeModule
-    : activeModule === 'HOTSPOT_WIFI' ||
+    : activeModule === 'EMPLOYMENT_CONTRACTS' && user.role !== 'OWNER'
+    ? hasBizAccess
+      ? 'BUSINESS_MANAGEMENT'
+      : 'MONEY_SERVICES'
+    : activeModule === 'EMPLOYMENT_CONTRACTS' ||
+      activeModule === 'HOTSPOT_WIFI' ||
       activeModule === 'MESSAGING_CENTER' ||
       activeModule === 'GPS_CENTER' ||
       activeModule === 'SPIN_COMMUNITY' ||
@@ -2733,6 +2740,8 @@ export default function App() {
   const backLabel = previousSnap
     ? previousSnap.module === 'OWNER_CONSOLIDATED'
       ? 'Muhtasari Mkuu'
+      : previousSnap.module === 'EMPLOYMENT_CONTRACTS'
+      ? 'Mikataba ya Ajira'
       : previousSnap.module === 'HOTSPOT_WIFI'
       ? 'Wi-Fi & Hotspot'
       : previousSnap.module === 'MESSAGING_CENTER'
@@ -2814,6 +2823,19 @@ export default function App() {
             });
           }}
           onSetModule={handleSelectModule}
+          onSendDirectMessage={handleSendDirectMessage}
+        />
+      )}
+
+      {/* OWNER-ONLY UNIVERSAL EMPLOYMENT CONTRACTS & LOSS RECOVERY */}
+      {safeModule === 'EMPLOYMENT_CONTRACTS' && user.role === 'OWNER' && (
+        <EmploymentContractsView
+          user={user}
+          authFetch={authFetch}
+          isOffline={isOffline}
+          businesses={businessState.businesses}
+          moneyBranches={serverState.branches}
+          staffAccounts={staffAccounts}
           onSendDirectMessage={handleSendDirectMessage}
         />
       )}

@@ -104,6 +104,7 @@ import {
   startHotspotAndMessagingWorkers,
   stopHotspotAndMessagingWorkers,
 } from './src/server/hotspotAndMessagingRoutes.ts';
+import { registerEmploymentContractsRoutes } from './src/server/employmentContractsRoutes.ts';
 import {
   disconnectSessionSockets,
   disconnectUserSockets,
@@ -4965,6 +4966,9 @@ async function startServer() {
 
   // Mount MODULE 3 & 4: HOTSPOT WI-FI & DIRECT MESSAGING OUTBOX routes
   registerHotspotAndMessagingRoutes(app, requireAuth);
+
+  // Mount OWNER-ONLY MASTER EMPLOYMENT CONTRACTS & LIABILITY LEDGER routes
+  registerEmploymentContractsRoutes(app, requireAuth);
 
   const httpServer = http.createServer(app);
   // Mount LIVE DEVICE PRESENCE, GPS LOCATION & REMOTE ALARM routes + WebSocket

@@ -1,0 +1,2533 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  Download,
+  Edit3,
+  Eraser,
+  Eye,
+  FileCheck2,
+  FileText,
+  Gavel,
+  Image as ImageIcon,
+  Loader2,
+  MessageCircle,
+  Plus,
+  RotateCcw,
+  Save,
+  Scale,
+  Search,
+  Trash2,
+  UserCheck,
+  Wallet,
+  X,
+} from 'lucide-react';
+import type { Business } from '../businessTypes.ts';
+import type {
+  ContractClauseItem,
+  ContractLossIncident,
+  ContractLossStatus,
+  ContractRecoveryMode,
+  EmploymentContract,
+  EmploymentContractStatus,
+  EmploymentContractTemplate,
+  EmploymentContractType,
+  OwnerContractsStateResponse,
+} from '../contractTypes.ts';
+import { useLanguage } from '../i18n.tsx';
+import type { Branch, UserAccount } from '../types.ts';
+import {
+  generateEmploymentContractMedia,
+  type ContractMediaFormat,
+} from '../utils/contractMedia.ts';
+import { formatTzs } from '../utils/formatters.ts';
+import type {
+  DirectMessagePayload,
+  DirectMessageResult,
+} from '../utils/messagingClient.ts';
+import { triggerDownloadBlob } from '../utils/receiptMedia.ts';
+import { AvalonOfficialSeal } from './AvalonOfficialSeal.tsx';
+import { SuccessNoticeBanner } from './SuccessNoticeBanner.tsx';
+
+interface EmploymentContractsViewProps {
+  user: UserAccount;
+  authFetch: (url: string, options?: RequestInit) => Promise<Response>;
+  isOffline: boolean;
+  businesses: Business[];
+  moneyBranches: Branch[];
+  staffAccounts: UserAccount[];
+  onSendDirectMessage?: (payload: DirectMessagePayload) => Promise<DirectMessageResult>;
+}
+
+interface SignaturePadProps {
+  label: string;
+  value: string | null;
+  onChange: (dataUrl: string | null) => void;
+  clearLabel: string;
+  hintText: string;
+}
+
+const SignaturePad: React.FC<SignaturePadProps> = ({
+  label,
+  value,
+  onChange,
+  clearLabel,
+  hintText,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const drawingRef = useRef(false);
+  const hasStrokeRef = useRef(false);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    hasStrokeRef.current = false;
+    if (value) {
+      const img = new Image();
+      img.onload = () => {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        hasStrokeRef.current = true;
+      };
+      img.src = value;
+    }
+  }, [value]);
+
+  const getPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current!;
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / (rect.width || 1);
+    const scaleY = canvas.height / (rect.height || 1);
+    return {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY,
+    };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    canvas.setPointerCapture(e.pointerId);
+    const pt = getPoint(e);
+    drawingRef.current = true;
+    hasStrokeRef.current = true;
+    ctx.strokeStyle = '#071942';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(pt.x, pt.y);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!drawingRef.current || !canvasRef.current) return;
+    const ctx = canvasRef.current.getContext('2d');
+    if (!ctx) return;
+    const pt = getPoint(e);
+    ctx.lineTo(pt.x, pt.y);
+    ctx.stroke();
+  };
+
+  const finishStroke = () => {
+    if (!drawingRef.current || !canvasRef.current) return;
+    drawingRef.current = false;
+    if (hasStrokeRef.current) {
+      onChange(canvasRef.current.toDataURL('image/png'));
+    }
+  };
+
+  const handleClear = () => {
+    const canvas = canvasRef.current;
+    if (canvas) {
+      const ctx = canvas.getContext('2d');
+      ctx?.clearRect(0, 0, canvas.width, canvas.height);
+    }
+    hasStrokeRef.current = false;
+    onChange(null);
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-slate-700">{label}</span>
+        <button
+          type="button"
+          onClick={handleClear}
+          className="text-[11px] font-semibold text-slate-500 hover:text-rose-700 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <Eraser className="w-3 h-3" />
+          <span>{clearLabel}</span>
+        </button>
+      </div>
+      <div className="rounded-xl border border-slate-300 bg-slate-50 overflow-hidden">
+        <canvas
+          ref={canvasRef}
+          width={480}
+          height={140}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={finishStroke}
+          onPointerCancel={finishStroke}
+          className="w-full h-[108px] touch-none cursor-crosshair block bg-white"
+        />
+      </div>
+      <p className="text-[11px] text-slate-500">{hintText}</p>
+    </div>
+  );
+};
+
+const CONTRACT_STATUS_LABELS: Record<
+  EmploymentContractStatus,
+  { sw: string; en: string; cls: string }
+> = {
+  DRAFT: { sw: 'Rasimu', en: 'Draft', cls: 'text-slate-600' },
+  PENDING_SIGNATURE: {
+    sw: 'Inasubiri Sahihi',
+    en: 'Pending Signature',
+    cls: 'text-amber-700',
+  },
+  ACTIVE: { sw: 'Mkataba Hai', en: 'Active', cls: 'text-emerald-700' },
+  SUSPENDED: { sw: 'Amesimamishwa', en: 'Suspended', cls: 'text-amber-800' },
+  LEGAL_ACTION: { sw: 'Hatua za Kisheria', en: 'Legal Action', cls: 'text-rose-700' },
+  TERMINATED: { sw: 'Umesitishwa', en: 'Terminated', cls: 'text-slate-500' },
+};
+
+const LOSS_STATUS_LABELS: Record<
+  ContractLossStatus,
+  { sw: string; en: string; cls: string }
+> = {
+  OPEN: { sw: 'Haijaanza Kulipwa', en: 'Open', cls: 'text-amber-700' },
+  DEDUCTING_SALARY: {
+    sw: 'Makato ya Mshahara',
+    en: 'Deducting Salary',
+    cls: 'text-blue-700',
+  },
+  LEGAL_ESCALATED: {
+    sw: 'Polisi / Mahakama',
+    en: 'Legal Escalated',
+    cls: 'text-rose-700',
+  },
+  SETTLED: { sw: 'Imelipwa Yote', en: 'Settled', cls: 'text-emerald-700' },
+};
+
+const LOSS_CATEGORIES: Array<{
+  id: ContractLossIncident['category'];
+  sw: string;
+  en: string;
+}> = [
+  { id: 'CASH_SHORTAGE', sw: 'Upungufu wa Fedha Taslimu', en: 'Cash Shortage' },
+  { id: 'FLOAT_LOSS', sw: 'Upotevu wa Float / Wakala', en: 'Float / Agency Loss' },
+  { id: 'STOCK_DEFICIT', sw: 'Upotevu wa Bidhaa / Stoo', en: 'Stock / Inventory Deficit' },
+  { id: 'VOUCHER_FRAUD', sw: 'Udanganyifu wa Vocha / POS', en: 'Voucher / POS Fraud' },
+  { id: 'ASSET_DAMAGE', sw: 'Uharibifu wa Mali / Vifaa', en: 'Asset / Equipment Damage' },
+  { id: 'OTHER', sw: 'Hasara Nyingine', en: 'Other Loss' },
+];
+
+export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = ({
+  user,
+  authFetch,
+  isOffline,
+  businesses,
+  moneyBranches,
+  staffAccounts,
+  onSendDirectMessage,
+}) => {
+  const { t, lang } = useLanguage();
+  const [activeTab, setActiveTab] = useState<'CONTRACTS' | 'TEMPLATE' | 'LOSS_LEDGER'>(
+    'CONTRACTS'
+  );
+  const [loading, setLoading] = useState(true);
+  const [template, setTemplate] = useState<EmploymentContractTemplate | null>(null);
+  const [contracts, setContracts] = useState<EmploymentContract[]>([]);
+  const [incidents, setIncidents] = useState<ContractLossIncident[]>([]);
+  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Filters
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | EmploymentContractStatus>('ALL');
+
+  // Contract Form Modal (Create / Edit)
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingContractId, setEditingContractId] = useState<string | null>(null);
+  const [savingContract, setSavingContract] = useState(false);
+
+  const [selectedStaffId, setSelectedStaffId] = useState('');
+  const [ventureCategory, setVentureCategory] = useState('Wakala wa Fedha');
+  const [ventureName, setVentureName] = useState('');
+  const [branchName, setBranchName] = useState('');
+  const [jobTitle, setJobTitle] = useState('');
+  const [employeeName, setEmployeeName] = useState('');
+  const [employeePhone, setEmployeePhone] = useState('');
+  const [employeeEmail, setEmployeeEmail] = useState('');
+  const [nidaNumber, setNidaNumber] = useState('');
+  const [physicalAddress, setPhysicalAddress] = useState('');
+  const [guarantorName, setGuarantorName] = useState('');
+  const [guarantorPhone, setGuarantorPhone] = useState('');
+  const [guarantorNida, setGuarantorNida] = useState('');
+  const [guarantorRelation, setGuarantorRelation] = useState('Mzazi / Ndugu');
+  const [contractType, setContractType] = useState<EmploymentContractType>('PERMANENT');
+  const [startDate, setStartDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [endDate, setEndDate] = useState('');
+  const [probationMonths, setProbationMonths] = useState('3');
+  const [noticeDays, setNoticeDays] = useState('28');
+  const [monthlySalaryTzs, setMonthlySalaryTzs] = useState('250000');
+  const [deductionConsent, setDeductionConsent] = useState(true);
+  const [maxMonthlyDeductionPct, setMaxMonthlyDeductionPct] = useState('33');
+  const [customTerms, setCustomTerms] = useState('');
+  const [formOwnerSig, setFormOwnerSig] = useState<string | null>(null);
+  const [formEmpSig, setFormEmpSig] = useState<string | null>(null);
+
+  // View & Live Sign Modal
+  const [viewingContract, setViewingContract] = useState<EmploymentContract | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<string | null>(null);
+  const [signingSaveBusy, setSigningSaveBusy] = useState(false);
+
+  // Master Template Editor state
+  const [draftTpl, setDraftTpl] = useState<EmploymentContractTemplate | null>(null);
+  const [savingTpl, setSavingTpl] = useState(false);
+
+  // Loss Incident Creation Modal
+  const [lossModalContract, setLossModalContract] = useState<EmploymentContract | null>(null);
+  const [lossTitle, setLossTitle] = useState('');
+  const [lossCategory, setLossCategory] =
+    useState<ContractLossIncident['category']>('CASH_SHORTAGE');
+  const [lossDate, setLossDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [lossAmount, setLossAmount] = useState('');
+  const [lossAuditRef, setLossAuditRef] = useState('');
+  const [lossDescription, setLossDescription] = useState('');
+  const [lossRecoveryMode, setLossRecoveryMode] =
+    useState<ContractRecoveryMode>('SALARY_DEDUCTION');
+  const [lossMonthlyDeduction, setLossMonthlyDeduction] = useState('');
+  const [lossPoliceRb, setLossPoliceRb] = useState('');
+  const [lossCourtRef, setLossCourtRef] = useState('');
+  const [lossLegalSummary, setLossLegalSummary] = useState('');
+  const [savingLoss, setSavingLoss] = useState(false);
+
+  // Installment Payment / Legal Update Modal
+  const [paymentModalIncident, setPaymentModalIncident] =
+    useState<ContractLossIncident | null>(null);
+  const [payAmount, setPayAmount] = useState('');
+  const [payMethod, setPayMethod] = useState<
+    'SALARY_DEDUCTION' | 'CASH_REPAYMENT' | 'MOBILE_MONEY'
+  >('SALARY_DEDUCTION');
+  const [payPeriod, setPayPeriod] = useState(() => new Date().toISOString().slice(0, 7));
+  const [payNote, setPayNote] = useState('');
+  const [savingPayment, setSavingPayment] = useState(false);
+
+  const [legalModalIncident, setLegalModalIncident] =
+    useState<ContractLossIncident | null>(null);
+  const [editLossStatus, setEditLossStatus] = useState<ContractLossStatus>('OPEN');
+  const [editPoliceRb, setEditPoliceRb] = useState('');
+  const [editCourtRef, setEditCourtRef] = useState('');
+  const [editLegalNote, setEditLegalNote] = useState('');
+  const [savingLegalUpdate, setSavingLegalUpdate] = useState(false);
+
+  const loadContractsState = useCallback(async () => {
+    if (user.role !== 'OWNER') return;
+    setLoading(true);
+    try {
+      const res = await authFetch('/api/owner/contracts/state');
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        setNotice({
+          type: 'err',
+          text: err.error || t('Imeshindwa kupakia mikataba.', 'Failed to load contracts.'),
+        });
+        return;
+      }
+      const data = (await res.json()) as OwnerContractsStateResponse;
+      setTemplate(data.template);
+      setDraftTpl(data.template);
+      setContracts(data.contracts || []);
+      setIncidents(data.incidents || []);
+    } catch {
+      setNotice({
+        type: 'err',
+        text: t('Hitilafu ya mtandao kupakia mikataba.', 'Network error loading contracts.'),
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [authFetch, t, user.role]);
+
+  useEffect(() => {
+    void loadContractsState();
+  }, [loadContractsState]);
+
+  const ventureSuggestions = useMemo(() => {
+    const list: Array<{ category: string; name: string; branch: string }> = [
+      ...moneyBranches.map((b) => ({
+        category: 'Wakala wa Fedha',
+        name: b.name,
+        branch: b.region || b.name,
+      })),
+      ...businesses.map((biz) => ({
+        category: 'Duka / Biashara POS',
+        name: biz.name,
+        branch: biz.name,
+      })),
+      { category: 'Wi-Fi Hotspot', name: 'AVALON Wi-Fi Hotspot', branch: 'Kituo Kikuu' },
+    ];
+    return list;
+  }, [businesses, moneyBranches]);
+
+  const kpiSummary = useMemo(() => {
+    const activeCount = contracts.filter((c) => c.status === 'ACTIVE').length;
+    const pendingCount = contracts.filter(
+      (c) => c.status === 'PENDING_SIGNATURE' || c.status === 'DRAFT'
+    ).length;
+    const activePayrollTzs = contracts
+      .filter((c) => c.status === 'ACTIVE')
+      .reduce((sum, c) => sum + Number(c.monthlySalaryTzs || 0), 0);
+    const totalLossRemainingTzs = incidents.reduce(
+      (sum, inc) => sum + Number(inc.remainingBalanceTzs || 0),
+      0
+    );
+    const legalCasesCount = incidents.filter(
+      (inc) => inc.status === 'LEGAL_ESCALATED'
+    ).length;
+    return {
+      activeCount,
+      pendingCount,
+      activePayrollTzs,
+      totalLossRemainingTzs,
+      legalCasesCount,
+    };
+  }, [contracts, incidents]);
+
+  const filteredContracts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return contracts.filter((c) => {
+      if (statusFilter !== 'ALL' && c.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        c.employeeName.toLowerCase().includes(q) ||
+        c.contractNumber.toLowerCase().includes(q) ||
+        c.ventureName.toLowerCase().includes(q) ||
+        c.jobTitle.toLowerCase().includes(q) ||
+        c.nidaNumber.toLowerCase().includes(q) ||
+        c.employeePhone.toLowerCase().includes(q)
+      );
+    });
+  }, [contracts, searchQuery, statusFilter]);
+
+  const openNewContractForm = () => {
+    setEditingContractId(null);
+    setSelectedStaffId('');
+    setVentureCategory(ventureSuggestions[0]?.category || 'Biashara / Mradi Mpya');
+    setVentureName(ventureSuggestions[0]?.name || '');
+    setBranchName(ventureSuggestions[0]?.branch || '');
+    setJobTitle('');
+    setEmployeeName('');
+    setEmployeePhone('');
+    setEmployeeEmail('');
+    setNidaNumber('');
+    setPhysicalAddress('');
+    setGuarantorName('');
+    setGuarantorPhone('');
+    setGuarantorNida('');
+    setGuarantorRelation('Mzazi / Ndugu');
+    setContractType('PERMANENT');
+    setStartDate(new Date().toISOString().slice(0, 10));
+    setEndDate('');
+    setProbationMonths(String(template?.defaultProbationMonths ?? 3));
+    setNoticeDays(String(template?.defaultNoticeDays ?? 28));
+    setMonthlySalaryTzs('250000');
+    setDeductionConsent(true);
+    setMaxMonthlyDeductionPct(String(template?.defaultMaxMonthlyDeductionPct ?? 33));
+    setCustomTerms('');
+    setFormOwnerSig(template?.defaultEmployerSignatureDataUrl || null);
+    setFormEmpSig(null);
+    setFormOpen(true);
+  };
+
+  const openEditContractForm = (c: EmploymentContract) => {
+    setEditingContractId(c.id);
+    setSelectedStaffId(c.employeeUserId || '');
+    setVentureCategory(c.ventureCategory);
+    setVentureName(c.ventureName);
+    setBranchName(c.branchName);
+    setJobTitle(c.jobTitle);
+    setEmployeeName(c.employeeName);
+    setEmployeePhone(c.employeePhone);
+    setEmployeeEmail(c.employeeEmail);
+    setNidaNumber(c.nidaNumber);
+    setPhysicalAddress(c.physicalAddress);
+    setGuarantorName(c.guarantorName);
+    setGuarantorPhone(c.guarantorPhone);
+    setGuarantorNida(c.guarantorNida);
+    setGuarantorRelation(c.guarantorRelation);
+    setContractType(c.contractType);
+    setStartDate(c.startDate);
+    setEndDate(c.endDate || '');
+    setProbationMonths(String(c.probationMonths));
+    setNoticeDays(String(c.noticeDays));
+    setMonthlySalaryTzs(String(c.monthlySalaryTzs));
+    setDeductionConsent(c.deductionConsent);
+    setMaxMonthlyDeductionPct(String(c.maxMonthlyDeductionPct));
+    setCustomTerms(c.customTerms);
+    setFormOwnerSig(c.ownerSignatureDataUrl);
+    setFormEmpSig(c.employeeSignatureDataUrl);
+    setFormOpen(true);
+  };
+
+  const handleSelectStaffPrefill = (staffId: string) => {
+    setSelectedStaffId(staffId);
+    const staff = staffAccounts.find((s) => s.id === staffId);
+    if (!staff) return;
+    setEmployeeName(staff.name);
+    setEmployeePhone(staff.phone || '');
+    setEmployeeEmail(staff.email || '');
+    setJobTitle(staff.title || staff.role);
+    if (staff.businessName) {
+      setVentureCategory('Duka / Biashara POS');
+      setVentureName(staff.businessName);
+      setBranchName(staff.branchName || staff.businessName);
+    } else if (staff.branchName) {
+      setVentureCategory('Wakala wa Fedha');
+      setVentureName(staff.branchName);
+      setBranchName(staff.branchName);
+    }
+  };
+
+  const handleSaveContract = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isOffline) {
+      setNotice({
+        type: 'err',
+        text: t('Unganisha mtandao kuhifadhi mkataba.', 'Connect online to save contracts.'),
+      });
+      return;
+    }
+    setSavingContract(true);
+    setNotice(null);
+    try {
+      const payload = {
+        employeeUserId: selectedStaffId || null,
+        ventureCategory,
+        ventureName,
+        branchName: branchName || ventureName,
+        jobTitle,
+        employeeName,
+        employeePhone,
+        employeeEmail,
+        nidaNumber,
+        physicalAddress,
+        guarantorName,
+        guarantorPhone,
+        guarantorNida,
+        guarantorRelation,
+        contractType,
+        startDate,
+        endDate: endDate || null,
+        probationMonths: Number(probationMonths || 0),
+        noticeDays: Number(noticeDays || 28),
+        monthlySalaryTzs: Number(monthlySalaryTzs || 0),
+        deductionConsent,
+        maxMonthlyDeductionPct: Number(maxMonthlyDeductionPct || 33),
+        customTerms,
+        ownerSignatureDataUrl: formOwnerSig,
+        employeeSignatureDataUrl: formEmpSig,
+      };
+      const url = editingContractId
+        ? `/api/owner/contracts/${editingContractId}`
+        : '/api/owner/contracts';
+      const method = editingContractId ? 'PATCH' : 'POST';
+      const res = await authFetch(url, {
+        method,
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        contract?: EmploymentContract;
+        error?: string;
+      };
+      if (!res.ok || !data.contract) {
+        setNotice({
+          type: 'err',
+          text: data.error || t('Imeshindwa kuhifadhi mkataba.', 'Failed to save contract.'),
+        });
+        return;
+      }
+      setFormOpen(false);
+      setNotice({
+        type: 'ok',
+        text: editingContractId
+          ? t(
+              `Mkataba ${data.contract.contractNumber} umesasishwa.`,
+              `Contract ${data.contract.contractNumber} updated.`
+            )
+          : t(
+              `Mkataba mpya ${data.contract.contractNumber} wa ${data.contract.employeeName} umehifadhiwa.`,
+              `New contract ${data.contract.contractNumber} created.`
+            ),
+      });
+      await loadContractsState();
+      setViewingContract(data.contract);
+    } finally {
+      setSavingContract(false);
+    }
+  };
+
+  const handleUpdateContractSignaturesOrStatus = async (
+    contract: EmploymentContract,
+    patch: {
+      ownerSignatureDataUrl?: string | null;
+      employeeSignatureDataUrl?: string | null;
+      status?: EmploymentContractStatus;
+    }
+  ) => {
+    setSigningSaveBusy(true);
+    try {
+      const res = await authFetch(`/api/owner/contracts/${contract.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        contract?: EmploymentContract;
+        error?: string;
+      };
+      if (!res.ok || !data.contract) {
+        setNotice({
+          type: 'err',
+          text: data.error || t('Imeshindwa kuhifadhi sahihi/hali.', 'Failed to update.'),
+        });
+        return;
+      }
+      setViewingContract(data.contract);
+      setContracts((prev) =>
+        prev.map((item) => (item.id === data.contract!.id ? data.contract! : item))
+      );
+      setNotice({
+        type: 'ok',
+        text: t(
+          `Mkataba ${data.contract.contractNumber} umehifadhiwa (${CONTRACT_STATUS_LABELS[data.contract.status].sw}).`,
+          `Contract ${data.contract.contractNumber} saved.`
+        ),
+      });
+    } finally {
+      setSigningSaveBusy(false);
+    }
+  };
+
+  const handleDeleteContract = async (c: EmploymentContract) => {
+    const res = await authFetch(`/api/owner/contracts/${c.id}`, { method: 'DELETE' });
+    if (res.ok) {
+      if (viewingContract?.id === c.id) setViewingContract(null);
+      setNotice({
+        type: 'ok',
+        text: t(`Mkataba ${c.contractNumber} umefutwa.`, `Contract ${c.contractNumber} deleted.`),
+      });
+      await loadContractsState();
+    }
+  };
+
+  const handleDownloadContractMedia = async (
+    contract: EmploymentContract,
+    format: ContractMediaFormat
+  ) => {
+    if (!template) return;
+    setExportingFormat(`dl-${contract.id}-${format}`);
+    try {
+      const media = await generateEmploymentContractMedia({
+        contract,
+        template,
+        lang,
+        format,
+      });
+      triggerDownloadBlob(media.blob, media.fileName);
+      setNotice({
+        type: 'ok',
+        text: t(
+          `${format} ya mkataba ${contract.contractNumber} yenye Muhuri wa AVALON imepakuliwa.`,
+          `Contract ${contract.contractNumber} ${format} downloaded.`
+        ),
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Imeshindwa kutengeneza faili.',
+      });
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  const handleSendContractWhatsApp = async (
+    contract: EmploymentContract,
+    format: ContractMediaFormat
+  ) => {
+    if (!template || !onSendDirectMessage) return;
+    if (!contract.employeePhone || contract.employeePhone.replace(/\D+/g, '').length < 9) {
+      setNotice({
+        type: 'err',
+        text: t(
+          'Weka namba sahihi ya simu ya mfanyakazi kwanza ili kutuma WhatsApp.',
+          'Add a valid employee phone number before sending via WhatsApp.'
+        ),
+      });
+      return;
+    }
+    setExportingFormat(`wa-${contract.id}-${format}`);
+    try {
+      const media = await generateEmploymentContractMedia({
+        contract,
+        template,
+        lang,
+        format,
+      });
+      const caption = [
+        `*AVALON INVESTMENT · MKATABA WA AJIRA*`,
+        `Namba: ${contract.contractNumber}`,
+        `Mfanyakazi: ${contract.employeeName}`,
+        `Kazi / Biashara: ${contract.ventureName} (${contract.jobTitle})`,
+        `Mshahara: ${formatTzs(contract.monthlySalaryTzs)}/mwezi`,
+        `Hali: ${CONTRACT_STATUS_LABELS[contract.status].sw}`,
+        ``,
+        `Tafadhali soma masharti ya ajira, utunzaji wa mali, makubaliano ya kufidia hasara na sheria za Tanzania yaliyoambatishwa pamoja na Muhuri Rasmi wa AVALON.`,
+      ].join('\n');
+
+      const res = await onSendDirectMessage({
+        channel: 'WHATSAPP',
+        recipient: contract.employeePhone,
+        subject: `Mkataba wa Ajira · ${contract.contractNumber}`,
+        body: caption,
+        relatedEntityType: 'EMPLOYMENT_CONTRACT',
+        relatedEntityId: contract.id,
+        messageKind: 'GENERAL',
+        mediaBase64: media.base64,
+        mediaMimeType: media.mimeType,
+        mediaFileName: media.fileName,
+      });
+      setNotice({ type: res.ok ? 'ok' : 'err', text: res.notice });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Imeshindwa kutuma WhatsApp.',
+      });
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  const handleSaveTemplate = async () => {
+    if (!draftTpl) return;
+    setSavingTpl(true);
+    setNotice(null);
+    try {
+      const res = await authFetch('/api/owner/contracts/template', {
+        method: 'PUT',
+        body: JSON.stringify(draftTpl),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        template?: EmploymentContractTemplate;
+        error?: string;
+      };
+      if (!res.ok || !data.template) {
+        setNotice({
+          type: 'err',
+          text: data.error || t('Imeshindwa kuhifadhi muundo mkuu.', 'Failed to save template.'),
+        });
+        return;
+      }
+      setTemplate(data.template);
+      setDraftTpl(data.template);
+      setNotice({
+        type: 'ok',
+        text: t(
+          'Muundo mkuu wa Mkataba wa Jumla umehifadhiwa.',
+          'Master General Contract template saved.'
+        ),
+      });
+    } finally {
+      setSavingTpl(false);
+    }
+  };
+
+  const handleResetTemplate = async () => {
+    setSavingTpl(true);
+    try {
+      const res = await authFetch('/api/owner/contracts/template', {
+        method: 'PUT',
+        body: JSON.stringify({ resetToDefault: true }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        template?: EmploymentContractTemplate;
+      };
+      if (res.ok && data.template) {
+        setTemplate(data.template);
+        setDraftTpl(data.template);
+        setNotice({
+          type: 'ok',
+          text: t(
+            'Masharti ya msingi ya sheria za Tanzania yamerejeshwa.',
+            'Default Tanzania legal clauses restored.'
+          ),
+        });
+      }
+    } finally {
+      setSavingTpl(false);
+    }
+  };
+
+  const openLogLossModal = (c: EmploymentContract) => {
+    setLossModalContract(c);
+    setLossTitle('');
+    setLossCategory('CASH_SHORTAGE');
+    setLossDate(new Date().toISOString().slice(0, 10));
+    setLossAmount('');
+    setLossAuditRef('');
+    setLossDescription('');
+    setLossRecoveryMode('SALARY_DEDUCTION');
+    const suggested =
+      c.monthlySalaryTzs > 0
+        ? Math.round((c.monthlySalaryTzs * c.maxMonthlyDeductionPct) / 100)
+        : 0;
+    setLossMonthlyDeduction(suggested > 0 ? String(suggested) : '');
+    setLossPoliceRb('');
+    setLossCourtRef('');
+    setLossLegalSummary('');
+  };
+
+  const handleCreateLossIncident = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!lossModalContract) return;
+    setSavingLoss(true);
+    setNotice(null);
+    try {
+      const res = await authFetch(
+        `/api/owner/contracts/${lossModalContract.id}/incidents`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            title: lossTitle,
+            category: lossCategory,
+            incidentDate: lossDate,
+            lossAmountTzs: Number(lossAmount || 0),
+            auditRef: lossAuditRef,
+            description: lossDescription,
+            recoveryMode: lossRecoveryMode,
+            monthlyDeductionTzs: Number(lossMonthlyDeduction || 0),
+            policeRbNumber: lossPoliceRb,
+            courtCaseRef: lossCourtRef,
+            legalActionSummary: lossLegalSummary,
+          }),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        incident?: ContractLossIncident;
+        error?: string;
+      };
+      if (!res.ok || !data.incident) {
+        setNotice({
+          type: 'err',
+          text: data.error || t('Imeshindwa kurekodi tukio la hasara.', 'Failed to log loss.'),
+        });
+        return;
+      }
+      setLossModalContract(null);
+      setActiveTab('LOSS_LEDGER');
+      setNotice({
+        type: 'ok',
+        text: t(
+          `Tukio la hasara (${formatTzs(data.incident.lossAmountTzs)}) limerekodiwa dhidi ya ${data.incident.employeeName}.`,
+          `Loss incident recorded for ${data.incident.employeeName}.`
+        ),
+      });
+      await loadContractsState();
+    } finally {
+      setSavingLoss(false);
+    }
+  };
+
+  const handleRecordPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!paymentModalIncident) return;
+    setSavingPayment(true);
+    try {
+      const res = await authFetch(
+        `/api/owner/contracts/incidents/${paymentModalIncident.id}/payments`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            amountTzs: Number(payAmount || 0),
+            method: payMethod,
+            periodLabel: payPeriod,
+            note: payNote,
+          }),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        incident?: ContractLossIncident;
+        error?: string;
+      };
+      if (!res.ok || !data.incident) {
+        setNotice({
+          type: 'err',
+          text: data.error || t('Imeshindwa kurekodi makato.', 'Failed to record deduction.'),
+        });
+        return;
+      }
+      setPaymentModalIncident(null);
+      setNotice({
+        type: 'ok',
+        text: t(
+          `Makato/malipo yamehifadhiwa. Salio lililobaki: ${formatTzs(data.incident.remainingBalanceTzs)}.`,
+          `Deduction recorded. Remaining: ${formatTzs(data.incident.remainingBalanceTzs)}.`
+        ),
+      });
+      await loadContractsState();
+    } finally {
+      setSavingPayment(false);
+    }
+  };
+
+  const handleSaveLegalUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!legalModalIncident) return;
+    setSavingLegalUpdate(true);
+    try {
+      const res = await authFetch(
+        `/api/owner/contracts/incidents/${legalModalIncident.id}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            status: editLossStatus,
+            policeRbNumber: editPoliceRb,
+            courtCaseRef: editCourtRef,
+            legalActionSummary: editLegalNote,
+          }),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        incident?: ContractLossIncident;
+        error?: string;
+      };
+      if (!res.ok || !data.incident) {
+        setNotice({
+          type: 'err',
+          text: data.error || t('Imeshindwa kusasisha hatua za sheria.', 'Failed to update.'),
+        });
+        return;
+      }
+      setLegalModalIncident(null);
+      setNotice({
+        type: 'ok',
+        text: t(
+          'Kumbukumbu za Polisi / Mahakama zimesasishwa.',
+          'Police / Court case details updated.'
+        ),
+      });
+      await loadContractsState();
+    } finally {
+      setSavingLegalUpdate(false);
+    }
+  };
+
+  if (user.role !== 'OWNER') {
+    return (
+      <div className="bg-white border border-slate-200 rounded-xl p-8 text-center">
+        <Scale className="w-8 h-8 text-slate-400 mx-auto mb-3" />
+        <p className="text-sm font-semibold text-slate-800">
+          {t(
+            'Ukurasa huu wa Mikataba ya Ajira na Sheria ni kwa matumizi ya Owner pekee.',
+            'This Employment Contracts & Legal Registry workspace is restricted to the Owner.'
+          )}
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Top Executive Header */}
+      <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4 border-b border-slate-200 pb-5">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <span>{template?.companyLegalName || 'AVALON INVESTMENT'}</span>
+            <span aria-hidden="true">·</span>
+            <span>{t('Sheria za Tanzania (ELRA Cap. 366 & Penal Code Cap. 16)', 'Tanzania Employment & Penal Law')}</span>
+            <span aria-hidden="true">·</span>
+            <span>{t('Owner Pekee', 'Owner Exclusive')}</span>
+          </div>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+            {t(
+              'Mkataba wa Jumla wa Ajira, Fidia ya Mshahara & Sheria',
+              'Master Employment Contracts & Liability Ledger'
+            )}
+          </h1>
+          <p className="text-sm text-slate-600 max-w-3xl leading-relaxed">
+            {t(
+              'Ajiri mfanyakazi kwa biashara au mradi wowote unaoanzisha, hifadhi makubaliano ya kufidia hasara kwa mshahara (ELRA s. 28) na hatua za Polisi/Mahakama, saini mubashara au tuma PDF/PNG yenye Muhuri wa AVALON.',
+              'Issue legally structured contracts for any venture, record written salary-deduction consent for verified loss, track repayments or Tanzania Police/Court escalations, and export sealed PDF/PNG copies.'
+            )}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={openNewContractForm}
+            className="min-h-[42px] px-4 py-2 rounded-lg bg-[#071942] hover:bg-[#0c265f] text-amber-300 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{t('Ajiri / Andaa Mkataba Mpya', 'New Employment Contract')}</span>
+          </button>
+        </div>
+      </div>
+
+      {notice && notice.type === 'ok' && (
+        <SuccessNoticeBanner
+          message={notice.text}
+          onDismiss={() => setNotice(null)}
+        />
+      )}
+
+      {notice && notice.type === 'err' && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs sm:text-sm font-medium text-rose-800 flex items-center justify-between gap-3"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span className="break-words">{notice.text}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            aria-label={t('Funga taarifa ya kosa', 'Dismiss error notice')}
+            className="p-1.5 rounded-lg text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Clean Single-Elevation KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="text-xs text-slate-500">{t('Mikataba Hai', 'Active Contracts')}</div>
+          <div className="mt-1.5 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+            {kpiSummary.activeCount}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+            {kpiSummary.pendingCount} {t('inasubiri sahihi', 'awaiting signature')}
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="text-xs text-slate-500">{t('Mishahara / Mwezi', 'Active Monthly Payroll')}</div>
+          <div className="mt-1.5 font-mono text-xl font-bold text-slate-900 tabular-nums">
+            {formatTzs(kpiSummary.activePayrollTzs, true)}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            {t('Wafanyakazi waliosaini', 'Signed contracts')}
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="text-xs text-slate-500">{t('Hasara Isiyolipwa', 'Unrecovered Loss')}</div>
+          <div className="mt-1.5 font-mono text-xl font-bold text-rose-700 tabular-nums">
+            {formatTzs(kpiSummary.totalLossRemainingTzs, true)}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+            {incidents.length} {t('matukio yote', 'total incidents')}
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="text-xs text-slate-500">{t('Kesi za Kisheria', 'Police / Court Cases')}</div>
+          <div className="mt-1.5 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+            {kpiSummary.legalCasesCount}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            {t('Polisi RB / CMA / Mahakama', 'Active legal files')}
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-4 col-span-2 lg:col-span-1">
+          <div className="text-xs text-slate-500">{t('Ukomo wa Makato', 'Default Salary Cap')}</div>
+          <div className="mt-1.5 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+            {template?.defaultMaxMonthlyDeductionPct ?? 33}%
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            {t('Kwa mwezi (ELRA Cap. 366)', 'Monthly limit (ELRA Cap. 366)')}
+          </div>
+        </div>
+      </div>
+
+      {/* Functional Segmented Navigation Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200">
+          {(
+            [
+              {
+                id: 'CONTRACTS' as const,
+                label: t(`Mikataba ya Wafanyakazi (${contracts.length})`, `Contracts (${contracts.length})`),
+                Icon: FileCheck2,
+              },
+              {
+                id: 'TEMPLATE' as const,
+                label: t('Muundo Mkuu wa Mkataba', 'Master Contract Template'),
+                Icon: Scale,
+              },
+              {
+                id: 'LOSS_LEDGER' as const,
+                label: t(`Hasara, Makato & Sheria (${incidents.length})`, `Loss & Legal Ledger (${incidents.length})`),
+                Icon: Gavel,
+              },
+            ]
+          ).map((tabItem) => {
+            const Icon = tabItem.Icon;
+            const active = activeTab === tabItem.id;
+            return (
+              <button
+                key={tabItem.id}
+                type="button"
+                onClick={() => setActiveTab(tabItem.id)}
+                className={`min-h-[38px] px-3.5 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                  active
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{tabItem.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {activeTab === 'CONTRACTS' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t('Tafuta jina, NIDA, kazi...', 'Search name, NIDA, venture...')}
+                className="min-h-[38px] pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-900 w-56 focus:outline-none focus:ring-2 focus:ring-amber-400"
+              />
+            </div>
+            <select
+              value={statusFilter}
+              onChange={(e) =>
+                setStatusFilter(e.target.value as 'ALL' | EmploymentContractStatus)
+              }
+              className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-400"
+            >
+              <option value="ALL">{t('Hali Zote', 'All Statuses')}</option>
+              <option value="ACTIVE">{t('Hai (Active)', 'Active')}</option>
+              <option value="PENDING_SIGNATURE">{t('Inasubiri Sahihi', 'Pending Signature')}</option>
+              <option value="LEGAL_ACTION">{t('Kesi ya Kisheria', 'Legal Action')}</option>
+              <option value="SUSPENDED">{t('Imesimamishwa', 'Suspended')}</option>
+              <option value="TERMINATED">{t('Imesitishwa', 'Terminated')}</option>
+            </select>
+          </div>
+        )}
+      </div>
+
+      {/* TAB 1: CONTRACTS REGISTRY */}
+      {activeTab === 'CONTRACTS' && (
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          {loading ? (
+            <div className="p-10 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>{t('Inapakia mikataba...', 'Loading employment contracts...')}</span>
+            </div>
+          ) : filteredContracts.length === 0 ? (
+            <div className="p-10 text-center space-y-3">
+              <FileText className="w-9 h-9 text-slate-300 mx-auto" />
+              <div className="text-sm font-semibold text-slate-900">
+                {t(
+                  'Bado hujaandaa mkataba wa mfanyakazi.',
+                  'No employment contracts created yet.'
+                )}
+              </div>
+              <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+                {t(
+                  'Bonyeza kitufe hapo chini kuandaa mkataba wa jumla kwa mfanyakazi wa tawi, duka, mradi mpya au kazi yoyote unayoianzisha — ukiwa na kifungu cha fidia ya mshahara na hatua za kisheria Tanzania.',
+                  'Create your first general employment contract for any branch, shop, or newly launched venture with salary loss recovery and Tanzania legal protection.'
+                )}
+              </p>
+              <button
+                type="button"
+                onClick={openNewContractForm}
+                className="min-h-[40px] px-4 py-2 rounded-lg bg-[#071942] text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{t('Andaa Mkataba wa Kwanza', 'Create First Contract')}</span>
+              </button>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 font-semibold">
+                    <th className="py-3 px-4">{t('Kumbukumbu & Mfanyakazi', 'Reference & Employee')}</th>
+                    <th className="py-3 px-4">{t('Kazi / Biashara & Cheo', 'Venture & Role')}</th>
+                    <th className="py-3 px-4 text-right">{t('Mshahara / Mwezi', 'Monthly Salary')}</th>
+                    <th className="py-3 px-4">{t('Makato & Sahihi', 'Consent & Signatures')}</th>
+                    <th className="py-3 px-4">{t('Hali', 'Status')}</th>
+                    <th className="py-3 px-4 text-right">{t('Vitendo', 'Actions')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredContracts.map((c) => {
+                    const stMeta = CONTRACT_STATUS_LABELS[c.status];
+                    const openLoss = incidents
+                      .filter((inc) => inc.contractId === c.id)
+                      .reduce((sum, inc) => sum + Number(inc.remainingBalanceTzs || 0), 0);
+                    return (
+                      <tr key={c.id} className="hover:bg-slate-50/80 transition-colors">
+                        <td className="py-3 px-4 align-top">
+                          <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                            {c.contractNumber} · {c.startDate}
+                          </div>
+                          <div className="font-semibold text-slate-900 mt-0.5">{c.employeeName}</div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            {c.employeePhone || '-'}
+                            {c.nidaNumber ? ` · NIDA: ${c.nidaNumber}` : ''}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 align-top">
+                          <div className="font-semibold text-slate-900">{c.ventureName}</div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            {c.jobTitle} · {c.ventureCategory}
+                          </div>
+                          {c.guarantorName && (
+                            <div className="text-[11px] text-slate-500 mt-0.5">
+                              {t('Mdhamini', 'Guarantor')}: {c.guarantorName} ({c.guarantorPhone || '-'})
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right align-top">
+                          <div className="font-mono font-bold text-slate-900 tabular-nums">
+                            {formatTzs(c.monthlySalaryTzs)}
+                          </div>
+                          {openLoss > 0 && (
+                            <div className="font-mono text-[11px] text-rose-700 tabular-nums mt-0.5">
+                              {t('Deni la hasara', 'Loss bal')}: {formatTzs(openLoss)}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 align-top text-[11px] text-slate-600">
+                          <div>
+                            {c.deductionConsent
+                              ? `${t('Makato max', 'Max deduction')}: ${c.maxMonthlyDeductionPct}%`
+                              : t('Hakuna ridhaa ya makato', 'No deduction clause')}
+                          </div>
+                          <div className="mt-0.5">
+                            {t('Owner', 'Owner')}: {c.ownerSignatureDataUrl ? t('Imesainiwa', 'Signed') : t('Bado', 'Pending')}
+                            {' · '}
+                            {t('Mfanyakazi', 'Staff')}: {c.employeeSignatureDataUrl ? t('Amesaini', 'Signed') : t('Bado', 'Pending')}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 align-top">
+                          <span className={`font-semibold ${stMeta.cls}`}>
+                            {lang === 'sw' ? stMeta.sw : stMeta.en}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 align-top">
+                          <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => setViewingContract(c)}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>{t('Fungua / Saini', 'Open / Sign')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={exportingFormat === `dl-${c.id}-PDF`}
+                              onClick={() => void handleDownloadContractMedia(c, 'PDF')}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              title={t('Pakua PDF yenye Muhuri', 'Download Sealed PDF')}
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>PDF</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={exportingFormat === `wa-${c.id}-PDF`}
+                              onClick={() => void handleSendContractWhatsApp(c, 'PDF')}
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              title={t('Tuma PDF kwa WhatsApp', 'Send PDF via WhatsApp')}
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span>WhatsApp</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openLogLossModal(c)}
+                              className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <AlertTriangle className="w-3.5 h-3.5" />
+                              <span>{t('Hasara', 'Log Loss')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditContractForm(c)}
+                              className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 cursor-pointer"
+                              aria-label={t('Hariri', 'Edit')}
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 2: MASTER CONTRACT TEMPLATE EDITOR */}
+      {activeTab === 'TEMPLATE' && draftTpl && (
+        <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-slate-200">
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900">
+                {t(
+                  'Muundo Mkuu wa Mkataba wa Jumla (Universal Master Agreement)',
+                  'Universal Master Employment Contract Template'
+                )}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {t(
+                  'Mabadiliko hapa yataingizwa moja kwa moja kwenye kila mkataba mpya wa mfanyakazi wa kazi yoyote.',
+                  'Every new employment contract across any business or project inherits these master terms and your saved signature.'
+                )}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={savingTpl}
+                onClick={() => void handleResetTemplate()}
+                className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{t('Rejesha Masharti ya Sheria', 'Restore Legal Defaults')}</span>
+              </button>
+              <button
+                type="button"
+                disabled={savingTpl}
+                onClick={() => void handleSaveTemplate()}
+                className="min-h-[38px] px-4 py-1.5 rounded-lg bg-[#071942] hover:bg-[#0c265f] text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{savingTpl ? t('Inahifadhi...', 'Saving...') : t('Hifadhi Muundo Mkuu', 'Save Master Template')}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+            <label className="space-y-1">
+              <span className="font-semibold text-slate-700">{t('Jina la Kampuni / Mwajiri', 'Employer Legal Name')}</span>
+              <input
+                type="text"
+                value={draftTpl.companyLegalName}
+                onChange={(e) =>
+                  setDraftTpl({ ...draftTpl, companyLegalName: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="font-semibold text-slate-700">{t('Cheo cha Mwakilishi (Owner)', 'Employer Representative Title')}</span>
+              <input
+                type="text"
+                value={draftTpl.employerRepresentativeTitle}
+                onChange={(e) =>
+                  setDraftTpl({ ...draftTpl, employerRepresentativeTitle: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="font-semibold text-slate-700">{t('Mji wa Mamlaka ya Kisheria', 'Legal Jurisdiction City')}</span>
+              <input
+                type="text"
+                value={draftTpl.jurisdictionCity}
+                onChange={(e) =>
+                  setDraftTpl({ ...draftTpl, jurisdictionCity: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="font-semibold text-slate-700">{t('Muda wa Majaribio (Miezi)', 'Default Probation (Months)')}</span>
+              <input
+                type="number"
+                min={0}
+                max={12}
+                value={draftTpl.defaultProbationMonths}
+                onChange={(e) =>
+                  setDraftTpl({
+                    ...draftTpl,
+                    defaultProbationMonths: Number(e.target.value || 0),
+                  })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono tabular-nums"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="font-semibold text-slate-700">{t('Notisi ya Kusitisha (Siku)', 'Default Notice (Days)')}</span>
+              <input
+                type="number"
+                min={1}
+                max={90}
+                value={draftTpl.defaultNoticeDays}
+                onChange={(e) =>
+                  setDraftTpl({
+                    ...draftTpl,
+                    defaultNoticeDays: Number(e.target.value || 28),
+                  })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono tabular-nums"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="font-semibold text-slate-700">{t('Kikomo cha Makato ya Mshahara (%)', 'Max Monthly Deduction (%)')}</span>
+              <input
+                type="number"
+                min={5}
+                max={100}
+                value={draftTpl.defaultMaxMonthlyDeductionPct}
+                onChange={(e) =>
+                  setDraftTpl({
+                    ...draftTpl,
+                    defaultMaxMonthlyDeductionPct: Number(e.target.value || 33),
+                  })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono tabular-nums"
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 pt-2">
+            <label className="space-y-1 text-xs">
+              <span className="font-semibold text-slate-700">{t('Utangulizi wa Sheria za Tanzania (Kiswahili)', 'Tanzania Governing Law Intro (Swahili)')}</span>
+              <textarea
+                rows={4}
+                value={draftTpl.governingLawTextSw}
+                onChange={(e) =>
+                  setDraftTpl({ ...draftTpl, governingLawTextSw: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 leading-relaxed"
+              />
+            </label>
+
+            <SignaturePad
+              label={t('Sahihi Chaguomsingi ya Owner (Itajazwa Kiotomatiki)', 'Default Owner Signature (Auto-Applied to New Contracts)')}
+              value={draftTpl.defaultEmployerSignatureDataUrl}
+              onChange={(sig) =>
+                setDraftTpl({ ...draftTpl, defaultEmployerSignatureDataUrl: sig })
+              }
+              clearLabel={t('Futa Sahihi', 'Clear')}
+              hintText={t(
+                'Chora sahihi yako mara moja hapa na uhifadhi ili mikataba mipya itoke tayari ina sahihi yako na muhuri wa AVALON.',
+                'Draw once and save so newly drafted contracts automatically carry your signature.'
+              )}
+            />
+          </div>
+
+          {/* Clauses Editor */}
+          <div className="space-y-4 pt-3 border-t border-slate-200">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-semibold text-sm text-slate-900">
+                {t('Vifungu vya Mkataba (Clauses)', 'Contract Clauses')}
+              </h3>
+              <button
+                type="button"
+                onClick={() =>
+                  setDraftTpl({
+                    ...draftTpl,
+                    clauses: [
+                      ...draftTpl.clauses,
+                      {
+                        id: `cl-${Date.now()}`,
+                        number: String(draftTpl.clauses.length + 1),
+                        titleSw: 'Kifungu Kipya',
+                        titleEn: 'Additional Clause',
+                        bodySw: '',
+                        bodyEn: '',
+                      },
+                    ],
+                  })
+                }
+                className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{t('Ongeza Kifungu', 'Add Clause')}</span>
+              </button>
+            </div>
+
+            <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl">
+              {draftTpl.clauses.map((cl, idx) => (
+                <div key={cl.id} className="p-4 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 flex-1">
+                      <span className="font-mono font-bold text-slate-500 w-7">#{cl.number}</span>
+                      <input
+                        type="text"
+                        value={cl.titleSw}
+                        onChange={(e) => {
+                          const next = [...draftTpl.clauses];
+                          next[idx] = { ...cl, titleSw: e.target.value };
+                          setDraftTpl({ ...draftTpl, clauses: next });
+                        }}
+                        className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 font-semibold text-slate-900"
+                      />
+                    </div>
+                    {draftTpl.clauses.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftTpl({
+                            ...draftTpl,
+                            clauses: draftTpl.clauses.filter((_, i) => i !== idx),
+                          })
+                        }
+                        className="p-1.5 text-slate-400 hover:text-rose-700 cursor-pointer"
+                        aria-label={t('Ondoa Kifungu', 'Remove Clause')}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={cl.bodySw}
+                    onChange={(e) => {
+                      const next = [...draftTpl.clauses];
+                      next[idx] = { ...cl, bodySw: e.target.value };
+                      setDraftTpl({ ...draftTpl, clauses: next });
+                    }}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-800 leading-relaxed"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* TAB 3: LOSS RECOVERY, SALARY DEDUCTIONS & LEGAL ACTION LEDGER */}
+      {activeTab === 'LOSS_LEDGER' && (
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          {incidents.length === 0 ? (
+            <div className="p-10 text-center space-y-2">
+              <Gavel className="w-8 h-8 text-slate-300 mx-auto" />
+              <div className="text-sm font-semibold text-slate-900">
+                {t('Hakuna tukio la hasara lililorekodiwa.', 'No loss incidents logged.')}
+              </div>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                {t(
+                  'Endapo mfanyakazi atasababisha upotevu wa fedha, float, stoki au mali, bonyeza "Hasara" kwenye mkataba wake kuanza makato ya mshahara au kufungua jalada la Polisi/Mahakama.',
+                  'When an employee causes a verified cash, float, stock, or asset loss, click Log Loss on their contract to schedule salary deductions or track legal escalation.'
+                )}
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 font-semibold">
+                    <th className="py-3 px-4">{t('Tukio & Mfanyakazi', 'Incident & Employee')}</th>
+                    <th className="py-3 px-4 text-right">{t('Hasara Halisi', 'Total Loss')}</th>
+                    <th className="py-3 px-4 text-right">{t('Imelipwa / Makato', 'Recovered')}</th>
+                    <th className="py-3 px-4 text-right">{t('Salio Baki', 'Remaining')}</th>
+                    <th className="py-3 px-4">{t('Hatua & Sheria', 'Recovery & Legal')}</th>
+                    <th className="py-3 px-4 text-right">{t('Vitendo', 'Actions')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {incidents.map((inc) => {
+                    const st = LOSS_STATUS_LABELS[inc.status];
+                    const cat = LOSS_CATEGORIES.find((x) => x.id === inc.category);
+                    return (
+                      <tr key={inc.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4 align-top">
+                          <div className="font-mono text-[11px] text-slate-500">
+                            {inc.incidentDate} · {inc.contractNumber}
+                          </div>
+                          <div className="font-semibold text-slate-900 mt-0.5">{inc.title}</div>
+                          <div className="text-[11px] text-slate-600 mt-0.5">
+                            {inc.employeeName} · {inc.ventureName} · {cat ? (lang === 'sw' ? cat.sw : cat.en) : inc.category}
+                          </div>
+                          {inc.description && (
+                            <p className="text-[11px] text-slate-500 mt-1 max-w-md">{inc.description}</p>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right align-top font-mono font-bold text-slate-900 tabular-nums">
+                          {formatTzs(inc.lossAmountTzs)}
+                        </td>
+                        <td className="py-3 px-4 text-right align-top font-mono font-semibold text-emerald-700 tabular-nums">
+                          {formatTzs(inc.recoveredAmountTzs)}
+                          <div className="text-[10px] text-slate-400 font-sans">
+                            {inc.payments.length} {t('awamu', 'entries')}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-right align-top font-mono font-bold text-rose-700 tabular-nums">
+                          {formatTzs(inc.remainingBalanceTzs)}
+                        </td>
+                        <td className="py-3 px-4 align-top text-[11px] space-y-0.5">
+                          <div className={`font-semibold ${st.cls}`}>
+                            {lang === 'sw' ? st.sw : st.en}
+                          </div>
+                          {inc.monthlyDeductionTzs > 0 && inc.remainingBalanceTzs > 0 && (
+                            <div className="text-slate-600 font-mono tabular-nums">
+                              {t('Makato/mwezi', 'Monthly')}: {formatTzs(inc.monthlyDeductionTzs)}
+                            </div>
+                          )}
+                          {(inc.policeRbNumber || inc.courtCaseRef) && (
+                            <div className="text-rose-700 font-mono">
+                              {inc.policeRbNumber ? `RB: ${inc.policeRbNumber}` : ''}
+                              {inc.policeRbNumber && inc.courtCaseRef ? ' · ' : ''}
+                              {inc.courtCaseRef ? `Case: ${inc.courtCaseRef}` : ''}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 align-top">
+                          <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                            {inc.remainingBalanceTzs > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPaymentModalIncident(inc);
+                                  setPayAmount(
+                                    String(
+                                      Math.min(
+                                        inc.remainingBalanceTzs,
+                                        inc.monthlyDeductionTzs || inc.remainingBalanceTzs
+                                      )
+                                    )
+                                  );
+                                  setPayMethod('SALARY_DEDUCTION');
+                                  setPayPeriod(new Date().toISOString().slice(0, 7));
+                                  setPayNote('');
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-[#071942] hover:bg-[#0c265f] text-amber-300 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              >
+                                <Wallet className="w-3.5 h-3.5" />
+                                <span>{t('Kata Mshahara / Lipa', 'Record Deduction')}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLegalModalIncident(inc);
+                                setEditLossStatus(inc.status);
+                                setEditPoliceRb(inc.policeRbNumber);
+                                setEditCourtRef(inc.courtCaseRef);
+                                setEditLegalNote(inc.legalActionSummary);
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <Gavel className="w-3.5 h-3.5" />
+                              <span>{t('Polisi / Sheria', 'Legal / RB')}</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* MODAL 1: CREATE / EDIT CONTRACT */}
+      {formOpen && (
+        <div
+          className="fixed inset-0 z-[110] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+          onClick={() => setFormOpen(false)}
+        >
+          <div
+            className="w-full max-w-3xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#071942] text-white px-5 py-4 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display font-bold text-base text-amber-300">
+                  {editingContractId
+                    ? t('Hariri Mkataba wa Ajira', 'Edit Employment Contract')
+                    : t('Andaa Mkataba wa Jumla wa Mfanyakazi', 'Draft General Employment Contract')}
+                </h2>
+                <p className="text-[11px] text-blue-100/80">
+                  {t(
+                    'Inafaa kwa biashara iliyopo au kazi/mradi wowote mpya unaoanzisha.',
+                    'Works for any existing branch/store or any brand-new venture you launch.'
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFormOpen(false)}
+                className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveContract(e)} className="p-5 space-y-4 overflow-y-auto text-xs">
+              {!editingContractId && staffAccounts.length > 0 && (
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-700">
+                    {t('Jaza haraka kutoka wafanyakazi waliopo (Hiari):', 'Prefill from existing staff (Optional):')}
+                  </span>
+                  <select
+                    value={selectedStaffId}
+                    onChange={(e) => handleSelectStaffPrefill(e.target.value)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-900 font-medium"
+                  >
+                    <option value="">{t('-- Mfanyakazi Mpya Kabisa --', '-- Brand New Hire --')}</option>
+                    {staffAccounts
+                      .filter((s) => s.role !== 'OWNER')
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name} ({s.role} · {s.branchName || s.businessName || 'AVALON'})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Jina Kamili la Mfanyakazi *', 'Employee Full Name *')}</span>
+                  <input
+                    required
+                    type="text"
+                    value={employeeName}
+                    onChange={(e) => setEmployeeName(e.target.value)}
+                    placeholder="Mfano: Neema Joseph Mwakyusa"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Namba ya Simu (WhatsApp/SMS) *', 'Phone Number *')}</span>
+                  <input
+                    required
+                    type="text"
+                    value={employeePhone}
+                    onChange={(e) => setEmployeePhone(e.target.value)}
+                    placeholder="07XX XXX XXX"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Namba ya NIDA / Kitambulisho', 'National ID (NIDA)')}</span>
+                  <input
+                    type="text"
+                    value={nidaNumber}
+                    onChange={(e) => setNidaNumber(e.target.value)}
+                    placeholder="19990613-XXXXX-XXXXX-XX"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Makazi / Anwani ya Nyumbani', 'Physical Address')}</span>
+                  <input
+                    type="text"
+                    value={physicalAddress}
+                    onChange={(e) => setPhysicalAddress(e.target.value)}
+                    placeholder="Mtaa, Kata, Wilaya"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200">
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Sekta / Aina ya Kazi *', 'Venture Category *')}</span>
+                  <input
+                    required
+                    list="avalon-venture-cats"
+                    value={ventureCategory}
+                    onChange={(e) => setVentureCategory(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                  />
+                  <datalist id="avalon-venture-cats">
+                    <option value="Wakala wa Fedha" />
+                    <option value="Duka / Biashara POS" />
+                    <option value="Wi-Fi Hotspot" />
+                    <option value="Usafirishaji / Bodaboda / Delivery" />
+                    <option value="Ujenzi / Mradi Mpya" />
+                    <option value="Kilimo / Mifugo" />
+                  </datalist>
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Jina la Kazi / Biashara / Mradi *', 'Specific Venture / Project Name *')}</span>
+                  <input
+                    required
+                    list="avalon-venture-names"
+                    value={ventureName}
+                    onChange={(e) => setVentureName(e.target.value)}
+                    placeholder="Andika biashara au mradi mpya..."
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                  />
+                  <datalist id="avalon-venture-names">
+                    {ventureSuggestions.map((v) => (
+                      <option key={`${v.category}-${v.name}`} value={v.name} />
+                    ))}
+                  </datalist>
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Cheo / Nafasi ya Kazi *', 'Job Title *')}</span>
+                  <input
+                    required
+                    type="text"
+                    value={jobTitle}
+                    onChange={(e) => setJobTitle(e.target.value)}
+                    placeholder="Mfano: Wakala / Keshia / Dereva"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Mshahara (TZS/Mwezi) *', 'Monthly Salary (TZS) *')}</span>
+                  <input
+                    required
+                    type="number"
+                    min={0}
+                    value={monthlySalaryTzs}
+                    onChange={(e) => setMonthlySalaryTzs(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Aina ya Mkataba', 'Contract Type')}</span>
+                  <select
+                    value={contractType}
+                    onChange={(e) => setContractType(e.target.value as EmploymentContractType)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900"
+                  >
+                    <option value="PERMANENT">{t('Wa Kudumu', 'Permanent')}</option>
+                    <option value="FIXED_TERM">{t('Muda Maalum', 'Fixed Term')}</option>
+                    <option value="PROBATION">{t('Majaribio', 'Probation')}</option>
+                    <option value="TASK_BASED">{t('Kazi / Mradi Maalum', 'Task-Based')}</option>
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Tarehe ya Kuanza', 'Start Date')}</span>
+                  <input
+                    type="date"
+                    value={startDate}
+                    onChange={(e) => setStartDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Kikomo cha Makato (%)', 'Max Deduction %')}</span>
+                  <input
+                    type="number"
+                    min={5}
+                    max={100}
+                    value={maxMonthlyDeductionPct}
+                    onChange={(e) => setMaxMonthlyDeductionPct(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono tabular-nums"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200">
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Jina la Mdhamini (Guarantor)', 'Guarantor Name')}</span>
+                  <input
+                    type="text"
+                    value={guarantorName}
+                    onChange={(e) => setGuarantorName(e.target.value)}
+                    placeholder="Mzazi / Mlezi / Mdhamini"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Simu ya Mdhamini', 'Guarantor Phone')}</span>
+                  <input
+                    type="text"
+                    value={guarantorPhone}
+                    onChange={(e) => setGuarantorPhone(e.target.value)}
+                    placeholder="07XX XXX XXX"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('NIDA / Uhusiano wa Mdhamini', 'Guarantor NIDA / Relation')}</span>
+                  <input
+                    type="text"
+                    value={guarantorNida}
+                    onChange={(e) => setGuarantorNida(e.target.value)}
+                    placeholder="NIDA au Mzazi / Kaka"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                  />
+                </label>
+              </div>
+
+              <label className="flex items-center gap-2.5 p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={deductionConsent}
+                  onChange={(e) => setDeductionConsent(e.target.checked)}
+                  className="w-4 h-4 accent-[#071942]"
+                />
+                <span className="font-medium">
+                  {t(
+                    'Weka kifungu cha lazima cha ridhaa ya kufidia hasara kupitia mshahara (ELRA Cap. 366 s. 28) na haki ya kuchukua hatua za Polisi / Mahakama.',
+                    'Include mandatory written loss recovery via salary deduction (ELRA Cap. 366 s. 28) & Police/Court escalation clauses.'
+                  )}
+                </span>
+              </label>
+
+              <label className="space-y-1 block">
+                <span className="font-semibold text-slate-700">{t('Masharti Maalum ya Ziada (Hiari)', 'Additional Custom Terms (Optional)')}</span>
+                <textarea
+                  rows={2}
+                  value={customTerms}
+                  onChange={(e) => setCustomTerms(e.target.value)}
+                  placeholder={t(
+                    'Mfano: Muda wa kufungua ofisi ni saa 2:00 asubuhi, marufuku kuacha duka bila ruhusa...',
+                    'Optional job-specific hours, targets, or asset custody notes...'
+                  )}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                />
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-200">
+                <SignaturePad
+                  label={t('Sahihi ya Owner (Mwajiri)', 'Owner Signature')}
+                  value={formOwnerSig}
+                  onChange={setFormOwnerSig}
+                  clearLabel={t('Futa', 'Clear')}
+                  hintText={t('Chora sahihi ya Owner.', 'Draw Owner signature.')}
+                />
+                <SignaturePad
+                  label={t('Sahihi ya Mfanyakazi (Kama yupo sasa)', 'Employee Signature (If present)')}
+                  value={formEmpSig}
+                  onChange={setFormEmpSig}
+                  clearLabel={t('Futa', 'Clear')}
+                  hintText={t('Mfanyakazi anaweza kusaini hapa sasa au baadaye.', 'Employee can sign now or later.')}
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setFormOpen(false)}
+                  className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-200 text-slate-700 font-semibold cursor-pointer"
+                >
+                  {t('Ghairi', 'Cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingContract}
+                  className="min-h-[40px] px-5 py-2 rounded-lg bg-[#071942] hover:bg-[#0c265f] text-amber-300 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>{savingContract ? t('Inahifadhi...', 'Saving...') : t('Hifadhi Mkataba', 'Save Contract')}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2: OFFICIAL SEALED CONTRACT VIEW, LIVE SIGNATURE & WHATSAPP / PDF / PNG */}
+      {viewingContract && template && (
+        <div
+          className="fixed inset-0 z-[115] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+          onClick={() => setViewingContract(null)}
+        >
+          <div
+            className="w-full max-w-4xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[93vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#071942] text-white px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="font-mono text-[11px] text-amber-300">
+                  {viewingContract.contractNumber} · {CONTRACT_STATUS_LABELS[viewingContract.status].sw}
+                </div>
+                <h2 className="font-display font-bold text-base text-white">
+                  {viewingContract.employeeName} — {viewingContract.ventureName} ({viewingContract.jobTitle})
+                </h2>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  disabled={exportingFormat !== null}
+                  onClick={() => void handleDownloadContractMedia(viewingContract, 'PDF')}
+                  className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#071942] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{t('Pakua PDF', 'Download PDF')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingFormat !== null}
+                  onClick={() => void handleDownloadContractMedia(viewingContract, 'PNG')}
+                  className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>{t('Pakua PNG', 'Download PNG')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingFormat !== null}
+                  onClick={() => void handleSendContractWhatsApp(viewingContract, 'PDF')}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>{t('WhatsApp PDF', 'WhatsApp PDF')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewingContract(null)}
+                  className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-5 sm:p-6 overflow-y-auto space-y-6 text-xs bg-slate-50">
+              {/* Printable Official Legal Paper */}
+              <div className="bg-white border border-slate-300 rounded-xl p-6 sm:p-8 space-y-5 shadow-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b-2 border-[#071942]">
+                  <div>
+                    <div className="font-display text-xl font-extrabold text-[#071942]">
+                      {template.companyLegalName}
+                    </div>
+                    <div className="text-xs font-semibold text-amber-700 mt-0.5">
+                      {t(
+                        'MKATABA WA JUMLA WA AJIRA, UAMINIFU NA DHAMANA YA KAZI',
+                        'GENERAL EMPLOYMENT & LOSS INDEMNITY AGREEMENT'
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-1">
+                      {template.jurisdictionCity} · Kumb: {viewingContract.contractNumber} · Tarehe: {viewingContract.startDate}
+                    </div>
+                  </div>
+                  <AvalonOfficialSeal variant="gold_navy" size={96} />
+                </div>
+
+                {/* Particulars Table */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-lg p-4">
+                  <div>
+                    <div className="text-[11px] text-slate-500">{t('MWAJIRI (OWNER)', 'EMPLOYER')}</div>
+                    <div className="font-semibold text-slate-900">{template.companyLegalName}</div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">{t('KAZI / BIASHARA / MRADI', 'VENTURE / PROJECT')}</div>
+                    <div className="font-semibold text-slate-900">
+                      {viewingContract.ventureName} ({viewingContract.jobTitle})
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">{t('MFANYAKAZI', 'EMPLOYEE')}</div>
+                    <div className="font-semibold text-slate-900">
+                      {viewingContract.employeeName} · {viewingContract.employeePhone}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">{t('NIDA & MAKAZI', 'NIDA & ADDRESS')}</div>
+                    <div className="font-semibold text-slate-900">
+                      {viewingContract.nidaNumber || '-'} · {viewingContract.physicalAddress || '-'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">{t('MSHAHARA WA MWEZI', 'MONTHLY SALARY')}</div>
+                    <div className="font-mono font-bold text-slate-900 tabular-nums">
+                      {formatTzs(viewingContract.monthlySalaryTzs)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">{t('MDHAMINI & UKOMO WA MAKATO', 'GUARANTOR & CAP')}</div>
+                    <div className="font-semibold text-slate-900">
+                      {viewingContract.guarantorName || '-'} ({viewingContract.guarantorPhone || '-'}) · Max {viewingContract.maxMonthlyDeductionPct}%/mwezi
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 leading-relaxed">
+                  {lang === 'sw' ? template.governingLawTextSw : template.governingLawTextEn}
+                </div>
+
+                {/* Clauses */}
+                <div className="space-y-4">
+                  {viewingContract.clausesSnapshot.map((cl) => (
+                    <div key={cl.id} className="space-y-1">
+                      <h3 className="font-bold text-sm text-[#071942]">
+                        {t('KIFUNGU', 'CLAUSE')} {cl.number}: {lang === 'sw' ? cl.titleSw : cl.titleEn}
+                      </h3>
+                      <p className="text-slate-700 leading-relaxed">
+                        {lang === 'sw' ? cl.bodySw : cl.bodyEn}
+                      </p>
+                    </div>
+                  ))}
+                  {viewingContract.customTerms && (
+                    <div className="space-y-1">
+                      <h3 className="font-bold text-sm text-[#071942]">
+                        {t('MASHARTI MAALUM YA KAZI HII', 'SPECIAL ASSIGNMENT TERMS')}
+                      </h3>
+                      <p className="text-slate-700 leading-relaxed">{viewingContract.customTerms}</p>
+                    </div>
+                  )}
+                </div>
+
+                {/* Live Signature Capture Row */}
+                <div className="pt-4 border-t border-slate-200 grid grid-cols-1 md:grid-cols-2 gap-5">
+                  <SignaturePad
+                    label={t('Sahihi ya Owner (Mwajiri)', 'Owner Signature')}
+                    value={viewingContract.ownerSignatureDataUrl}
+                    onChange={(sig) =>
+                      void handleUpdateContractSignaturesOrStatus(viewingContract, {
+                        ownerSignatureDataUrl: sig,
+                      })
+                    }
+                    clearLabel={t('Futa', 'Clear')}
+                    hintText={
+                      viewingContract.ownerSignedAt
+                        ? `${t('Imesainiwa', 'Signed')}: ${viewingContract.ownerSignedAt.slice(0, 10)}`
+                        : t('Chora sahihi ya Owner hapa.', 'Sign here as Owner.')
+                    }
+                  />
+                  <SignaturePad
+                    label={t('Sahihi ya Mfanyakazi', 'Employee Signature')}
+                    value={viewingContract.employeeSignatureDataUrl}
+                    onChange={(sig) =>
+                      void handleUpdateContractSignaturesOrStatus(viewingContract, {
+                        employeeSignatureDataUrl: sig,
+                      })
+                    }
+                    clearLabel={t('Futa', 'Clear')}
+                    hintText={
+                      viewingContract.employeeSignedAt
+                        ? `${t('Amesaini', 'Signed')}: ${viewingContract.employeeSignedAt.slice(0, 10)}`
+                        : t(
+                            'Mpe mfanyakazi asaini kwenye skrini ili mkataba uwe HAI moja kwa moja.',
+                            'Have the employee sign here to activate the contract immediately.'
+                          )
+                    }
+                  />
+                </div>
+              </div>
+
+              {/* Status Controls */}
+              <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-slate-700">{t('Badili Hali ya Mkataba:', 'Update Contract Status:')}</span>
+                  {(['ACTIVE', 'PENDING_SIGNATURE', 'SUSPENDED', 'LEGAL_ACTION', 'TERMINATED'] as const).map(
+                    (st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        disabled={signingSaveBusy}
+                        onClick={() =>
+                          void handleUpdateContractSignaturesOrStatus(viewingContract, { status: st })
+                        }
+                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                          viewingContract.status === st
+                            ? 'bg-[#071942] text-amber-300 border-[#071942]'
+                            : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {CONTRACT_STATUS_LABELS[st].sw}
+                      </button>
+                    )
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteContract(viewingContract)}
+                  className="px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{t('Futa Mkataba', 'Delete')}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 3: LOG LOSS / LEGAL ESCALATION INCIDENT */}
+      {lossModalContract && (
+        <div
+          className="fixed inset-0 z-[120] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+          onClick={() => setLossModalContract(null)}
+        >
+          <div
+            className="w-full max-w-xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-rose-900 text-white px-5 py-4 flex items-center justify-between">
+              <div>
+                <h2 className="font-display font-bold text-base">
+                  {t('Rekodi Hasara / Makato ya Mshahara / Sheria', 'Log Loss / Salary Recovery / Legal Action')}
+                </h2>
+                <p className="text-[11px] text-rose-100">
+                  {lossModalContract.employeeName} · {lossModalContract.contractNumber} ·{' '}
+                  {t('Mshahara', 'Salary')}: {formatTzs(lossModalContract.monthlySalaryTzs)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLossModalContract(null)}
+                className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleCreateLossIncident(e)} className="p-5 space-y-3.5 overflow-y-auto text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Aina ya Hasara', 'Loss Category')}</span>
+                  <select
+                    value={lossCategory}
+                    onChange={(e) =>
+                      setLossCategory(e.target.value as ContractLossIncident['category'])
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900"
+                  >
+                    {LOSS_CATEGORIES.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {lang === 'sw' ? cat.sw : cat.en}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Tarehe ya Tukio', 'Incident Date')}</span>
+                  <input
+                    type="date"
+                    value={lossDate}
+                    onChange={(e) => setLossDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono"
+                  />
+                </label>
+              </div>
+
+              <label className="space-y-1 block">
+                <span className="font-semibold text-slate-700">{t('Kichwa cha Tukio la Hasara *', 'Loss Summary Title *')}</span>
+                <input
+                  required
+                  type="text"
+                  value={lossTitle}
+                  onChange={(e) => setLossTitle(e.target.value)}
+                  placeholder="Mfano: Upungufu wa Cash Vault baada ya kufunga zamu"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                />
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Kiasi cha Hasara (TZS) *', 'Total Loss (TZS) *')}</span>
+                  <input
+                    required
+                    type="number"
+                    min={100}
+                    value={lossAmount}
+                    onChange={(e) => setLossAmount(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Kumbukumbu ya Ukaguzi (Audit Ref)', 'Audit / Shift Reference')}</span>
+                  <input
+                    type="text"
+                    value={lossAuditRef}
+                    onChange={(e) => setLossAuditRef(e.target.value)}
+                    placeholder="Mfano: SHF-2026-12-28"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Hatua ya Urejeshaji', 'Recovery Mode')}</span>
+                  <select
+                    value={lossRecoveryMode}
+                    onChange={(e) => setLossRecoveryMode(e.target.value as ContractRecoveryMode)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900"
+                  >
+                    <option value="SALARY_DEDUCTION">{t('Makato Kutoka Kwenye Mshahara', 'Salary Deduction')}</option>
+                    <option value="HYBRID">{t('Makato ya Mshahara + Malipo Taslimu', 'Salary Deduction + Direct Pay')}</option>
+                    <option value="DIRECT_REPAYMENT">{t('Marejesho ya Moja kwa Moja', 'Direct Repayment')}</option>
+                    <option value="POLICE_AND_COURT">{t('Peleka Polisi / Mahakama (Tanzania)', 'Escalate to Police / Court')}</option>
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">
+                    {t(`Makato/Mwezi (Kikomo ${lossModalContract.maxMonthlyDeductionPct}%)`, 'Monthly Deduction (TZS)')}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={lossMonthlyDeduction}
+                    onChange={(e) => setLossMonthlyDeduction(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono tabular-nums"
+                  />
+                </label>
+              </div>
+
+              {lossRecoveryMode === 'POLICE_AND_COURT' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg bg-rose-50 border border-rose-200">
+                  <label className="space-y-1">
+                    <span className="font-semibold text-rose-900">{t('Namba ya RB ya Polisi', 'Police RB Number')}</span>
+                    <input
+                      type="text"
+                      value={lossPoliceRb}
+                      onChange={(e) => setLossPoliceRb(e.target.value)}
+                      placeholder="Mfano: DSM/RB/4421/2026"
+                      className="w-full px-3 py-2 rounded-lg border border-rose-300 bg-white text-slate-900 font-mono"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="font-semibold text-rose-900">{t('Namba ya Shauri (CMA / Mahakama)', 'Court / CMA Case Ref')}</span>
+                    <input
+                      type="text"
+                      value={lossCourtRef}
+                      onChange={(e) => setLossCourtRef(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-rose-300 bg-white text-slate-900 font-mono"
+                    />
+                  </label>
+                </div>
+              )}
+
+              <label className="space-y-1 block">
+                <span className="font-semibold text-slate-700">{t('Maelezo & Ushahidi', 'Description & Evidence')}</span>
+                <textarea
+                  rows={3}
+                  value={lossDescription}
+                  onChange={(e) => setLossDescription(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                />
+              </label>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setLossModalContract(null)}
+                  className="min-h-[38px] px-4 py-2 rounded-lg border border-slate-200 text-slate-700 font-semibold cursor-pointer"
+                >
+                  {t('Ghairi', 'Cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingLoss}
+                  className="min-h-[38px] px-4 py-2 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <UserCheck className="w-4 h-4" />
+                  <span>{savingLoss ? t('Inahifadhi...', 'Saving...') : t('Hifadhi Tukio la Hasara', 'Record Loss Incident')}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 4: RECORD SALARY DEDUCTION OR REPAYMENT */}
+      {paymentModalIncident && (
+        <div
+          className="fixed inset-0 z-[120] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPaymentModalIncident(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#071942] text-white px-5 py-3.5 flex items-center justify-between">
+              <div className="font-bold text-sm text-amber-300">
+                {t('Rekodi Makato ya Mshahara / Malipo', 'Record Salary Deduction / Payment')}
+              </div>
+              <button
+                type="button"
+                onClick={() => setPaymentModalIncident(null)}
+                className="w-7 h-7 rounded-lg bg-white/10 text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleRecordPayment(e)} className="p-5 space-y-3.5 text-xs">
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                <div className="font-semibold text-slate-900">{paymentModalIncident.employeeName}</div>
+                <div className="text-slate-600 mt-0.5">{paymentModalIncident.title}</div>
+                <div className="font-mono font-bold text-rose-700 mt-1 tabular-nums">
+                  {t('Salio lililobaki', 'Remaining Balance')}: {formatTzs(paymentModalIncident.remainingBalanceTzs)}
+                </div>
+              </div>
+              <label className="space-y-1 block">
+                <span className="font-semibold text-slate-700">{t('Kiasi Kilichokatwa / Lipwa (TZS)', 'Amount Recovered (TZS)')}</span>
+                <input
+                  required
+                  type="number"
+                  min={100}
+                  max={paymentModalIncident.remainingBalanceTzs}
+                  value={payAmount}
+                  onChange={(e) => setPayAmount(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900 tabular-nums"
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Njia', 'Method')}</span>
+                  <select
+                    value={payMethod}
+                    onChange={(e) =>
+                      setPayMethod(
+                        e.target.value as 'SALARY_DEDUCTION' | 'CASH_REPAYMENT' | 'MOBILE_MONEY'
+                      )
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900"
+                  >
+                    <option value="SALARY_DEDUCTION">{t('Makato ya Mshahara', 'Salary Deduction')}</option>
+                    <option value="CASH_REPAYMENT">{t('Taslimu', 'Cash')}</option>
+                    <option value="MOBILE_MONEY">{t('Simu / Benki', 'Mobile / Bank')}</option>
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Mwezi / Kipindi', 'Pay Period')}</span>
+                  <input
+                    type="month"
+                    value={payPeriod}
+                    onChange={(e) => setPayPeriod(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+                  />
+                </label>
+              </div>
+              <label className="space-y-1 block">
+                <span className="font-semibold text-slate-700">{t('Maelezo', 'Note')}</span>
+                <input
+                  type="text"
+                  value={payNote}
+                  onChange={(e) => setPayNote(e.target.value)}
+                  placeholder="Mfano: Makato ya awamu ya kwanza mshahara wa Desemba"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                />
+              </label>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPaymentModalIncident(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 font-semibold cursor-pointer"
+                >
+                  {t('Ghairi', 'Cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingPayment}
+                  className="px-4 py-2 rounded-lg bg-[#071942] text-amber-300 font-semibold cursor-pointer"
+                >
+                  {savingPayment ? t('Inahifadhi...', 'Saving...') : t('Thibitisha Makato', 'Confirm Recovery')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 5: LEGAL / POLICE RB / COURT ESCALATION UPDATE */}
+      {legalModalIncident && (
+        <div
+          className="fixed inset-0 z-[120] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setLegalModalIncident(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between">
+              <div className="font-bold text-sm text-amber-300">
+                {t('Kumbukumbu za Vyombo vya Sheria (Polisi / Mahakama)', 'Tanzania Legal & Police Escalation')}
+              </div>
+              <button
+                type="button"
+                onClick={() => setLegalModalIncident(null)}
+                className="w-7 h-7 rounded-lg bg-white/10 text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleSaveLegalUpdate(e)} className="p-5 space-y-3.5 text-xs">
+              <label className="space-y-1 block">
+                <span className="font-semibold text-slate-700">{t('Hali ya Shauri', 'Case Status')}</span>
+                <select
+                  value={editLossStatus}
+                  onChange={(e) => setEditLossStatus(e.target.value as ContractLossStatus)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900"
+                >
+                  <option value="OPEN">{t('Wazi', 'Open')}</option>
+                  <option value="DEDUCTING_SALARY">{t('Makato ya Mshahara', 'Deducting Salary')}</option>
+                  <option value="LEGAL_ESCALATED">{t('Limepelekwa Polisi / Mahakama', 'Escalated to Police / Court')}</option>
+                  <option value="SETTLED">{t('Limefungwa / Limelipwa', 'Settled')}</option>
+                </select>
+              </label>
+              <label className="space-y-1 block">
+                <span className="font-semibold text-slate-700">{t('Namba ya RB ya Polisi', 'Police RB Number')}</span>
+                <input
+                  type="text"
+                  value={editPoliceRb}
+                  onChange={(e) => setEditPoliceRb(e.target.value)}
+                  placeholder="Mfano: DSM/RB/4421/2026"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+                />
+              </label>
+              <label className="space-y-1 block">
+                <span className="font-semibold text-slate-700">{t('Namba ya Kesi (CMA / Mahakama)', 'Court / CMA Reference')}</span>
+                <input
+                  type="text"
+                  value={editCourtRef}
+                  onChange={(e) => setEditCourtRef(e.target.value)}
+                  placeholder="Mfano: CMA/DSM/2026/..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+                />
+              </label>
+              <label className="space-y-1 block">
+                <span className="font-semibold text-slate-700">{t('Muhtasari wa Hatua za Kisheria', 'Legal Action Notes')}</span>
+                <textarea
+                  rows={3}
+                  value={editLegalNote}
+                  onChange={(e) => setEditLegalNote(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                />
+              </label>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setLegalModalIncident(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 font-semibold cursor-pointer"
+                >
+                  {t('Ghairi', 'Cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingLegalUpdate}
+                  className="px-4 py-2 rounded-lg bg-[#071942] text-amber-300 font-semibold cursor-pointer"
+                >
+                  {savingLegalUpdate ? t('Inahifadhi...', 'Saving...') : t('Hifadhi Taarifa', 'Save Legal Details')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

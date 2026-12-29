@@ -19,6 +19,7 @@ import {
   Package,
   PlusCircle,
   QrCode,
+  Scale,
   Search,
   Settings2,
   ShieldAlert,
@@ -137,6 +138,20 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         icon: Layers,
         onSelect: () => {
           onSelectModule('OWNER_CONSOLIDATED');
+          onClose();
+        },
+      });
+    }
+
+    if (user.role === 'OWNER') {
+      items.push({
+        id: 'page-employment-contracts',
+        category: 'PAGES',
+        title: t('Mikataba ya Ajira & Fidia (Owner)', 'Master Staff Contracts & Legal'),
+        subtitle: t('Mkataba wa jumla, saini, PDF/WhatsApp & hasara (Cap. 366)', 'Universal employment contracts, loss recovery & legal'),
+        icon: Scale,
+        onSelect: () => {
+          onSelectModule('EMPLOYMENT_CONTRACTS');
           onClose();
         },
       });

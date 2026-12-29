@@ -56,6 +56,11 @@ import type {
   MessagingSettings,
 } from '../hotspotAndMessagingTypes.ts';
 import type {
+  ContractLossIncident,
+  EmploymentContract,
+  EmploymentContractTemplate,
+} from '../contractTypes.ts';
+import type {
   AuditLogEntry,
   AvalonAppState,
   Branch,
@@ -2392,6 +2397,59 @@ function runMigrations(db: DatabaseSync): void {
       db.prepare(
         `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
       ).run('031_hotspot_security_shields', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied032 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('032_employment_contracts_and_liability');
+  if (!applied032) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS employment_contract_template (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          payload_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS employment_contracts (
+          id TEXT PRIMARY KEY,
+          contract_number TEXT UNIQUE NOT NULL,
+          employee_user_id TEXT,
+          venture_name TEXT NOT NULL,
+          job_title TEXT NOT NULL,
+          employee_name TEXT NOT NULL,
+          employee_phone TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'PENDING_SIGNATURE',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          payload_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_emp_contracts_status_updated
+          ON employment_contracts(status, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS employment_loss_incidents (
+          id TEXT PRIMARY KEY,
+          contract_id TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'OPEN',
+          incident_date TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          FOREIGN KEY(contract_id) REFERENCES employment_contracts(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_emp_loss_contract_created
+          ON employment_loss_incidents(contract_id, created_at DESC);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('032_employment_contracts_and_liability', nowIso);
       db.exec('COMMIT;');
     } catch (err) {
       db.exec('ROLLBACK;');
@@ -14225,3 +14283,249 @@ export function listWebPushSubscriptionsForUser(
     updatedAt: r.updated_at,
   }));
 }
+
+// ============================================================================
+// OWNER MASTER EMPLOYMENT CONTRACTS & LOSS / LEGAL RECOVERY LEDGER
+// ============================================================================
+
+export function buildDefaultEmploymentContractTemplate(): EmploymentContractTemplate {
+  return {
+    companyLegalName: 'AVALON INVESTMENT',
+    companyRegistrationNote: 'Mmiliki wa Biashara, Wakala wa Fedha, POS & Miradi ya Huduma Tanzania',
+    employerRepresentativeTitle: 'Mkurugenzi & Mmiliki (Managing Director & Owner)',
+    jurisdictionCity: 'Dar es Salaam, Tanzania',
+    governingLawTextSw:
+      'Mkataba huu unasimamiwa na Sheria ya Ajira na Mahusiano Kazini, Sura ya 366 (Employment and Labour Relations Act, Cap. 366), Kanuni ya Adhabu (Cap. 16), Sheria ya Makosa ya Mtandao (2015), na Sheria ya Mikataba (Cap. 345) za Jamhuri ya Muungano wa Tanzania.',
+    governingLawTextEn:
+      'This Agreement is governed by the Employment and Labour Relations Act (Cap. 366), the Penal Code (Cap. 16), the Cybercrimes Act (2015), and the Law of Contract Act (Cap. 345) of the United Republic of Tanzania.',
+    defaultProbationMonths: 3,
+    defaultNoticeDays: 28,
+    defaultMaxMonthlyDeductionPct: 33,
+    defaultEmployerSignatureDataUrl: null,
+    updatedAt: new Date().toISOString(),
+    clauses: [
+      {
+        id: 'cl-scope',
+        number: '1',
+        titleSw: 'Upeo wa Ajira & Kazi Yoyote ya Mwajiri',
+        titleEn: 'Scope of Employment Across Any Employer Venture',
+        bodySw:
+          'Mwajiri anamwajiri Mfanyakazi kufanya kazi katika tawi, duka, mradi au biashara yoyote iliyoanzishwa au itakayoanzishwa na Mwajiri (ikiwemo Wakala wa Fedha, Duka/POS, Hotspot Wi-Fi, Usafirishaji, au mradi mwingine wowote uliotajwa kwenye jedwali la mkataba huu) kwa uaminifu, bidii, na uadilifu wa hali ya juu.',
+        bodyEn:
+          'The Employer engages the Employee to serve diligently and faithfully in the designated business, branch, shop, agency outlet, Wi-Fi hotspot, or any existing or newly launched venture specified in this contract schedule.',
+      },
+      {
+        id: 'cl-custody',
+        number: '2',
+        titleSw: 'Utunzaji wa Fedha, Float, Stoki, Vocha & Mali za Kazi',
+        titleEn: 'Safekeeping of Cash, Float, Inventory, Vouchers & Assets',
+        bodySw:
+          'Mfanyakazi atakuwa na wajibu wa moja kwa moja kutunza fedha taslimu (Cash Vault/Drawer), salio la simu na benki (Float), bidhaa za stoo, vocha za Wi-Fi, mashine za POS, na vifaa vyote atakavyokabidhiwa. Hairuhusiwi kuchanganya fedha za biashara na matumizi binafsi, kutoa mikopo isiyoidhinishwa, au kufanya miamala/mauzo bila kumbukumbu za mfumo.',
+        bodyEn:
+          'The Employee is strictly accountable for all cash, mobile/bank floats, stock, Wi-Fi vouchers, POS hardware, and company assets entrusted to them. Mixing business funds with personal funds, issuing unauthorized credit, or bypassing official system logs is strictly prohibited.',
+      },
+      {
+        id: 'cl-deduction',
+        number: '3',
+        titleSw: 'Ridhaa ya Maandishi ya Kufidia Hasara Kupitia Mshahara (ELRA Cap. 366 Kifungu cha 28)',
+        titleEn: 'Written Consent for Loss Recovery via Salary Deduction (ELRA Cap. 366 s. 28)',
+        bodySw:
+          'Mfanyakazi anakubali kwa hiari na kwa maandishi kuwa endapo kwa makosa ya uzembe mkubwa (gross negligence), upotevu usioelezeka, upungufu wa hesabu (shortage) kwenye zamu yake, uharibifu wa makusudi wa vifaa, au ukiukwaji wa taratibu za kazi atasababisha hasara iliyothibitishwa kwa ukaguzi (audit), Mwajiri anayo haki kisheria kukata kiasi hicho cha hasara kutoka kwenye mshahara wake wa mwezi hadi hasara yote itakapofidiwa, kwa kuzingatia ukomo wa makato wa Sheria za Kazi Tanzania (isipozidi theluthi moja 1/3 ya mshahara wa mwezi kwa kila awamu au kwa makubaliano ya ziada ya maandishi).',
+        bodyEn:
+          'Pursuant to Section 28 of the Employment and Labour Relations Act (Cap. 366), the Employee voluntarily consents in writing that where verified negligence, unexplained cash/float/stock shortage, unauthorized voucher issuance, or willful asset damage during their shift causes proven financial loss, the Employer may deduct the verified loss from the Employee’s monthly salary in lawful installments (not exceeding statutory monthly deduction caps unless otherwise settled in writing) until recovered in full.',
+      },
+      {
+        id: 'cl-legal',
+        number: '4',
+        titleSw: 'Hatua za Kisheria, Polisi & Mahakama za Tanzania',
+        titleEn: 'Legal Escalation, Tanzania Police & Courts of Law',
+        bodySw:
+          'Endapo hasara au kosa la Mfanyakazi linahusisha wizi, ubadhirifu (theft by servant), kughushi nyaraka/risiti, udanganyifu wa kielektroniki/mifumo, kutoroka na mali au fedha, au endapo kiasi cha hasara kinazidi uwezo wa kufidiwa kupitia mshahara, Mwajiri anayo haki kamili ya kuwasilisha shauri mbele ya Jeshi la Polisi Tanzania (kwa uchunguzi na mashtaka ya jinai chini ya Kanuni ya Adhabu Sura ya 16 na Cybercrimes Act 2015), Tume ya Usuluhishi na Uamuzi (CMA), na Mahakama zenye mamlaka katika Jamhuri ya Muungano wa Tanzania dhidi ya Mfanyakazi na/au Mdhamini wake bila kuathiri haki ya kudai fidia ya madai.',
+        bodyEn:
+          'Where loss or misconduct involves theft by servant, embezzlement, forgery of receipts/records, cyber/system fraud, absconding with company property, or loss exceeding recoverable wages, the Employer reserves the unrestricted right to institute criminal and civil proceedings before the Tanzania Police Force (Penal Code Cap. 16 & Cybercrimes Act 2015), the Commission for Mediation and Arbitration (CMA), and competent Courts of Tanzania against the Employee and/or Guarantor.',
+      },
+      {
+        id: 'cl-guarantor',
+        number: '5',
+        titleSw: 'Usiri wa Biashara, Mdhamini & Kusitisha Mkataba',
+        titleEn: 'Confidentiality, Guarantor Undertaking & Termination',
+        bodySw:
+          'Mfanyakazi atatunza siri zote za biashara, wateja, namba za siri na bei za Mwajiri wakati wote wa ajira na baada ya kuondoka. Mkataba huu unaweza kusitishwa kwa notisi ya maandishi ya siku 28 (au siku 7 wakati wa majaribio) au mara moja (summary dismissal) kwa utovu mkubwa wa nidhamu kulingana na Kanuni za Sheria ya Ajira Tanzania. Mdhamini aliyetajwa anathibitisha kumfahamu Mfanyakazi na anawajibika kutoa ushirikiano na dhamana pale upotevu au utoro unapotokea.',
+        bodyEn:
+          'The Employee shall keep all trade secrets, customer lists, pricing, and system credentials strictly confidential during and after employment. Termination shall follow statutory notice under ELRA Cap. 366 (or summary dismissal for gross misconduct after a fair hearing). The named Guarantor confirms responsibility to assist and stand surety should default or absconding occur.',
+      },
+    ],
+  };
+}
+
+export function getEmploymentContractTemplate(): EmploymentContractTemplate {
+  const db = ensureDb();
+  const row = db
+    .prepare(`SELECT payload_json, updated_at FROM employment_contract_template WHERE id = 1`)
+    .get() as { payload_json: string; updated_at: string } | undefined;
+  if (!row) {
+    const def = buildDefaultEmploymentContractTemplate();
+    db.prepare(
+      `INSERT OR IGNORE INTO employment_contract_template (id, payload_json, updated_at) VALUES (1, ?, ?)`
+    ).run(JSON.stringify(def), def.updatedAt);
+    return def;
+  }
+  try {
+    const parsed = JSON.parse(row.payload_json) as EmploymentContractTemplate;
+    return {
+      ...buildDefaultEmploymentContractTemplate(),
+      ...parsed,
+      clauses:
+        Array.isArray(parsed.clauses) && parsed.clauses.length > 0
+          ? parsed.clauses
+          : buildDefaultEmploymentContractTemplate().clauses,
+      updatedAt: row.updated_at || parsed.updatedAt,
+    };
+  } catch {
+    return buildDefaultEmploymentContractTemplate();
+  }
+}
+
+export function updateEmploymentContractTemplate(
+  next: EmploymentContractTemplate
+): EmploymentContractTemplate {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  const normalized: EmploymentContractTemplate = {
+    ...next,
+    updatedAt: nowIso,
+  };
+  db.prepare(
+    `INSERT OR REPLACE INTO employment_contract_template (id, payload_json, updated_at) VALUES (1, ?, ?)`
+  ).run(JSON.stringify(normalized), nowIso);
+  return normalized;
+}
+
+export function listEmploymentContracts(): EmploymentContract[] {
+  const db = ensureDb();
+  const rows = db
+    .prepare(`SELECT payload_json FROM employment_contracts ORDER BY updated_at DESC`)
+    .all() as Array<{ payload_json: string }>;
+  const out: EmploymentContract[] = [];
+  for (const r of rows) {
+    try {
+      out.push(JSON.parse(r.payload_json) as EmploymentContract);
+    } catch {
+      // Skip malformed row
+    }
+  }
+  return out;
+}
+
+export function getEmploymentContractById(id: string): EmploymentContract | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(`SELECT payload_json FROM employment_contracts WHERE id = ?`)
+    .get(id) as { payload_json: string } | undefined;
+  if (!row) return null;
+  try {
+    return JSON.parse(row.payload_json) as EmploymentContract;
+  } catch {
+    return null;
+  }
+}
+
+export function upsertEmploymentContract(contract: EmploymentContract): EmploymentContract {
+  const db = ensureDb();
+  db.prepare(`
+    INSERT INTO employment_contracts (
+      id, contract_number, employee_user_id, venture_name, job_title,
+      employee_name, employee_phone, status, created_at, updated_at, payload_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      contract_number = excluded.contract_number,
+      employee_user_id = excluded.employee_user_id,
+      venture_name = excluded.venture_name,
+      job_title = excluded.job_title,
+      employee_name = excluded.employee_name,
+      employee_phone = excluded.employee_phone,
+      status = excluded.status,
+      updated_at = excluded.updated_at,
+      payload_json = excluded.payload_json
+  `).run(
+    contract.id,
+    contract.contractNumber,
+    contract.employeeUserId || null,
+    contract.ventureName,
+    contract.jobTitle,
+    contract.employeeName,
+    contract.employeePhone || '',
+    contract.status,
+    contract.createdAt,
+    contract.updatedAt,
+    JSON.stringify(contract)
+  );
+  return contract;
+}
+
+export function deleteEmploymentContract(id: string): boolean {
+  const db = ensureDb();
+  const res = db.prepare(`DELETE FROM employment_contracts WHERE id = ?`).run(id);
+  return Number(res.changes || 0) > 0;
+}
+
+export function listContractLossIncidents(): ContractLossIncident[] {
+  const db = ensureDb();
+  const rows = db
+    .prepare(`SELECT payload_json FROM employment_loss_incidents ORDER BY created_at DESC`)
+    .all() as Array<{ payload_json: string }>;
+  const out: ContractLossIncident[] = [];
+  for (const r of rows) {
+    try {
+      out.push(JSON.parse(r.payload_json) as ContractLossIncident);
+    } catch {
+      // Skip malformed row
+    }
+  }
+  return out;
+}
+
+export function getContractLossIncidentById(id: string): ContractLossIncident | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(`SELECT payload_json FROM employment_loss_incidents WHERE id = ?`)
+    .get(id) as { payload_json: string } | undefined;
+  if (!row) return null;
+  try {
+    return JSON.parse(row.payload_json) as ContractLossIncident;
+  } catch {
+    return null;
+  }
+}
+
+export function upsertContractLossIncident(
+  incident: ContractLossIncident
+): ContractLossIncident {
+  const db = ensureDb();
+  db.prepare(`
+    INSERT INTO employment_loss_incidents (
+      id, contract_id, status, incident_date, created_at, updated_at, payload_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      status = excluded.status,
+      incident_date = excluded.incident_date,
+      updated_at = excluded.updated_at,
+      payload_json = excluded.payload_json
+  `).run(
+    incident.id,
+    incident.contractId,
+    incident.status,
+    incident.incidentDate,
+    incident.createdAt,
+    incident.updatedAt,
+    JSON.stringify(incident)
+  );
+  return incident;
+}
+
+export function deleteContractLossIncident(id: string): boolean {
+  const db = ensureDb();
+  const res = db.prepare(`DELETE FROM employment_loss_incidents WHERE id = ?`).run(id);
+  return Number(res.changes || 0) > 0;
+}
+

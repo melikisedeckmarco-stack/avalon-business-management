@@ -257,6 +257,15 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
           >
             {t('Ujumbe & Outbox', 'Messaging & Outbox')}
           </button>
+          {user.role === 'OWNER' && (
+            <button
+              type="button"
+              onClick={() => onSetModule('EMPLOYMENT_CONTRACTS')}
+              className="min-h-[40px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-amber-400/45 text-xs font-bold text-amber-200 whitespace-nowrap cursor-pointer transition-all"
+            >
+              {t('Mikataba ya Ajira', 'Staff Contracts')}
+            </button>
+          )}
         </div>
       </div>
 

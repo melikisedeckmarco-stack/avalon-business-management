@@ -31,6 +31,7 @@ const VALID_APP_MODULES = new Set<AppModule>([
   'GPS_CENTER',
   'SPIN_COMMUNITY',
   'CUSTOMER_ORDERS',
+  'EMPLOYMENT_CONTRACTS',
 ]);
 
 const VALID_MONEY_ROUTES = new Set<AppRoute>([

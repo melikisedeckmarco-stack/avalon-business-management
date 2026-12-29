@@ -21,6 +21,7 @@ import {
   PlusCircle,
   QrCode,
   RefreshCw,
+  Scale,
   Search,
   Settings2,
   ShieldAlert,
@@ -425,6 +426,19 @@ export const AppShell: React.FC<AppShellProps> = ({
   ];
 
   const serviceModules: ModuleMeta[] = [
+    ...(user.role === 'OWNER'
+      ? [
+          {
+            id: 'EMPLOYMENT_CONTRACTS' as AppModule,
+            swLabel: 'Mikataba ya Ajira',
+            enLabel: 'Staff Contracts',
+            shortSw: 'Mikataba',
+            shortEn: 'Contracts',
+            icon: Scale,
+            group: 'SERVICES' as const,
+          },
+        ]
+      : []),
     {
       id: 'HOTSPOT_WIFI',
       swLabel: 'Wi-Fi & Hotspot',
@@ -520,6 +534,8 @@ export const AppShell: React.FC<AppShellProps> = ({
       ? 'AVALON SPIN'
       : activeModule === 'CUSTOMER_ORDERS'
       ? 'AVALON ODA'
+      : activeModule === 'EMPLOYMENT_CONTRACTS'
+      ? 'AVALON MIKATABA'
       : 'AVALON SYSTEM';
 
   const brandSubtitle =
@@ -535,6 +551,8 @@ export const AppShell: React.FC<AppShellProps> = ({
       ? t('Bahati Nasibu & Ukumbi', 'Spin Lottery & Chat')
       : activeModule === 'CUSTOMER_ORDERS'
       ? t('Kubali & Shughulikia Oda', 'Accept & Process Orders')
+      : activeModule === 'EMPLOYMENT_CONTRACTS'
+      ? t('Sheria ya Ajira & Fidia (Cap. 366)', 'Master Employment Contracts & Legal')
       : activeBusiness && activeModule === 'BUSINESS_MANAGEMENT'
       ? activeBusiness.name
       : 'Money Services & Multi-Business';
@@ -552,6 +570,8 @@ export const AppShell: React.FC<AppShellProps> = ({
       ? t('Bahati Nasibu (Spin)', 'Spin Lottery & Community')
       : activeModule === 'CUSTOMER_ORDERS'
       ? t('Oda za Wateja', 'Customer Orders')
+      : activeModule === 'EMPLOYMENT_CONTRACTS'
+      ? t('Mikataba ya Ajira (Owner)', 'Master Staff Contracts')
       : activeModule === 'MONEY_SERVICES'
       ? (() => {
           const item = allowedMoneyNav.find((n) => n.id === activeRoute);

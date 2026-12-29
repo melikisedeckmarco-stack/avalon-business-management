@@ -13,7 +13,8 @@ export type AppModule =
   | 'MESSAGING_CENTER'
   | 'GPS_CENTER'
   | 'SPIN_COMMUNITY'
-  | 'CUSTOMER_ORDERS';
+  | 'CUSTOMER_ORDERS'
+  | 'EMPLOYMENT_CONTRACTS';
 
 export type ProviderId =
   | 'M_PESA'
@@ -222,7 +223,9 @@ export type AuditAction =
   | 'PROMO_SPIN_TOKEN_REDEEMED'
   | 'WAKALA_SMS_RECEIVED'
   | 'WAKALA_SMS_POSTED'
-  | 'WAKALA_SIM_ROUTE_UPDATED';
+  | 'WAKALA_SIM_ROUTE_UPDATED'
+  | 'EMPLOYMENT_CONTRACT_SAVED'
+  | 'EMPLOYMENT_LOSS_RECORDED';
 
 export interface AuditLogEntry {
   id: string;
