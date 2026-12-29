@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownLeft,
@@ -10,10 +10,12 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
+  Loader2,
   Lock,
   Plus,
   RotateCcw,
   ShieldCheck,
+  Trash2,
   Unlock,
   UserPlus,
   Wallet,
@@ -325,7 +327,35 @@ function loadSandboxState(): SandboxState {
   }
 }
 
-export const AvalonPayBlueprintView: React.FC = () => {
+interface OwnerAvalonPaySettings {
+  mode: 'PRE_LICENSED' | 'LICENSED_LIVE';
+  isRegistered: boolean;
+  licenseRef: string;
+  trustBankName: string;
+  trustAccountRef: string;
+  activatedBy: string | null;
+  activatedAt: string | null;
+  updatedAt: string;
+}
+
+interface OwnerAvalonPayAccount {
+  id: string;
+  accountNo: string;
+  fullName: string;
+  phone: string;
+  nidaNumber: string;
+  balanceTzs: number;
+  status: 'TRIAL' | 'ACTIVE' | 'FROZEN';
+  createdAt: string;
+}
+
+interface AvalonPayBlueprintViewProps {
+  authFetch?: (url: string, options?: RequestInit) => Promise<Response>;
+}
+
+export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
+  authFetch,
+}) => {
   const { t, lang } = useLanguage();
   const [activeTab, setActiveTab] = useState<
     'SIMULATOR' | 'SANDBOX' | 'WALLETS' | 'AGENTS' | 'LEGAL'
@@ -334,6 +364,113 @@ export const AvalonPayBlueprintView: React.FC = () => {
   const [bannerMsg, setBannerMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
+
+  // Server-backed Owner Regulatory Activation Gate & Real Trial Accounts
+  const [regSettings, setRegSettings] = useState<OwnerAvalonPaySettings | null>(null);
+  const [realAccounts, setRealAccounts] = useState<OwnerAvalonPayAccount[]>([]);
+  const [regLoading, setRegLoading] = useState(false);
+  const [showActivateForm, setShowActivateForm] = useState(false);
+  const [licenseRefInput, setLicenseRefInput] = useState('');
+  const [trustBankInput, setTrustBankInput] = useState('');
+  const [trustAccInput, setTrustAccInput] = useState('');
+  const [confirmLegalInput, setConfirmLegalInput] = useState(false);
+  const [activationBusy, setActivationBusy] = useState(false);
+
+  const loadOwnerRegistry = useCallback(async () => {
+    if (!authFetch) return;
+    setRegLoading(true);
+    try {
+      const res = await authFetch('/api/owner/avalon-pay/state');
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        settings: OwnerAvalonPaySettings;
+        accounts: OwnerAvalonPayAccount[];
+      };
+      setRegSettings(data.settings);
+      setRealAccounts(Array.isArray(data.accounts) ? data.accounts : []);
+      if (data.settings.licenseRef) setLicenseRefInput(data.settings.licenseRef);
+      if (data.settings.trustBankName) setTrustBankInput(data.settings.trustBankName);
+      if (data.settings.trustAccountRef) setTrustAccInput(data.settings.trustAccountRef);
+    } catch {
+      // Offline / network fallback keeps sandbox running smoothly
+    } finally {
+      setRegLoading(false);
+    }
+  }, [authFetch]);
+
+  useEffect(() => {
+    void loadOwnerRegistry();
+  }, [loadOwnerRegistry]);
+
+  const handleToggleActivation = async (nextMode: 'PRE_LICENSED' | 'LICENSED_LIVE') => {
+    if (!authFetch) return;
+    setBannerMsg(null);
+    setActivationBusy(true);
+    try {
+      const res = await authFetch('/api/owner/avalon-pay/activation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: nextMode,
+          licenseRef: licenseRefInput.trim(),
+          trustBankName: trustBankInput.trim(),
+          trustAccountRef: trustAccInput.trim(),
+          confirmLegalApproval: confirmLegalInput,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        settings?: OwnerAvalonPaySettings;
+      };
+      if (!res.ok || !data.settings) {
+        setBannerMsg({
+          type: 'err',
+          text: data.error || t('Imeshindwa kubadili hali ya usajili.', 'Failed to update mode.'),
+        });
+        return;
+      }
+      setRegSettings(data.settings);
+      setShowActivateForm(false);
+      setBannerMsg({
+        type: 'ok',
+        text:
+          nextMode === 'LICENSED_LIVE'
+            ? t(
+                `Hongera! Avalon Pay sasa IMEWASHWA (IMESAJILIWA · ${data.settings.licenseRef}). Ukurasa wa nje umefunguka mara moja!`,
+                `Avalon Pay is now ACTIVATED (${data.settings.licenseRef}). Public status updated instantly!`
+              )
+            : t(
+                'Avalon Pay imerudishwa kwenye hali ya MAJARIBIO (PRE_LICENSED). Deposit/Withdraw zimefungwa tena.',
+                'Avalon Pay paused back to PRE_LICENSED trial mode.'
+              ),
+      });
+    } catch {
+      setBannerMsg({
+        type: 'err',
+        text: t('Hitilafu ya mtandao.', 'Network error updating activation.'),
+      });
+    } finally {
+      setActivationBusy(false);
+    }
+  };
+
+  const handleDeleteRealAccount = async (id: string) => {
+    if (!authFetch) return;
+    try {
+      const res = await authFetch(`/api/owner/avalon-pay/accounts/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { accounts?: OwnerAvalonPayAccount[] };
+      if (Array.isArray(data.accounts)) setRealAccounts(data.accounts);
+      setBannerMsg({
+        type: 'ok',
+        text: t('Akaunti ya majaribio imefutwa.', 'Trial account deleted.'),
+      });
+    } catch {
+      setBannerMsg({ type: 'err', text: t('Imeshindwa kufuta.', 'Delete failed.') });
+    }
+  };
 
   // Simulator state
   const [simAmount, setSimAmount] = useState(250_000);
@@ -1256,6 +1393,157 @@ export const AvalonPayBlueprintView: React.FC = () => {
           </span>
         </div>
       </section>
+
+      {/* Owner Regulatory License Activation Gate (One-Click Go-Live / Pause) */}
+      {authFetch && (
+        <section
+          className={`rounded-xl border p-4 text-xs space-y-3 ${
+            regSettings?.isRegistered
+              ? 'bg-emerald-50/70 border-emerald-300'
+              : 'bg-white border-amber-300'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="font-mono text-[11px] font-bold uppercase tracking-wide flex items-center gap-1.5">
+                {regSettings?.isRegistered ? (
+                  <>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                    <span className="text-emerald-800">
+                      {t('HALI YA SASA: IMESAJILIWA (LIVE)', 'STATUS: REGISTERED (LIVE)')}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="w-4 h-4 text-amber-700" />
+                    <span className="text-amber-800">
+                      {t(
+                        'HALI YA SASA: MAJARIBIO (HAIJASAJILIWA BADO)',
+                        'STATUS: PRE-LICENSED (TRIAL MODE)'
+                      )}
+                    </span>
+                  </>
+                )}
+              </div>
+              <p className="text-slate-600 leading-relaxed">
+                {regSettings?.isRegistered
+                  ? t(
+                      `Leseni: ${regSettings.licenseRef || '-'} · Trust Bank: ${regSettings.trustBankName || '-'} · Akaunti zilizofunguliwa: ${realAccounts.length}.`,
+                      `License: ${regSettings.licenseRef || '-'} · Registered accounts: ${realAccounts.length}.`
+                    )
+                  : t(
+                      `Wateja wanaweza kufungua akaunti za majaribio (${realAccounts.length} zimefunguliwa) ila Deposit/Send/Withdraw zimefungwa na seva. Ukikamilisha usajili wa BoT, bonyeza hapa ili kuwasha huduma mara moja bila kuandika code.`,
+                      `Public users can pre-register trial accounts (${realAccounts.length} saved) while Deposit/Send/Withdraw are server-locked. Flip the switch once BoT licensing completes.`
+                    )}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={regLoading}
+                onClick={() => void loadOwnerRegistry()}
+                className="px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {regLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw className="w-3.5 h-3.5" />
+                )}
+                <span>{t('Sasisha', 'Refresh')}</span>
+              </button>
+              {regSettings?.isRegistered ? (
+                <button
+                  type="button"
+                  disabled={activationBusy}
+                  onClick={() => void handleToggleActivation('PRE_LICENSED')}
+                  className="px-3.5 py-2 rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-800 font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>{t('Simamisha (Rudi Majaribio)', 'Pause to Trial')}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowActivateForm((v) => !v)}
+                  className="px-3.5 py-2 rounded-lg bg-[#071942] hover:bg-[#0d2763] text-amber-300 font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Unlock className="w-3.5 h-3.5" />
+                  <span>
+                    {showActivateForm
+                      ? t('Funga Fomu', 'Close Form')
+                      : t('Ruhusu Huduma (Imesajiliwa)', 'Activate Licensed Live')}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {showActivateForm && !regSettings?.isRegistered && (
+            <div className="pt-3 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="font-semibold text-slate-700 block mb-1">
+                  {t('Namba ya Leseni / Kibali cha BoT *', 'BoT License / Approval Ref *')}
+                </label>
+                <input
+                  value={licenseRefInput}
+                  onChange={(e) => setLicenseRefInput(e.target.value)}
+                  placeholder="Mfano: BOT/NPS/2036/001"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="font-semibold text-slate-700 block mb-1">
+                  {t('Benki ya Trust Account', 'Trust Account Bank')}
+                </label>
+                <input
+                  value={trustBankInput}
+                  onChange={(e) => setTrustBankInput(e.target.value)}
+                  placeholder="Mfano: CRDB / NMB Trust"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="font-semibold text-slate-700 block mb-1">
+                  {t('Namba ya Akaunti (Trust)', 'Trust Account No.')}
+                </label>
+                <input
+                  value={trustAccInput}
+                  onChange={(e) => setTrustAccInput(e.target.value)}
+                  placeholder="0150..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+                />
+              </div>
+              <label className="sm:col-span-2 flex items-start gap-2 cursor-pointer rounded-lg bg-slate-50 border border-slate-200 px-3 py-2">
+                <input
+                  type="checkbox"
+                  checked={confirmLegalInput}
+                  onChange={(e) => setConfirmLegalInput(e.target.checked)}
+                  className="mt-0.5 accent-[#071942]"
+                />
+                <span className="text-[11px] text-slate-700 leading-snug">
+                  {t(
+                    'Nathibitisha kama Mmiliki (Owner) kuwa Avalon Pay imepata usajili halali / idhini ya Benki Kuu ya Tanzania (BoT) na niko tayari kufungua huduma hii.',
+                    'I confirm as Owner that Avalon Pay holds official BoT approval/licensing and may switch to LIVE mode.'
+                  )}
+                </span>
+              </label>
+              <button
+                type="button"
+                disabled={activationBusy}
+                onClick={() => void handleToggleActivation('LICENSED_LIVE')}
+                className="py-2 px-4 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {activationBusy ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4" />
+                )}
+                <span>{t('Washa Avalon Pay LIVE', 'Confirm & Go Live')}</span>
+              </button>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Navigation Tabs */}
       <div className="bg-white border border-slate-200 rounded-xl px-2 flex items-center gap-1 overflow-x-auto">
@@ -2507,6 +2795,85 @@ export const AvalonPayBlueprintView: React.FC = () => {
               </div>
             </div>
           </div>
+          {/* Real Registered Public Trial Accounts (SQLite) */}
+          {authFetch && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+                <div>
+                  <span className="font-bold text-slate-900">
+                    {t(
+                      'Akaunti Halisi Zilizofunguliwa Kwenye Ukurasa wa Nje (Server)',
+                      'Public Pre-Registered Accounts (SQLite)'
+                    )}
+                  </span>
+                  <div className="text-[11px] text-slate-500">
+                    {t(
+                      'Hizi ni akaunti za wateja halisi waliofungua nje (PIN zimefichwa/hashed kwa usalama).',
+                      'Real signups from the public page (PINs securely hashed).'
+                    )}
+                  </div>
+                </div>
+                <span className="font-mono text-xs font-bold text-[#071942] tabular-nums">
+                  {realAccounts.length}
+                </span>
+              </div>
+              {realAccounts.length === 0 ? (
+                <div className="p-6 text-center text-slate-500">
+                  {t(
+                    'Hakuna mteja aliyefungua akaunti ya majaribio kutoka ukurasa wa nje bado.',
+                    'No public trial accounts registered yet.'
+                  )}
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="bg-slate-50/70 border-b border-slate-200 text-slate-500 font-semibold">
+                      <tr>
+                        <th className="py-2.5 px-4">{t('Akaunti', 'Account No.')}</th>
+                        <th className="py-2.5 px-4">{t('Jina & Simu', 'Name & Phone')}</th>
+                        <th className="py-2.5 px-4">NIDA</th>
+                        <th className="py-2.5 px-4">{t('Hali', 'Status')}</th>
+                        <th className="py-2.5 px-4 text-right">{t('Tarehe', 'Created')}</th>
+                        <th className="py-2.5 px-4 text-right">{t('Futa', 'Del')}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {realAccounts.map((acc) => (
+                        <tr key={acc.id} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-4 font-mono font-bold text-[#071942]">
+                            {acc.accountNo}
+                          </td>
+                          <td className="py-2.5 px-4">
+                            <div className="font-semibold text-slate-900">{acc.fullName}</div>
+                            <div className="font-mono text-[11px] text-slate-500">{acc.phone}</div>
+                          </td>
+                          <td className="py-2.5 px-4 font-mono text-[11px] text-slate-600">
+                            {acc.nidaNumber || '-'}
+                          </td>
+                          <td className="py-2.5 px-4 font-semibold text-amber-700 text-[11px]">
+                            {acc.status}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono text-[11px] text-slate-500 tabular-nums">
+                            {acc.createdAt.slice(0, 10)}
+                          </td>
+                          <td className="py-2.5 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteRealAccount(acc.id)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                              title={t('Futa akaunti ya majaribio', 'Delete trial account')}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 

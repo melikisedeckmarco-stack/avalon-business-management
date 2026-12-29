@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeftRight,
   ArrowRight,
   BookOpen,
   Briefcase,
@@ -37,6 +38,7 @@ import { AvalonOfficialSeal } from './AvalonOfficialSeal';
 import { PublicSearchModal } from './PublicSearchModal';
 import { AvalonBusinessPlaybookModal } from './AvalonBusinessPlaybookModal';
 import { PublicJobApplicationModal } from './PublicJobApplicationModal';
+import { PublicAvalonPayPreviewModal } from './PublicAvalonPayPreviewModal';
 import { downloadAvalonPlaybookPdf } from '../utils/avalonPlaybookPdf';
 import { loadRecentCustomerOrders } from '../utils/customerOrdersStorage';
 import { signInWithFingerprintPasskey } from '../utils/webauthnClient';
@@ -104,6 +106,7 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
     () => loadRecentCustomerOrders().length
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+  const [showAvalonPayPreviewModal, setShowAvalonPayPreviewModal] = useState<boolean>(false);
 
   const handleQuickBiometricLogin = async () => {
     if (isBiometricBusy) return;
@@ -689,6 +692,49 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
               </button>
               <span className="text-[11px] text-slate-500 text-center lg:text-right">
                 {t('Pia unaweza kufuatilia hali ya ombi lako hapa hapa', 'Also track your application status inside')}
+              </span>
+            </div>
+          </section>
+
+          {/* Future Vision Preview: Avalon Pay (Not Yet Licensed / Informational Only) */}
+          <section
+            id="avalon-pay"
+            className="scroll-mt-20 rounded-2xl bg-white p-5 sm:p-6 border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-5"
+          >
+            <div className="space-y-2 max-w-2xl">
+              <div className="inline-flex items-center gap-2 text-xs font-extrabold text-amber-700 uppercase tracking-wider">
+                <ArrowLeftRight className="w-4 h-4 shrink-0" />
+                <span>
+                  {t(
+                    'Avalon Pay · Maono Yajayo (Haijasajiliwa Bado)',
+                    'Avalon Pay · Future Preview (Not Yet Licensed)'
+                  )}
+                </span>
+              </div>
+              <h3 className="font-display text-lg sm:text-xl font-extrabold text-[#071942] leading-snug">
+                {t(
+                  'Mtandao wa Kutuma & Kupokea Pesa — Avalon-to-Avalon (Inakuja)',
+                  'Avalon-to-Avalon Money Transfer Network (Coming Soon)'
+                )}
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                {t(
+                  'Unaweza kufungua akaunti ya majaribio sasa na kuona makadirio ya ada (1,000 / 2,000 / 5,000). Kuweka, kutuma na kutoa pesa bado zimefungwa hadi usajili wa Benki Kuu (BoT) utakapokamilika.',
+                  'Open a trial account now and preview planned flat fees (1,000 / 2,000 / 5,000). Deposits, sends, and withdrawals remain locked until BoT licensing completes.'
+                )}
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowAvalonPayPreviewModal(true)}
+                className="min-h-[46px] px-5 rounded-xl border border-[#071942] bg-white hover:bg-slate-50 text-[#071942] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+              >
+                <ArrowLeftRight className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>{t('Fungua Majaribio / Tazama Bei', 'Trial Account / Preview')}</span>
+              </button>
+              <span className="text-[11px] text-slate-500 text-center lg:text-right">
+                {t('Akaunti ya majaribio · Bila pesa halisi', 'Trial accounts · No live funds yet')}
               </span>
             </div>
           </section>
@@ -1322,6 +1368,10 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
       <AvalonBusinessPlaybookModal
         isOpen={showPlaybookModal}
         onClose={() => setShowPlaybookModal(false)}
+      />
+      <PublicAvalonPayPreviewModal
+        isOpen={showAvalonPayPreviewModal}
+        onClose={() => setShowAvalonPayPreviewModal(false)}
       />
       <PublicJobApplicationModal
         isOpen={showJobApplicationModal}

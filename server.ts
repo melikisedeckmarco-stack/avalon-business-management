@@ -110,6 +110,7 @@ import {
 import { getWhatsAppBridgeStatus, isWhatsAppBridgeConnected } from './src/server/whatsappBridge.ts';
 import type { LaunchReadinessCheck, LaunchReadinessReport } from './src/launchReadinessTypes.ts';
 import { registerEmploymentContractsRoutes } from './src/server/employmentContractsRoutes.ts';
+import { registerAvalonPayRoutes } from './src/server/avalonPayRoutes.ts';
 import { registerPrintWatcherRoutes } from './src/server/printWatcherRoutes.ts';
 import {
   disconnectSessionSockets,
@@ -5237,6 +5238,9 @@ async function startServer() {
 
   // Mount OWNER-ONLY MASTER EMPLOYMENT CONTRACTS & LIABILITY LEDGER routes
   registerEmploymentContractsRoutes(app, requireAuth);
+
+  // Mount AVALON PAY PRE-REGISTRATION & OWNER REGULATORY ACTIVATION GATE routes
+  registerAvalonPayRoutes(app, requireAuth);
 
   // Mount STATIONERY WINDOWS PC PRINT WATCHER & AUDIT routes
   registerPrintWatcherRoutes(app, requireAuth);

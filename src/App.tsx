@@ -2853,7 +2853,7 @@ export default function App() {
 
       {/* OWNER-ONLY 10-YEAR BLUEPRINT & SANDBOX: AVALON-TO-AVALON PAY */}
       {safeModule === 'AVALON_PAY_BLUEPRINT' && user.role === 'OWNER' && (
-        <AvalonPayBlueprintView />
+        <AvalonPayBlueprintView authFetch={authFetch} />
       )}
 
       {/* MODULE 3: HALOTEL WI-FI HOTSPOT */}

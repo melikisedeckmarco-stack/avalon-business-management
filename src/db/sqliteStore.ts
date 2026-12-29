@@ -2571,6 +2571,63 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied035 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('035_avalon_pay_readiness');
+  if (!applied035) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS avalon_pay_settings (
+          id TEXT PRIMARY KEY,
+          mode TEXT NOT NULL DEFAULT 'PRE_LICENSED',
+          license_ref TEXT NOT NULL DEFAULT '',
+          trust_bank_name TEXT NOT NULL DEFAULT '',
+          trust_account_ref TEXT NOT NULL DEFAULT '',
+          activated_by TEXT,
+          activated_at TEXT,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS avalon_pay_accounts (
+          id TEXT PRIMARY KEY,
+          account_no TEXT UNIQUE NOT NULL,
+          full_name TEXT NOT NULL,
+          phone TEXT UNIQUE NOT NULL,
+          nida_number TEXT NOT NULL DEFAULT '',
+          pin_salt TEXT NOT NULL,
+          pin_hash TEXT NOT NULL,
+          balance_tzs INTEGER NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'TRIAL',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_avalon_pay_accounts_created
+          ON avalon_pay_accounts(created_at DESC);
+        CREATE TABLE IF NOT EXISTS avalon_pay_audit (
+          id TEXT PRIMARY KEY,
+          actor TEXT NOT NULL,
+          action TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          details_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_avalon_pay_audit_created
+          ON avalon_pay_audit(created_at DESC);
+      `);
+      db.prepare(
+        `INSERT OR IGNORE INTO avalon_pay_settings (id, mode, updated_at) VALUES ('default', 'PRE_LICENSED', ?)`
+      ).run(nowIso);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('035_avalon_pay_readiness', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -15198,6 +15255,255 @@ export function deleteJobApplication(id: string): boolean {
   const res = db.prepare(`DELETE FROM job_applications WHERE id = ?`).run(id);
   return Number(res.changes || 0) > 0;
 }
+
+export type AvalonPayMode = 'PRE_LICENSED' | 'LICENSED_LIVE';
+
+export interface AvalonPaySettingsRecord {
+  mode: AvalonPayMode;
+  isRegistered: boolean;
+  licenseRef: string;
+  trustBankName: string;
+  trustAccountRef: string;
+  activatedBy: string | null;
+  activatedAt: string | null;
+  updatedAt: string;
+}
+
+export interface AvalonPayPublicAccountRecord {
+  id: string;
+  accountNo: string;
+  fullName: string;
+  phone: string;
+  nidaNumber: string;
+  balanceTzs: number;
+  status: 'TRIAL' | 'ACTIVE' | 'FROZEN';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AvalonPayAuditRecord {
+  id: string;
+  actor: string;
+  action: string;
+  summary: string;
+  createdAt: string;
+}
+
+export function getAvalonPaySettings(): AvalonPaySettingsRecord {
+  const db = ensureDb();
+  const row = db
+    .prepare(
+      `SELECT mode, license_ref, trust_bank_name, trust_account_ref, activated_by, activated_at, updated_at
+       FROM avalon_pay_settings WHERE id = 'default'`
+    )
+    .get() as Record<string, unknown> | undefined;
+  if (!row) {
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `INSERT OR IGNORE INTO avalon_pay_settings (id, mode, updated_at) VALUES ('default', 'PRE_LICENSED', ?)`
+    ).run(nowIso);
+    return {
+      mode: 'PRE_LICENSED',
+      isRegistered: false,
+      licenseRef: '',
+      trustBankName: '',
+      trustAccountRef: '',
+      activatedBy: null,
+      activatedAt: null,
+      updatedAt: nowIso,
+    };
+  }
+  const mode: AvalonPayMode = row.mode === 'LICENSED_LIVE' ? 'LICENSED_LIVE' : 'PRE_LICENSED';
+  return {
+    mode,
+    isRegistered: mode === 'LICENSED_LIVE',
+    licenseRef: String(row.license_ref || ''),
+    trustBankName: String(row.trust_bank_name || ''),
+    trustAccountRef: String(row.trust_account_ref || ''),
+    activatedBy: row.activated_by ? String(row.activated_by) : null,
+    activatedAt: row.activated_at ? String(row.activated_at) : null,
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+export function updateAvalonPaySettings(input: {
+  mode: AvalonPayMode;
+  licenseRef: string;
+  trustBankName: string;
+  trustAccountRef: string;
+  activatedBy: string | null;
+  activatedAt: string | null;
+}): AvalonPaySettingsRecord {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO avalon_pay_settings (
+       id, mode, license_ref, trust_bank_name, trust_account_ref, activated_by, activated_at, updated_at
+     ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       mode = excluded.mode,
+       license_ref = excluded.license_ref,
+       trust_bank_name = excluded.trust_bank_name,
+       trust_account_ref = excluded.trust_account_ref,
+       activated_by = excluded.activated_by,
+       activated_at = excluded.activated_at,
+       updated_at = excluded.updated_at`
+  ).run(
+    input.mode,
+    input.licenseRef,
+    input.trustBankName,
+    input.trustAccountRef,
+    input.activatedBy,
+    input.activatedAt,
+    nowIso
+  );
+  return getAvalonPaySettings();
+}
+
+export function countAvalonPayAccounts(): number {
+  const db = ensureDb();
+  const row = db.prepare(`SELECT COUNT(*) AS c FROM avalon_pay_accounts`).get() as
+    | { c: number }
+    | undefined;
+  return Number(row?.c || 0);
+}
+
+export function listAvalonPayAccounts(): AvalonPayPublicAccountRecord[] {
+  const db = ensureDb();
+  const rows = db
+    .prepare(
+      `SELECT id, account_no, full_name, phone, nida_number, balance_tzs, status, created_at, updated_at
+       FROM avalon_pay_accounts ORDER BY created_at DESC LIMIT 200`
+    )
+    .all() as Array<Record<string, unknown>>;
+  return rows.map((r) => ({
+    id: String(r.id),
+    accountNo: String(r.account_no),
+    fullName: String(r.full_name),
+    phone: String(r.phone),
+    nidaNumber: String(r.nida_number || ''),
+    balanceTzs: Number(r.balance_tzs || 0),
+    status:
+      r.status === 'ACTIVE' || r.status === 'FROZEN' ? r.status : 'TRIAL',
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  }));
+}
+
+export function findAvalonPayAccountByPhone(
+  normalizedPhone: string
+): AvalonPayPublicAccountRecord | null {
+  const db = ensureDb();
+  const r = db
+    .prepare(
+      `SELECT id, account_no, full_name, phone, nida_number, balance_tzs, status, created_at, updated_at
+       FROM avalon_pay_accounts WHERE phone = ? LIMIT 1`
+    )
+    .get(normalizedPhone) as Record<string, unknown> | undefined;
+  if (!r) return null;
+  return {
+    id: String(r.id),
+    accountNo: String(r.account_no),
+    fullName: String(r.full_name),
+    phone: String(r.phone),
+    nidaNumber: String(r.nida_number || ''),
+    balanceTzs: Number(r.balance_tzs || 0),
+    status:
+      r.status === 'ACTIVE' || r.status === 'FROZEN' ? r.status : 'TRIAL',
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+export function createAvalonPayAccount(input: {
+  fullName: string;
+  phone: string;
+  nidaNumber: string;
+  pin: string;
+  status: 'TRIAL' | 'ACTIVE';
+}): AvalonPayPublicAccountRecord {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  const id = `avp-${crypto.randomUUID()}`;
+  const yr = new Date().getFullYear();
+  const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
+  const accountNo = `AV-W-${yr}-${suffix}`;
+  const pinSalt = crypto.randomBytes(16).toString('hex');
+  const pinHash = crypto.scryptSync(input.pin, pinSalt, 32).toString('hex');
+  db.prepare(
+    `INSERT INTO avalon_pay_accounts (
+       id, account_no, full_name, phone, nida_number, pin_salt, pin_hash, balance_tzs, status, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
+  ).run(
+    id,
+    accountNo,
+    input.fullName,
+    input.phone,
+    input.nidaNumber,
+    pinSalt,
+    pinHash,
+    input.status,
+    nowIso,
+    nowIso
+  );
+  return {
+    id,
+    accountNo,
+    fullName: input.fullName,
+    phone: input.phone,
+    nidaNumber: input.nidaNumber,
+    balanceTzs: 0,
+    status: input.status,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+export function deleteAvalonPayAccount(id: string): boolean {
+  const db = ensureDb();
+  const res = db.prepare(`DELETE FROM avalon_pay_accounts WHERE id = ?`).run(id);
+  return Number(res.changes || 0) > 0;
+}
+
+export function appendAvalonPayAudit(input: {
+  actor: string;
+  action: string;
+  summary: string;
+  details?: Record<string, unknown>;
+}): void {
+  const db = ensureDb();
+  const id = `avpa-${crypto.randomUUID()}`;
+  db.prepare(
+    `INSERT INTO avalon_pay_audit (id, actor, action, summary, details_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    input.actor,
+    input.action,
+    input.summary,
+    JSON.stringify(input.details || {}),
+    new Date().toISOString()
+  );
+}
+
+export function listAvalonPayAudit(limit = 30): AvalonPayAuditRecord[] {
+  const db = ensureDb();
+  const safeLimit = Math.min(100, Math.max(1, Math.round(limit)));
+  const rows = db
+    .prepare(
+      `SELECT id, actor, action, summary, created_at
+       FROM avalon_pay_audit ORDER BY created_at DESC LIMIT ?`
+    )
+    .all(safeLimit) as Array<Record<string, unknown>>;
+  return rows.map((r) => ({
+    id: String(r.id),
+    actor: String(r.actor),
+    action: String(r.action),
+    summary: String(r.summary),
+    createdAt: String(r.created_at),
+  }));
+}
+
 
 
 
