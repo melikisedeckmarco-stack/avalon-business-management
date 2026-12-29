@@ -166,6 +166,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   const [pMinStock, setPMinStock] = useState('5');
   const [pExpiryDate, setPExpiryDate] = useState('');
   const [pExpiryAlertDays, setPExpiryAlertDays] = useState('30');
+  const [pStaffCommPct, setPStaffCommPct] = useState('0');
   const [pSupplierId, setPSupplierId] = useState('');
   const [pOpeningBranchId, setPOpeningBranchId] = useState(branches[0]?.id || '');
   const [pOpeningQty, setPOpeningQty] = useState('0');
@@ -477,6 +478,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     setPMinStock('5');
     setPExpiryDate('');
     setPExpiryAlertDays('30');
+    setPStaffCommPct('0');
     setPSupplierId(bizSuppliers[0]?.id || '');
     setPOpeningBranchId(
       selectedBranchId !== 'ALL' ? selectedBranchId : branches[0]?.id || ''
@@ -506,6 +508,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     setPMinStock(String(prod.minStockLevel));
     setPExpiryDate(prod.expiryDate || '');
     setPExpiryAlertDays(String(prod.expiryAlertDays ?? 30));
+    setPStaffCommPct(String(prod.staffCommissionPct ?? 0));
     setPSupplierId(prod.preferredSupplierId || '');
     setPVariants(prod.variants);
     setPModifiers(prod.modifiers);
@@ -569,6 +572,9 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
       expiryAlertDays: Number.isFinite(Number(pExpiryAlertDays))
         ? Math.max(1, Math.min(365, Math.floor(Number(pExpiryAlertDays || 30))))
         : 30,
+      staffCommissionPct: Number.isFinite(Number(pStaffCommPct))
+        ? Math.max(0, Math.min(80, Math.round(Number(pStaffCommPct))))
+        : 0,
       preferredSupplierId: pSupplierId || null,
       variants: pVariants,
       modifiers: pModifiers,
@@ -1869,7 +1875,27 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                 </div>
               </div>
 
-              <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {t('Kamisheni ya Msusi / Mhudumu (%)', 'Stylist / Staff Commission (%)')}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={80}
+                    value={pStaffCommPct}
+                    onChange={(e) => setPStaffCommPct(e.target.value)}
+                    placeholder="Mf. 30 au 50"
+                    className="w-full h-10 px-3 rounded-lg border border-slate-200 text-xs font-mono bg-white"
+                  />
+                  <p className="mt-1 text-[10px] text-slate-500">
+                    {t(
+                      'Kwa Saloon/Huduma: asilimia inayokatwa kama mgao wa mfanyakazi (0–80%).',
+                      'For Salon/Services: % paid to assigned staff from each sale (0–80%).'
+                    )}
+                  </p>
+                </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     {t('Tarehe ya Mwisho wa Matumizi (Expiry Date - Hiari)', 'Expiry Date (Optional)')}

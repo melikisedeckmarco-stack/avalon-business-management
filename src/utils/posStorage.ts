@@ -111,6 +111,34 @@ export function isPostedPosSale(sale: PosSale): boolean {
   );
 }
 
+export function getTodayEatIsoDate(nowMs: number = Date.now()): string {
+  return new Date(nowMs + 3 * 3600_000).toISOString().slice(0, 10);
+}
+
+export function classifyProductExpiry(
+  expiryDate?: string | null,
+  expiryAlertDays?: number,
+  todayEatStr: string = getTodayEatIsoDate()
+): { status: 'NONE' | 'OK' | 'EXPIRING' | 'EXPIRED'; daysLeft: number | null } {
+  if (!expiryDate || !/^\d{4}-\d{2}-\d{2}/.test(expiryDate)) {
+    return { status: 'NONE', daysLeft: null };
+  }
+  const todayStartMs = Date.parse(`${todayEatStr}T00:00:00Z`);
+  const expStartMs = Date.parse(`${expiryDate.slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(expStartMs) || !Number.isFinite(todayStartMs)) {
+    return { status: 'NONE', daysLeft: null };
+  }
+  const daysLeft = Math.floor((expStartMs - todayStartMs) / 86_400_000);
+  const windowDays = Math.max(1, Math.min(365, Number(expiryAlertDays ?? 30)));
+  if (daysLeft < 0) {
+    return { status: 'EXPIRED', daysLeft };
+  }
+  if (daysLeft <= windowDays) {
+    return { status: 'EXPIRING', daysLeft };
+  }
+  return { status: 'OK', daysLeft };
+}
+
 export interface BusinessMetricsSummary {
   grossSalesTzs: number;
   refundsTotalTzs: number;
@@ -120,12 +148,15 @@ export interface BusinessMetricsSummary {
   cogsTzs: number;
   grossProfitTzs: number;
   expensesTotalTzs: number;
+  staffCommissionsTotalTzs: number;
   estimatedNetProfitTzs: number;
   receiptCount: number;
   avgTicketTzs: number;
   totalProducts: number;
   lowStockCount: number;
   outOfStockCount: number;
+  expiredCount: number;
+  expiringSoonCount: number;
   stockValuationCostTzs: number;
   stockRetailValueTzs: number;
   openPosCashTzs: number;
@@ -160,6 +191,7 @@ export function computeBusinessMetrics(
   let taxCollectedTzs = 0;
   let discountsTotalTzs = 0;
   let cogsTzs = 0;
+  let staffCommissionsTotalTzs = 0;
 
   for (const s of salesInScope) {
     grossSalesTzs += s.totalTzs;
@@ -175,6 +207,19 @@ export function computeBusinessMetrics(
       return acc + Math.round(li.unitCostTzs * keptQty);
     }, 0);
     cogsTzs += activeCost;
+
+    // Proportional stylist / service staff commission net of refunded quantities
+    const itemCommissions = s.items.reduce((acc, li) => {
+      const rawComm = Number(li.staffCommissionTzs || 0);
+      if (rawComm <= 0 || li.quantity <= 0) return acc;
+      const keptQty = Math.max(0, li.quantity - li.refundedQty);
+      return acc + Math.round(rawComm * (keptQty / li.quantity));
+    }, 0);
+    if (itemCommissions > 0) {
+      staffCommissionsTotalTzs += itemCommissions;
+    } else if (Number(s.totalStaffCommissionTzs || 0) > 0) {
+      staffCommissionsTotalTzs += Math.round(Number(s.totalStaffCommissionTzs) * keptRatio);
+    }
   }
 
   const netSalesTzs = Math.max(0, grossSalesTzs - refundsTotalTzs);
@@ -191,10 +236,17 @@ export function computeBusinessMetrics(
 
   let lowStockCount = 0;
   let outOfStockCount = 0;
+  let expiredCount = 0;
+  let expiringSoonCount = 0;
   let stockValuationCostTzs = 0;
   let stockRetailValueTzs = 0;
+  const todayEatStr = getTodayEatIsoDate();
 
   for (const prod of scopeProducts) {
+    const expCheck = classifyProductExpiry(prod.expiryDate, prod.expiryAlertDays, todayEatStr);
+    if (expCheck.status === 'EXPIRED') expiredCount += 1;
+    else if (expCheck.status === 'EXPIRING') expiringSoonCount += 1;
+
     if (!prod.trackStock) continue;
     const variantsOrDefault =
       prod.variants.length > 0
@@ -251,13 +303,16 @@ export function computeBusinessMetrics(
     cogsTzs,
     grossProfitTzs,
     expensesTotalTzs,
-    estimatedNetProfitTzs: grossProfitTzs - expensesTotalTzs,
+    staffCommissionsTotalTzs,
+    estimatedNetProfitTzs: grossProfitTzs - expensesTotalTzs - staffCommissionsTotalTzs,
     receiptCount: salesInScope.length,
     avgTicketTzs:
       salesInScope.length > 0 ? Math.round(netSalesTzs / salesInScope.length) : 0,
     totalProducts: scopeProducts.length,
     lowStockCount,
     outOfStockCount,
+    expiredCount,
+    expiringSoonCount,
     stockValuationCostTzs,
     stockRetailValueTzs,
     openPosCashTzs,
@@ -284,9 +339,12 @@ export interface ConsolidatedOverview {
     posNetSalesTzs: number;
     posGrossProfitTzs: number;
     posExpensesTzs: number;
+    posStaffCommissionsTzs: number;
     posNetProfitTzs: number;
     posStockValuationTzs: number;
     posOpenCashTzs: number;
+    totalExpiredCount: number;
+    totalExpiringSoonCount: number;
   };
 }
 
@@ -353,18 +411,26 @@ export function computeConsolidatedOverview(
       posNetSalesTzs: acc.posNetSalesTzs + item.metrics.netSalesTzs,
       posGrossProfitTzs: acc.posGrossProfitTzs + item.metrics.grossProfitTzs,
       posExpensesTzs: acc.posExpensesTzs + item.metrics.expensesTotalTzs,
+      posStaffCommissionsTzs:
+        acc.posStaffCommissionsTzs + item.metrics.staffCommissionsTotalTzs,
       posNetProfitTzs: acc.posNetProfitTzs + item.metrics.estimatedNetProfitTzs,
       posStockValuationTzs:
         acc.posStockValuationTzs + item.metrics.stockValuationCostTzs,
       posOpenCashTzs: acc.posOpenCashTzs + item.metrics.openPosCashTzs,
+      totalExpiredCount: acc.totalExpiredCount + item.metrics.expiredCount,
+      totalExpiringSoonCount:
+        acc.totalExpiringSoonCount + item.metrics.expiringSoonCount,
     }),
     {
       posNetSalesTzs: 0,
       posGrossProfitTzs: 0,
       posExpensesTzs: 0,
+      posStaffCommissionsTzs: 0,
       posNetProfitTzs: 0,
       posStockValuationTzs: 0,
       posOpenCashTzs: 0,
+      totalExpiredCount: 0,
+      totalExpiringSoonCount: 0,
     }
   );
 

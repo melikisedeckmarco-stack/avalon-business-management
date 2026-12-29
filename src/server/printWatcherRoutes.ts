@@ -17,10 +17,12 @@ import {
   updatePrintWatcherJobStatus,
 } from '../db/sqliteStore.ts';
 import type {
+  PrintWatcherBusinessSummary,
   PrintWatcherDailyReconciliation,
   PrintWatcherDevice,
   PrintWatcherJob,
   PrintWatcherJobStatus,
+  PrintWatcherOverviewResponse,
 } from '../printWatcherTypes.ts';
 import type { UserAccount } from '../types.ts';
 import { resolveClientIp } from './authSecurity.ts';
@@ -100,14 +102,16 @@ function canManageBusinessPrintWatcher(user: UserAccount, businessId: string): b
 }
 
 function getTodayBounds(): { startMs: number; endMs: number; dateLabel: string } {
-  const now = new Date();
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return { startMs: start.getTime(), endMs: end.getTime(), dateLabel: `${y}-${m}-${d}` };
+  // Tanzania East Africa Time (UTC+3) calendar day bounds
+  const eatShiftMs = 3 * 3600_000;
+  const eatNow = new Date(Date.now() + eatShiftMs);
+  const dateLabel = eatNow.toISOString().slice(0, 10);
+  const startMs = Date.parse(`${dateLabel}T00:00:00.000+03:00`);
+  const endMs = Date.parse(`${dateLabel}T23:59:59.999+03:00`);
+  return { startMs, endMs, dateLabel };
 }
+
+export const PRINT_WATCHER_ONLINE_WINDOW_MS = 240_000;
 
 function computeTodayReconciliation(
   businessId: string,
@@ -185,6 +189,97 @@ function computeTodayReconciliation(
     posPrintSalesTodayTzs,
     posPrintUnitsToday,
     unrecordedGapTzs,
+  };
+}
+
+export function getPrintWatcherOverviewSummaries(
+  allowedBusinessIds?: Set<string>
+): PrintWatcherOverviewResponse {
+  const bizState = getBusinessState();
+  const allDevices = listPrintWatcherDevices();
+  const allJobs = listPrintWatcherJobs({ limit: 500 });
+  const nowMs = Date.now();
+  const { startMs, endMs } = getTodayBounds();
+
+  const devicesByBiz = new Map<string, PrintWatcherDevice[]>();
+  for (const dev of allDevices) {
+    if (allowedBusinessIds && !allowedBusinessIds.has(dev.businessId)) continue;
+    const list = devicesByBiz.get(dev.businessId) || [];
+    list.push(dev);
+    devicesByBiz.set(dev.businessId, list);
+  }
+
+  const targetBusinesses = bizState.businesses.filter((b) => {
+    if (allowedBusinessIds && !allowedBusinessIds.has(b.id)) return false;
+    return devicesByBiz.has(b.id) || b.industry === 'STATIONERY';
+  });
+
+  const summaries: PrintWatcherBusinessSummary[] = [];
+  let totalActiveDevices = 0;
+  let totalOnlineDevices = 0;
+  let totalOfflineDevices = 0;
+  let totalPagesToday = 0;
+  let totalUnrecordedGapTzs = 0;
+
+  for (const biz of targetBusinesses) {
+    const devs = (devicesByBiz.get(biz.id) || []).filter((d) => d.active);
+    let onlineDevices = 0;
+    let offlineDevices = 0;
+    let lastSeenAt: string | null = null;
+    for (const d of devs) {
+      if (d.lastSeenAt) {
+        if (!lastSeenAt || Date.parse(d.lastSeenAt) > Date.parse(lastSeenAt)) {
+          lastSeenAt = d.lastSeenAt;
+        }
+        const seenMs = Date.parse(d.lastSeenAt);
+        if (Number.isFinite(seenMs) && nowMs - seenMs <= PRINT_WATCHER_ONLINE_WINDOW_MS) {
+          onlineDevices += 1;
+        } else {
+          offlineDevices += 1;
+        }
+      } else {
+        offlineDevices += 1;
+      }
+    }
+
+    const bizJobs = allJobs.filter((j) => j.businessId === biz.id);
+    const recon = computeTodayReconciliation(biz.id, bizJobs);
+    const unbilledJobsToday = bizJobs.filter((j) => {
+      const ts = Date.parse(j.printedAt || j.createdAt);
+      return ts >= startMs && ts <= endMs && j.status === 'UNBILLED';
+    }).length;
+
+    summaries.push({
+      businessId: biz.id,
+      businessName: biz.name,
+      industry: biz.industry,
+      activeDevices: devs.length,
+      onlineDevices,
+      offlineDevices,
+      lastSeenAt,
+      totalPagesToday: recon.totalPagesToday,
+      expectedPrintRevenueTodayTzs: recon.expectedPrintRevenueTodayTzs,
+      posPrintSalesTodayTzs: recon.posPrintSalesTodayTzs,
+      unrecordedGapTzs: recon.unrecordedGapTzs,
+      unbilledJobsToday,
+    });
+
+    totalActiveDevices += devs.length;
+    totalOnlineDevices += onlineDevices;
+    totalOfflineDevices += offlineDevices;
+    totalPagesToday += recon.totalPagesToday;
+    totalUnrecordedGapTzs += recon.unrecordedGapTzs;
+  }
+
+  return {
+    summaries,
+    totals: {
+      totalActiveDevices,
+      totalOnlineDevices,
+      totalOfflineDevices,
+      totalPagesToday,
+      totalUnrecordedGapTzs,
+    },
   };
 }
 
@@ -324,6 +419,25 @@ export function registerPrintWatcherRoutes(
       skippedVirtualCount,
       deviceId: device.id,
     });
+  });
+
+  // 3a. Overview summary across authorized businesses (Owner / Auditor / Business Manager)
+  app.get('/api/print-watcher/overview-summary', requireAuth, (req, res) => {
+    const authedReq = req as AuthedRequest;
+    const user = authedReq.authUser!;
+    if (
+      user.role !== 'OWNER' &&
+      user.role !== 'AUDITOR' &&
+      user.role !== 'BUSINESS_MANAGER'
+    ) {
+      res.status(403).json({ error: 'Ruhusa imekataliwa.' });
+      return;
+    }
+    const allowed =
+      user.role === 'BUSINESS_MANAGER' && user.businessId
+        ? new Set([user.businessId])
+        : undefined;
+    res.json(getPrintWatcherOverviewSummaries(allowed));
   });
 
   // 3. Get Print Watcher state for a business (Owner / Business Manager / Auditor)

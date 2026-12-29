@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpRight,
   Building2,
   Check,
@@ -10,12 +11,18 @@ import {
   Layers,
   Mail,
   MessageCircle,
+  Printer,
   ShieldCheck,
   Smartphone,
   Store,
   Users,
 } from 'lucide-react';
 import type { BusinessAppState, BusinessRoute } from '../../businessTypes.ts';
+import type { LaunchReadinessReport } from '../../launchReadinessTypes.ts';
+import type {
+  PrintWatcherBusinessSummary,
+  PrintWatcherOverviewResponse,
+} from '../../printWatcherTypes.ts';
 import { useLanguage } from '../../i18n.tsx';
 import type { AppModule, AppRoute, AvalonAppState, UserAccount } from '../../types.ts';
 import { formatTzs } from '../../utils/formatters.ts';
@@ -30,6 +37,7 @@ import {
   getSaleRefundedTotal,
   isPostedPosSale,
 } from '../../utils/posStorage.ts';
+import { saveUiSubState } from '../../utils/storage.ts';
 
 const MONTHLY_TARGET_STORAGE_KEY = 'avalon_owner_monthly_target_tzs';
 const DEFAULT_MONTHLY_TARGET_TZS = 350_000;
@@ -61,6 +69,8 @@ interface OwnerConsolidatedViewProps {
   onSetModule: (mod: AppModule) => void;
   demoModeAllowed?: boolean;
   onSendDirectMessage?: (payload: DirectMessagePayload) => Promise<DirectMessageResult>;
+  authFetch?: (url: string, options?: RequestInit) => Promise<Response>;
+  onOpenLaunchChecklist?: () => void;
 }
 
 export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
@@ -72,6 +82,8 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
   onSetModule,
   demoModeAllowed = true,
   onSendDirectMessage,
+  authFetch,
+  onOpenLaunchChecklist,
 }) => {
   const { t, lang } = useLanguage();
   const [datePreset, setDatePreset] = useState<'TODAY' | '7D' | '30D' | 'ALL'>('TODAY');
@@ -83,6 +95,72 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
   const [monthlyTargetTzs, setMonthlyTargetTzs] = useState<number>(loadMonthlyTargetTzs);
   const [editingTarget, setEditingTarget] = useState(false);
   const [targetInput, setTargetInput] = useState<string>(() => String(loadMonthlyTargetTzs()));
+  const [printWatcherOverview, setPrintWatcherOverview] =
+    useState<PrintWatcherOverviewResponse | null>(null);
+  const [launchReadiness, setLaunchReadiness] = useState<LaunchReadinessReport | null>(null);
+  const [hideLaunchStrip, setHideLaunchStrip] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const loadPwOverview = async () => {
+      try {
+        const fetcher = authFetch || ((u: string, opts?: RequestInit) => fetch(u, { ...opts, credentials: 'include' }));
+        const res = await fetcher('/api/print-watcher/overview-summary');
+        if (!res.ok) return;
+        const data = (await res.json()) as PrintWatcherOverviewResponse;
+        if (active && data && Array.isArray(data.summaries)) {
+          setPrintWatcherOverview(data);
+        }
+      } catch {
+        // Ignore transient network errors for background summary widget
+      }
+    };
+    void loadPwOverview();
+    const timer = window.setInterval(() => {
+      void loadPwOverview();
+    }, 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [authFetch, businessState.lastPosSyncAt, businessState.sales.length]);
+
+  useEffect(() => {
+    if (user.role !== 'OWNER') return;
+    let active = true;
+    const loadReadiness = async () => {
+      try {
+        const fetcher =
+          authFetch || ((u: string, opts?: RequestInit) => fetch(u, { ...opts, credentials: 'include' }));
+        const res = await fetcher('/api/admin/launch-readiness');
+        if (!res.ok) return;
+        const data = (await res.json()) as LaunchReadinessReport;
+        if (active && data && Array.isArray(data.checks)) {
+          setLaunchReadiness(data);
+        }
+      } catch {
+        // Ignore transient offline error
+      }
+    };
+    void loadReadiness();
+    return () => {
+      active = false;
+    };
+  }, [
+    authFetch,
+    user.role,
+    demoModeAllowed,
+    businessState.businesses.length,
+    moneyState.branches.length,
+  ]);
+
+  const printWatcherByBizId = useMemo(() => {
+    const map = new Map<string, PrintWatcherBusinessSummary>();
+    for (const row of printWatcherOverview?.summaries || []) {
+      map.set(row.businessId, row);
+    }
+    return map;
+  }, [printWatcherOverview]);
 
   const todayBounds = useMemo(() => getDateRangeBounds('TODAY'), []);
   const monthBounds = useMemo(() => getMonthToDateBounds(), []);
@@ -286,10 +364,19 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
 
   const reportPhone = (user.phone || '').trim() || '0613601119';
   const reportEmail = (user.email || '').trim();
+  const pwBusinesses = printWatcherOverview?.summaries || [];
+  const expiryAffectedBusinesses = useMemo(
+    () =>
+      todayOverview.businesses.filter(
+        ({ metrics }) => metrics.expiredCount > 0 || metrics.expiringSoonCount > 0
+      ),
+    [todayOverview.businesses]
+  );
+
   const consolidatedDigestText = [
     `AVALON INVESTMENT · RIPOTI YA JIONI (${todayFormatted})`,
     `FAIDA HALISI LEO (MADUKA + CASH POINTS): ${formatTzs(todayCombinedNetProfitTzs)}`,
-    `- Faida Halisi ya Maduka (POS): ${formatTzs(todayPosNetProfitTzs)} (Mauzo: ${formatTzs(todayOverview.totals.posNetSalesTzs)}, Matumizi: ${formatTzs(todayOverview.totals.posExpensesTzs)})`,
+    `- Faida Halisi ya Maduka (POS): ${formatTzs(todayPosNetProfitTzs)} (Mauzo: ${formatTzs(todayOverview.totals.posNetSalesTzs)}, Matumizi: ${formatTzs(todayOverview.totals.posExpensesTzs)}${todayOverview.totals.posStaffCommissionsTzs > 0 ? `, Mgao Wasusi: ${formatTzs(todayOverview.totals.posStaffCommissionsTzs)}` : ''})`,
     `- Kamisheni Cash Points (Confirmed): ${formatTzs(todayMoneyConfirmedTzs)}${todayMoneyPendingTzs > 0 ? ` | Est. Pending: ${formatTzs(todayMoneyPendingTzs)}` : ''}`,
     `Mwezi Huu Hadi Leo: ${formatTzs(monthCombinedNetProfitTzs)} / Lengo ${formatTzs(monthlyTargetTzs)} (${monthTargetProgressPct}%)`,
     `-- REKODI ZA KILA DUKA / TAWI LEO --`,
@@ -297,6 +384,21 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
       (r) =>
         `• ${r.name}: Mauzo ${formatTzs(r.turnoverTzs)} | Faida ${formatTzs(r.netProfitTzs)} (${r.hasRecordsToday ? `${r.activityCount} ${r.activityUnit}` : 'Hakuna rekodi'})`
     ),
+    ...(pwBusinesses.length > 0
+      ? [
+          `-- PRINT WATCHER (STATIONERY PC) --`,
+          ...pwBusinesses.map(
+            (pw) =>
+              `• ${pw.businessName}: PC ${pw.onlineDevices}/${pw.activeDevices} Online | Kurasa leo: ${pw.totalPagesToday} | Mauzo POS: ${formatTzs(pw.posPrintSalesTodayTzs)} | Pengo: ${formatTzs(pw.unrecordedGapTzs)}`
+          ),
+        ]
+      : []),
+    ...(todayOverview.totals.totalExpiredCount + todayOverview.totals.totalExpiringSoonCount > 0
+      ? [
+          `-- TAHADHARI YA EXPIRE (DLDM / BIDHAA) --`,
+          `Zimekwisha Muda: ${todayOverview.totals.totalExpiredCount} | Zinakaribia Ku-Expire: ${todayOverview.totals.totalExpiringSoonCount}`,
+        ]
+      : []),
     `-- MALI & FLOAT SASA --`,
     `Cash Vault Wakala: ${formatTzs(overview.moneyServices.totalCashTzs)} | Float Simu+Benki: ${formatTzs(overview.moneyServices.totalMobileFloatTzs + overview.moneyServices.totalBankBalanceTzs)}`,
     `Droo za POS Wazi: ${formatTzs(overview.totals.posOpenCashTzs)}`,
@@ -520,6 +622,9 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
             </div>
             <div className="mt-0.5 text-[11px] text-blue-300 tabular-nums">
               {t('Ghafi', 'Gross')} {formatTzs(todayOverview.totals.posGrossProfitTzs, true)} − {t('Matumizi', 'Exp')} {formatTzs(todayOverview.totals.posExpensesTzs, true)}
+              {todayOverview.totals.posStaffCommissionsTzs > 0
+                ? ` − ${t('Wasusi', 'Comm')} ${formatTzs(todayOverview.totals.posStaffCommissionsTzs, true)}`
+                : ''}
             </div>
           </div>
 
@@ -614,6 +719,52 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
         </div>
       </section>
 
+      {/* PRE-LAUNCH READINESS STRIP (Auto-hides once all 7 production checks pass & demo purged) */}
+      {!hideLaunchStrip &&
+        user.role === 'OWNER' &&
+        launchReadiness &&
+        (launchReadiness.demoModeActive ||
+          launchReadiness.readyCount < launchReadiness.totalChecks) && (
+          <section className="rounded-2xl bg-white border border-slate-200 px-5 py-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+            <div className="space-y-1">
+              <div className="text-xs font-medium text-slate-500 tabular-nums">
+                {t('Maandalizi ya Uzinduzi Rasmi (Januari / Februari)', 'Official Go-Live Preparation (Jan / Feb)')}
+                <span aria-hidden="true"> · </span>
+                <span className="font-semibold text-royal-900">
+                  {launchReadiness.readyCount}/{launchReadiness.totalChecks}{' '}
+                  {t('hatua ziko tayari', 'checks ready')}
+                </span>
+              </div>
+              <div className="text-sm font-display font-bold text-royal-950">
+                {launchReadiness.checks
+                  .filter((c) => c.status !== 'READY')
+                  .slice(0, 2)
+                  .map((c) => (lang === 'sw' ? c.titleSw : c.titleEn))
+                  .join(' · ') ||
+                  t('Kagua hatua za mwisho kabla ya kuanza kazi rasmi.', 'Review final cutover steps before opening day.')}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onOpenLaunchChecklist && (
+                <button
+                  type="button"
+                  onClick={onOpenLaunchChecklist}
+                  className="min-h-[38px] px-4 rounded-xl bg-[#071942] hover:bg-royal-900 text-xs font-bold text-amber-300 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  {t('Kagua Orodha ya Uzinduzi →', 'Open Go-Live Checklist →')}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setHideLaunchStrip(true)}
+                className="min-h-[38px] px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-600 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {t('Ficha kwa sasa', 'Dismiss')}
+              </button>
+            </div>
+          </section>
+        )}
+
       {/* EVENING CLOSING LEDGER: Daily Record Breakdown per Shop & Cash Point */}
       <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
@@ -658,13 +809,40 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {eveningUnitRows.map((row) => (
+                {eveningUnitRows.map((row) => {
+                  const pwSummary =
+                    row.kind === 'BUSINESS' ? printWatcherByBizId.get(row.businessId) : undefined;
+                  return (
                   <tr key={row.key} className="hover:bg-slate-50/70 transition-colors">
                     <td className="py-3 px-4">
                       <div className="font-semibold text-slate-900">{row.name}</div>
                       <div className="text-[11px] text-slate-500">
                         {row.subLabel} · {row.shiftSummary}
                       </div>
+                      {pwSummary && pwSummary.activeDevices > 0 && (
+                        <div className="mt-0.5 text-[11px] font-mono tabular-nums flex flex-wrap items-center gap-x-2">
+                          <span className="inline-flex items-center gap-1 text-slate-700 font-semibold">
+                            <Printer className="w-3 h-3 text-royal-800 shrink-0" />
+                            <span>
+                              PC {pwSummary.onlineDevices}/{pwSummary.activeDevices} Online ·{' '}
+                              {pwSummary.totalPagesToday} {t('kurasa', 'pgs')} (POS {formatTzs(pwSummary.posPrintSalesTodayTzs, true)})
+                            </span>
+                          </span>
+                          <span
+                            className={
+                              pwSummary.unrecordedGapTzs > 0
+                                ? 'font-bold text-red-700'
+                                : pwSummary.onlineDevices < pwSummary.activeDevices
+                                ? 'font-semibold text-amber-700'
+                                : 'font-semibold text-emerald-700'
+                            }
+                          >
+                            {pwSummary.unrecordedGapTzs > 0
+                              ? `· ${t('Pengo:', 'Gap:')} ${formatTzs(pwSummary.unrecordedGapTzs)}`
+                              : `· ${t('Sawa · Hakuna pengo', 'OK · Matched')}`}
+                          </span>
+                        </div>
+                      )}
                     </td>
                     <td className="py-3 px-3">
                       <div className="font-mono text-slate-800 tabular-nums">
@@ -723,7 +901,8 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
               <tfoot>
                 <tr className="bg-slate-50 border-t border-slate-200 font-bold text-slate-900">
@@ -748,6 +927,101 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
           </div>
         )}
       </section>
+
+      {/* Operational Alerts Strip: Print Watcher Gap + DLDM Expiry + Staff Commissions */}
+      {(pwBusinesses.some((pw) => pw.unrecordedGapTzs > 0 || pw.onlineDevices < pw.activeDevices) ||
+        todayOverview.totals.totalExpiredCount > 0 ||
+        todayOverview.totals.totalExpiringSoonCount > 0 ||
+        todayOverview.totals.posStaffCommissionsTzs > 0) && (
+        <section className="rounded-2xl bg-amber-50/80 border border-amber-200 px-5 py-4 space-y-2.5 text-xs">
+          <div className="flex items-center gap-2 font-display font-bold text-sm text-royal-950">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>{t('Tahadhari za Uendeshaji (Leo)', 'Operational Alerts (Today)')}</span>
+          </div>
+          <div className="space-y-2">
+            {pwBusinesses
+              .filter((pw) => pw.unrecordedGapTzs > 0 || pw.onlineDevices < pw.activeDevices)
+              .map((pw) => (
+                <div
+                  key={`pw-alert-${pw.businessId}`}
+                  className="flex flex-wrap items-center justify-between gap-2 bg-white border border-amber-200/80 rounded-xl px-3.5 py-2.5"
+                >
+                  <div className="flex items-center gap-2 text-slate-800">
+                    <Printer className="w-4 h-4 text-red-600 shrink-0" />
+                    <span>
+                      <strong>{pw.businessName}:</strong>{' '}
+                      {pw.unrecordedGapTzs > 0
+                        ? t(
+                            `Kuna pengo la kazi ${pw.unbilledJobsToday} zilizoprintwa PC bila risiti POS (${formatTzs(pw.unrecordedGapTzs)}).`,
+                            `${pw.unbilledJobsToday} PC print job(s) without POS receipt (${formatTzs(pw.unrecordedGapTzs)} gap).`
+                          )
+                        : t(
+                            `Print Watcher PC iko offline (${pw.onlineDevices}/${pw.activeDevices} online).`,
+                            `Print Watcher PC offline (${pw.onlineDevices}/${pw.activeDevices} online).`
+                          )}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      saveUiSubState(`biz_reports_ui:${user.id}:${pw.businessId}`, {
+                        reportTab: 'PRINT_WATCHER',
+                      });
+                      onSwitchToBusiness(pw.businessId, 'BIZ_REPORTS');
+                    }}
+                    className="font-semibold text-royal-900 hover:underline cursor-pointer whitespace-nowrap"
+                  >
+                    {t('Kagua Print Watcher →', 'Inspect Print Watcher →')}
+                  </button>
+                </div>
+              ))}
+
+            {expiryAffectedBusinesses.map(({ business, metrics }) => (
+              <div
+                key={`exp-alert-${business.id}`}
+                className="flex flex-wrap items-center justify-between gap-2 bg-white border border-amber-200/80 rounded-xl px-3.5 py-2.5"
+              >
+                <div className="text-slate-800">
+                  <strong>{business.name}:</strong>{' '}
+                  {metrics.expiredCount > 0 && (
+                    <span className="font-bold text-red-700">
+                      {metrics.expiredCount}{' '}
+                      {t('zimekwisha muda (EXPIRED — zimezuiwa POS)', 'expired (blocked at POS)')}
+                    </span>
+                  )}
+                  {metrics.expiredCount > 0 && metrics.expiringSoonCount > 0 && ' · '}
+                  {metrics.expiringSoonCount > 0 && (
+                    <span className="font-semibold text-amber-800">
+                      {metrics.expiringSoonCount}{' '}
+                      {t('zinakaribia ku-expire', 'expiring soon')}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onSwitchToBusiness(business.id, 'INVENTORY')}
+                  className="font-semibold text-royal-900 hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  {t('Kagua Expire →', 'Review Expiry →')}
+                </button>
+              </div>
+            ))}
+
+            {todayOverview.totals.posStaffCommissionsTzs > 0 && (
+              <div className="text-slate-700 px-1">
+                <strong>{t('Mgao wa Wasusi / Wafanyakazi Leo:', 'Staff Commissions Today:')}</strong>{' '}
+                <span className="font-mono font-bold text-amber-900 tabular-nums">
+                  {formatTzs(todayOverview.totals.posStaffCommissionsTzs)}
+                </span>{' '}
+                {t(
+                  '(tayari imetolewa kwenye Faida Halisi ya Maduka Leo).',
+                  '(already deducted from Today POS Net Profit).'
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Quiet Ledger Separation Reminder */}
       <div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 flex items-start gap-2.5 text-xs text-slate-700">
@@ -896,6 +1170,15 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
               <span className="font-mono font-semibold text-rose-700 tabular-nums">
                 {formatTzs(overview.totals.posExpensesTzs)}
               </span>
+              {overview.totals.posStaffCommissionsTzs > 0 && (
+                <>
+                  <span className="text-slate-400"> · </span>
+                  <span className="text-slate-500">{t('Mgao Wasusi: ', 'Staff Comm.: ')}</span>
+                  <span className="font-mono font-semibold text-amber-800 tabular-nums">
+                    {formatTzs(overview.totals.posStaffCommissionsTzs)}
+                  </span>
+                </>
+              )}
             </div>
             <div>
               <span className="text-slate-500">{t('Taslimu Droo za POS Wazi: ', 'Open POS Drawer Cash: ')}</span>
@@ -982,6 +1265,14 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
                     <span className={metrics.lowStockCount > 0 ? 'text-amber-700' : 'text-slate-700'}>
                       {metrics.lowStockCount} {t('Chini', 'Low')}
                     </span>
+                    {(metrics.expiredCount > 0 || metrics.expiringSoonCount > 0) && (
+                      <>
+                        {' · '}
+                        <span className={metrics.expiredCount > 0 ? 'text-red-700 font-bold' : 'text-amber-700'}>
+                          {metrics.expiredCount + metrics.expiringSoonCount} {t('Expire', 'Exp')}
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>

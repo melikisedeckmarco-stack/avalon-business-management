@@ -233,6 +233,9 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
       ? [
           `Faida Ghafi: ${formatTzs(metrics.grossProfitTzs)}`,
           `Matumizi: ${formatTzs(metrics.expensesTotalTzs)}`,
+          ...(metrics.staffCommissionsTotalTzs > 0
+            ? [`Mgao Wasusi/Wafanyakazi: ${formatTzs(metrics.staffCommissionsTotalTzs)}`]
+            : []),
           `Faida Halisi (Est.): ${formatTzs(metrics.estimatedNetProfitTzs)}`,
         ]
       : [`Fedha za Shift Wazi: ${formatTzs(metrics.openPosCashTzs)}`]),
@@ -406,7 +409,11 @@ export const BusinessDashboardView: React.FC<BusinessDashboardViewProps> = ({
           </div>
           <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
             {canViewCost
-              ? `${t('Makadirio baada ya matumizi', 'Est. Net after expenses')}: ${formatTzs(metrics.estimatedNetProfitTzs)}`
+              ? `${t('Halisi', 'Est. Net')}: ${formatTzs(metrics.estimatedNetProfitTzs)}${
+                  metrics.staffCommissionsTotalTzs > 0
+                    ? ` · ${t('Mgao Wasusi', 'Comm.')}: ${formatTzs(metrics.staffCommissionsTotalTzs)}`
+                    : ''
+                }`
               : `${t('Punguzo lililotolewa', 'Discounts granted')}: ${formatTzs(metrics.discountsTotalTzs)}`}
           </div>
         </div>

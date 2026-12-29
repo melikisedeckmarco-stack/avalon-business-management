@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { SuccessNoticeBanner } from '../SuccessNoticeBanner';
 import {
+  AlertTriangle,
   Calculator,
   Camera,
   Check,
@@ -53,6 +54,10 @@ import {
   removeUiSubState,
   saveUiSubState,
 } from '../../utils/storage.ts';
+import {
+  classifyProductExpiry,
+  getTodayEatIsoDate,
+} from '../../utils/posStorage.ts';
 import type {
   DirectMessagePayload,
   DirectMessageResult,
@@ -78,6 +83,8 @@ interface CartLine {
   quantity: number;
   discountType: 'NONE' | 'PERCENT' | 'FIXED';
   discountValue: number;
+  serviceStaffUserId?: string | null;
+  staffCommissionPct?: number;
 }
 
 interface PosTerminalViewProps {
@@ -106,6 +113,8 @@ interface PosTerminalViewProps {
       modifiers: PosSaleLineModifier[];
       discountType: 'NONE' | 'PERCENT' | 'FIXED';
       discountValue: number;
+      serviceStaffUserId?: string | null;
+      staffCommissionPct?: number;
     }>;
     receiptDiscountType: 'NONE' | 'PERCENT' | 'FIXED';
     receiptDiscountValue: number;
@@ -469,6 +478,34 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
     [state.customers, business.id]
   );
 
+  const bizServiceStaff = useMemo(() => {
+    const active = state.employees.filter(
+      (e) => e.businessId === business.id && e.active
+    );
+    const list: Array<{ id: string; name: string; roleLabel: string }> = active.map((e) => ({
+      id: e.id,
+      name: e.name,
+      roleLabel: e.role || 'Staff',
+    }));
+    if (!list.some((s) => s.id === user.id)) {
+      list.push({ id: user.id, name: user.name, roleLabel: user.role });
+    }
+    return list;
+  }, [state.employees, business.id, user.id, user.name, user.role]);
+
+  const todayEatStr = getTodayEatIsoDate();
+
+  const expiryAlertsSummary = useMemo(() => {
+    let expiredCount = 0;
+    let expiringCount = 0;
+    for (const p of bizProducts) {
+      const cls = classifyProductExpiry(p.expiryDate, p.expiryAlertDays, todayEatStr);
+      if (cls.status === 'EXPIRED') expiredCount += 1;
+      else if (cls.status === 'EXPIRING') expiringCount += 1;
+    }
+    return { expiredCount, expiringCount };
+  }, [bizProducts, todayEatStr]);
+
   const selectedCustomer = bizCustomers.find((c) => c.id === customerId) || null;
 
   useEffect(() => {
@@ -570,6 +607,18 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
     modifiers: PosSaleLineModifier[],
     quantityToAdd: number = 1
   ): boolean => {
+    const expCheck = classifyProductExpiry(product.expiryDate, product.expiryAlertDays, todayEatStr);
+    if (expCheck.status === 'EXPIRED') {
+      setFeedback({
+        type: 'err',
+        text: t(
+          `Hairuhusiwi kuuza "${product.name}" — muda wa matumizi uliisha tarehe ${product.expiryDate}. Rekebisha stoo au tarehe kwanza.`,
+          `Sale blocked: "${product.name}" expired on ${product.expiryDate}. Adjust stock or expiry date first.`
+        ),
+      });
+      return false;
+    }
+
     if (product.trackStock && !business.allowNegativeStock) {
       const available = getAvailableAfterCart(product, variant) ?? 0;
       if (available <= 0) {
@@ -618,6 +667,8 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
           quantity: quantityToAdd,
           discountType: 'NONE',
           discountValue: 0,
+          serviceStaffUserId: null,
+          staffCommissionPct: Math.max(0, Math.min(80, Number(product.staffCommissionPct || 0))),
         },
       ];
     });
@@ -875,6 +926,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
     let subtotalTzs = 0;
     let itemDiscountsTzs = 0;
     let taxTotalTzs = 0;
+    let rawStaffCommissionsTzs = 0;
 
     for (const line of cart) {
       const pricing = resolveEffectiveProductPrices(line.product, effectiveBranchId, line.variant, {
@@ -895,6 +947,13 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
         ? line.product.taxRatePct ?? business.defaultTaxRatePct
         : 0;
       const tax = Math.round((afterItem * rate) / 100);
+      const commPct = Math.max(
+        0,
+        Math.min(80, Number(line.staffCommissionPct ?? line.product.staffCommissionPct ?? 0))
+      );
+      if (commPct > 0) {
+        rawStaffCommissionsTzs += Math.round((afterItem * commPct) / 100);
+      }
       subtotalTzs += gross;
       itemDiscountsTzs += disc;
       taxTotalTzs += tax;
@@ -912,11 +971,14 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
         Math.min(netBeforeReceipt, Math.round(receiptDiscountValue))
       );
     }
-    if (receiptDiscTzs > 0 && netBeforeReceipt > 0 && taxTotalTzs > 0) {
-      taxTotalTzs = Math.round(
-        taxTotalTzs * ((netBeforeReceipt - receiptDiscTzs) / netBeforeReceipt)
-      );
+    const receiptScale =
+      receiptDiscTzs > 0 && netBeforeReceipt > 0
+        ? (netBeforeReceipt - receiptDiscTzs) / netBeforeReceipt
+        : 1;
+    if (receiptScale < 1 && taxTotalTzs > 0) {
+      taxTotalTzs = Math.round(taxTotalTzs * receiptScale);
     }
+    const totalStaffCommissionsTzs = Math.round(rawStaffCommissionsTzs * receiptScale);
     const netExTax = Math.max(0, netBeforeReceipt - receiptDiscTzs);
     const totalTzs = netExTax + taxTotalTzs;
 
@@ -926,6 +988,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
       receiptDiscTzs,
       taxTotalTzs,
       totalTzs,
+      totalStaffCommissionsTzs,
     };
   }, [cart, receiptDiscountType, receiptDiscountValue, business.defaultTaxRatePct, effectiveBranchId, priceTier]);
 
@@ -979,6 +1042,9 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
         modifiers: c.modifiers,
         discountType: c.discountType,
         discountValue: c.discountValue,
+        serviceStaffUserId: c.serviceStaffUserId || null,
+        staffCommissionPct:
+          c.staffCommissionPct ?? Math.max(0, Math.min(80, Number(c.product.staffCommissionPct || 0))),
       })),
       receiptDiscountType,
       receiptDiscountValue,
@@ -1079,6 +1145,9 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
         quantity: li.quantity,
         discountType: li.discountType,
         discountValue: li.discountValue,
+        serviceStaffUserId: li.serviceStaffUserId || null,
+        staffCommissionPct:
+          li.staffCommissionPct ?? Math.max(0, Math.min(80, Number(prod.staffCommissionPct || 0))),
       });
     }
     setCart(nextCart);
@@ -1425,6 +1494,38 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
               </div>
             </div>
 
+            {(expiryAlertsSummary.expiredCount > 0 || expiryAlertsSummary.expiringCount > 0) && (
+              <div
+                role="status"
+                className={`rounded-xl px-4 py-2.5 border text-xs flex items-center gap-2.5 ${
+                  expiryAlertsSummary.expiredCount > 0
+                    ? 'bg-red-50 border-red-200 text-red-900'
+                    : 'bg-amber-50 border-amber-200 text-amber-950'
+                }`}
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  {expiryAlertsSummary.expiredCount > 0 && (
+                    <strong>
+                      {t(
+                        `Bidhaa ${expiryAlertsSummary.expiredCount} zimekwisha muda (EXPIRED) na zimezuiwa kuuzwa.`,
+                        `${expiryAlertsSummary.expiredCount} expired item(s) blocked from sale.`
+                      )}
+                    </strong>
+                  )}
+                  {expiryAlertsSummary.expiredCount > 0 && expiryAlertsSummary.expiringCount > 0 && ' · '}
+                  {expiryAlertsSummary.expiringCount > 0 && (
+                    <span>
+                      {t(
+                        `Bidhaa ${expiryAlertsSummary.expiringCount} zinakaribia muda wa ku-expire.`,
+                        `${expiryAlertsSummary.expiringCount} item(s) expiring soon.`
+                      )}
+                    </span>
+                  )}
+                </span>
+              </div>
+            )}
+
             {/* Product Grid */}
             <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3 pt-2">
               {filteredProducts.map((prod) => {
@@ -1438,10 +1539,17 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                   prod.trackStock && (onHandQty ?? 0) <= 0
                     ? getOtherBranchesQty(prod.id)
                     : 0;
+                const expiryInfo = classifyProductExpiry(
+                  prod.expiryDate,
+                  prod.expiryAlertDays,
+                  todayEatStr
+                );
+                const isExpired = expiryInfo.status === 'EXPIRED';
                 const isOut =
-                  prod.trackStock &&
-                  !business.allowNegativeStock &&
-                  (remainingQty ?? 0) <= 0;
+                  isExpired ||
+                  (prod.trackStock &&
+                    !business.allowNegativeStock &&
+                    (remainingQty ?? 0) <= 0);
                 const isLow =
                   remainingQty !== null &&
                   remainingQty > 0 &&
@@ -1462,6 +1570,10 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                     tabIndex={isOut ? -1 : 0}
                     aria-disabled={isOut}
                     onClick={() => {
+                      if (isExpired) {
+                        void addProductToCart(prod, null, []);
+                        return;
+                      }
                       if (!isOut) handleProductClick(prod);
                     }}
                     onKeyDown={(e) => {
@@ -1529,6 +1641,22 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                           {t(
                             `Stoki (${otherBranchQty}) ipo tawi jingine`,
                             `${otherBranchQty} in other branch`
+                          )}
+                        </div>
+                      )}
+                      {expiryInfo.status === 'EXPIRED' && (
+                        <div className="mt-1 text-[10px] font-bold text-red-700">
+                          {t(
+                            `IMEISHA MUDA (${prod.expiryDate}) · Usiuze`,
+                            `EXPIRED (${prod.expiryDate}) · Blocked`
+                          )}
+                        </div>
+                      )}
+                      {expiryInfo.status === 'EXPIRING' && (
+                        <div className="mt-1 text-[10px] font-semibold text-amber-700">
+                          {t(
+                            `Ina-expire baada ya siku ${expiryInfo.daysLeft}`,
+                            `Expires in ${expiryInfo.daysLeft}d`
                           )}
                         </div>
                       )}
@@ -1940,6 +2068,92 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
+
+                      {(business.industry === 'SALON' ||
+                        (line.product.staffCommissionPct ?? 0) > 0 ||
+                        (line.staffCommissionPct ?? 0) > 0 ||
+                        !line.product.trackStock) && (() => {
+                        const effPct = Math.max(
+                          0,
+                          Math.min(
+                            80,
+                            Number(line.staffCommissionPct ?? line.product.staffCommissionPct ?? 0)
+                          )
+                        );
+                        let itemDisc = 0;
+                        if (line.discountType === 'PERCENT') {
+                          itemDisc = Math.round((lineGross * Math.max(0, Math.min(100, line.discountValue))) / 100);
+                        } else if (line.discountType === 'FIXED') {
+                          itemDisc = Math.max(0, Math.min(lineGross, Math.round(line.discountValue)));
+                        }
+                        const commTzs = Math.round((Math.max(0, lineGross - itemDisc) * effPct) / 100);
+                        return (
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 text-[11px] bg-slate-50 rounded-lg px-2 py-1.5">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="text-slate-600 font-medium shrink-0">
+                                {t('Msusi / Mhudumu:', 'Staff:')}
+                              </span>
+                              <select
+                                aria-label="Service staff member"
+                                value={line.serviceStaffUserId || ''}
+                                onChange={(e) =>
+                                  setCart((prev) =>
+                                    prev.map((c) =>
+                                      c.key === line.key
+                                        ? { ...c, serviceStaffUserId: e.target.value || null }
+                                        : c
+                                    )
+                                  )
+                                }
+                                className="h-7 px-1.5 rounded border border-slate-200 bg-white text-[11px] max-w-[140px]"
+                              >
+                                <option value="">{t('— Chagua —', '— Select —')}</option>
+                                {bizServiceStaff.map((st) => (
+                                  <option key={st.id} value={st.id}>
+                                    {st.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="flex items-center gap-1.5 tabular-nums">
+                              <span className="text-slate-600">{t('Mgao:', 'Comm:')}</span>
+                              {canApplyDiscounts ? (
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={80}
+                                  aria-label="Staff commission percentage"
+                                  value={effPct}
+                                  onChange={(e) =>
+                                    setCart((prev) =>
+                                      prev.map((c) =>
+                                        c.key === line.key
+                                          ? {
+                                              ...c,
+                                              staffCommissionPct: Math.max(
+                                                0,
+                                                Math.min(80, Math.round(Number(e.target.value || 0)))
+                                              ),
+                                            }
+                                          : c
+                                      )
+                                    )
+                                  }
+                                  className="w-12 h-7 px-1 rounded border border-slate-200 bg-white font-mono text-[11px] text-center"
+                                />
+                              ) : (
+                                <span className="font-mono font-semibold text-royal-950">{effPct}</span>
+                              )}
+                              <span className="text-slate-500">%</span>
+                              {commTzs > 0 && (
+                                <span className="font-mono font-semibold text-amber-800">
+                                  ({formatTzs(commTzs)})
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })}
@@ -1999,6 +2213,12 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                 <div className="flex justify-between text-slate-600">
                   <span>Tax</span>
                   <span className="font-mono">{formatTzs(cartTotals.taxTotalTzs)}</span>
+                </div>
+              )}
+              {cartTotals.totalStaffCommissionsTzs > 0 && (
+                <div className="flex justify-between text-amber-800">
+                  <span>{t('Mgao wa Wasusi / Wafanyakazi', 'Staff Commissions')}</span>
+                  <span className="font-mono font-semibold">{formatTzs(cartTotals.totalStaffCommissionsTzs)}</span>
                 </div>
               )}
               <div className="flex justify-between text-base font-bold text-royal-950 pt-1.5 border-t border-slate-100">

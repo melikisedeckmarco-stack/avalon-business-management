@@ -175,7 +175,7 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
 
     const map = new Map<
       string,
-      { key: string; label: string; receipts: number; netSales: number; tax: number; cogs: number; expenses: number }
+      { key: string; label: string; receipts: number; netSales: number; tax: number; cogs: number; expenses: number; commissions: number }
     >();
 
     for (const s of allSalesInScope) {
@@ -185,17 +185,19 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
       const netSale = Math.max(0, s.totalTzs - refundedAmt);
       const tax = Math.round(s.taxTotalTzs * keptRatio);
       const cogs = s.items.reduce((acc, li) => acc + Math.round(li.unitCostTzs * Math.max(0, li.quantity - li.refundedQty)), 0);
-      const prev = map.get(key) || { key, label, receipts: 0, netSales: 0, tax: 0, cogs: 0, expenses: 0 };
+      const commissions = Math.round((s.totalStaffCommissionTzs || 0) * keptRatio);
+      const prev = map.get(key) || { key, label, receipts: 0, netSales: 0, tax: 0, cogs: 0, expenses: 0, commissions: 0 };
       prev.receipts += 1;
       prev.netSales += netSale;
       prev.tax += tax;
       prev.cogs += cogs;
+      prev.commissions += commissions;
       map.set(key, prev);
     }
 
     for (const e of allExpensesInScope) {
       const { key, label } = bucketKey(e.createdAt);
-      const prev = map.get(key) || { key, label, receipts: 0, netSales: 0, tax: 0, cogs: 0, expenses: 0 };
+      const prev = map.get(key) || { key, label, receipts: 0, netSales: 0, tax: 0, cogs: 0, expenses: 0, commissions: 0 };
       prev.expenses += e.amountTzs;
       map.set(key, prev);
     }
@@ -205,7 +207,7 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
       .map((r) => {
         const netExTax = Math.max(0, r.netSales - r.tax);
         const grossProfit = netExTax - r.cogs;
-        const netProfit = grossProfit - r.expenses;
+        const netProfit = grossProfit - r.expenses - r.commissions;
         const marginPct = netExTax > 0 ? Math.round((grossProfit / netExTax) * 1000) / 10 : 0;
         return { ...r, grossProfit, netProfit, marginPct };
       });
@@ -306,6 +308,41 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
     }
     return [...map.values()].sort((a, b) => b.netSales - a.netSales);
   }, [salesInScope]);
+
+  // Stylist / Service Staff Commissions Breakdown
+  const staffCommissionRows = useMemo(() => {
+    const map = new Map<
+      string,
+      { staffName: string; servicesCount: number; grossServiceSalesTzs: number; commissionTzs: number; ownerRetainedTzs: number }
+    >();
+    for (const s of salesInScope) {
+      const refundedAmt = getSaleRefundedTotal(s);
+      const saleKeptRatio = s.totalTzs > 0 ? Math.max(0, s.totalTzs - refundedAmt) / s.totalTzs : 1;
+      for (const li of s.items) {
+        const netQty = Math.max(0, li.quantity - li.refundedQty);
+        if (netQty <= 0) continue;
+        const lineComm = Math.round((li.staffCommissionTzs || 0) * (li.quantity > 0 ? netQty / li.quantity : 1) * saleKeptRatio);
+        if (lineComm <= 0 && !li.serviceStaffUserId && !li.serviceStaffName) continue;
+        const key = li.serviceStaffUserId || li.serviceStaffName || 'unassigned';
+        const staffName = li.serviceStaffName || t('Mhudumu (Hajatajwa)', 'Unassigned Staff');
+        const lineRev = Math.round((li.lineTotalTzs / (li.quantity || 1)) * netQty * saleKeptRatio);
+        const ownerPortion = Math.max(0, lineRev - lineComm);
+        const prev = map.get(key) || {
+          staffName,
+          servicesCount: 0,
+          grossServiceSalesTzs: 0,
+          commissionTzs: 0,
+          ownerRetainedTzs: 0,
+        };
+        prev.servicesCount += netQty;
+        prev.grossServiceSalesTzs += lineRev;
+        prev.commissionTzs += lineComm;
+        prev.ownerRetainedTzs += ownerPortion;
+        map.set(key, prev);
+      }
+    }
+    return [...map.values()].sort((a, b) => b.commissionTzs - a.commissionTzs);
+  }, [salesInScope, t]);
 
   // Sales by Store
   const byStoreRows = useMemo(() => {
@@ -550,9 +587,9 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
 
   const handleExportPeriodProfitCsv = () => {
     if (!canExport || !canViewCost) return;
-    const headers = ['Period', 'Receipts', 'Net Sales (TZS)', 'COGS (TZS)', 'Gross Profit (TZS)', 'Expenses (TZS)', 'Net Profit (TZS)', 'Margin %'];
+    const headers = ['Period', 'Receipts', 'Net Sales (TZS)', 'COGS (TZS)', 'Gross Profit (TZS)', 'Expenses (TZS)', 'Staff Commissions (TZS)', 'Net Profit (TZS)', 'Margin %'];
     const rows = periodTrendRows.map((r) => [
-      r.label, r.receipts, r.netSales, r.cogs, r.grossProfit, r.expenses, r.netProfit, r.marginPct,
+      r.label, r.receipts, r.netSales, r.cogs, r.grossProfit, r.expenses, r.commissions, r.netProfit, r.marginPct,
     ]);
     exportGenericCsv(headers, rows, `${business.code.toLowerCase()}-profit-${profitGranularity.toLowerCase()}`);
     onExportAudit(business.id, `PROFIT_${profitGranularity}`, rows.length);
@@ -572,6 +609,9 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
       `Gharama (COGS): ${formatTzs(todayM.cogsTzs)}`,
       `Faida Ghafi: ${formatTzs(todayM.grossProfitTzs)}`,
       `Matumizi: ${formatTzs(todayM.expensesTotalTzs)}`,
+      ...(todayM.staffCommissionsTotalTzs > 0
+        ? [`Mgao Wasusi/Wafanyakazi: ${formatTzs(todayM.staffCommissionsTotalTzs)}`]
+        : []),
       `FAIDA HALISI LEO: ${formatTzs(todayM.estimatedNetProfitTzs)}`,
       `--- MUHTASARI ---`,
       `Faida Wiki Hii: ${formatTzs(weekM.estimatedNetProfitTzs)}`,
@@ -882,33 +922,88 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
       )}
 
       {reportTab === 'BY_EMPLOYEE' && (
-        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
-                  <th className="py-3 px-4">{t('Mfanyakazi', 'Employee')}</th>
-                  <th className="py-3 px-4 text-right">{t('Risiti', 'Receipts')}</th>
-                  <th className="py-3 px-4 text-right">{t('Marejesho', 'Refunds')}</th>
-                  <th className="py-3 px-4 text-right">{t('Mauzo Halisi', 'Net Sales')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {byEmployeeRows.map((r) => (
-                  <tr key={r.name}>
-                    <td className="py-3 px-4 font-semibold text-royal-950">{r.name}</td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums">{r.receipts}</td>
-                    <td className="py-3 px-4 text-right font-mono text-red-700 tabular-nums">
-                      {formatTzs(r.refunds)}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
-                      {formatTzs(r.netSales)}
-                    </td>
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
+                    <th className="py-3 px-4">{t('Mfanyakazi (Keshia)', 'Employee (Cashier)')}</th>
+                    <th className="py-3 px-4 text-right">{t('Risiti', 'Receipts')}</th>
+                    <th className="py-3 px-4 text-right">{t('Marejesho', 'Refunds')}</th>
+                    <th className="py-3 px-4 text-right">{t('Mauzo Halisi', 'Net Sales')}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {byEmployeeRows.map((r) => (
+                    <tr key={r.name}>
+                      <td className="py-3 px-4 font-semibold text-royal-950">{r.name}</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums">{r.receipts}</td>
+                      <td className="py-3 px-4 text-right font-mono text-red-700 tabular-nums">
+                        {formatTzs(r.refunds)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
+                        {formatTzs(r.netSales)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
+
+          {(staffCommissionRows.length > 0 || business.industry === 'SALON') && (
+            <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm font-bold text-royal-950">
+                    {t('Mgao wa Kamisheni za Wasusi / Watoa Huduma', 'Stylist / Service Staff Commission Split')}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {t(
+                      'Mgawanyo wa mapato ya huduma kati ya msusi/mhudumu na sehemu inayobaki kwa mmiliki.',
+                      'Breakdown of service revenue between assigned staff commissions and owner share.'
+                    )}
+                  </p>
+                </div>
+                <div className="text-right font-mono text-xs font-bold text-amber-800 tabular-nums">
+                  {t('Jumla ya Mgao:', 'Total Comm.:')} {formatTzs(metrics.staffCommissionsTotalTzs)}
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs tabular-nums">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
+                      <th className="py-3 px-4">{t('Msusi / Mhudumu', 'Stylist / Staff')}</th>
+                      <th className="py-3 px-4 text-right">{t('Huduma', 'Services')}</th>
+                      <th className="py-3 px-4 text-right">{t('Mauzo ya Huduma', 'Service Sales')}</th>
+                      <th className="py-3 px-4 text-right">{t('Mgao wa Mfanyakazi', 'Staff Commission')}</th>
+                      <th className="py-3 px-4 text-right">{t('Baki ya Mmiliki', 'Owner Share')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {staffCommissionRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-slate-500">
+                          {t('Hakuna mgao wa kamisheni uliorekodiwa kwenye kipindi hiki.', 'No staff service commissions recorded in this period.')}
+                        </td>
+                      </tr>
+                    ) : (
+                      staffCommissionRows.map((row) => (
+                        <tr key={row.staffName}>
+                          <td className="py-2.5 px-4 font-semibold text-royal-950">{row.staffName}</td>
+                          <td className="py-2.5 px-4 text-right font-mono">{row.servicesCount}</td>
+                          <td className="py-2.5 px-4 text-right font-mono">{formatTzs(row.grossServiceSalesTzs)}</td>
+                          <td className="py-2.5 px-4 text-right font-mono font-bold text-amber-800">{formatTzs(row.commissionTzs)}</td>
+                          <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-700">{formatTzs(row.ownerRetainedTzs)}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1028,13 +1123,16 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
                   <div className="flex justify-between"><span>{t('COGS:', 'COGS:')}</span><span className="font-mono">{formatTzs(card.data.cogsTzs)}</span></div>
                   <div className="flex justify-between"><span>{t('Faida Ghafi:', 'Gross:')}</span><span className="font-mono font-semibold text-emerald-700">{formatTzs(card.data.grossProfitTzs)}</span></div>
                   <div className="flex justify-between"><span>{t('Matumizi:', 'Expenses:')}</span><span className="font-mono text-red-700">{formatTzs(card.data.expensesTotalTzs)}</span></div>
+                  {card.data.staffCommissionsTotalTzs > 0 && (
+                    <div className="flex justify-between"><span>{t('Mgao Wasusi:', 'Commissions:')}</span><span className="font-mono text-amber-800">{formatTzs(card.data.staffCommissionsTotalTzs)}</span></div>
+                  )}
                 </div>
               </div>
             ))}
           </div>
 
           {/* Selected Date Range Summary */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 grid grid-cols-2 lg:grid-cols-5 gap-3 text-xs tabular-nums">
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 grid grid-cols-2 lg:grid-cols-6 gap-3 text-xs tabular-nums">
             <div className="bg-slate-50 rounded-xl p-3">
               <div className="text-slate-500">{t('Mauzo Halisi (na kodi)', 'Net Sales (incl. tax)')}</div>
               <div className="font-mono font-bold text-base text-royal-950 mt-1">
@@ -1057,6 +1155,12 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
               <div className="text-slate-500">{t('Matumizi ya Biashara', 'Business Expenses')}</div>
               <div className="font-mono font-bold text-base text-red-700 mt-1">
                 {formatTzs(metrics.expensesTotalTzs)}
+              </div>
+            </div>
+            <div className="bg-slate-50 rounded-xl p-3">
+              <div className="text-slate-500">{t('Mgao Wasusi / Wafanyakazi', 'Staff Commissions')}</div>
+              <div className="font-mono font-bold text-base text-amber-800 mt-1">
+                {formatTzs(metrics.staffCommissionsTotalTzs)}
               </div>
             </div>
             <div className="bg-royal-950 text-white rounded-xl p-3">
@@ -1115,6 +1219,7 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
                     <th className="py-3 px-4 text-right">{t('Gharama (COGS)', 'COGS')}</th>
                     <th className="py-3 px-4 text-right">{t('Faida Ghafi', 'Gross Profit')}</th>
                     <th className="py-3 px-4 text-right">{t('Matumizi', 'Expenses')}</th>
+                    <th className="py-3 px-4 text-right">{t('Mgao Wasusi', 'Comm.')}</th>
                     <th className="py-3 px-4 text-right">{t('Faida Halisi', 'Net Profit')}</th>
                     <th className="py-3 px-4 text-right">Margin</th>
                   </tr>
@@ -1122,7 +1227,7 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {periodTrendRows.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-8 text-center text-slate-500">
+                      <td colSpan={9} className="py-8 text-center text-slate-500">
                         {t('Hakuna mauzo bado.', 'No sales data yet.')}
                       </td>
                     </tr>
@@ -1135,6 +1240,7 @@ export const BusinessReportsView: React.FC<BusinessReportsViewProps> = ({
                         <td className="py-2.5 px-4 text-right font-mono text-slate-600 tabular-nums">{formatTzs(r.cogs)}</td>
                         <td className="py-2.5 px-4 text-right font-mono font-semibold text-emerald-700 tabular-nums">{formatTzs(r.grossProfit)}</td>
                         <td className="py-2.5 px-4 text-right font-mono text-red-700 tabular-nums">{formatTzs(r.expenses)}</td>
+                        <td className="py-2.5 px-4 text-right font-mono text-amber-800 tabular-nums">{formatTzs(r.commissions)}</td>
                         <td className={`py-2.5 px-4 text-right font-mono font-bold tabular-nums ${r.netProfit >= 0 ? 'text-emerald-800' : 'text-red-700'}`}>
                           {formatTzs(r.netProfit)}
                         </td>

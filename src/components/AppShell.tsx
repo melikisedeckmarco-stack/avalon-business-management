@@ -77,7 +77,7 @@ interface AppShellProps {
   failedSyncCount: number;
   isSyncing: boolean;
   onTriggerSync: () => void;
-  onOpenAdmin?: (tab: 'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS') => void;
+  onOpenAdmin?: (tab: 'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS' | 'LAUNCH') => void;
   onLogout: () => void;
   demoModeAllowed?: boolean;
   outboxPendingCount?: number;

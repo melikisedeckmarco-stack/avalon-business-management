@@ -126,6 +126,7 @@ export interface Product {
   preferredSupplierId: string | null;
   expiryDate?: string | null;
   expiryAlertDays?: number;
+  staffCommissionPct?: number;
   archived: boolean;
   createdAt: string;
   updatedAt: string;
@@ -430,6 +431,10 @@ export interface PosSaleLineItem {
   lineSubtotalTzs: number;
   lineTotalTzs: number;
   refundedQty: number;
+  serviceStaffUserId?: string | null;
+  serviceStaffName?: string | null;
+  staffCommissionPct?: number;
+  staffCommissionTzs?: number;
 }
 
 export interface PosSaleRefundItem {
@@ -486,6 +491,7 @@ export interface PosSale {
   taxTotalTzs: number;
   totalTzs: number;
   totalCostTzs: number;
+  totalStaffCommissionTzs?: number;
   grossProfitTzs: number;
   payments: PosPaymentSplit[];
   amountTenderedTzs: number;
@@ -598,6 +604,8 @@ export interface QueuedPosSalePayload {
     modifiers?: Array<{ id: string; name: string; priceDeltaTzs: number }>;
     discountType?: 'NONE' | 'PERCENT' | 'FIXED';
     discountValue?: number;
+    serviceStaffUserId?: string | null;
+    staffCommissionPct?: number;
   }>;
   receiptDiscountType: 'NONE' | 'PERCENT' | 'FIXED';
   receiptDiscountValue: number;

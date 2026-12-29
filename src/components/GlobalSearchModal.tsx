@@ -70,7 +70,7 @@ interface GlobalSearchModalProps {
   onSelectBusiness: (bizId: string) => void;
   onSelectBizBranch: (branchId: string) => void;
   onNavigateBiz: (route: BusinessRoute) => void;
-  onOpenAdmin: (tab: 'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS') => void;
+  onOpenAdmin: (tab: 'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS' | 'LAUNCH') => void;
   onOpenQr?: () => void;
   onOpenPlaybook?: () => void;
 }

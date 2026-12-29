@@ -62,10 +62,13 @@ import {
   countRecentPendingAppsByPhoneOrMac,
   countRecentUnresolvedLockAlertsForActor,
   getMoneyState,
+  getAppMetaValue,
+  setAppMetaValue,
   saveBusinessState,
   withDbTransaction,
 } from '../db/sqliteStore.ts';
 import { computeBranchBalances } from '../utils/balanceEngine.ts';
+import { getPrintWatcherOverviewSummaries } from './printWatcherRoutes.ts';
 import type {
   HotspotFraudAlertType,
   HotspotRouterType,
@@ -498,6 +501,7 @@ export async function flushQueuedMessages(): Promise<{ processed: number; sent: 
 function getEatDateAndHour(now = new Date()): {
   dateStr: string;
   hour: number;
+  minute: number;
   timeStr: string;
 } {
   // Tanzania (EAT = UTC+3) with no DST
@@ -505,9 +509,10 @@ function getEatDateAndHour(now = new Date()): {
   const d = new Date(eatMs);
   const dateStr = d.toISOString().slice(0, 10);
   const hour = d.getUTCHours();
-  const min = String(d.getUTCMinutes()).padStart(2, '0');
+  const minuteNum = d.getUTCMinutes();
+  const min = String(minuteNum).padStart(2, '0');
   const hh = String(hour).padStart(2, '0');
-  return { dateStr, hour, timeStr: `${hh}:${min} EAT` };
+  return { dateStr, hour, minute: minuteNum, timeStr: `${hh}:${min} EAT` };
 }
 
 function toEatDateStr(iso: string | undefined | null): string {
@@ -627,6 +632,22 @@ export function buildConsolidatedEodReportText(targetDateEat?: string): {
     0
   );
 
+  const pwOverview = getPrintWatcherOverviewSummaries();
+  const pwActiveSummaries = pwOverview.summaries.filter((pw) => pw.activeDevices > 0);
+  const pwLines =
+    pwActiveSummaries.length > 0
+      ? [
+          ``,
+          `5) PRINT WATCHER (STATIONERY PC):`,
+          ...pwActiveSummaries.map(
+            (pw) =>
+              `- ${pw.businessName}: PC ${pw.onlineDevices}/${pw.activeDevices} Online | Kurasa ${pw.totalPagesToday} | POS ${fmtTzs(
+                pw.posPrintSalesTodayTzs
+              )} | Pengo ${fmtTzs(pw.unrecordedGapTzs)}`
+          ),
+        ]
+      : [];
+
   const lines = [
     `AVALON · RIPOTI YA KUFUNGA SIKU (${dateStr})`,
     `Saa: ${eat.timeStr}`,
@@ -652,9 +673,197 @@ export function buildConsolidatedEodReportText(targetDateEat?: string): {
     `- Madeni Yote Nje: ${fmtTzs(totalReceivableTzs)} (Wateja ${debtors.length}, Waliochelewa: ${overdueDebtors.length})`,
     `- Stoo Chini / Imeisha: ${lowOrOutCount} bidhaa`,
     `- Zina-Expire / Zime-Expire: ${expiringOrExpiredCount} bidhaa`,
+    ...pwLines,
   ];
 
   return { dateStr, body: lines.join('\n') };
+}
+
+const LAST_EVENING_SILENCE_ALERT_META_KEY = 'lastEveningSilenceAlertDateEat';
+
+export interface EveningSilenceAlertSnapshot {
+  dateStrEat: string;
+  silentBusinesses: Array<{ id: string; name: string }>;
+  openShiftsCount: number;
+  silentCashPointBranches: Array<{ id: string; name: string }>;
+  printWatcherAlerts: Array<{
+    businessId: string;
+    businessName: string;
+    offlineDevices: number;
+    unrecordedGapTzs: number;
+  }>;
+  expiredProductsCount: number;
+  urgentExpiringProductsCount: number;
+  hasAnyAlert: boolean;
+  alertBody: string;
+}
+
+export function evaluateEveningSilenceAlertsSnapshot(
+  targetDateEat?: string
+): EveningSilenceAlertSnapshot {
+  const eat = getEatDateAndHour();
+  const dateStr = targetDateEat || eat.dateStr;
+  const biz = getBusinessState();
+  const money = getMoneyState();
+
+  const silentBusinesses: Array<{ id: string; name: string }> = [];
+  for (const b of biz.businesses) {
+    const hasSaleToday = biz.sales.some(
+      (s) =>
+        s.businessId === b.id &&
+        (s.status === 'COMPLETED' || s.status === 'PARTIAL_REFUND') &&
+        toEatDateStr(s.completedAt || s.createdAt) === dateStr
+    );
+    const hasExpenseToday = biz.expenses.some(
+      (e) => e.businessId === b.id && (e.expenseDate || toEatDateStr(e.createdAt)) === dateStr
+    );
+    if (!hasSaleToday && !hasExpenseToday) {
+      silentBusinesses.push({ id: b.id, name: b.name });
+    }
+  }
+
+  const openShiftsCount = biz.shifts.filter((sh) => sh.status === 'OPEN').length;
+
+  const silentCashPointBranches: Array<{ id: string; name: string }> = [];
+  for (const br of money.branches) {
+    const hasTxToday = money.transactions.some(
+      (tx) =>
+        tx.branchId === br.id &&
+        tx.status === 'CONFIRMED' &&
+        tx.type !== 'REVERSAL' &&
+        toEatDateStr(tx.createdAt) === dateStr
+    );
+    if (!hasTxToday) {
+      silentCashPointBranches.push({ id: br.id, name: br.name });
+    }
+  }
+
+  const pwOverview = getPrintWatcherOverviewSummaries();
+  const printWatcherAlerts = pwOverview.summaries
+    .filter((pw) => pw.activeDevices > 0 && (pw.offlineDevices > 0 || pw.unrecordedGapTzs > 0))
+    .map((pw) => ({
+      businessId: pw.businessId,
+      businessName: pw.businessName,
+      offlineDevices: pw.offlineDevices,
+      unrecordedGapTzs: pw.unrecordedGapTzs,
+    }));
+
+  const todayMs = Date.parse(`${dateStr}T00:00:00Z`);
+  let expiredProductsCount = 0;
+  let urgentExpiringProductsCount = 0;
+  for (const p of biz.products) {
+    if (p.archived || !p.expiryDate || !/^\d{4}-\d{2}-\d{2}/.test(p.expiryDate)) continue;
+    const expMs = Date.parse(`${p.expiryDate.slice(0, 10)}T00:00:00Z`);
+    if (!Number.isFinite(expMs) || !Number.isFinite(todayMs)) continue;
+    const daysLeft = Math.floor((expMs - todayMs) / 86_400_000);
+    if (daysLeft < 0) expiredProductsCount += 1;
+    else if (daysLeft <= 7) urgentExpiringProductsCount += 1;
+  }
+
+  const bulletLines: string[] = [];
+  if (silentBusinesses.length > 0) {
+    bulletLines.push(
+      `• Maduka bila rekodi leo (${silentBusinesses.length}): ${silentBusinesses
+        .map((b) => b.name)
+        .join(', ')}`
+    );
+  }
+  if (silentCashPointBranches.length > 0) {
+    bulletLines.push(
+      `• Cash Points bila muamala leo (${silentCashPointBranches.length}): ${silentCashPointBranches
+        .map((b) => b.name)
+        .join(', ')}`
+    );
+  }
+  if (openShiftsCount > 0) {
+    bulletLines.push(`• Zamu za POS bado ziko wazi (hazijafungwa): ${openShiftsCount}`);
+  }
+  for (const pw of printWatcherAlerts) {
+    const parts: string[] = [];
+    if (pw.offlineDevices > 0) parts.push(`PC ${pw.offlineDevices} nje ya mtandao`);
+    if (pw.unrecordedGapTzs > 0) parts.push(`Pengo la Print ${fmtTzs(pw.unrecordedGapTzs)}`);
+    bulletLines.push(`• Print Watcher (${pw.businessName}): ${parts.join(' · ')}`);
+  }
+  if (expiredProductsCount > 0 || urgentExpiringProductsCount > 0) {
+    bulletLines.push(
+      `• Tahadhari DLDM/Stoo: ${expiredProductsCount} zimeisha muda, ${urgentExpiringProductsCount} zinaisha ndani ya siku 7`
+    );
+  }
+
+  const hasAnyAlert = bulletLines.length > 0;
+  const alertBody = hasAnyAlert
+    ? [
+        `AVALON · TAHADHARI YA JIONI (${dateStr} · ${eat.timeStr})`,
+        `Mambo yanayohitaji ukaguzi kabla ya kufunga siku:`,
+        ...bulletLines,
+        `Kagua kwenye AVALON Overview ili wafanyakazi wakamilishe rekodi zao.`,
+      ].join('\n')
+    : '';
+
+  return {
+    dateStrEat: dateStr,
+    silentBusinesses,
+    openShiftsCount,
+    silentCashPointBranches,
+    printWatcherAlerts,
+    expiredProductsCount,
+    urgentExpiringProductsCount,
+    hasAnyAlert,
+    alertBody,
+  };
+}
+
+export async function runEveningSilenceAlertsIfDue(options?: {
+  force?: boolean;
+}): Promise<{ dispatched: boolean; reason: string }> {
+  const settings = getMessagingSettingsRow();
+  const eat = getEatDateAndHour();
+  const recipient = (
+    settings.ownerAlertPhone ||
+    settings.businessWhatsapp ||
+    settings.businessPhone ||
+    '0613601119'
+  ).trim();
+
+  if (!recipient) {
+    return { dispatched: false, reason: 'NO_RECIPIENT' };
+  }
+  if (!options?.force) {
+    if (!settings.autoEodReportEnabled) {
+      return { dispatched: false, reason: 'AUTO_ALERTS_DISABLED' };
+    }
+    const isPast2030 = eat.hour > 20 || (eat.hour === 20 && eat.minute >= 30);
+    if (!isPast2030) {
+      return { dispatched: false, reason: 'BEFORE_2030_EAT' };
+    }
+    const lastSent = getAppMetaValue(LAST_EVENING_SILENCE_ALERT_META_KEY);
+    if (lastSent === eat.dateStr) {
+      return { dispatched: false, reason: 'ALREADY_CHECKED_TODAY' };
+    }
+  }
+
+  setAppMetaValue(LAST_EVENING_SILENCE_ALERT_META_KEY, eat.dateStr);
+  const snap = evaluateEveningSilenceAlertsSnapshot(eat.dateStr);
+  if (!snap.hasAnyAlert) {
+    return { dispatched: false, reason: 'ALL_CLEAR' };
+  }
+
+  const ch: MessageChannel =
+    settings.autoReceiptChannel === 'SMS' ? 'SMS' : 'WHATSAPP';
+  const queued = enqueueOutboxMessage({
+    channel: ch,
+    recipient,
+    subject: `AVALON Tahadhari ya Jioni (${eat.dateStr})`,
+    body: snap.alertBody,
+    relatedEntityType: 'SYSTEM_ALERT',
+    relatedEntityId: `silence-${eat.dateStr}`,
+    messageKind: 'REPORT',
+    branchId: 'ALL',
+    createdByUserId: 'system-scheduler',
+    createdByName: 'AVALON 20:30 EAT Guard',
+  });
+  await dispatchOutboxItem(queued);
+  return { dispatched: true, reason: 'SENT' };
 }
 
 export async function dispatchConsolidatedEodReport(params: {
@@ -819,6 +1028,8 @@ export function startHotspotAndMessagingWorkers(): void {
             updateMessagingSettingsRow({ lastDebtReminderDateEat: eat.dateStr });
             await runScheduledOverdueDebtReminders(eat.dateStr);
           }
+
+          await runEveningSilenceAlertsIfDue();
         } catch {
           // Non-fatal background cycle error
         } finally {

@@ -2,9 +2,12 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { User as FirebaseUser } from 'firebase/auth';
 import { SuccessNoticeBanner } from './SuccessNoticeBanner';
 import {
+  AlertTriangle,
+  ArrowUpRight,
   BellRing,
   Camera,
   CheckCircle2,
+  ClipboardCheck,
   Cloud,
   Database,
   Download,
@@ -32,6 +35,10 @@ import {
   X,
 } from 'lucide-react';
 import type { Business, BusinessBranch, PosTerminal } from '../businessTypes.ts';
+import type {
+  LaunchActionTarget,
+  LaunchReadinessReport,
+} from '../launchReadinessTypes.ts';
 import type { Branch, UserAccount, UserRole } from '../types.ts';
 import type {
   AdminPresenceSnapshot,
@@ -181,7 +188,7 @@ interface CloudSyncStatus {
 
 interface AccountAndAdminModalProps {
   isOpen: boolean;
-  initialTab?: 'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS';
+  initialTab?: 'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS' | 'LAUNCH';
   onClose: () => void;
   user: UserAccount;
   authFetch: (url: string, options?: RequestInit) => Promise<Response>;
@@ -221,6 +228,7 @@ interface AccountAndAdminModalProps {
   pushStatus?: PushAlarmStatus;
   onEnableBackgroundAlarms?: () => Promise<{ ok: boolean; status: PushAlarmStatus }>;
   onOpenGpsCenter?: () => void;
+  onLaunchAction?: (target: LaunchActionTarget) => void;
 }
 
 export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
@@ -255,10 +263,11 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   pushStatus = 'UNSUPPORTED',
   onEnableBackgroundAlarms,
   onOpenGpsCenter,
+  onLaunchAction,
 }) => {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const isOwner = user.role === 'OWNER';
-  const [tab, setTab] = useState<'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS'>(initialTab);
+  const [tab, setTab] = useState<'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS' | 'LAUNCH'>(initialTab);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -331,6 +340,8 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   const [cleaningServer, setCleaningServer] = useState(false);
   const [restoreTestResult, setRestoreTestResult] = useState<RestoreTestResult | null>(null);
   const [freshStartConfirm, setFreshStartConfirm] = useState<'NONE' | 'SELECT'>('NONE');
+  const [launchReport, setLaunchReport] = useState<LaunchReadinessReport | null>(null);
+  const [loadingLaunch, setLoadingLaunch] = useState(false);
   const modalBodyRef = useRef<HTMLDivElement | null>(null);
   const wasOpenRef = useRef(false);
 
@@ -453,13 +464,30 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     }
   }, [authFetch, isOwner]);
 
+  const loadLaunchReadiness = useCallback(async () => {
+    if (!isOwner) return;
+    setLoadingLaunch(true);
+    try {
+      const res = await authFetch('/api/admin/launch-readiness');
+      if (res.ok) {
+        const data = (await res.json()) as LaunchReadinessReport;
+        if (data && Array.isArray(data.checks)) {
+          setLaunchReport(data);
+        }
+      }
+    } finally {
+      setLoadingLaunch(false);
+    }
+  }, [authFetch, isOwner]);
+
   useEffect(() => {
     if (!isOpen) return;
     if (tab === 'DEVICES') void loadMySessions();
     if (tab === 'FLEET') void loadFleetSessions();
     if (tab === 'STAFF') void loadStaff(staffList.length > 0);
     if (tab === 'BACKUPS') void loadBackups();
-  }, [isOpen, tab, loadMySessions, loadFleetSessions, loadStaff, loadBackups, staffList.length]);
+    if (tab === 'LAUNCH') void loadLaunchReadiness();
+  }, [isOpen, tab, loadMySessions, loadFleetSessions, loadStaff, loadBackups, loadLaunchReadiness, staffList.length]);
 
   // Instant real-time refresh whenever a staff device connects, moves, or ACKs an alarm
   useEffect(() => {
@@ -1506,6 +1534,18 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
               >
                 <Database className="w-4 h-4" />
                 <span>{t('Nakala & Urejeshaji', 'Backups & Recovery')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('LAUNCH')}
+                className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  tab === 'LAUNCH'
+                    ? 'bg-royal-900 text-white'
+                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <ClipboardCheck className="w-4 h-4" />
+                <span>{t('Uzinduzi (Jan/Feb)', 'Go-Live Readiness')}</span>
               </button>
             </>
           )}
@@ -3275,8 +3315,8 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                                 ? {
                                     type: 'ok',
                                     text: t(
-                                      'Taarifa zote (Miamala + Mauzo POS + Demo) zimefutwa kabisa hadi 000!',
-                                      'All records (Transactions + POS Sales + Demo) completely reset to 000!'
+                                      'Taarifa zote (Miamala + Mauzo POS + Print Logs + Demo) zimefutwa kabisa hadi 000!',
+                                      'All records (Transactions + POS Sales + Print Logs + Demo) completely reset to 000!'
                                     ),
                                   }
                                 : { type: 'err', text: res.error || t('Imeshindwa kufanya full reset.', 'Full reset failed.') }
@@ -3294,6 +3334,212 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                   )}
                 </div>
               )}
+            </div>
+          )}
+
+          {/* TAB 5: GO-LIVE READINESS (OWNER ONLY) */}
+          {tab === 'LAUNCH' && isOwner && (
+            <div className="space-y-5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200">
+                <div>
+                  <h3 className="font-display font-bold text-base text-royal-950">
+                    {t(
+                      'Ukaguzi wa Uzinduzi Rasmi (Januari Mwishoni / Februari)',
+                      'Official Go-Live Readiness Audit (Late Jan / Feb)'
+                    )}
+                  </h3>
+                  <p className="text-slate-600 mt-0.5">
+                    {t(
+                      'Hali halisi ya mfumo kwa Bukoba Stationery + Cash Point, Geita Nyankumbu Salon, na DLDM + Cash Point.',
+                      'Live readiness check across Bukoba Stationery + Cash Point, Geita Nyankumbu Salon, and DLDM + Cash Point.'
+                    )}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {launchReport && (
+                    <span className="font-mono font-bold text-sm text-royal-950 tabular-nums">
+                      {launchReport.readyCount}/{launchReport.totalChecks}{' '}
+                      {t('Tayari', 'Ready')}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={loadingLaunch}
+                    onClick={() => void loadLaunchReadiness()}
+                    className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 font-semibold text-royal-950 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingLaunch ? 'animate-spin' : ''}`} />
+                    <span>{t('Kagua Upya', 'Re-check')}</span>
+                  </button>
+                </div>
+              </div>
+
+              {loadingLaunch && !launchReport ? (
+                <div className="py-8 text-center text-slate-500">
+                  {t('Inakagua mfumo...', 'Running live readiness audit...')}
+                </div>
+              ) : launchReport ? (
+                <>
+                  <div className="border border-slate-200 rounded-2xl divide-y divide-slate-100 bg-white">
+                    {launchReport.checks.map((chk) => {
+                      const handleAction = () => {
+                        if (chk.actionTarget === 'PURGE_DEMO') {
+                          setTab('STAFF');
+                          return;
+                        }
+                        if (chk.actionTarget === 'OPEN_STAFF') {
+                          setTab('STAFF');
+                          return;
+                        }
+                        if (chk.actionTarget === 'OPEN_SECURITY') {
+                          setTab('DEVICES');
+                          return;
+                        }
+                        if (chk.actionTarget === 'OPEN_BACKUPS') {
+                          setTab('BACKUPS');
+                          return;
+                        }
+                        onLaunchAction?.(chk.actionTarget);
+                      };
+
+                      return (
+                        <div
+                          key={chk.id}
+                          className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {chk.status === 'READY' ? (
+                                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                              ) : (
+                                <AlertTriangle
+                                  className={`w-4 h-4 shrink-0 ${
+                                    chk.status === 'PARTIAL' ? 'text-amber-600' : 'text-red-600'
+                                  }`}
+                                />
+                              )}
+                              <span className="font-display font-bold text-sm text-royal-950">
+                                {lang === 'sw' ? chk.titleSw : chk.titleEn}
+                              </span>
+                              <span
+                                className={`font-semibold text-[11px] ${
+                                  chk.status === 'READY'
+                                    ? 'text-emerald-700'
+                                    : chk.status === 'PARTIAL'
+                                    ? 'text-amber-700'
+                                    : 'text-red-700'
+                                }`}
+                              >
+                                ·{' '}
+                                {chk.status === 'READY'
+                                  ? t('TAYARI', 'READY')
+                                  : chk.status === 'PARTIAL'
+                                  ? t('SEHEMU', 'PARTIAL')
+                                  : t('INAHITAJIKA', 'ACTION NEEDED')}
+                              </span>
+                            </div>
+                            <p className="text-slate-600 leading-relaxed pl-6">
+                              {lang === 'sw' ? chk.detailSw : chk.detailEn}
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={handleAction}
+                            className="min-h-[36px] px-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 font-semibold text-royal-950 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start sm:self-center cursor-pointer"
+                          >
+                            <span>{lang === 'sw' ? chk.actionLabelSw : chk.actionLabelEn}</span>
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Production Infrastructure & Secrets Check (booleans only, never exposes raw secrets) */}
+                  <div className="border border-slate-200 rounded-2xl p-4 bg-slate-50/70 space-y-2.5">
+                    <div className="font-display font-bold text-sm text-royal-950">
+                      {t('Hali ya Mazingira ya Uzalishaji & Cloud', 'Production Environment & Cloud Status')}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-[11px] text-slate-700 tabular-nums">
+                      <div>
+                        Firebase Cloud Vault:{' '}
+                        <strong className={firebaseUser ? 'text-emerald-700' : 'text-amber-700'}>
+                          {firebaseUser ? t('Imeunganishwa', 'Connected') : t('Bado', 'Not connected')}
+                        </strong>
+                      </div>
+                      <div>
+                        Session Secret:{' '}
+                        <strong className={launchReport.metrics.sessionSecretConfigured ? 'text-emerald-700' : 'text-slate-800'}>
+                          {launchReport.metrics.sessionSecretConfigured ? 'Configured' : 'Runtime fallback'}
+                        </strong>
+                      </div>
+                      <div>
+                        AES-256 Backup Key:{' '}
+                        <strong className={launchReport.metrics.backupEncryptionConfigured ? 'text-emerald-700' : 'text-amber-700'}>
+                          {launchReport.metrics.backupEncryptionConfigured ? 'Active' : 'Dev key'}
+                        </strong>
+                      </div>
+                      <div>
+                        WhatsApp Bridge:{' '}
+                        <strong className={launchReport.metrics.whatsappConnected ? 'text-emerald-700' : 'text-amber-700'}>
+                          {launchReport.metrics.whatsappConnected
+                            ? t('Live Connected', 'Live Connected')
+                            : launchReport.metrics.whatsappState}
+                        </strong>
+                      </div>
+                      <div>
+                        Email SMTP / Webhook:{' '}
+                        <strong className={launchReport.metrics.emailConfigured ? 'text-emerald-700' : 'text-amber-700'}>
+                          {launchReport.metrics.emailConfigured ? t('Tayari', 'Configured') : t('Bado', 'Not set')}
+                        </strong>
+                      </div>
+                      <div>
+                        Print Watcher PC:{' '}
+                        <strong className={launchReport.metrics.pwOnlineDevicesCount > 0 ? 'text-emerald-700' : 'text-amber-700'}>
+                          {launchReport.metrics.pwOnlineDevicesCount}/{launchReport.metrics.pwActiveDevicesCount} Online
+                        </strong>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Day-1 Cutover Action Bar */}
+                  <div className="border border-slate-200 rounded-2xl p-4 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <div className="font-display font-bold text-sm text-royal-950">
+                        {t('Hatua ya Mwisho Siku ya Kufungua (Day-1 Cutover)', 'Opening Day Cutover Action')}
+                      </div>
+                      <p className="text-[11px] text-slate-600 mt-0.5">
+                        {t(
+                          'Ukimaliza majaribio na uweke maduka yako halisi, tumia "Anza Upya (000)" kufuta miamala/mauzo yote ya majaribio na kuanza siku ya 1 safi.',
+                          'Once testing is done and real shops are added, use "Fresh Start (000)" to wipe test sales/transactions while keeping contracts & PC setups.'
+                        )}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {launchReport.metrics.demoUsersCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setTab('STAFF')}
+                          className="min-h-[38px] px-3.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-semibold cursor-pointer whitespace-nowrap"
+                        >
+                          {t('Futa Akaunti za Demo', 'Purge Demo Data')}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTab('BACKUPS');
+                          setFreshStartConfirm('SELECT');
+                        }}
+                        className="min-h-[38px] px-4 rounded-xl bg-royal-900 hover:bg-royal-800 text-white font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        {t('Fungua Fresh Start (000)', 'Open Fresh Start (000)')}
+                      </button>
+                    </div>
+                  </div>
+                </>
+              ) : null}
             </div>
           )}
         </div>

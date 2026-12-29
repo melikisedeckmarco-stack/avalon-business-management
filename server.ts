@@ -23,10 +23,12 @@ import {
   getBranchAndBusinessNamesLight,
   getBusinessState,
   getDbIntegrityReport,
+  getLaunchReadinessDbMetrics,
   getMessagingSettingsRow,
   getMoneyState,
   getStoredUsers,
   getSyncVersions,
+  isManagedCloudRunDeploy,
   isPathWithinRoot,
   listHotspotPlans,
   listUserAuthSessions,
@@ -100,10 +102,13 @@ import {
 } from './src/server/smsScanner.ts';
 import { registerBusinessRoutes } from './src/server/businessRoutes.ts';
 import {
+  isSmtpConfigured,
   registerHotspotAndMessagingRoutes,
   startHotspotAndMessagingWorkers,
   stopHotspotAndMessagingWorkers,
 } from './src/server/hotspotAndMessagingRoutes.ts';
+import { getWhatsAppBridgeStatus, isWhatsAppBridgeConnected } from './src/server/whatsappBridge.ts';
+import type { LaunchReadinessCheck, LaunchReadinessReport } from './src/launchReadinessTypes.ts';
 import { registerEmploymentContractsRoutes } from './src/server/employmentContractsRoutes.ts';
 import { registerPrintWatcherRoutes } from './src/server/printWatcherRoutes.ts';
 import {
@@ -4711,6 +4716,268 @@ async function startServer() {
       tableCounts: report.tableCounts,
       server: collectServerResourceStats(),
     });
+  });
+
+  app.get('/api/admin/launch-readiness', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can inspect Go-Live launch readiness.' });
+      return;
+    }
+
+    const dbMetrics = getLaunchReadinessDbMetrics(user.id);
+    const waStatus = getWhatsAppBridgeStatus();
+    const waConnected = isWhatsAppBridgeConnected();
+    const emailConfigured = isSmtpConfigured();
+    const backupSummary = getBackupScheduleSummary();
+    const isProd = isProductionRuntime();
+    const isCloudRun = isManagedCloudRunDeploy();
+    const sessionSecretConfigured = (process.env.AVALON_SESSION_SECRET || '').trim().length >= 32;
+    const backupEncryptionConfigured = backupSummary.encryptionConfigured;
+    const offsiteBackupConfigured = Boolean(backupSummary.offsiteBackupDir);
+    const sealSecretConfigured = (process.env.AVALON_SEAL_SECRET_DATE || '').trim().length >= 6;
+    const demoModeActive = isDemoLoginAllowed();
+
+    const demoCleaned =
+      dbMetrics.nonDemoOwnersCount >= 1 &&
+      dbMetrics.demoUsersCount === 0 &&
+      dbMetrics.demoMoneyBranchesRemaining === 0 &&
+      dbMetrics.demoBusinessesRemaining === 0 &&
+      dbMetrics.demoPurgedFlag;
+
+    const checks: LaunchReadinessCheck[] = [
+      {
+        id: 'DEMO_CLEANUP',
+        titleSw: '1. Akaunti Halisi ya Owner & Kufuta Demo',
+        titleEn: '1. Real Owner Account & Demo Data Purge',
+        status: demoCleaned
+          ? 'READY'
+          : dbMetrics.nonDemoOwnersCount >= 1
+          ? 'PARTIAL'
+          : 'ACTION_REQUIRED',
+        detailSw: demoCleaned
+          ? `Owner halisi yupo na data za majaribio zimefutwa (${dbMetrics.realStaffCount} staff halisi).`
+          : `Bado kuna akaunti ${dbMetrics.demoUsersCount} za demo, matawi ${dbMetrics.demoMoneyBranchesRemaining} ya demo, na maduka ${dbMetrics.demoBusinessesRemaining} ya demo.`,
+        detailEn: demoCleaned
+          ? `Production Owner active and all demo seed records purged (${dbMetrics.realStaffCount} real staff).`
+          : `${dbMetrics.demoUsersCount} demo user(s), ${dbMetrics.demoMoneyBranchesRemaining} demo branch(es), and ${dbMetrics.demoBusinessesRemaining} demo shop(s) remain.`,
+        actionLabelSw: demoCleaned ? 'Kagua Wafanyakazi' : 'Futa Data za Demo',
+        actionLabelEn: demoCleaned ? 'Review Staff' : 'Clear Demo Data',
+        actionTarget: 'PURGE_DEMO',
+      },
+      {
+        id: 'STAFF_AND_CONTRACTS',
+        titleSw: '2. Wafanyakazi Halisi & Mikataba Iliyosainiwa',
+        titleEn: '2. Real Staff Accounts & Signed Employment Contracts',
+        status:
+          dbMetrics.realStaffCount >= 1 &&
+          dbMetrics.activeSignedContractsCount >= dbMetrics.realStaffCount
+            ? 'READY'
+            : dbMetrics.realStaffCount >= 1 || dbMetrics.activeSignedContractsCount >= 1
+            ? 'PARTIAL'
+            : 'ACTION_REQUIRED',
+        detailSw:
+          dbMetrics.realStaffCount === 0
+            ? 'Bado hujaongeza akaunti ya mfanyakazi halisi (Kashia/Meneja wa Bukoba, Nyankumbu, DLDM).'
+            : `Wafanyakazi halisi: ${dbMetrics.realStaffCount} · Mikataba iliyosainiwa (ACTIVE): ${dbMetrics.activeSignedContractsCount} (inasubiri sahihi: ${dbMetrics.pendingContractsCount}).`,
+        detailEn:
+          dbMetrics.realStaffCount === 0
+            ? 'No non-demo staff accounts created yet for Bukoba, Nyankumbu, or DLDM.'
+            : `${dbMetrics.realStaffCount} real staff · ${dbMetrics.activeSignedContractsCount} signed contract(s) (${dbMetrics.pendingContractsCount} pending).`,
+        actionLabelSw: dbMetrics.realStaffCount === 0 ? 'Ongeza Wafanyakazi' : 'Fungua Mikataba',
+        actionLabelEn: dbMetrics.realStaffCount === 0 ? 'Add Staff' : 'Open Contracts',
+        actionTarget: dbMetrics.realStaffCount === 0 ? 'OPEN_STAFF' : 'OPEN_CONTRACTS',
+      },
+      {
+        id: 'CASH_POINTS_AND_FLOATS',
+        titleSw: '3. Matawi ya Cash Point & Mitaji (Cash / Float)',
+        titleEn: '3. Cash Point Branches & Opening Floats',
+        status:
+          dbMetrics.realMoneyBranchesCount >= 1 &&
+          dbMetrics.fundedCashPointsCount === dbMetrics.realMoneyBranchesCount
+            ? 'READY'
+            : dbMetrics.realMoneyBranchesCount >= 1
+            ? 'PARTIAL'
+            : 'ACTION_REQUIRED',
+        detailSw:
+          dbMetrics.realMoneyBranchesCount === 0
+            ? 'Bado hujasajili Cash Point halisi (mf. Bukoba Cash Point na DLDM Cash Point).'
+            : `Cash Points halisi: ${dbMetrics.realMoneyBranchesCount} (${dbMetrics.realMoneyBranchNames.join(', ')}) · Zilizowekewa salio: ${dbMetrics.fundedCashPointsCount}/${dbMetrics.realMoneyBranchesCount}.`,
+        detailEn:
+          dbMetrics.realMoneyBranchesCount === 0
+            ? 'No production Cash Point branches created yet (e.g., Bukoba & DLDM Cash Points).'
+            : `${dbMetrics.realMoneyBranchesCount} real Cash Point(s) · ${dbMetrics.fundedCashPointsCount}/${dbMetrics.realMoneyBranchesCount} funded with opening Cash/Float.`,
+        actionLabelSw: 'Fungua Matawi & Float',
+        actionLabelEn: 'Manage Cash Points',
+        actionTarget: 'OPEN_MONEY_BRANCHES',
+      },
+      {
+        id: 'SHOPS_AND_CATALOG',
+        titleSw: '4. Maduka Halisi (Stationery, Salon, DLDM) & Stoo',
+        titleEn: '4. Production Shops (Stationery, Salon, DLDM) & Stock',
+        status:
+          dbMetrics.realBusinessesCount >= 1 && dbMetrics.stockedProductsCount >= 1
+            ? 'READY'
+            : dbMetrics.realBusinessesCount >= 1
+            ? 'PARTIAL'
+            : 'ACTION_REQUIRED',
+        detailSw:
+          dbMetrics.realBusinessesCount === 0
+            ? 'Bado hujaunda maduka yako halisi (Bukoba Stationery, Geita Nyankumbu Salon, DLDM).'
+            : `Maduka halisi: ${dbMetrics.realBusinessesCount} · Bidhaa/Huduma zilizosajiliwa: ${dbMetrics.realProductsCount} (${dbMetrics.stockedProductsCount} zina stoo/huduma, ${dbMetrics.trackedExpiryProductsCount} zina tarehe ya expire).`,
+        detailEn:
+          dbMetrics.realBusinessesCount === 0
+            ? 'No production POS businesses created yet (Bukoba Stationery, Geita Salon, DLDM).'
+            : `${dbMetrics.realBusinessesCount} real shop(s) · ${dbMetrics.realProductsCount} product(s)/service(s) (${dbMetrics.stockedProductsCount} stocked, ${dbMetrics.trackedExpiryProductsCount} with expiry dates).`,
+        actionLabelSw: 'Kagua Maduka & Bidhaa',
+        actionLabelEn: 'Setup Shops & Catalog',
+        actionTarget: 'OPEN_BUSINESS_PRODUCTS',
+      },
+      {
+        id: 'PRINT_WATCHER_PC',
+        titleSw: '5. Print Watcher PC (Epson Stationery Bukoba)',
+        titleEn: '5. Print Watcher PC (Stationery Epson Monitor)',
+        status:
+          dbMetrics.pwOnlineDevicesCount >= 1
+            ? 'READY'
+            : dbMetrics.pwActiveDevicesCount >= 1
+            ? 'PARTIAL'
+            : 'ACTION_REQUIRED',
+        detailSw:
+          dbMetrics.pwActiveDevicesCount === 0
+            ? 'Hakuna kompyuta ya Stationery iliyosajiliwa na Print Watcher Agent bado.'
+            : dbMetrics.pwOnlineDevicesCount >= 1
+            ? `PC ${dbMetrics.pwOnlineDevicesCount}/${dbMetrics.pwActiveDevicesCount} ziko online zikifuatilia prints & copy.`
+            : `PC ${dbMetrics.pwActiveDevicesCount} imesajiliwa lakini iko offline sasa (washa script ya Windows kwenye PC ya Stationery).`,
+        detailEn:
+          dbMetrics.pwActiveDevicesCount === 0
+            ? 'No Stationery PC registered with Print Watcher yet.'
+            : dbMetrics.pwOnlineDevicesCount >= 1
+            ? `${dbMetrics.pwOnlineDevicesCount}/${dbMetrics.pwActiveDevicesCount} PC(s) online tracking print jobs.`
+            : `${dbMetrics.pwActiveDevicesCount} PC(s) registered but currently offline (run the Windows script on Stationery PC).`,
+        actionLabelSw: 'Fungua Print Watcher',
+        actionLabelEn: 'Configure Print Watcher',
+        actionTarget: 'OPEN_PRINT_WATCHER',
+      },
+      {
+        id: 'MESSAGING_AND_EOD_GUARD',
+        titleSw: '6. WhatsApp Bridge, SMS & Mlinzi wa Jioni 20:30 EAT',
+        titleEn: '6. WhatsApp Bridge, SMS & 20:30 EAT Evening Guard',
+        status:
+          dbMetrics.autoEodReportEnabled &&
+          Boolean(dbMetrics.ownerAlertPhone.trim()) &&
+          (waConnected || dbMetrics.smsDeviceBridgeConfigured || emailConfigured)
+            ? 'READY'
+            : dbMetrics.autoEodReportEnabled && Boolean(dbMetrics.ownerAlertPhone.trim())
+            ? 'PARTIAL'
+            : 'ACTION_REQUIRED',
+        detailSw: `Namba ya Owner: ${dbMetrics.ownerAlertPhone || 'Haijawekwa'} · Mlinzi 20:30 EAT: ${
+          dbMetrics.autoEodReportEnabled ? 'Wazi' : 'Umezimwa'
+        } · WhatsApp: ${
+          waConnected
+            ? 'Imeunganishwa'
+            : waStatus.hasSavedSession
+            ? 'Inajaribu kuunganisha'
+            : 'Bado QR'
+        } · SMS Bridge: ${dbMetrics.smsDeviceBridgeConfigured ? 'Tayari' : 'Bado'} · Email: ${
+          emailConfigured ? 'Tayari' : 'Bado'
+        }.`,
+        detailEn: `Owner alert phone: ${dbMetrics.ownerAlertPhone || 'Not set'} · 20:30 Guard: ${
+          dbMetrics.autoEodReportEnabled ? 'On' : 'Off'
+        } · WhatsApp: ${
+          waConnected ? 'Connected' : waStatus.hasSavedSession ? 'Saved' : 'Needs QR'
+        } · SMS Bridge: ${dbMetrics.smsDeviceBridgeConfigured ? 'Ready' : 'Unset'} · Email: ${
+          emailConfigured ? 'Ready' : 'Unset'
+        }.`,
+        actionLabelSw: 'Unganisha WhatsApp / SMS',
+        actionLabelEn: 'Setup Messaging',
+        actionTarget: 'OPEN_MESSAGING',
+      },
+      {
+        id: 'SECURITY_AND_RECOVERY',
+        titleSw: '7. Usalama wa 2FA, Backups & Hifadhi ya Cloud',
+        titleEn: '7. Owner 2FA Security, Verified Backups & Recovery',
+        status:
+          (dbMetrics.ownerMfaEnabled || dbMetrics.ownerPasskeyCount > 0) &&
+          dbMetrics.verifiedBackupCount >= 1
+            ? 'READY'
+            : dbMetrics.verifiedBackupCount >= 1 ||
+              dbMetrics.ownerMfaEnabled ||
+              dbMetrics.ownerPasskeyCount > 0
+            ? 'PARTIAL'
+            : 'ACTION_REQUIRED',
+        detailSw: `2FA/Passkey Owner: ${
+          dbMetrics.ownerMfaEnabled || dbMetrics.ownerPasskeyCount > 0 ? 'Imelindwa' : 'Bado haijawashwa'
+        } · Nakala za SQLite zilizohakikiwa: ${dbMetrics.verifiedBackupCount} · Usimbaji fiche: ${
+          backupEncryptionConfigured ? 'AES-256 Active' : 'Dev Key'
+        }.`,
+        detailEn: `Owner 2FA/Passkey: ${
+          dbMetrics.ownerMfaEnabled || dbMetrics.ownerPasskeyCount > 0 ? 'Protected' : 'Not enabled'
+        } · Verified SQLite backups: ${dbMetrics.verifiedBackupCount} · Encryption: ${
+          backupEncryptionConfigured ? 'AES-256 Active' : 'Dev Key'
+        }.`,
+        actionLabelSw:
+          dbMetrics.ownerMfaEnabled || dbMetrics.ownerPasskeyCount > 0
+            ? 'Unda / Kagua Backup'
+            : 'Washa 2FA / Passkey',
+        actionLabelEn:
+          dbMetrics.ownerMfaEnabled || dbMetrics.ownerPasskeyCount > 0
+            ? 'Open Backups'
+            : 'Enable 2FA / Passkey',
+        actionTarget:
+          dbMetrics.ownerMfaEnabled || dbMetrics.ownerPasskeyCount > 0
+            ? 'OPEN_BACKUPS'
+            : 'OPEN_SECURITY',
+      },
+    ];
+
+    const readyCount = checks.filter((c) => c.status === 'READY').length;
+    const partialCount = checks.filter((c) => c.status === 'PARTIAL').length;
+    const actionRequiredCount = checks.filter((c) => c.status === 'ACTION_REQUIRED').length;
+
+    const payload: LaunchReadinessReport = {
+      generatedAt: new Date().toISOString(),
+      readyCount,
+      partialCount,
+      actionRequiredCount,
+      totalChecks: checks.length,
+      demoModeActive,
+      checks,
+      metrics: {
+        nonDemoOwnersCount: dbMetrics.nonDemoOwnersCount,
+        demoUsersCount: dbMetrics.demoUsersCount,
+        realStaffCount: dbMetrics.realStaffCount,
+        activeSignedContractsCount: dbMetrics.activeSignedContractsCount,
+        pendingContractsCount: dbMetrics.pendingContractsCount,
+        realMoneyBranchesCount: dbMetrics.realMoneyBranchesCount,
+        fundedCashPointsCount: dbMetrics.fundedCashPointsCount,
+        realBusinessesCount: dbMetrics.realBusinessesCount,
+        realProductsCount: dbMetrics.realProductsCount,
+        stockedProductsCount: dbMetrics.stockedProductsCount,
+        trackedExpiryProductsCount: dbMetrics.trackedExpiryProductsCount,
+        pwActiveDevicesCount: dbMetrics.pwActiveDevicesCount,
+        pwOnlineDevicesCount: dbMetrics.pwOnlineDevicesCount,
+        whatsappState: waStatus.state,
+        whatsappConnected: waConnected,
+        whatsappHasSavedSession: waStatus.hasSavedSession,
+        smsDeviceBridgeConfigured: dbMetrics.smsDeviceBridgeConfigured,
+        emailConfigured,
+        autoEodReportEnabled: dbMetrics.autoEodReportEnabled,
+        ownerAlertPhone: dbMetrics.ownerAlertPhone,
+        ownerMfaEnabled: dbMetrics.ownerMfaEnabled,
+        ownerPasskeyCount: dbMetrics.ownerPasskeyCount,
+        verifiedBackupCount: dbMetrics.verifiedBackupCount,
+        latestBackupAt: dbMetrics.latestBackupAt,
+        isProductionRuntime: isProd,
+        isManagedCloudRun: isCloudRun,
+        sessionSecretConfigured,
+        backupEncryptionConfigured,
+        offsiteBackupConfigured,
+        sealSecretConfigured,
+      },
+    };
+
+    res.json(payload);
   });
 
   app.post('/api/admin/db-cleanup', requireAuth, (req: AuthedRequest, res) => {

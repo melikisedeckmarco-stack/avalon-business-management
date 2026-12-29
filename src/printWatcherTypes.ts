@@ -63,3 +63,29 @@ export interface PrintWatcherStateResponse {
   jobs: PrintWatcherJob[];
   reconciliation: PrintWatcherDailyReconciliation;
 }
+
+export interface PrintWatcherBusinessSummary {
+  businessId: string;
+  businessName: string;
+  industry: string;
+  activeDevices: number;
+  onlineDevices: number;
+  offlineDevices: number;
+  lastSeenAt: string | null;
+  totalPagesToday: number;
+  expectedPrintRevenueTodayTzs: number;
+  posPrintSalesTodayTzs: number;
+  unrecordedGapTzs: number;
+  unbilledJobsToday: number;
+}
+
+export interface PrintWatcherOverviewResponse {
+  summaries: PrintWatcherBusinessSummary[];
+  totals: {
+    totalActiveDevices: number;
+    totalOnlineDevices: number;
+    totalOfflineDevices: number;
+    totalPagesToday: number;
+    totalUnrecordedGapTzs: number;
+  };
+}

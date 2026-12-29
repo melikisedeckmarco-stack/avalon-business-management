@@ -563,6 +563,8 @@ function processPosSaleCore(
       discountType?: 'NONE' | 'PERCENT' | 'FIXED';
       discountValue?: number;
       priceTier?: PriceTier;
+      serviceStaffUserId?: string | null;
+      staffCommissionPct?: number;
     }>;
     receiptDiscountType?: 'NONE' | 'PERCENT' | 'FIXED';
     receiptDiscountValue?: number;
@@ -726,6 +728,59 @@ function processPosSaleCore(
     const taxAmt = Math.round((afterItemDiscount * taxRate) / 100);
     const lineTotal = afterItemDiscount + taxAmt;
 
+    const canOverrideCommission =
+      user.role === 'OWNER' ||
+      user.role === 'BUSINESS_MANAGER' ||
+      user.role === 'MANAGER' ||
+      hasBizPerm(user, 'canApplyDiscounts');
+
+    let resolvedStaffId: string | null = null;
+    let resolvedStaffName: string | null = null;
+    const requestedStaffId = asStr(rawItem.serviceStaffUserId).trim();
+    if (requestedStaffId) {
+      const matchedEmp =
+        state.employees.find(
+          (e) =>
+            e.id === requestedStaffId &&
+            e.active &&
+            (e.businessId === business.id || e.role === 'OWNER')
+        ) ||
+        (requestedStaffId === user.id ? user : undefined) ||
+        (() => {
+          const acc = findStoredUserById(requestedStaffId)?.profile;
+          return acc && acc.active && (acc.businessId === business.id || acc.role === 'OWNER')
+            ? acc
+            : undefined;
+        })();
+      if (matchedEmp) {
+        resolvedStaffId = matchedEmp.id;
+        resolvedStaffName = matchedEmp.name;
+      }
+    }
+
+    const defaultProdCommPct = Math.max(
+      0,
+      Math.min(80, Number(product.staffCommissionPct ?? 0))
+    );
+    let effectiveCommPct = defaultProdCommPct;
+    if (rawItem.staffCommissionPct !== undefined && rawItem.staffCommissionPct !== null) {
+      const reqPct = Number(rawItem.staffCommissionPct);
+      if (!Number.isFinite(reqPct) || reqPct < 0 || reqPct > 80) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Invalid staff commission % for ${product.name} (0% - 80%).`,
+        };
+      }
+      if (canOverrideCommission || Math.abs(reqPct - defaultProdCommPct) < 0.01) {
+        effectiveCommPct = Math.round(reqPct * 100) / 100;
+      }
+    }
+    const baseStaffCommissionTzs =
+      effectiveCommPct > 0 && (resolvedStaffId || business.industry === 'SALON' || defaultProdCommPct > 0)
+        ? Math.round((afterItemDiscount * effectiveCommPct) / 100)
+        : 0;
+
     subtotalTzs += grossLine;
     itemDiscountsTzs += discountAmt;
     taxTotalTzs += taxAmt;
@@ -751,6 +806,16 @@ function processPosSaleCore(
       lineSubtotalTzs: grossLine,
       lineTotalTzs: lineTotal,
       refundedQty: 0,
+      ...(resolvedStaffId
+        ? {
+            serviceStaffUserId: resolvedStaffId,
+            serviceStaffName: resolvedStaffName,
+          }
+        : {}),
+      ...(effectiveCommPct > 0 ? { staffCommissionPct: effectiveCommPct } : {}),
+      ...(baseStaffCommissionTzs > 0
+        ? { staffCommissionTzs: baseStaffCommissionTzs }
+        : {}),
     });
 
     if (product.trackStock) {
@@ -800,6 +865,20 @@ function processPosSaleCore(
   const netRevenueExTax = Math.max(0, netBeforeReceiptDiscount - receiptDiscountTzs);
   const totalTzs = netRevenueExTax + taxTotalTzs;
   const grossProfitTzs = netRevenueExTax - totalCostTzs;
+
+  // Proportionally scale line staff commissions if a receipt-level discount was granted
+  if (receiptDiscountTzs > 0 && netBeforeReceiptDiscount > 0) {
+    const commScale = netRevenueExTax / netBeforeReceiptDiscount;
+    for (const li of lineItems) {
+      if (li.staffCommissionTzs && li.staffCommissionTzs > 0) {
+        li.staffCommissionTzs = Math.round(li.staffCommissionTzs * commScale);
+      }
+    }
+  }
+  const totalStaffCommissionTzs = lineItems.reduce(
+    (sum, li) => sum + (li.staffCommissionTzs || 0),
+    0
+  );
 
   let customer: Customer | undefined;
   if (input.customerId) {
@@ -867,6 +946,7 @@ function processPosSaleCore(
       taxTotalTzs,
       totalTzs,
       totalCostTzs,
+      ...(totalStaffCommissionTzs > 0 ? { totalStaffCommissionTzs } : {}),
       grossProfitTzs,
       payments: [],
       amountTenderedTzs: 0,
@@ -1089,6 +1169,7 @@ function processPosSaleCore(
     taxTotalTzs,
     totalTzs,
     totalCostTzs,
+    ...(totalStaffCommissionTzs > 0 ? { totalStaffCommissionTzs } : {}),
     grossProfitTzs,
     payments: cleanPayments,
     amountTenderedTzs,
@@ -1688,6 +1769,11 @@ export function registerBusinessRoutes(
           Number.isFinite(rawMinWholesale) && rawMinWholesale > 0
             ? Math.round(rawMinWholesale)
             : undefined;
+        const rawStaffComm = Number(body.staffCommissionPct ?? 0);
+        if (!Number.isFinite(rawStaffComm) || rawStaffComm < 0 || rawStaffComm > 80) {
+          throw { status: 400, message: 'Staff/stylist commission % must be between 0 and 80.' };
+        }
+        const staffCommissionPct = Math.round(rawStaffComm * 100) / 100;
         const prod: Product = {
           id: makeId('prd'),
           businessId,
@@ -1711,6 +1797,7 @@ export function registerBusinessRoutes(
           preferredSupplierId: body.preferredSupplierId || null,
           expiryDate,
           expiryAlertDays,
+          ...(staffCommissionPct > 0 ? { staffCommissionPct } : {}),
           archived: false,
           createdAt: now,
           updatedAt: now,
@@ -1858,6 +1945,15 @@ export function registerBusinessRoutes(
             throw { status: 400, message: 'Expiry alert days must be 1–365.' };
           }
           prod.expiryAlertDays = Math.round(d);
+        }
+        if (body.staffCommissionPct !== undefined) {
+          const sc = Number(body.staffCommissionPct);
+          if (!Number.isFinite(sc) || sc < 0 || sc > 80) {
+            throw { status: 400, message: 'Staff/stylist commission % must be 0–80.' };
+          }
+          const cleanedSc = Math.round(sc * 100) / 100;
+          if (cleanedSc > 0) prod.staffCommissionPct = cleanedSc;
+          else delete prod.staffCommissionPct;
         }
         if (typeof body.archived === 'boolean') prod.archived = body.archived;
         if (Array.isArray(body.variants)) {
@@ -5141,6 +5237,8 @@ Return STRICTLY valid JSON conforming to the schema.`;
         discountType?: 'NONE' | 'PERCENT' | 'FIXED';
         discountValue?: number;
         priceTier?: PriceTier;
+        serviceStaffUserId?: string | null;
+        staffCommissionPct?: number;
       }>;
       receiptDiscountType?: 'NONE' | 'PERCENT' | 'FIXED';
       receiptDiscountValue?: number;

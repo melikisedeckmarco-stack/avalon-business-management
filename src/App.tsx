@@ -94,6 +94,7 @@ import {
   saveOfflineQueue,
   saveOfflineSnapshot,
   savePersistedNavState,
+  saveUiSubState,
   type OfflineSessionSnapshot,
 } from './utils/storage';
 
@@ -144,7 +145,7 @@ export default function App() {
   const [staffAccounts, setStaffAccounts] = useState<UserAccount[]>([]);
   const [adminModalState, setAdminModalState] = useState<{
     open: boolean;
-    tab: 'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS';
+    tab: 'DEVICES' | 'STAFF' | 'FLEET' | 'BACKUPS' | 'LAUNCH';
   }>({ open: false, tab: 'DEVICES' });
   const [searchModalOpen, setSearchModalOpen] = useState<boolean>(false);
   const [qrModalOpen, setQrModalOpen] = useState<boolean>(false);
@@ -2345,6 +2346,8 @@ export default function App() {
       modifiers: Array<{ id: string; name: string; priceDeltaTzs: number }>;
       discountType: 'NONE' | 'PERCENT' | 'FIXED';
       discountValue: number;
+      serviceStaffUserId?: string | null;
+      staffCommissionPct?: number;
     }>;
     receiptDiscountType: 'NONE' | 'PERCENT' | 'FIXED';
     receiptDiscountValue: number;
@@ -2824,6 +2827,8 @@ export default function App() {
           }}
           onSetModule={handleSelectModule}
           onSendDirectMessage={handleSendDirectMessage}
+          authFetch={authFetch}
+          onOpenLaunchChecklist={() => setAdminModalState({ open: true, tab: 'LAUNCH' })}
         />
       )}
 
@@ -3426,6 +3431,42 @@ export default function App() {
         onOpenGpsCenter={() => {
           setAdminModalState((prev) => ({ ...prev, open: false }));
           handleSelectModule('GPS_CENTER');
+        }}
+        onLaunchAction={(target) => {
+          setAdminModalState((prev) => ({ ...prev, open: false }));
+          const targetBiz =
+            businessState.businesses.find((b) => !b.id.startsWith('biz-')) ||
+            businessState.businesses[0];
+          if (target === 'OPEN_CONTRACTS') {
+            handleSelectModule('EMPLOYMENT_CONTRACTS');
+          } else if (target === 'OPEN_MONEY_BRANCHES') {
+            navigateWithHistory({ module: 'MONEY_SERVICES', moneyRoute: 'BRANCHES' });
+          } else if (target === 'OPEN_MESSAGING') {
+            handleSelectModule('MESSAGING_CENTER');
+          } else if (target === 'OPEN_PRINT_WATCHER') {
+            const statBiz =
+              businessState.businesses.find((b) => b.industry === 'STATIONERY') || targetBiz;
+            if (statBiz) {
+              saveUiSubState(`biz_reports_ui:${user.id}:${statBiz.id}`, {
+                reportTab: 'PRINT_WATCHER',
+              });
+              setSelectedBizBranchId('ALL');
+              navigateWithHistory({
+                module: 'BUSINESS_MANAGEMENT',
+                businessId: statBiz.id,
+                bizRoute: 'BIZ_REPORTS',
+              });
+            }
+          } else if (target === 'OPEN_BUSINESS_PRODUCTS') {
+            if (targetBiz) {
+              setSelectedBizBranchId('ALL');
+              navigateWithHistory({
+                module: 'BUSINESS_MANAGEMENT',
+                businessId: targetBiz.id,
+                bizRoute: 'BIZ_SETTINGS',
+              });
+            }
+          }
         }}
       />
       {!isOffline && devicePresence.activeAlarms.length === 0 && (

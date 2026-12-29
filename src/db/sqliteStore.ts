@@ -4664,6 +4664,9 @@ export function purgeDemoSeedData(actorUserId: string): {
           ...demoBizIds
         );
       }
+      db.prepare(`DELETE FROM print_watcher_devices WHERE business_id IN (${ph})`).run(
+        ...demoBizIds
+      );
     }
 
     // 4. Remove legacy seeded Halotel demo router if untouched
@@ -4712,6 +4715,8 @@ function executeFreshStartOnDb(
   removedDemoUsers: number;
   removedDemoBranches: number;
   removedDemoBusinesses: number;
+  clearedPrintJobs: number;
+  clearedOutboxMessages: number;
 } {
   let removedDemoUsers = 0;
   let removedDemoBranches = 0;
@@ -4765,7 +4770,14 @@ function executeFreshStartOnDb(
       for (const tbl of childTables) {
         db.prepare(`DELETE FROM ${tbl} WHERE business_id IN (${ph})`).run(...demoBizIds);
       }
+      db.prepare(`DELETE FROM print_watcher_devices WHERE business_id IN (${ph})`).run(
+        ...demoBizIds
+      );
     }
+
+    db.prepare(
+      `DELETE FROM hotspot_routers WHERE id = 'rtr-halotel-01' AND name = 'Halotel 4G Wi-Fi Router 01'`
+    ).run();
   }
 
   // Always wipe all Money Services transactions, float adjustments, reconciliations & audit logs
@@ -4813,6 +4825,8 @@ function executeFreshStartOnDb(
 
   let clearedSales = 0;
   let zeroedInventory = 0;
+  let clearedPrintJobs = 0;
+  let clearedOutboxMessages = 0;
   if (mode === 'FULL_RESET') {
     clearedSales = Number(db.prepare(`DELETE FROM biz_sales`).run().changes || 0);
     db.prepare(`DELETE FROM biz_stock_movements`).run();
@@ -4827,6 +4841,20 @@ function executeFreshStartOnDb(
     db.prepare(`DELETE FROM biz_expenses`).run();
     db.prepare(`DELETE FROM biz_audit_logs`).run();
     db.prepare(`DELETE FROM biz_audit_logs_archive`).run();
+
+    // Clear pre-launch test logs/jobs/orders/sessions while keeping hardware/contract/settings config
+    clearedPrintJobs = Number(db.prepare(`DELETE FROM print_watcher_jobs`).run().changes || 0);
+    clearedOutboxMessages = Number(db.prepare(`DELETE FROM message_outbox`).run().changes || 0);
+    db.prepare(`DELETE FROM wakala_sms_inbox`).run();
+    db.prepare(`DELETE FROM order_payment_events`).run();
+    db.prepare(`DELETE FROM biz_customer_orders`).run();
+    db.prepare(`DELETE FROM hotspot_security_alerts`).run();
+    db.prepare(`DELETE FROM hotspot_voucher_applications`).run();
+    db.prepare(`DELETE FROM hotspot_sessions`).run();
+    db.prepare(
+      `UPDATE messaging_settings SET last_eod_sent_date_eat = NULL, last_debt_reminder_date_eat = NULL WHERE id = 'default'`
+    ).run();
+    db.prepare(`DELETE FROM app_meta WHERE key = 'last_eod_alert_sent_date'`).run();
 
     const invRows = db
       .prepare(`SELECT id, payload_json FROM biz_inventory`)
@@ -4927,6 +4955,114 @@ function executeFreshStartOnDb(
     removedDemoUsers,
     removedDemoBranches,
     removedDemoBusinesses,
+    clearedPrintJobs,
+    clearedOutboxMessages,
+  };
+}
+
+export function getLaunchReadinessDbMetrics(ownerUserId: string) {
+  const db = ensureDb();
+  const users = getStoredUsers();
+  const demoUsersCount = users.filter((u) => u.isDemoAccount).length;
+  const nonDemoOwnersCount = users.filter(
+    (u) => !u.isDemoAccount && u.profile.role === 'OWNER' && u.profile.active !== false
+  ).length;
+  const realStaffUsers = users.filter(
+    (u) => !u.isDemoAccount && u.profile.role !== 'OWNER' && u.profile.active !== false
+  );
+  const ownerAccount =
+    users.find((u) => u.profile.id === ownerUserId) ||
+    users.find((u) => u.profile.role === 'OWNER' && !u.isDemoAccount) ||
+    users.find((u) => u.profile.role === 'OWNER');
+
+  const demoBranchIds = new Set(INITIAL_DEMO_STATE.branches.map((b) => b.id));
+  const demoBizIds = new Set(INITIAL_BUSINESS_STATE.businesses.map((b) => b.id));
+
+  const moneyState = getMoneyState();
+  const realMoneyBranches = moneyState.branches.filter((b) => !demoBranchIds.has(b.id));
+  const fundedCashPointsCount = realMoneyBranches.filter((b) => {
+    const floatSum = Object.values(b.openingFloats || {}).reduce(
+      (s, v) => s + (Number(v) || 0),
+      0
+    );
+    return (Number(b.openingCashTzs) || 0) > 0 || floatSum > 0;
+  }).length;
+
+  const businessState = getBusinessState();
+  const realBusinesses = businessState.businesses.filter((b) => !demoBizIds.has(b.id));
+  const realBizIdSet = new Set(realBusinesses.map((b) => b.id));
+  const realProducts = businessState.products.filter((p) => realBizIdSet.has(p.businessId));
+  const stockedProductIds = new Set(
+    businessState.inventory
+      .filter((inv) => realBizIdSet.has(inv.businessId) && inv.quantityOnHand > 0)
+      .map((inv) => inv.productId)
+  );
+  const stockedProductsCount = realProducts.filter(
+    (p) => !p.trackStock || stockedProductIds.has(p.id)
+  ).length;
+  const trackedExpiryProductsCount = realProducts.filter(
+    (p) => typeof p.expiryDate === 'string' && p.expiryDate.trim().length > 0
+  ).length;
+
+  const contracts = listEmploymentContracts();
+  const activeSignedContractsCount = contracts.filter((c) => c.status === 'ACTIVE').length;
+  const pendingContractsCount = contracts.filter(
+    (c) => c.status === 'PENDING_SIGNATURE' || c.status === 'DRAFT'
+  ).length;
+
+  const pwDevices = listPrintWatcherDevices();
+  const activePwDevices = pwDevices.filter((d) => d.active);
+  const nowMs = Date.now();
+  const onlinePwDevices = activePwDevices.filter((d) => {
+    if (!d.lastSeenAt) return false;
+    const ts = Date.parse(d.lastSeenAt);
+    return Number.isFinite(ts) && nowMs - ts <= 240_000;
+  });
+
+  const ownerMfa = ownerAccount ? getUserMfaRecord(ownerAccount.profile.id) : null;
+  const ownerPasskeyRow = ownerAccount
+    ? (db
+        .prepare(`SELECT COUNT(*) AS cnt FROM webauthn_credentials WHERE user_id = ?`)
+        .get(ownerAccount.profile.id) as { cnt?: number } | undefined)
+    : undefined;
+  const ownerPasskeyCount = Number(ownerPasskeyRow?.cnt || 0);
+
+  const backups = listBackupHistory(20);
+  const verifiedBackups = backups.filter((b) => b.status === 'VERIFIED');
+  const msgSettings = getMessagingSettingsRow();
+
+  return {
+    demoPurgedFlag: getAppMetaValue('demoPurged') === 'true',
+    demoUsersCount,
+    nonDemoOwnersCount,
+    realStaffCount: realStaffUsers.length,
+    ownerPhoneConfigured: Boolean(ownerAccount?.profile.phone?.trim()),
+    ownerMfaEnabled: Boolean(ownerMfa?.mfaEnabled),
+    ownerPasskeyCount,
+    demoMoneyBranchesRemaining: moneyState.branches.filter((b) => demoBranchIds.has(b.id)).length,
+    demoBusinessesRemaining: businessState.businesses.filter((b) => demoBizIds.has(b.id)).length,
+    realMoneyBranchesCount: realMoneyBranches.length,
+    realMoneyBranchNames: realMoneyBranches.map((b) => b.name),
+    fundedCashPointsCount,
+    realBusinessesCount: realBusinesses.length,
+    realBusinessSummaries: realBusinesses.map((b) => ({
+      id: b.id,
+      name: b.name,
+      category: b.industry,
+    })),
+    realProductsCount: realProducts.length,
+    stockedProductsCount,
+    trackedExpiryProductsCount,
+    activeSignedContractsCount,
+    pendingContractsCount,
+    pwActiveDevicesCount: activePwDevices.length,
+    pwOnlineDevicesCount: onlinePwDevices.length,
+    ownerAlertPhone: msgSettings.ownerAlertPhone,
+    autoEodReportEnabled: msgSettings.autoEodReportEnabled,
+    autoEodReportHourEat: msgSettings.autoEodReportHourEat,
+    smsDeviceBridgeConfigured: msgSettings.hasDeviceBridgeToken,
+    verifiedBackupCount: verifiedBackups.length,
+    latestBackupAt: verifiedBackups[0]?.createdAt || backups[0]?.createdAt || null,
   };
 }
 
@@ -4954,6 +5090,19 @@ export function incrementSyncVersion(module: 'MONEY' | 'BUSINESS'): number {
     );
     return nextVer;
   });
+}
+
+export function getAppMetaValue(key: string): string | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(`SELECT value FROM app_meta WHERE key = ?`)
+    .get(key) as { value?: string } | undefined;
+  return row?.value !== undefined ? String(row.value) : null;
+}
+
+export function setAppMetaValue(key: string, value: string): void {
+  const db = ensureDb();
+  db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)`).run(key, value);
 }
 
 export interface StoredUserWithMfa extends StoredUserAuthRecord {
