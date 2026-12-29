@@ -2628,6 +2628,32 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied036 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('036_outbox_media_attachment');
+  if (!applied036) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS message_outbox_media (
+          outbox_id TEXT PRIMARY KEY,
+          mime_type TEXT NOT NULL,
+          file_name TEXT NOT NULL,
+          base64_data TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('036_outbox_media_attachment', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -6950,6 +6976,52 @@ export function pullQueuedMessagesForDevice(
   return rows.map(mapOutboxRow);
 }
 
+export interface StoredOutboxMedia {
+  outboxId: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'application/pdf';
+  fileName: string;
+  base64: string;
+}
+
+export function saveOutboxMessageMedia(params: {
+  outboxId: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'application/pdf';
+  fileName: string;
+  base64: string;
+}): void {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT OR REPLACE INTO message_outbox_media (outbox_id, mime_type, file_name, base64_data, created_at)
+     VALUES (?, ?, ?, ?, ?)`
+  ).run(params.outboxId, params.mimeType, params.fileName, params.base64, nowIso);
+}
+
+export function getOutboxMessageMedia(outboxId: string): StoredOutboxMedia | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(
+      `SELECT outbox_id, mime_type, file_name, base64_data
+       FROM message_outbox_media
+       WHERE outbox_id = ?`
+    )
+    .get(outboxId) as
+    | {
+        outbox_id: string;
+        mime_type: 'image/png' | 'image/jpeg' | 'application/pdf';
+        file_name: string;
+        base64_data: string;
+      }
+    | undefined;
+  if (!row) return null;
+  return {
+    outboxId: row.outbox_id,
+    mimeType: row.mime_type,
+    fileName: row.file_name,
+    base64: row.base64_data,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Live Device Presence, Location & Remote Alarms (Migration 008)
 // ---------------------------------------------------------------------------
@@ -7919,6 +7991,7 @@ export function deleteHotspotRouter(routerId: string): boolean {
 
 export function deleteOutboxMessage(messageId: string): boolean {
   const db = ensureDb();
+  db.prepare(`DELETE FROM message_outbox_media WHERE outbox_id = ?`).run(messageId);
   const res = db.prepare(`DELETE FROM message_outbox WHERE id = ?`).run(messageId);
   return Number(res.changes || 0) > 0;
 }
@@ -7929,6 +8002,7 @@ export function deleteOutboxMessagesBulk(messageIds: string[]): number {
   return withDbTransaction(() => {
     const db = ensureDb();
     const ph = ids.map(() => '?').join(',');
+    db.prepare(`DELETE FROM message_outbox_media WHERE outbox_id IN (${ph})`).run(...ids);
     const res = db.prepare(`DELETE FROM message_outbox WHERE id IN (${ph})`).run(...ids);
     return Number(res.changes || 0);
   });

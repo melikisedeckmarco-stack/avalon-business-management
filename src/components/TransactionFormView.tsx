@@ -13,6 +13,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { Download, Share2 } from 'lucide-react';
 import { PROVIDERS } from '../data/demoData';
 import { getTxTypeLabel, useLanguage } from '../i18n';
 import { parseAgentSmsText } from '../utils/smsParser';
@@ -20,6 +21,11 @@ import type {
   DirectMessagePayload,
   DirectMessageResult,
 } from '../utils/messagingClient';
+import {
+  generateMoneyTxReceiptMedia,
+  shareReceiptFileOrDownload,
+  triggerDownloadBlob,
+} from '../utils/receiptMedia';
 import { SuccessNoticeBanner } from './SuccessNoticeBanner';
 import { ContactPickerButton } from './ContactPickerButton';
 import type {
@@ -1412,9 +1418,9 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               {(
                 [
-                  { ch: 'WHATSAPP' as const, label: 'WhatsApp Direct', cls: 'bg-emerald-600 hover:bg-emerald-700 text-white' },
+                  { ch: 'WHATSAPP' as const, label: 'WhatsApp Picha', cls: 'bg-emerald-600 hover:bg-emerald-700 text-white' },
                   { ch: 'SMS' as const, label: 'SMS Direct (0613)', cls: 'bg-royal-900 hover:bg-royal-800 text-white' },
-                  { ch: 'EMAIL' as const, label: 'Email Direct', cls: 'bg-blue-700 hover:bg-blue-800 text-white' },
+                  { ch: 'EMAIL' as const, label: 'Email Picha', cls: 'bg-blue-700 hover:bg-blue-800 text-white' },
                 ]
               ).map((btn) => (
                 <button
@@ -1447,6 +1453,30 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                       `Kiasi: ${formatTzs(successTx.amountTzs)}\n` +
                       `Hali: ${successTx.status}\n` +
                       `Asante kwa kufanya muamala na AVALON!`;
+                    let mediaPayload:
+                      | {
+                          mediaBase64: string;
+                          mediaMimeType: 'image/png';
+                          mediaFileName: string;
+                        }
+                      | undefined;
+                    if (btn.ch === 'WHATSAPP' || btn.ch === 'EMAIL') {
+                      try {
+                        const txBranch = branches.find((b) => b.id === successTx.branchId);
+                        const media = await generateMoneyTxReceiptMedia({
+                          tx: successTx,
+                          branchName: txBranch?.name,
+                          customerName: receiptContactName || undefined,
+                        });
+                        mediaPayload = {
+                          mediaBase64: media.base64,
+                          mediaMimeType: media.mimeType,
+                          mediaFileName: media.fileName,
+                        };
+                      } catch {
+                        // Fall back cleanly to text if Canvas is unavailable
+                      }
+                    }
                     const result = await onSendDirectMessage({
                       channel: btn.ch,
                       recipient,
@@ -1456,9 +1486,10 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                       relatedEntityId: successTx.id,
                       messageKind: 'RECEIPT',
                       alsoQueueThankYou: true,
-                      customerName: successTx.customerIdentifier,
+                      customerName: receiptContactName || successTx.customerIdentifier,
                       amountLabel: formatTzs(successTx.amountTzs),
                       receiptRef: successTx.reference,
+                      ...mediaPayload,
                     });
                     setReceiptSendState({
                       busy: null,
@@ -1475,6 +1506,76 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                   </span>
                 </button>
               ))}
+              <button
+                type="button"
+                disabled={receiptSendState.busy !== null}
+                onClick={async () => {
+                  setReceiptSendState({ busy: 'SHARE', notice: null });
+                  try {
+                    const txBranch = branches.find((b) => b.id === successTx.branchId);
+                    const media = await generateMoneyTxReceiptMedia({
+                      tx: successTx,
+                      branchName: txBranch?.name,
+                      customerName: receiptContactName || undefined,
+                    });
+                    const outcome = await shareReceiptFileOrDownload(
+                      media,
+                      `Risiti ya AVALON · ${successTx.reference} (${formatTzs(successTx.amountTzs)})`
+                    );
+                    setReceiptSendState({
+                      busy: null,
+                      notice: {
+                        type: 'ok',
+                        text:
+                          outcome === 'SHARED'
+                            ? 'Picha ya risiti yenye Muhuri wa AVALON imetumwa kupitia Share.'
+                            : `${media.fileName} imepakuliwa ikiwa na Muhuri wa AVALON.`,
+                      },
+                    });
+                  } catch {
+                    setReceiptSendState({
+                      busy: null,
+                      notice: { type: 'err', text: 'Imeshindwa kuandaa picha ya risiti.' },
+                    });
+                  }
+                }}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl border border-emerald-300 bg-white hover:bg-emerald-50 text-emerald-900 font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>{receiptSendState.busy === 'SHARE' ? '...' : 'Shiriki Picha'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={receiptSendState.busy !== null}
+                onClick={async () => {
+                  setReceiptSendState({ busy: 'DL', notice: null });
+                  try {
+                    const txBranch = branches.find((b) => b.id === successTx.branchId);
+                    const media = await generateMoneyTxReceiptMedia({
+                      tx: successTx,
+                      branchName: txBranch?.name,
+                      customerName: receiptContactName || undefined,
+                    });
+                    triggerDownloadBlob(media.blob, media.fileName);
+                    setReceiptSendState({
+                      busy: null,
+                      notice: {
+                        type: 'ok',
+                        text: `${media.fileName} imepakuliwa ikiwa na Muhuri wa AVALON.`,
+                      },
+                    });
+                  } catch {
+                    setReceiptSendState({
+                      busy: null,
+                      notice: { type: 'err', text: 'Imeshindwa kupakua picha ya risiti.' },
+                    });
+                  }
+                }}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-royal-950 font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{receiptSendState.busy === 'DL' ? '...' : 'Pakua PNG'}</span>
+              </button>
             </div>
           </div>
         </SuccessNoticeBanner>

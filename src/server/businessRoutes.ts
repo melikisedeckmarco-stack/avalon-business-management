@@ -5245,6 +5245,7 @@ Return STRICTLY valid JSON conforming to the schema.`;
       payments?: PosPaymentSplit[];
       notes?: string;
       customerPhone?: string;
+      deferAutoWhatsappToClient?: boolean;
     };
 
     const businessId = user.role === 'OWNER' ? asStr(body.businessId) : user.businessId || '';
@@ -5329,23 +5330,36 @@ Return STRICTLY valid JSON conforming to the schema.`;
           outcome.customerPhone.replace(/\D+/g, '').length >= 9 &&
           msgSettings.autoSendPosReceiptEnabled
       );
+      const deferWa = Boolean(body.deferAutoWhatsappToClient);
+      const serverChannels: Array<'WHATSAPP' | 'SMS'> =
+        msgSettings.autoReceiptChannel === 'BOTH'
+          ? deferWa
+            ? ['SMS']
+            : ['WHATSAPP', 'SMS']
+          : msgSettings.autoReceiptChannel === 'SMS'
+          ? ['SMS']
+          : deferWa
+          ? []
+          : ['WHATSAPP'];
+      const autoWhatsappPending = Boolean(
+        autoReceiptWillSend &&
+          deferWa &&
+          (msgSettings.autoReceiptChannel === 'WHATSAPP' ||
+            msgSettings.autoReceiptChannel === 'BOTH')
+      );
 
       res.status(201).json({
         sale: outcome.sale,
         promoSpinToken,
         autoReceiptQueued: autoReceiptWillSend,
         autoReceiptChannel: autoReceiptWillSend ? msgSettings.autoReceiptChannel : null,
+        autoWhatsappPending,
       });
 
-      if (autoReceiptWillSend) {
+      if (autoReceiptWillSend && serverChannels.length > 0) {
         const s = outcome.sale;
         const phone = outcome.customerPhone;
-        const channels: Array<'WHATSAPP' | 'SMS'> =
-          msgSettings.autoReceiptChannel === 'BOTH'
-            ? ['WHATSAPP', 'SMS']
-            : msgSettings.autoReceiptChannel === 'SMS'
-            ? ['SMS']
-            : ['WHATSAPP'];
+        const channels = serverChannels;
         const itemSummary = s.items
           .slice(0, 8)
           .map((i) => `- ${i.productName} x${i.quantity}: ${formatTzs(i.lineTotalTzs)}`)

@@ -64,7 +64,7 @@ export interface DirectMessagePayload {
   customerName?: string;
   amountLabel?: string;
   receiptRef?: string;
-  // Optional WhatsApp receipt attachment (PNG image or PDF document)
+  // Optional receipt/document attachment (PNG/JPG receipt image for Email & WhatsApp)
   mediaBase64?: string;
   mediaMimeType?: 'image/png' | 'image/jpeg' | 'application/pdf';
   mediaFileName?: string;
@@ -159,7 +159,7 @@ export async function sendDirectMessage(
           : ' + ujumbe wa asante upo foleni.'
         : '';
       const mediaSuffix = data.mediaSent
-        ? ` (${payload.mediaMimeType === 'application/pdf' ? 'PDF' : 'Picha PNG'} yenye Muhuri wa AVALON)`
+        ? ` (${payload.mediaMimeType === 'application/pdf' ? 'PDF' : 'Picha PNG yenye Muhuri wa AVALON'})`
         : '';
       return {
         ok: true,

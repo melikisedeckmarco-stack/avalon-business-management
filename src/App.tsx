@@ -2361,6 +2361,7 @@ export default function App() {
     }>;
     notes: string;
     customerPhone?: string;
+    deferAutoWhatsappToClient?: boolean;
   }): Promise<{
     ok: boolean;
     error?: string;
@@ -2369,6 +2370,7 @@ export default function App() {
     promoSpinToken?: { promoCode: string; tokenAmountTzs: number } | null;
     autoReceiptQueued?: boolean;
     autoReceiptChannel?: string | null;
+    autoWhatsappPending?: boolean;
   }> => {
     if (!user) return { ok: false, error: 'Not signed in.' };
 
@@ -2411,6 +2413,7 @@ export default function App() {
       promoSpinToken?: { promoCode: string; tokenAmountTzs: number } | null;
       autoReceiptQueued?: boolean;
       autoReceiptChannel?: string | null;
+      autoWhatsappPending?: boolean;
     }>('/api/business/sales', 'POST', {
       ...payload,
       idempotencyKey: idemKey,
@@ -2422,6 +2425,7 @@ export default function App() {
       promoSpinToken: res.data?.promoSpinToken ?? null,
       autoReceiptQueued: Boolean(res.data?.autoReceiptQueued),
       autoReceiptChannel: res.data?.autoReceiptChannel ?? null,
+      autoWhatsappPending: Boolean(res.data?.autoWhatsappPending),
     };
   };
 
@@ -3288,6 +3292,7 @@ export default function App() {
                   overdueOnly,
                 })
               }
+              onSendDirectMessage={handleSendDirectMessage}
             />
           )}
 

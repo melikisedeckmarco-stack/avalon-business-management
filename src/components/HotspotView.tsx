@@ -38,6 +38,7 @@ import type {
 import type { Branch, UserAccount } from '../types.ts';
 import { formatDateTime, formatTzs } from '../utils/formatters.ts';
 import { sendDirectMessage } from '../utils/messagingClient.ts';
+import { generateHotspotVoucherReceiptMedia } from '../utils/receiptMedia.ts';
 import { loadUiSubState, saveUiSubState } from '../utils/storage.ts';
 import { useLanguage } from '../i18n.tsx';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal.tsx';
@@ -672,12 +673,18 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
 
   const handleSendSessionMessage = async (
     session: HotspotSession,
-    channel: 'SMS' | 'WHATSAPP'
+    channel: 'SMS' | 'WHATSAPP' | 'EMAIL',
+    emailOverride?: string
   ) => {
-    if (!session.customerPhone) {
+    const recipient =
+      channel === 'EMAIL' ? (emailOverride || '').trim() : session.customerPhone;
+    if (!recipient) {
       setFeedback({
         type: 'err',
-        msg: t('Mteja huyu hana namba ya simu iliyojazwa.', 'No phone number recorded for this customer.'),
+        msg:
+          channel === 'EMAIL'
+            ? t('Weka email ya mteja kwanza.', 'Customer email is required.')
+            : t('Mteja huyu hana namba ya simu iliyojazwa.', 'No phone number recorded for this customer.'),
       });
       return;
     }
@@ -685,9 +692,28 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       hour: '2-digit',
       minute: '2-digit',
     });
+    let mediaPayload:
+      | {
+          mediaBase64: string;
+          mediaMimeType: 'image/png';
+          mediaFileName: string;
+        }
+      | undefined;
+    if (channel === 'WHATSAPP' || channel === 'EMAIL') {
+      try {
+        const media = await generateHotspotVoucherReceiptMedia({ session });
+        mediaPayload = {
+          mediaBase64: media.base64,
+          mediaMimeType: media.mimeType,
+          mediaFileName: media.fileName,
+        };
+      } catch {
+        // Fallback to text if canvas rendering fails
+      }
+    }
     const result = await sendDirectMessage(authFetch, isOffline, {
       channel,
-      recipient: session.customerPhone,
+      recipient,
       subject: `AVALON Wi-Fi Voucher ${session.voucherCode}`,
       body:
         `AVALON WI-FI HOTSPOT\n` +
@@ -698,6 +724,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       relatedEntityType: 'HOTSPOT_SESSION',
       relatedEntityId: session.id,
       messageKind: 'HOTSPOT_VOUCHER',
+      ...mediaPayload,
     });
     setFeedback({ type: result.ok ? 'ok' : 'err', msg: result.notice });
     onOutboxUpdated?.();
@@ -1294,7 +1321,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                   className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Send className="w-4 h-4" />
-                  <span>WhatsApp</span>
+                  <span>{t('WhatsApp (Picha)', 'WhatsApp (Image)')}</span>
                 </button>
               </div>
             </div>
@@ -1942,15 +1969,26 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                               </button>
                             )}
                             {s.customerPhone && (
-                              <button
-                                type="button"
-                                onClick={() => void handleSendSessionMessage(s, 'SMS')}
-                                title={t('Tuma Voucher kwa SMS moja kwa moja', 'Send Voucher by direct SMS')}
-                                className="min-h-[38px] px-2.5 rounded-lg bg-royal-900 hover:bg-royal-800 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Send className="w-3 h-3 text-amber-300" />
-                                <span>SMS</span>
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSendSessionMessage(s, 'WHATSAPP')}
+                                  title={t('Tuma Vocha ya Picha yenye Muhuri WhatsApp', 'Send stamped PNG voucher via WhatsApp')}
+                                  className="min-h-[38px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Send className="w-3 h-3" />
+                                  <span>WA Picha</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSendSessionMessage(s, 'SMS')}
+                                  title={t('Tuma Voucher kwa SMS moja kwa moja', 'Send Voucher by direct SMS')}
+                                  className="min-h-[38px] px-2.5 rounded-lg bg-royal-900 hover:bg-royal-800 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Send className="w-3 h-3 text-amber-300" />
+                                  <span>SMS</span>
+                                </button>
+                              </>
                             )}
                             <button
                               type="button"

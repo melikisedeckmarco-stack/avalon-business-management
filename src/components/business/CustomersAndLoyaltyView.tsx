@@ -26,10 +26,20 @@ import type {
 import type { UserAccount } from '../../types.ts';
 import { formatDateTime, formatTzs } from '../../utils/formatters.ts';
 import { exportGenericCsv } from '../../utils/storage.ts';
+import { Mail } from 'lucide-react';
 import {
   printCreditRepaymentThermalReceipt,
   type ThermalPaperWidth,
 } from '../../utils/thermalReceipt.ts';
+import {
+  generateCreditRepaymentReceiptMedia,
+  generatePosReceiptMedia,
+  triggerDownloadBlob,
+} from '../../utils/receiptMedia.ts';
+import type {
+  DirectMessagePayload,
+  DirectMessageResult,
+} from '../../utils/messagingClient.ts';
 import { SmsPaymentPasteBox } from './SmsPaymentPasteBox.tsx';
 import { useLanguage } from '../../i18n.tsx';
 
@@ -91,6 +101,7 @@ interface CustomersAndLoyaltyViewProps {
     channel: 'WHATSAPP' | 'SMS',
     overdueOnly: boolean
   ) => Promise<{ ok: boolean; sentCount?: number; targeted?: number; error?: string }>;
+  onSendDirectMessage?: (payload: DirectMessagePayload) => Promise<DirectMessageResult>;
 }
 
 function getEatTodayIso(offsetDays = 0): string {
@@ -108,6 +119,7 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
   onRepayCredit,
   onSendCreditReminder,
   onBulkCreditReminders,
+  onSendDirectMessage,
 }) => {
   const { t } = useLanguage();
   const canManage =
@@ -1645,19 +1657,126 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                   {customerHistory.map((s) => (
                     <div
                       key={s.id}
-                      className="p-3 rounded-xl border border-slate-200 flex items-center justify-between text-xs"
+                      className="p-3 rounded-xl border border-slate-200 space-y-2 text-xs"
                     >
-                      <div>
-                        <div className="font-mono font-bold text-royal-950">
-                          {s.receiptNumber} · {s.status}
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="font-mono font-bold text-royal-950">
+                            {s.receiptNumber} · {s.status}
+                          </div>
+                          <div className="text-slate-500">
+                            {formatDateTime(s.completedAt || s.createdAt)} · {s.items.length}{' '}
+                            {t('bidhaa', 'item(s)')}
+                          </div>
                         </div>
-                        <div className="text-slate-500">
-                          {formatDateTime(s.completedAt || s.createdAt)} · {s.items.length}{' '}
-                          {t('bidhaa', 'item(s)')}
+                        <div className="text-right font-mono font-bold text-royal-950 tabular-nums">
+                          {formatTzs(s.totalTzs)}
                         </div>
                       </div>
-                      <div className="text-right font-mono font-bold text-royal-950 tabular-nums">
-                        {formatTzs(s.totalTzs)}
+                      <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1 border-t border-slate-100">
+                        {onSendDirectMessage && inspectCustomer.phone && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const branch = state.branches.find((b) => b.id === s.branchId);
+                                const media = await generatePosReceiptMedia({
+                                  business,
+                                  branch,
+                                  sale: s,
+                                  customerPhone: inspectCustomer.phone,
+                                  format: 'PNG',
+                                });
+                                const res = await onSendDirectMessage({
+                                  channel: 'WHATSAPP',
+                                  recipient: inspectCustomer.phone,
+                                  subject: `Risiti ${s.receiptNumber} · ${business.name}`,
+                                  body: `RISITI YA AVALON · ${business.name}\nRisiti: ${s.receiptNumber}\nJumla: ${formatTzs(s.totalTzs)}\nAsante!`,
+                                  relatedEntityType: 'POS_SALE',
+                                  relatedEntityId: s.id,
+                                  messageKind: 'RECEIPT',
+                                  mediaBase64: media.base64,
+                                  mediaMimeType: media.mimeType,
+                                  mediaFileName: media.fileName,
+                                });
+                                setFeedback({ type: res.ok ? 'ok' : 'err', text: res.notice });
+                              }}
+                              className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <MessageCircle className="w-3 h-3" />
+                              <span>WA Picha</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const res = await onSendDirectMessage({
+                                  channel: 'SMS',
+                                  recipient: inspectCustomer.phone,
+                                  subject: `Risiti ${s.receiptNumber} · ${business.name}`,
+                                  body: `RISITI AVALON · ${business.name} | ${s.receiptNumber} | Jumla: ${formatTzs(s.totalTzs)}. Asante!`,
+                                  relatedEntityType: 'POS_SALE',
+                                  relatedEntityId: s.id,
+                                  messageKind: 'RECEIPT',
+                                });
+                                setFeedback({ type: res.ok ? 'ok' : 'err', text: res.notice });
+                              }}
+                              className="px-2 py-1 rounded bg-royal-900 hover:bg-royal-800 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Smartphone className="w-3 h-3 text-amber-300" />
+                              <span>SMS</span>
+                            </button>
+                          </>
+                        )}
+                        {onSendDirectMessage && inspectCustomer.email && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const branch = state.branches.find((b) => b.id === s.branchId);
+                              const media = await generatePosReceiptMedia({
+                                business,
+                                branch,
+                                sale: s,
+                                customerPhone: inspectCustomer.phone,
+                                format: 'PNG',
+                              });
+                              const res = await onSendDirectMessage({
+                                channel: 'EMAIL',
+                                recipient: inspectCustomer.email,
+                                subject: `Risiti ${s.receiptNumber} · ${business.name}`,
+                                body: `RISITI YA AVALON · ${business.name}\nRisiti: ${s.receiptNumber}\nJumla: ${formatTzs(s.totalTzs)}\nAsante!`,
+                                relatedEntityType: 'POS_SALE',
+                                relatedEntityId: s.id,
+                                messageKind: 'RECEIPT',
+                                mediaBase64: media.base64,
+                                mediaMimeType: media.mimeType,
+                                mediaFileName: media.fileName,
+                              });
+                              setFeedback({ type: res.ok ? 'ok' : 'err', text: res.notice });
+                            }}
+                            className="px-2 py-1 rounded border border-blue-200 bg-blue-50 hover:bg-blue-100 text-royal-950 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Mail className="w-3 h-3" />
+                            <span>Email Picha</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const branch = state.branches.find((b) => b.id === s.branchId);
+                            const media = await generatePosReceiptMedia({
+                              business,
+                              branch,
+                              sale: s,
+                              customerPhone: inspectCustomer.phone,
+                              format: 'PNG',
+                            });
+                            triggerDownloadBlob(media.blob, media.fileName);
+                          }}
+                          className="px-2 py-1 rounded border border-slate-200 text-royal-900 font-semibold inline-flex items-center gap-1 cursor-pointer hover:bg-slate-50"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>PNG</span>
+                        </button>
                       </div>
                     </div>
                   ))}
@@ -1675,7 +1794,7 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                 {inspectCustomerRepayments.map((r) => (
                   <div
                     key={r.id}
-                    className="p-3 rounded-xl border border-slate-200 space-y-1 text-xs tabular-nums"
+                    className="p-3 rounded-xl border border-slate-200 space-y-1.5 text-xs tabular-nums"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span
@@ -1695,13 +1814,110 @@ export const CustomersAndLoyaltyView: React.FC<CustomersAndLoyaltyViewProps> = (
                       {formatDateTime(r.createdAt)} · {formatMethodLabel(r.method)}
                       {r.reference ? ` · ${r.reference}` : ''}
                     </div>
-                    <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 pt-1">
                       <span className="font-mono">
                         {t('Salio:', 'Balance:')} {formatTzs(r.balanceBeforeTzs)} →{' '}
                         {formatTzs(r.balanceAfterTzs)}
                       </span>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span>{r.recordedByName}</span>
+                        {onSendDirectMessage && inspectCustomer.phone && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const media = await generateCreditRepaymentReceiptMedia({
+                                  businessName: business.name,
+                                  customerName: inspectCustomer.name,
+                                  customerPhone: inspectCustomer.phone,
+                                  repayment: r,
+                                });
+                                const res = await onSendDirectMessage({
+                                  channel: 'WHATSAPP',
+                                  recipient: inspectCustomer.phone,
+                                  subject: `Risiti ya Malipo ya Deni · ${business.name}`,
+                                  body: `RISITI YA MALIPO YA DENI (${business.name})\nMteja: ${inspectCustomer.name}\nAmelipa: ${formatTzs(r.amountTzs)}\nSalio: ${formatTzs(r.balanceAfterTzs)}\nAsante!`,
+                                  relatedEntityType: 'CREDIT_REPAYMENT',
+                                  relatedEntityId: r.id,
+                                  messageKind: 'RECEIPT',
+                                  mediaBase64: media.base64,
+                                  mediaMimeType: media.mimeType,
+                                  mediaFileName: media.fileName,
+                                });
+                                setFeedback({ type: res.ok ? 'ok' : 'err', text: res.notice });
+                              }}
+                              className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <MessageCircle className="w-3 h-3" />
+                              <span>WA Picha</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const res = await onSendDirectMessage({
+                                  channel: 'SMS',
+                                  recipient: inspectCustomer.phone,
+                                  subject: `Malipo ya Deni · ${business.name}`,
+                                  body: `RISITI DENI (${business.name}): ${inspectCustomer.name} amelipa ${formatTzs(r.amountTzs)}. Salio jipya: ${formatTzs(r.balanceAfterTzs)}. Asante!`,
+                                  relatedEntityType: 'CREDIT_REPAYMENT',
+                                  relatedEntityId: r.id,
+                                  messageKind: 'RECEIPT',
+                                });
+                                setFeedback({ type: res.ok ? 'ok' : 'err', text: res.notice });
+                              }}
+                              className="px-2 py-1 rounded bg-royal-900 hover:bg-royal-800 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Smartphone className="w-3 h-3 text-amber-300" />
+                              <span>SMS</span>
+                            </button>
+                          </>
+                        )}
+                        {onSendDirectMessage && inspectCustomer.email && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const media = await generateCreditRepaymentReceiptMedia({
+                                businessName: business.name,
+                                customerName: inspectCustomer.name,
+                                customerPhone: inspectCustomer.phone,
+                                repayment: r,
+                              });
+                              const res = await onSendDirectMessage({
+                                channel: 'EMAIL',
+                                recipient: inspectCustomer.email,
+                                subject: `Risiti ya Malipo ya Deni · ${business.name}`,
+                                body: `RISITI YA MALIPO YA DENI (${business.name})\nMteja: ${inspectCustomer.name}\nAmelipa: ${formatTzs(r.amountTzs)}\nSalio: ${formatTzs(r.balanceAfterTzs)}\nAsante!`,
+                                relatedEntityType: 'CREDIT_REPAYMENT',
+                                relatedEntityId: r.id,
+                                messageKind: 'RECEIPT',
+                                mediaBase64: media.base64,
+                                mediaMimeType: media.mimeType,
+                                mediaFileName: media.fileName,
+                              });
+                              setFeedback({ type: res.ok ? 'ok' : 'err', text: res.notice });
+                            }}
+                            className="px-2 py-1 rounded border border-blue-200 bg-blue-50 hover:bg-blue-100 text-royal-950 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Mail className="w-3 h-3" />
+                            <span>Email Picha</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const media = await generateCreditRepaymentReceiptMedia({
+                              businessName: business.name,
+                              customerName: inspectCustomer.name,
+                              customerPhone: inspectCustomer.phone,
+                              repayment: r,
+                            });
+                            triggerDownloadBlob(media.blob, media.fileName);
+                          }}
+                          className="px-2 py-1 rounded border border-slate-200 text-royal-900 font-semibold inline-flex items-center gap-1 cursor-pointer hover:bg-slate-50"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>PNG</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() =>

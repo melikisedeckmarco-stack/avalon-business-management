@@ -65,6 +65,8 @@ import {
   getAppMetaValue,
   setAppMetaValue,
   saveBusinessState,
+  saveOutboxMessageMedia,
+  getOutboxMessageMedia,
   withDbTransaction,
 } from '../db/sqliteStore.ts';
 import { computeBranchBalances } from '../utils/balanceEngine.ts';
@@ -205,11 +207,50 @@ function getMailTransporter(defaultUserEmail: string): Transporter | null {
   return cachedTransporter;
 }
 
+function escapeEmailHtml(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function buildEmailHtmlWithMedia(
+  item: MessageOutboxItem,
+  media?: WhatsAppMediaAttachment | null
+): string | undefined {
+  const isImage = Boolean(
+    media && (media.mimeType === 'image/png' || media.mimeType === 'image/jpeg')
+  );
+  if (!isImage) return undefined;
+  const escapedSubject = escapeEmailHtml(item.subject || 'Risiti Rasmi · AVALON');
+  const escapedBody = escapeEmailHtml(item.body).replace(/\n/g, '<br />');
+  return `<!doctype html>
+<html>
+  <body style="margin:0;padding:18px;background:#f1f5f9;font-family:'Segoe UI',Arial,sans-serif;color:#0f172a;">
+    <div style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #cbd5e1;">
+      <div style="background:#071942;padding:14px 20px;border-bottom:4px solid #f59e0b;">
+        <div style="color:#fde68a;font-size:15px;font-weight:800;letter-spacing:0.5px;">AVALON INVESTMENT BUSINESS SYSTEM</div>
+        <div style="color:#dbeafe;font-size:12px;margin-top:2px;">${escapedSubject}</div>
+      </div>
+      <div style="padding:18px 20px;text-align:center;background:#ffffff;">
+        <img src="cid:avalon-receipt-seal" alt="AVALON Official Receipt" style="max-width:100%;height:auto;border-radius:10px;border:1px solid #e2e8f0;display:block;margin:0 auto;" />
+      </div>
+      <div style="padding:14px 20px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:13px;line-height:1.55;color:#334155;">
+        ${escapedBody}
+      </div>
+    </div>
+  </body>
+</html>`;
+}
+
 export async function dispatchOutboxItem(
   item: MessageOutboxItem,
   media?: WhatsAppMediaAttachment | null
 ): Promise<MessageOutboxItem> {
   const settings = getMessagingSettingsRow();
+  const activeMedia = media || getOutboxMessageMedia(item.id);
 
   if (item.channel === 'EMAIL') {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.recipient)) {
@@ -224,6 +265,7 @@ export async function dispatchOutboxItem(
       );
     }
 
+    const htmlBody = buildEmailHtmlWithMedia(item, activeMedia);
     const emailWebhookUrl = (process.env.AVALON_EMAIL_WEBHOOK_URL || '').trim();
     if (emailWebhookUrl) {
       try {
@@ -239,6 +281,14 @@ export async function dispatchOutboxItem(
             to: item.recipient,
             subject: item.subject || 'Taarifa kutoka AVALON SYSTEM',
             body: item.body,
+            ...(htmlBody ? { htmlBody } : {}),
+            ...(activeMedia
+              ? {
+                  mediaBase64: activeMedia.base64,
+                  mediaMimeType: activeMedia.mimeType,
+                  mediaFileName: activeMedia.fileName,
+                }
+              : {}),
             fromName: 'AVALON INVESTMENT',
             fromEmail: settings.systemEmail,
             outboxId: item.id,
@@ -308,6 +358,21 @@ export async function dispatchOutboxItem(
         to: item.recipient,
         subject: item.subject || 'Taarifa kutoka AVALON SYSTEM',
         text: item.body,
+        ...(htmlBody ? { html: htmlBody } : {}),
+        ...(activeMedia
+          ? {
+              attachments: [
+                {
+                  filename: activeMedia.fileName,
+                  content: Buffer.from(activeMedia.base64, 'base64'),
+                  contentType: activeMedia.mimeType,
+                  ...(activeMedia.mimeType !== 'application/pdf'
+                    ? { cid: 'avalon-receipt-seal', contentDisposition: 'inline' as const }
+                    : {}),
+                },
+              ],
+            }
+          : {}),
       });
       return (
         updateOutboxMessageStatus({
@@ -394,8 +459,8 @@ export async function dispatchOutboxItem(
 
   // WHATSAPP
   if (isWhatsAppBridgeConnected()) {
-    const waRes = media
-      ? await sendWhatsAppMediaViaBridge(item.recipient, item.body, media)
+    const waRes = activeMedia
+      ? await sendWhatsAppMediaViaBridge(item.recipient, item.body, activeMedia)
       : await sendWhatsAppTextViaBridge(item.recipient, item.body);
     if (waRes.ok) {
       return (
@@ -3064,32 +3129,6 @@ export function registerHotspotAndMessagingRoutes(
       return;
     }
 
-    let mediaAttachment: WhatsAppMediaAttachment | null = null;
-    if (channel === 'WHATSAPP' && body.mediaBase64) {
-      const mimeRaw = asStr(body.mediaMimeType).trim().toLowerCase();
-      if (mimeRaw !== 'image/png' && mimeRaw !== 'image/jpeg' && mimeRaw !== 'application/pdf') {
-        res.status(400).json({ error: 'Aina ya faili hairuhusiwi (PNG, JPEG au PDF pekee).' });
-        return;
-      }
-      const cleanB64 = asStr(body.mediaBase64)
-        .replace(/^data:[^;]+;base64,/, '')
-        .replace(/\s+/g, '');
-      if (!cleanB64 || !/^[A-Za-z0-9+/=]+$/.test(cleanB64)) {
-        res.status(400).json({ error: 'Data ya picha/PDF si sahihi.' });
-        return;
-      }
-      // Approximate decoded size limit: 2.5 MB
-      if (Math.floor((cleanB64.length * 3) / 4) > 2.5 * 1024 * 1024) {
-        res.status(400).json({ error: 'Ukubwa wa faili ya risiti unazidi 2.5MB.' });
-        return;
-      }
-      mediaAttachment = {
-        base64: cleanB64,
-        mimeType: mimeRaw,
-        fileName: asStr(body.mediaFileName).trim() || (mimeRaw === 'application/pdf' ? 'AVALON-Receipt.pdf' : 'AVALON-Receipt.png'),
-      };
-    }
-
     const kindRaw = asStr(body.messageKind).trim().toUpperCase();
     const messageKind: MessageOutboxItem['messageKind'] =
       kindRaw === 'RECEIPT' ||
@@ -3098,6 +3137,40 @@ export function registerHotspotAndMessagingRoutes(
       kindRaw === 'REPORT'
         ? kindRaw
         : 'GENERAL';
+
+    let mediaAttachment: WhatsAppMediaAttachment | null = null;
+    if ((channel === 'WHATSAPP' || channel === 'EMAIL') && body.mediaBase64) {
+      const mimeRaw = asStr(body.mediaMimeType).trim().toLowerCase();
+      if (mimeRaw !== 'image/png' && mimeRaw !== 'image/jpeg' && mimeRaw !== 'application/pdf') {
+        res.status(400).json({ error: 'Aina ya faili hairuhusiwi (PNG, JPEG au PDF pekee).' });
+        return;
+      }
+      if ((messageKind === 'RECEIPT' || messageKind === 'HOTSPOT_VOUCHER') && mimeRaw === 'application/pdf') {
+        res.status(400).json({
+          error: 'Risiti hutumwa kama Picha (PNG/JPG) yenye Muhuri wa AVALON pekee — si PDF.',
+        });
+        return;
+      }
+      const cleanB64 = asStr(body.mediaBase64)
+        .replace(/^data:[^;]+;base64,/, '')
+        .replace(/\s+/g, '');
+      if (!cleanB64 || !/^[A-Za-z0-9+/=]+$/.test(cleanB64)) {
+        res.status(400).json({ error: 'Data ya picha si sahihi.' });
+        return;
+      }
+      // Approximate decoded size limit: 2.5 MB
+      if (Math.floor((cleanB64.length * 3) / 4) > 2.5 * 1024 * 1024) {
+        res.status(400).json({ error: 'Ukubwa wa picha ya risiti unazidi 2.5MB.' });
+        return;
+      }
+      mediaAttachment = {
+        base64: cleanB64,
+        mimeType: mimeRaw,
+        fileName:
+          asStr(body.mediaFileName).trim() ||
+          (mimeRaw === 'application/pdf' ? 'AVALON-Document.pdf' : 'AVALON-Receipt.png'),
+      };
+    }
 
     const queued = enqueueOutboxMessage({
       channel,
@@ -3111,9 +3184,19 @@ export function registerHotspotAndMessagingRoutes(
       createdByUserId: user.id,
       createdByName: user.name,
     });
+    if (mediaAttachment) {
+      saveOutboxMessageMedia({
+        outboxId: queued.id,
+        mimeType: mediaAttachment.mimeType,
+        fileName: mediaAttachment.fileName,
+        base64: mediaAttachment.base64,
+      });
+    }
     const dispatched = await dispatchOutboxItem(queued, mediaAttachment);
     const mediaSent = Boolean(
-      mediaAttachment && channel === 'WHATSAPP' && dispatched.status === 'SENT' && isWhatsAppBridgeConnected()
+      mediaAttachment &&
+        dispatched.status === 'SENT' &&
+        (channel === 'EMAIL' || (channel === 'WHATSAPP' && isWhatsAppBridgeConnected()))
     );
 
     let thankYouMessage: MessageOutboxItem | null = null;
