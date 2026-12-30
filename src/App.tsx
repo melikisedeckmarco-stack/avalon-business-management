@@ -1,5 +1,6 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BellRing, X } from 'lucide-react';
+import { lazyWithRetry } from './utils/lazyWithRetry';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { AppShell } from './components/AppShell';
 import { GpsLocationPromptBar } from './components/GpsLocationPromptBar';
@@ -16,122 +17,122 @@ import { PWAOfflineBanner } from './components/PWAControls';
 import type { SmsImageScanResponse } from './components/TransactionFormView';
 import avalonEagleLogo from './assets/avalon-eagle.png';
 
-const AccountAndAdminModal = lazy(() =>
+const AccountAndAdminModal = lazyWithRetry(() =>
   import('./components/AccountAndAdminModal').then((m) => ({ default: m.AccountAndAdminModal }))
 );
-const GlobalSearchModal = lazy(() =>
+const GlobalSearchModal = lazyWithRetry(() =>
   import('./components/GlobalSearchModal').then((m) => ({ default: m.GlobalSearchModal }))
 );
-const AuditLogsView = lazy(() =>
+const AuditLogsView = lazyWithRetry(() =>
   import('./components/BranchesAndAuditView').then((m) => ({ default: m.AuditLogsView }))
 );
-const BranchesView = lazy(() =>
+const BranchesView = lazyWithRetry(() =>
   import('./components/BranchesAndAuditView').then((m) => ({ default: m.BranchesView }))
 );
-const DashboardView = lazy(() =>
+const DashboardView = lazyWithRetry(() =>
   import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
 );
-const DeviceAlarmOverlay = lazy(() =>
+const DeviceAlarmOverlay = lazyWithRetry(() =>
   import('./components/DeviceAlarmOverlay').then((m) => ({ default: m.DeviceAlarmOverlay }))
 );
-const FloatManagementView = lazy(() =>
+const FloatManagementView = lazyWithRetry(() =>
   import('./components/FloatManagementView').then((m) => ({ default: m.FloatManagementView }))
 );
-const GpsCommandCenterView = lazy(() =>
+const GpsCommandCenterView = lazyWithRetry(() =>
   import('./components/GpsCommandCenterView').then((m) => ({ default: m.GpsCommandCenterView }))
 );
-const HotspotView = lazy(() =>
+const HotspotView = lazyWithRetry(() =>
   import('./components/HotspotView').then((m) => ({ default: m.HotspotView }))
 );
-const LedgerView = lazy(() =>
+const LedgerView = lazyWithRetry(() =>
   import('./components/LedgerView').then((m) => ({ default: m.LedgerView }))
 );
-const LoginScreen = lazy(() =>
+const LoginScreen = lazyWithRetry(() =>
   import('./components/LoginScreen').then((m) => ({ default: m.LoginScreen }))
 );
-const PublicWebsiteLanding = lazy(() =>
+const PublicWebsiteLanding = lazyWithRetry(() =>
   import('./components/PublicWebsiteLanding').then((m) => ({ default: m.PublicWebsiteLanding }))
 );
-const PublicSpinLotteryPage = lazy(() =>
+const PublicSpinLotteryPage = lazyWithRetry(() =>
   import('./components/PublicSpinLotteryPage').then((m) => ({ default: m.PublicSpinLotteryPage }))
 );
-const PublicWifiPortal = lazy(() =>
+const PublicWifiPortal = lazyWithRetry(() =>
   import('./components/PublicWifiPortal').then((m) => ({ default: m.PublicWifiPortal }))
 );
-const MessagingCenterView = lazy(() =>
+const MessagingCenterView = lazyWithRetry(() =>
   import('./components/MessagingCenterView').then((m) => ({ default: m.MessagingCenterView }))
 );
-const SpinLotteryAdminView = lazy(() =>
+const SpinLotteryAdminView = lazyWithRetry(() =>
   import('./components/SpinLotteryAdminView').then((m) => ({ default: m.SpinLotteryAdminView }))
 );
-const CustomerOrdersAdminView = lazy(() =>
+const CustomerOrdersAdminView = lazyWithRetry(() =>
   import('./components/CustomerOrdersAdminView').then((m) => ({
     default: m.CustomerOrdersAdminView,
   }))
 );
-const EmploymentContractsView = lazy(() =>
+const EmploymentContractsView = lazyWithRetry(() =>
   import('./components/EmploymentContractsView').then((m) => ({
     default: m.EmploymentContractsView,
   }))
 );
-const AvalonPayBlueprintView = lazy(() =>
+const AvalonPayBlueprintView = lazyWithRetry(() =>
   import('./components/AvalonPayBlueprintView').then((m) => ({ default: m.AvalonPayBlueprintView }))
 );
-const ReportsView = lazy(() =>
+const ReportsView = lazyWithRetry(() =>
   import('./components/ReportsView').then((m) => ({ default: m.ReportsView }))
 );
-const TransactionFormView = lazy(() =>
+const TransactionFormView = lazyWithRetry(() =>
   import('./components/TransactionFormView').then((m) => ({ default: m.TransactionFormView }))
 );
-const BusinessDashboardView = lazy(() =>
+const BusinessDashboardView = lazyWithRetry(() =>
   import('./components/business/BusinessDashboardView').then((m) => ({
     default: m.BusinessDashboardView,
   }))
 );
-const BusinessReportsView = lazy(() =>
+const BusinessReportsView = lazyWithRetry(() =>
   import('./components/business/BusinessReportsView').then((m) => ({
     default: m.BusinessReportsView,
   }))
 );
-const BusinessSettingsView = lazy(() =>
+const BusinessSettingsView = lazyWithRetry(() =>
   import('./components/business/BusinessSettingsView').then((m) => ({
     default: m.BusinessSettingsView,
   }))
 );
-const CustomersAndLoyaltyView = lazy(() =>
+const CustomersAndLoyaltyView = lazyWithRetry(() =>
   import('./components/business/CustomersAndLoyaltyView').then((m) => ({
     default: m.CustomersAndLoyaltyView,
   }))
 );
-const InventoryControlView = lazy(() =>
+const InventoryControlView = lazyWithRetry(() =>
   import('./components/business/InventoryControlView').then((m) => ({
     default: m.InventoryControlView,
   }))
 );
-const OwnerConsolidatedView = lazy(() =>
+const OwnerConsolidatedView = lazyWithRetry(() =>
   import('./components/business/OwnerConsolidatedView').then((m) => ({
     default: m.OwnerConsolidatedView,
   }))
 );
-const PosTerminalView = lazy(() =>
+const PosTerminalView = lazyWithRetry(() =>
   import('./components/business/PosTerminalView').then((m) => ({ default: m.PosTerminalView }))
 );
-const ProductsCatalogView = lazy(() =>
+const ProductsCatalogView = lazyWithRetry(() =>
   import('./components/business/ProductsCatalogView').then((m) => ({
     default: m.ProductsCatalogView,
   }))
 );
-const PurchasesAndSuppliersView = lazy(() =>
+const PurchasesAndSuppliersView = lazyWithRetry(() =>
   import('./components/business/PurchasesAndSuppliersView').then((m) => ({
     default: m.PurchasesAndSuppliersView,
   }))
 );
-const StaffAndShiftsView = lazy(() =>
+const StaffAndShiftsView = lazyWithRetry(() =>
   import('./components/business/StaffAndShiftsView').then((m) => ({
     default: m.StaffAndShiftsView,
   }))
 );
-const BranchAssetsModal = lazy(() =>
+const BranchAssetsModal = lazyWithRetry(() =>
   import('./components/business/BranchAssetsModal').then((m) => ({ default: m.BranchAssetsModal }))
 );
 

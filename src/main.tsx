@@ -2,27 +2,13 @@ import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { LanguageProvider } from './i18n.tsx';
+import { attemptChunkAutoReload, clearSwCachesOnly } from './utils/lazyWithRetry.ts';
 import './index.css';
 
 const CSS_HEAL_FLAG = 'avalon_css_healed_v1';
 
 async function clearServiceWorkersAndCaches(): Promise<void> {
-  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-    try {
-      const regs = await navigator.serviceWorker.getRegistrations();
-      await Promise.all(regs.map((r) => r.unregister()));
-    } catch {
-      // Ignore SW unregister failure
-    }
-  }
-  if (typeof caches !== 'undefined') {
-    try {
-      const keys = await caches.keys();
-      await Promise.all(keys.map((k) => caches.delete(k)));
-    } catch {
-      // Ignore CacheStorage cleanup failure
-    }
-  }
+  await clearSwCachesOnly();
 }
 
 function triggerOneTimeCssRecovery(): void {
@@ -34,6 +20,13 @@ function triggerOneTimeCssRecovery(): void {
   }
   void clearServiceWorkersAndCaches().finally(() => {
     window.location.reload();
+  });
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    attemptChunkAutoReload();
   });
 }
 
