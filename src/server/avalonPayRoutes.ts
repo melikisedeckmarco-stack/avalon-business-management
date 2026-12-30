@@ -52,6 +52,8 @@ import {
   type AgentSafeInfoForCustomer,
   type AvalonPayAccountTxRecord,
   upgradeCustomerToAvalonAgent,
+  listBranchAssets,
+  createBranchAsset,
 } from '../db/sqliteStore.ts';
 import type { UserAccount } from '../types.ts';
 import { resolveClientIp } from './authSecurity.ts';
@@ -1695,6 +1697,69 @@ export function registerAvalonPayRoutes(
       agents: listAvalonPayAgents(),
       otcTransfers: listAllAvalonPayOtcTransfers(60),
       floatLedger: listAvalonPayFloatLedger(undefined, 50),
+      audit: listAvalonPayAudit(40),
+    });
+  });
+
+  // 14. Branch Inventory Assets & Handover Signatures (List & Create)
+  app.get('/api/owner/avalon-pay/branch-assets', requireAuth, (req: AuthedRequest, res) => {
+    const owner = requireOwner(req, res);
+    if (!owner) return;
+    const branchId = typeof req.query.branchId === 'string' ? req.query.branchId.trim() : 'ALL';
+    res.json({
+      ok: true,
+      assets: listBranchAssets(branchId, 150),
+    });
+  });
+
+  app.post('/api/owner/avalon-pay/branch-assets', requireAuth, (req: AuthedRequest, res) => {
+    const owner = requireOwner(req, res);
+    if (!owner) return;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const branchId = String(body.branchId || 'MAIN').trim().slice(0, 50);
+    const branchName = String(body.branchName || 'Duka Kuu').trim().slice(0, 100);
+    const itemName = String(body.itemName || '').trim().slice(0, 120);
+    const category = String(body.category || 'VITENDEA KAZI').trim().slice(0, 60);
+    const serialNumber = String(body.serialNumber || '').trim().slice(0, 100);
+    const qty = Number(body.qty || 1);
+    const condition = String(body.condition || 'NEW').trim().slice(0, 40);
+    const assignedStaffName = String(body.assignedStaffName || '').trim().slice(0, 100);
+    const assignedStaffPhone = String(body.assignedStaffPhone || '').trim().slice(0, 30);
+    const ownerSignature = String(body.ownerSignature || owner.name || 'Owner').trim().slice(0, 100);
+    const staffSignature = String(body.staffSignature || '').trim().slice(0, 100);
+    const notes = String(body.notes || '').trim().slice(0, 250);
+
+    if (!itemName || !assignedStaffName || !staffSignature) {
+      res.status(400).json({ error: 'Jaza jina la mali, jina la muhudumu, na sahihi ya makabidhiano.' });
+      return;
+    }
+
+    const asset = createBranchAsset({
+      branchId,
+      branchName,
+      itemName,
+      category,
+      serialNumber,
+      qty,
+      condition,
+      assignedStaffName,
+      assignedStaffPhone,
+      ownerSignature,
+      staffSignature,
+      notes,
+    });
+
+    appendAvalonPayAudit({
+      actor: owner.name || owner.username || owner.email,
+      action: 'BRANCH_ASSET_ASSIGNED',
+      summary: `Mali mpya "${asset.itemName}" (Barcode: ${asset.barcode}) imekabidhiwa kwa ${asset.assignedStaffName} (${asset.branchName})`,
+      details: { barcode: asset.barcode, branchId, staff: asset.assignedStaffName },
+    });
+
+    res.json({
+      ok: true,
+      asset,
+      assets: listBranchAssets(branchId, 150),
       audit: listAvalonPayAudit(40),
     });
   });

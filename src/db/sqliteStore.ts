@@ -2953,6 +2953,49 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied043 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('043_branch_inventory_assets');
+  if (!applied043) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS branch_inventory_assets (
+          id TEXT PRIMARY KEY,
+          branch_id TEXT NOT NULL DEFAULT 'MAIN',
+          branch_name TEXT NOT NULL DEFAULT 'Duka Kuu',
+          item_name TEXT NOT NULL,
+          category TEXT NOT NULL DEFAULT 'VITENDEA KAZI',
+          barcode TEXT UNIQUE NOT NULL,
+          serial_number TEXT NOT NULL DEFAULT '',
+          qty INTEGER NOT NULL DEFAULT 1,
+          condition TEXT NOT NULL DEFAULT 'NEW',
+          status TEXT NOT NULL DEFAULT 'ASSIGNED',
+          assigned_staff_name TEXT NOT NULL DEFAULT '',
+          assigned_staff_phone TEXT NOT NULL DEFAULT '',
+          owner_signature TEXT NOT NULL DEFAULT '',
+          staff_signature TEXT NOT NULL DEFAULT '',
+          handed_over_at TEXT NOT NULL,
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_branch_assets_branch
+          ON branch_inventory_assets(branch_id, created_at DESC);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_branch_assets_barcode
+          ON branch_inventory_assets(barcode);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('043_branch_inventory_assets', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -18018,6 +18061,116 @@ export function upgradeCustomerToAvalonAgent(input: {
     db.exec('ROLLBACK;');
     throw err;
   }
+}
+
+export interface BranchAssetRecord {
+  id: string;
+  branchId: string;
+  branchName: string;
+  itemName: string;
+  category: string;
+  barcode: string;
+  serialNumber: string;
+  qty: number;
+  condition: string;
+  status: string;
+  assignedStaffName: string;
+  assignedStaffPhone: string;
+  ownerSignature: string;
+  staffSignature: string;
+  handedOverAt: string;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function mapBranchAssetRow(r: Record<string, unknown>): BranchAssetRecord {
+  return {
+    id: String(r.id),
+    branchId: String(r.branch_id || 'MAIN'),
+    branchName: String(r.branch_name || 'Duka Kuu'),
+    itemName: String(r.item_name),
+    category: String(r.category || 'VITENDEA KAZI'),
+    barcode: String(r.barcode),
+    serialNumber: String(r.serial_number || ''),
+    qty: Number(r.qty || 1),
+    condition: String(r.condition || 'NEW'),
+    status: String(r.status || 'ASSIGNED'),
+    assignedStaffName: String(r.assigned_staff_name || ''),
+    assignedStaffPhone: String(r.assigned_staff_phone || ''),
+    ownerSignature: String(r.owner_signature || ''),
+    staffSignature: String(r.staff_signature || ''),
+    handedOverAt: String(r.handed_over_at || ''),
+    notes: String(r.notes || ''),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+export function listBranchAssets(branchId?: string, limit = 100): BranchAssetRecord[] {
+  const db = ensureDb();
+  const safeLimit = Math.min(300, Math.max(1, Math.round(limit)));
+  if (branchId && branchId !== 'ALL') {
+    const rows = db
+      .prepare(`SELECT * FROM branch_inventory_assets WHERE branch_id = ? ORDER BY created_at DESC LIMIT ?`)
+      .all(branchId, safeLimit) as Array<Record<string, unknown>>;
+    return rows.map(mapBranchAssetRow);
+  }
+  const rows = db
+    .prepare(`SELECT * FROM branch_inventory_assets ORDER BY created_at DESC LIMIT ?`)
+    .all(safeLimit) as Array<Record<string, unknown>>;
+  return rows.map(mapBranchAssetRow);
+}
+
+export function createBranchAsset(input: {
+  branchId: string;
+  branchName: string;
+  itemName: string;
+  category: string;
+  serialNumber?: string;
+  qty?: number;
+  condition: string;
+  assignedStaffName: string;
+  assignedStaffPhone: string;
+  ownerSignature: string;
+  staffSignature: string;
+  notes?: string;
+}): BranchAssetRecord {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  const id = `ast-${crypto.randomUUID()}`;
+  const yr = new Date().getFullYear();
+  const barcode = `AV-BAR-${yr}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+
+  db.prepare(
+    `INSERT INTO branch_inventory_assets (
+       id, branch_id, branch_name, item_name, category, barcode, serial_number,
+       qty, condition, status, assigned_staff_name, assigned_staff_phone,
+       owner_signature, staff_signature, handed_over_at, notes, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ASSIGNED', ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    input.branchId || 'MAIN',
+    input.branchName || 'Duka Kuu',
+    input.itemName.trim(),
+    input.category || 'VITENDEA KAZI',
+    barcode,
+    input.serialNumber?.trim() || '',
+    Math.max(1, Math.round(input.qty || 1)),
+    input.condition || 'NEW',
+    input.assignedStaffName.trim(),
+    input.assignedStaffPhone.trim(),
+    input.ownerSignature.trim(),
+    input.staffSignature.trim(),
+    nowIso,
+    input.notes?.trim() || '',
+    nowIso,
+    nowIso
+  );
+
+  return mapBranchAssetRow(
+    db.prepare(`SELECT * FROM branch_inventory_assets WHERE id = ?`).get(id) as Record<string, unknown>
+  );
 }
 
 export function listAvalonPayAgentServedCustomerTxs(
