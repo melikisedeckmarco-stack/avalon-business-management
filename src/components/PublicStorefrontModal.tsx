@@ -296,6 +296,16 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
     return hit ? Number(hit.quantityOnHand || 0) : 0;
   };
 
+  const getProductTotalBranchQty = (productId: string): number => {
+    if (!selectedBranchId) return 0;
+    return Number(
+      inventory
+        .filter((inv) => inv.branchId === selectedBranchId && inv.productId === productId)
+        .reduce((sum, inv) => sum + Number(inv.quantityOnHand || 0), 0)
+        .toFixed(4)
+    );
+  };
+
   const getOtherBranchesQty = (productId: string): number => {
     if (!selectedBranch?.businessId) return 0;
     return inventory
@@ -935,12 +945,7 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                         );
                         const onHandQty =
                           prod.trackStock && hasInventoryRows
-                            ? prod.variants.length > 0
-                              ? prod.variants.reduce(
-                                  (sum, v) => sum + getBranchQty(prod.id, v.id),
-                                  0
-                                )
-                              : getBranchQty(prod.id, null)
+                            ? getProductTotalBranchQty(prod.id)
                             : null;
                         const inCartQty = getProductQtyInCart(prod.id);
                         const remainingQty =
@@ -1081,7 +1086,7 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                                 </div>
                               )}
 
-                              <div className="flex items-end justify-between gap-1 pt-0.5">
+                              <div className="flex flex-col gap-1.5 pt-0.5">
                                 {(() => {
                                   const displayPricing = resolveEffectiveProductPrices(
                                     prod,
@@ -1090,17 +1095,17 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                                     { requestedTier: priceTier, quantity: 1 }
                                   );
                                   return (
-                                    <div className="min-w-0">
-                                      <div className="font-mono font-extrabold text-xs sm:text-sm text-[#071942] tabular-nums truncate">
+                                    <div className="flex items-baseline justify-between gap-1.5 min-w-0 flex-wrap">
+                                      <span className="font-mono font-extrabold text-xs sm:text-sm text-[#071942] tabular-nums whitespace-nowrap">
                                         {formatTzs(displayPricing.unitPriceTzs)}
-                                      </div>
-                                      <div className="text-[10px] text-slate-500 truncate">
+                                      </span>
+                                      <span className="text-[10px] text-slate-500 whitespace-nowrap">
                                         / {prod.unitOfMeasure}
                                         {displayPricing.appliedTier === 'WHOLESALE' &&
                                         displayPricing.hasWholesaleDiscount
                                           ? ' · Jumla'
                                           : ''}
-                                      </div>
+                                      </span>
                                     </div>
                                   );
                                 })()}
@@ -1112,7 +1117,7 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                                     e.stopPropagation();
                                     if (!isOut) openDoseModalForProduct(prod);
                                   }}
-                                  className="h-7 px-2 rounded-lg bg-amber-100 hover:bg-amber-200 disabled:opacity-50 text-[#071942] text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors shrink-0 shadow-xs"
+                                  className="w-full h-7 px-2 rounded-lg bg-amber-100 hover:bg-amber-200 disabled:opacity-50 text-[#071942] text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors shadow-xs"
                                   title="Chagua idadi au hesabu dose ya pesa"
                                 >
                                   <Calculator className="w-3 h-3 shrink-0" />
@@ -1589,7 +1594,9 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                 <div className="text-xs font-semibold text-slate-700">Chagua Aina / Size</div>
                 <div className="grid grid-cols-1 gap-2">
                   {pickerProduct.variants.map((v) => {
-                    const qty = getBranchQty(pickerProduct.id, v.id);
+                    const ownQty = getBranchQty(pickerProduct.id, v.id);
+                    const pooledQty = Math.max(0, getBranchQty(pickerProduct.id, null));
+                    const qty = Number((ownQty + pooledQty).toFixed(4));
                     const inCartVar = cart
                       .filter(
                         (item) =>
@@ -1602,7 +1609,7 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                       (inv) =>
                         inv.branchId === selectedBranchId &&
                         inv.productId === pickerProduct.id &&
-                        inv.variantId === v.id
+                        (inv.variantId === v.id || (inv.variantId || null) === null)
                     );
                     return (
                       <button

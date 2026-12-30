@@ -436,9 +436,12 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     setFeedback(null);
     const topicToUse = (customTopic !== undefined ? customTopic : aiTopic).trim();
     const targetBizId = user.role === 'OWNER' ? aiTargetBusiness.id : business.id;
-    const validBranchId = aiTargetBranches.some((b) => b.id === aiTargetBranchId)
-      ? aiTargetBranchId
-      : aiTargetBranches[0]?.id || '';
+    const validBranchId =
+      aiTargetBranchId === 'ALL_BRANCHES' && aiTargetBranches.length > 1
+        ? 'ALL_BRANCHES'
+        : aiTargetBranches.some((b) => b.id === aiTargetBranchId)
+        ? aiTargetBranchId
+        : aiTargetBranches[0]?.id || '';
     try {
       const res = await onAiAutoCatalog({
         businessId: targetBizId,
@@ -1434,17 +1437,45 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                             Service
                           </span>
                         ) : (
-                          <span
-                            className={`text-xs font-mono font-bold px-2 py-0.5 rounded-md ${
-                              isOut
-                                ? 'bg-red-100 text-red-800'
-                                : isLow
-                                ? 'bg-amber-100 text-amber-900'
-                                : 'bg-emerald-50 text-emerald-800'
-                            }`}
-                          >
-                            {qty}
-                          </span>
+                          <div className="inline-flex flex-col items-end gap-0.5">
+                            <span
+                              className={`text-xs font-mono font-bold px-2 py-0.5 rounded-md ${
+                                isOut
+                                  ? 'bg-red-100 text-red-800'
+                                  : isLow
+                                  ? 'bg-amber-100 text-amber-900'
+                                  : 'bg-emerald-50 text-emerald-800'
+                              }`}
+                            >
+                              {qty}
+                            </span>
+                            {selectedBranchId === 'ALL' && branches.length > 1 && qty > 0 && (() => {
+                              const perBranch = branches.map((br) => ({
+                                name: br.name,
+                                q: state.inventory
+                                  .filter(
+                                    (i) =>
+                                      i.businessId === business.id &&
+                                      i.branchId === br.id &&
+                                      i.productId === p.id
+                                  )
+                                  .reduce((acc, i) => acc + i.quantityOnHand, 0),
+                              }));
+                              const hasZeroBranch = perBranch.some((x) => x.q <= 0);
+                              if (!hasZeroBranch) return null;
+                              return (
+                                <span
+                                  className="text-[10px] font-sans text-amber-700 font-semibold leading-tight max-w-[160px] text-right"
+                                  title={perBranch.map((x) => `${x.name}: ${x.q}`).join(' · ')}
+                                >
+                                  {perBranch
+                                    .filter((x) => x.q <= 0)
+                                    .map((x) => `${x.name}: 0`)
+                                    .join(', ')}
+                                </span>
+                              );
+                            })()}
+                          </div>
                         )}
                       </td>
                       <td className="py-3 px-4 text-[11px] text-slate-600 space-y-0.5">
@@ -2580,7 +2611,9 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                   </label>
                   <select
                     value={
-                      aiTargetBranches.some((b) => b.id === aiTargetBranchId)
+                      aiTargetBranchId === 'ALL_BRANCHES' && aiTargetBranches.length > 1
+                        ? 'ALL_BRANCHES'
+                        : aiTargetBranches.some((b) => b.id === aiTargetBranchId)
                         ? aiTargetBranchId
                         : aiTargetBranches[0]?.id || ''
                     }
@@ -2591,11 +2624,18 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                     {aiTargetBranches.length === 0 ? (
                       <option value="">Hakuna tawi</option>
                     ) : (
-                      aiTargetBranches.map((br) => (
-                        <option key={br.id} value={br.id}>
-                          {br.name}
-                        </option>
-                      ))
+                      <>
+                        {aiTargetBranches.length > 1 && (
+                          <option value="ALL_BRANCHES">
+                            Matawi Yote ({aiTargetBranches.length}) — weka stoki kila tawi
+                          </option>
+                        )}
+                        {aiTargetBranches.map((br) => (
+                          <option key={br.id} value={br.id}>
+                            {br.name}
+                          </option>
+                        ))}
+                      </>
                     )}
                   </select>
                 </div>

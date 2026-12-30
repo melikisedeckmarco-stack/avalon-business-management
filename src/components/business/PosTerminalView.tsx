@@ -525,20 +525,14 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
     setReceiptSendNotice(null);
   }, [receiptModalSale, bizCustomers]);
 
-  const getBranchQty = (productId: string, variantId: string | null): number => {
+  const getExactBranchQty = (productId: string, variantId: string | null): number => {
     const exact = state.inventory.find(
       (i) =>
         i.branchId === effectiveBranchId &&
         i.productId === productId &&
         (i.variantId || null) === variantId
     );
-    if (exact) return exact.quantityOnHand;
-    if (variantId === null) {
-      return state.inventory
-        .filter((i) => i.branchId === effectiveBranchId && i.productId === productId)
-        .reduce((sum, i) => sum + i.quantityOnHand, 0);
-    }
-    return 0;
+    return exact ? exact.quantityOnHand : 0;
   };
 
   const getOtherBranchesQty = (productId: string): number =>
@@ -578,27 +572,57 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
 
   const getProductOnHandQty = (product: Product): number | null => {
     if (!product.trackStock) return null;
-    if (product.variants.length > 0) {
-      return Number(
-        product.variants
-          .reduce((sum, v) => sum + getBranchQty(product.id, v.id), 0)
-          .toFixed(4)
-      );
+    // Sum ALL inventory rows for this product in the active branch (both variant-specific
+    // and pooled variantId: null rows from AI Auto-Catalog, CSV import, or Owner edits).
+    return Number(
+      state.inventory
+        .filter((i) => i.branchId === effectiveBranchId && i.productId === product.id)
+        .reduce((sum, i) => sum + i.quantityOnHand, 0)
+        .toFixed(4)
+    );
+  };
+
+  const getVariantTotalSellableQty = (
+    product: Product,
+    variant: ProductVariant | null,
+    excludeLineKey?: string
+  ): number => {
+    if (!variant) {
+      const totalOnHand = state.inventory
+        .filter((i) => i.branchId === effectiveBranchId && i.productId === product.id)
+        .reduce((sum, i) => sum + i.quantityOnHand, 0);
+      const otherInCart = cart
+        .filter((c) => c.key !== excludeLineKey && c.product.id === product.id)
+        .reduce((sum, c) => sum + c.quantity, 0);
+      return Number((totalOnHand - otherInCart).toFixed(4));
     }
-    return Number(getBranchQty(product.id, null).toFixed(4));
+
+    const ownOnHand = getExactBranchQty(product.id, variant.id);
+    const pooledOnHand = Math.max(0, getExactBranchQty(product.id, null));
+    const qtyByVar: Record<string, number> = {};
+    for (const c of cart) {
+      if (c.key === excludeLineKey || c.product.id !== product.id) continue;
+      const vk = c.variant ? c.variant.id : '__POOL__';
+      qtyByVar[vk] = Number(((qtyByVar[vk] || 0) + c.quantity).toFixed(4));
+    }
+    const ownInCart = qtyByVar[variant.id] || 0;
+    let pooledUsedByOthers = 0;
+    for (const [vk, qty] of Object.entries(qtyByVar)) {
+      if (vk === variant.id) continue;
+      if (vk === '__POOL__') {
+        pooledUsedByOthers += qty;
+      } else {
+        const otherOwn = Math.max(0, getExactBranchQty(product.id, vk));
+        pooledUsedByOthers += Math.max(0, qty - otherOwn);
+      }
+    }
+    const pooledAvailable = Math.max(0, pooledOnHand - pooledUsedByOthers);
+    return Number((ownOnHand + pooledAvailable - ownInCart).toFixed(4));
   };
 
   const getAvailableAfterCart = (product: Product, variant: ProductVariant | null): number | null => {
     if (!product.trackStock) return null;
-    const onHand = variant
-      ? getBranchQty(product.id, variant.id)
-      : product.variants.length > 0
-      ? product.variants.reduce((sum, v) => sum + getBranchQty(product.id, v.id), 0)
-      : getBranchQty(product.id, null);
-    const inCart = variant
-      ? cartQtyMaps.byVariant[`${product.id}__${variant.id}`] || 0
-      : cartQtyMaps.byProduct[product.id] || 0;
-    return Number((onHand - inCart).toFixed(4));
+    return getVariantTotalSellableQty(product, variant);
   };
 
   const addProductToCart = (
@@ -742,18 +766,14 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
     }
 
     if (doseModal.product.trackStock && !business.allowNegativeStock) {
-      const onHand = doseModal.variant
-        ? getBranchQty(doseModal.product.id, doseModal.variant.id)
-        : getBranchQty(doseModal.product.id, null);
-      const otherInCart = cart
-        .filter(
-          (c) =>
-            c.key !== doseModal.lineKey &&
-            c.product.id === doseModal.product.id &&
-            (c.variant?.id || null) === (doseModal.variant?.id || null)
+      const maxAllowed = Math.max(
+        0,
+        getVariantTotalSellableQty(
+          doseModal.product,
+          doseModal.variant,
+          doseModal.lineKey || undefined
         )
-        .reduce((s, c) => s + c.quantity, 0);
-      const maxAllowed = Math.max(0, Number((onHand - otherInCart).toFixed(4)));
+      );
       if (finalQty > maxAllowed + 1e-6) {
         setFeedback({
           type: 'err',
@@ -1746,7 +1766,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                         </div>
                       )}
 
-                      <div className="flex items-center justify-between gap-1 pt-0.5">
+                      <div className="flex flex-col gap-1.5 pt-0.5">
                         {(() => {
                           const displayPricing = resolveEffectiveProductPrices(
                             prod,
@@ -1755,18 +1775,18 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                             { requestedTier: priceTier, quantity: 1 }
                           );
                           return (
-                            <div className="min-w-0">
-                              <div className="font-mono font-bold text-sm text-royal-900 tabular-nums truncate">
+                            <div className="flex items-baseline justify-between gap-1.5 min-w-0 flex-wrap">
+                              <span className="font-mono font-bold text-sm text-royal-900 tabular-nums whitespace-nowrap">
                                 {formatTzs(displayPricing.unitPriceTzs)}
-                              </div>
-                              <div className="text-[10px] text-slate-500 truncate">
+                              </span>
+                              <span className="text-[10px] text-slate-500 whitespace-nowrap">
                                 / {prod.unitOfMeasure}
                                 {displayPricing.appliedTier === 'WHOLESALE' && displayPricing.hasWholesaleDiscount
                                   ? ' · Jumla'
                                   : displayPricing.hasBranchOverride
                                   ? ' · Tawi'
                                   : ''}
-                              </div>
+                              </span>
                             </div>
                           );
                         })()}
@@ -1778,7 +1798,7 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                             e.stopPropagation();
                             if (!isOut) openDoseModalForProduct(prod);
                           }}
-                          className="h-7 px-2 rounded-lg bg-amber-100 hover:bg-amber-200 disabled:opacity-45 disabled:cursor-not-allowed text-royal-950 text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-xs shrink-0"
+                          className="w-full h-7 px-2 rounded-lg bg-amber-100 hover:bg-amber-200 disabled:opacity-45 disabled:cursor-not-allowed text-royal-950 text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors shadow-xs"
                           title="Hesabu vidonge au kiasi cha pesa (Dose)"
                         >
                           <Calculator className="w-3 h-3 text-royal-900 shrink-0" />
@@ -1967,18 +1987,14 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                             onCommit={(nextQty) => {
                               let boundedQty = nextQty;
                               if (line.product.trackStock && !business.allowNegativeStock) {
-                                const onHand = line.variant
-                                  ? getBranchQty(line.product.id, line.variant.id)
-                                  : getBranchQty(line.product.id, null);
-                                const otherSame = cart
-                                  .filter(
-                                    (c) =>
-                                      c.key !== line.key &&
-                                      c.product.id === line.product.id &&
-                                      (c.variant?.id || null) === (line.variant?.id || null)
+                                const maxAllowed = Math.max(
+                                  0,
+                                  getVariantTotalSellableQty(
+                                    line.product,
+                                    line.variant,
+                                    line.key
                                   )
-                                  .reduce((s, c) => s + c.quantity, 0);
-                                const maxAllowed = Math.max(0, Number((onHand - otherSame).toFixed(4)));
+                                );
                                 if (boundedQty > maxAllowed) {
                                   boundedQty = maxAllowed > 0 ? maxAllowed : line.quantity;
                                   setFeedback({
@@ -2477,10 +2493,10 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                 <div className="text-xs font-semibold text-slate-700">Select Variant</div>
                 <div className="grid grid-cols-1 gap-2">
                   {pickerProduct.variants.map((v) => {
-                    const onHand = getBranchQty(pickerProduct.id, v.id);
                     const inCartVar =
                       cartQtyMaps.byVariant[`${pickerProduct.id}__${v.id}`] || 0;
-                    const remainingVar = Number((onHand - inCartVar).toFixed(4));
+                    const remainingVar = getVariantTotalSellableQty(pickerProduct, v);
+                    const onHand = Number((remainingVar + inCartVar).toFixed(4));
                     const varOut =
                       pickerProduct.trackStock &&
                       !business.allowNegativeStock &&
@@ -2643,9 +2659,14 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                 {doseModal.product.trackStock && (
                   <p className="text-[11px] font-mono font-semibold text-emerald-700 mt-1 tabular-nums">
                     {t('Stoki iliyopo rafuni:', 'Shelf stock available:')}{' '}
-                    {doseModal.variant
-                      ? getBranchQty(doseModal.product.id, doseModal.variant.id)
-                      : getBranchQty(doseModal.product.id, null)}{' '}
+                    {Math.max(
+                      0,
+                      getVariantTotalSellableQty(
+                        doseModal.product,
+                        doseModal.variant,
+                        doseModal.lineKey || undefined
+                      )
+                    )}{' '}
                     {doseModal.product.unitOfMeasure}
                   </p>
                 )}

@@ -494,6 +494,88 @@ function adjustBranchStock(
         (i.variantId ?? null) === (params.variantId ?? null))
   );
   const currentQty = existing ? existing.quantityOnHand : 0;
+
+  // Allow variant deductions to draw from pooled (variantId: null) stock in the same branch
+  // so legacy AI-catalog / CSV / Owner-edited products remain sellable without overselling.
+  if (params.delta < 0 && params.variantId !== null) {
+    const needed = Number(Math.abs(params.delta).toFixed(4));
+    const pooled = state.inventory.find(
+      (i) =>
+        i.branchId === params.branchId &&
+        i.productId === params.productId &&
+        (i.variantId ?? null) === null
+    );
+    const pooledQty = pooled ? pooled.quantityOnHand : 0;
+
+    if (currentQty < needed && pooled && pooledQty > 0) {
+      const combinedQty = Number((currentQty + pooledQty).toFixed(4));
+      if (!params.allowNegativeStock && combinedQty < needed) {
+        return {
+          ok: false,
+          error: `Insufficient stock for ${params.productName} (${params.sku}). On hand: ${Math.max(0, combinedQty)}, needed: ${needed}.`,
+        };
+      }
+
+      const fromVariant = Number(Math.min(Math.max(0, currentQty), needed).toFixed(4));
+      const fromPooled = Number((needed - fromVariant).toFixed(4));
+
+      if (fromVariant > 0 && existing) {
+        existing.quantityOnHand = Number((existing.quantityOnHand - fromVariant).toFixed(4));
+        existing.updatedAt = now;
+        state.stockMovements.unshift({
+          id: makeId('smov'),
+          businessId: params.businessId,
+          branchId: params.branchId,
+          productId: params.productId,
+          variantId: params.variantId,
+          productName: params.productName,
+          sku: params.sku,
+          type: params.type,
+          quantityDelta: -fromVariant,
+          balanceAfter: existing.quantityOnHand,
+          unitCostTzs: params.unitCostTzs,
+          referenceId: params.referenceId,
+          referenceCode: params.referenceCode,
+          reason: params.reason,
+          performedByUserId: params.user.id,
+          performedByName: params.user.name,
+          createdAt: now,
+        });
+      }
+
+      if (fromPooled > 0) {
+        pooled.quantityOnHand = Number((pooled.quantityOnHand - fromPooled).toFixed(4));
+        pooled.updatedAt = now;
+        state.stockMovements.unshift({
+          id: makeId('smov'),
+          businessId: params.businessId,
+          branchId: params.branchId,
+          productId: params.productId,
+          variantId: null,
+          productName: params.productName,
+          sku: params.sku,
+          type: params.type,
+          quantityDelta: -fromPooled,
+          balanceAfter: pooled.quantityOnHand,
+          unitCostTzs: params.unitCostTzs,
+          referenceId: params.referenceId,
+          referenceCode: params.referenceCode,
+          reason: `${params.reason} (pooled stock)`,
+          performedByUserId: params.user.id,
+          performedByName: params.user.name,
+          createdAt: now,
+        });
+      }
+
+      return {
+        ok: true,
+        balanceAfter: Number(
+          ((existing ? existing.quantityOnHand : 0) + pooled.quantityOnHand).toFixed(4)
+        ),
+      };
+    }
+  }
+
   const nextQty = Number((currentQty + params.delta).toFixed(4));
 
   if (!params.allowNegativeStock && params.delta < 0 && nextQty < 0) {
@@ -3169,10 +3251,15 @@ Return STRICTLY valid JSON conforming to the schema.`;
       const bizBranchIds = state.branches
         .filter((b) => b.businessId === businessId)
         .map((b) => b.id);
-      const branchId =
-        requestedBranchId && bizBranchIds.includes(requestedBranchId)
-          ? requestedBranchId
-          : bizBranchIds[0] || '';
+      const targetBranchIds =
+        requestedBranchId === 'ALL_BRANCHES'
+          ? bizBranchIds
+          : requestedBranchId && bizBranchIds.includes(requestedBranchId)
+          ? [requestedBranchId]
+          : bizBranchIds[0]
+          ? [bizBranchIds[0]]
+          : [];
+      const branchId = requestedBranchId === 'ALL_BRANCHES' ? 'ALL' : targetBranchIds[0] || '';
       const now = new Date().toISOString();
 
       const resultStats = withDbTransaction(() => {
@@ -3290,23 +3377,26 @@ Return STRICTLY valid JSON conforming to the schema.`;
             };
             freshState.products.push(newProd);
 
-            if (branchId && openQty > 0) {
-              adjustBranchStock(freshState, {
-                businessId,
-                branchId,
-                productId,
-                variantId: null,
-                productName: pName,
-                sku,
-                delta: openQty,
-                unitCostTzs: Math.max(0, Math.round(cost)),
-                type: 'OPENING_STOCK',
-                referenceId: productId,
-                referenceCode: sku,
-                reason: 'AI Google Search Auto-Catalog opening stock',
-                user,
-                allowNegativeStock: biz.allowNegativeStock,
-              });
+            if (targetBranchIds.length > 0 && openQty > 0) {
+              const openingVariantId = variants[0]?.id || null;
+              for (const tBranchId of targetBranchIds) {
+                adjustBranchStock(freshState, {
+                  businessId,
+                  branchId: tBranchId,
+                  productId,
+                  variantId: openingVariantId,
+                  productName: pName,
+                  sku,
+                  delta: openQty,
+                  unitCostTzs: Math.max(0, Math.round(cost)),
+                  type: 'OPENING_STOCK',
+                  referenceId: productId,
+                  referenceCode: sku,
+                  reason: 'AI Google Search Auto-Catalog opening stock',
+                  user,
+                  allowNegativeStock: biz.allowNegativeStock,
+                });
+              }
             }
             addedProducts += 1;
           }
