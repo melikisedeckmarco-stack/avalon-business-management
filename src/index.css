@@ -221,4 +221,24 @@
     color: #000000 !important;
     background: #ffffff !important;
   }
+  body.printing-branch-asset * {
+    visibility: hidden !important;
+  }
+  body.printing-branch-asset #handover-print-receipt,
+  body.printing-branch-asset #handover-print-receipt * {
+    visibility: visible !important;
+  }
+  body.printing-branch-asset #handover-print-receipt {
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    max-width: 720px !important;
+    margin: 0 auto !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    border: 1px solid #cbd5e1 !important;
+    box-shadow: none !important;
+    padding: 20px !important;
+  }
 }

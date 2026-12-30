@@ -57,6 +57,7 @@ interface InventoryControlViewProps {
     transferId: string,
     status: StockTransfer['status']
   ) => Promise<{ ok: boolean; error?: string }>;
+  onOpenBranchAssets?: () => void;
 }
 
 export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
@@ -70,6 +71,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
   onSubmitStockCount,
   onCreateTransfer,
   onTransitionTransfer,
+  onOpenBranchAssets,
 }) => {
   const { t } = useLanguage();
   const effectiveBranchId =
@@ -427,6 +429,17 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
               </option>
             ))}
           </select>
+
+          {onOpenBranchAssets && (
+            <button
+              type="button"
+              onClick={onOpenBranchAssets}
+              className="min-h-[44px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow"
+            >
+              <Package className="w-4 h-4 text-amber-300" />
+              <span>{t('Vifaa & Vitendea Kazi (Assets)', 'Branch Assets & Barcodes')}</span>
+            </button>
+          )}
 
           {canTransfer && branches.length >= 2 && (
             <button

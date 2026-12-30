@@ -1725,9 +1725,18 @@ export function registerAvalonPayRoutes(
     const condition = String(body.condition || 'NEW').trim().slice(0, 40);
     const assignedStaffName = String(body.assignedStaffName || '').trim().slice(0, 100);
     const assignedStaffPhone = String(body.assignedStaffPhone || '').trim().slice(0, 30);
-    const ownerSignature = String(body.ownerSignature || owner.name || 'Owner').trim().slice(0, 100);
-    const staffSignature = String(body.staffSignature || '').trim().slice(0, 100);
+    const sanitizeSignature = (raw: unknown, fallback = ''): string => {
+      const val = String(raw || '').trim();
+      if (!val) return fallback;
+      if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(val)) {
+        return val.slice(0, 150_000);
+      }
+      return val.slice(0, 120);
+    };
+    const ownerSignature = sanitizeSignature(body.ownerSignature, owner.name || 'Owner');
+    const staffSignature = sanitizeSignature(body.staffSignature);
     const notes = String(body.notes || '').trim().slice(0, 250);
+    const filterBranchId = String(body.filterBranchId || 'ALL').trim().slice(0, 50) || 'ALL';
 
     if (!itemName || !assignedStaffName || !staffSignature) {
       res.status(400).json({ error: 'Jaza jina la mali, jina la muhudumu, na sahihi ya makabidhiano.' });
@@ -1759,7 +1768,7 @@ export function registerAvalonPayRoutes(
     res.json({
       ok: true,
       asset,
-      assets: listBranchAssets(branchId, 150),
+      assets: listBranchAssets(filterBranchId, 150),
       audit: listAvalonPayAudit(40),
     });
   });

@@ -46,6 +46,7 @@ import { PosTerminalView } from './components/business/PosTerminalView';
 import { ProductsCatalogView } from './components/business/ProductsCatalogView';
 import { PurchasesAndSuppliersView } from './components/business/PurchasesAndSuppliersView';
 import { StaffAndShiftsView } from './components/business/StaffAndShiftsView';
+import { BranchAssetsModal } from './components/business/BranchAssetsModal';
 import avalonEagleLogo from './assets/avalon-eagle.png';
 import type {
   Business,
@@ -224,6 +225,7 @@ export default function App() {
     useState<BusinessRoute>(initialBootNav.bizRoute);
   const [selectedBusinessId, setSelectedBusinessId] = useState<string>(initialBootNav.selectedBusinessId);
   const [selectedBizBranchId, setSelectedBizBranchId] = useState<string>(initialBootNav.selectedBizBranchId);
+  const [showBranchAssetsModal, setShowBranchAssetsModal] = useState<boolean>(false);
 
   // Internal Staff Navigation History (supports in-app Back arrow + phone/browser Back button)
   type NavSnapshot = {
@@ -3228,6 +3230,7 @@ export default function App() {
                   status,
                 })
               }
+              onOpenBranchAssets={() => setShowBranchAssetsModal(true)}
             />
           )}
 
@@ -3554,6 +3557,32 @@ export default function App() {
         onOpenAdmin={(tab) => setAdminModalState({ open: true, tab })}
         onOpenQr={() => setQrModalOpen(true)}
         onOpenPlaybook={() => setPlaybookModalOpen(true)}
+      />
+      <BranchAssetsModal
+        isOpen={showBranchAssetsModal}
+        onClose={() => setShowBranchAssetsModal(false)}
+        user={user}
+        authFetch={authFetch}
+        branches={[
+          ...businessState.branches.map((b) => {
+            const biz = businessState.businesses.find((x) => x.id === b.businessId);
+            return {
+              id: b.id,
+              name: b.name,
+              code: b.code,
+              region: b.region,
+              groupLabel: biz ? biz.name : 'Store',
+            };
+          }),
+          ...serverState.branches.map((b) => ({
+            id: b.id,
+            name: b.name,
+            code: b.code,
+            region: b.region,
+            groupLabel: 'Cash Point',
+          })),
+        ]}
+        staffList={staffAccounts}
       />
       <PWAOfflineBanner isOffline={isOffline} />
     </AppShell>
