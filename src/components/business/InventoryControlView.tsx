@@ -172,6 +172,28 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
     for (const p of prods) {
       const expInfo = classifyExpiry(p.expiryDate, p.expiryAlertDays ?? 30);
       if (p.variants.length > 0) {
+        const pooledInv = state.inventory.find(
+          (i) =>
+            i.branchId === effectiveBranchId &&
+            i.productId === p.id &&
+            !i.variantId
+        );
+        if (pooledInv && pooledInv.quantityOnHand > 0) {
+          rows.push({
+            key: `${p.id}::pooled`,
+            productId: p.id,
+            variantId: null,
+            name: `${p.name} · ${t('Stoki ya Pamoja', 'Pooled Stock')}`,
+            sku: p.sku,
+            barcode: p.barcode || '',
+            uom: p.unitOfMeasure,
+            costTzs: p.purchaseCostTzs,
+            priceTzs: p.sellingPriceTzs,
+            minStock: p.minStockLevel,
+            qty: pooledInv.quantityOnHand,
+            ...expInfo,
+          });
+        }
         for (const v of p.variants) {
           const inv = state.inventory.find(
             (i) =>
@@ -218,7 +240,7 @@ export const InventoryControlView: React.FC<InventoryControlViewProps> = ({
       }
     }
     return rows;
-  }, [state.products, state.inventory, business.id, effectiveBranchId]);
+  }, [state.products, state.inventory, business.id, effectiveBranchId, t]);
 
   const filteredStockRows = useMemo(() => {
     const q = stockSearch.trim().toLowerCase();

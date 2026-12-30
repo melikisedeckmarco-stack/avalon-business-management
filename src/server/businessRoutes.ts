@@ -2079,20 +2079,24 @@ export function registerBusinessRoutes(
               message: 'Selected store branch does not belong to this product business.',
             };
           }
-          const invId = makeInventoryId(targetBranchId, prod.id, null);
-          const currentInv = state.inventory.find(
-            (i) =>
-              i.id === invId ||
-              (i.branchId === targetBranchId && i.productId === prod.id && !i.variantId)
+          const branchInvRows = state.inventory.filter(
+            (i) => i.branchId === targetBranchId && i.productId === prod.id
           );
-          const currentQty = currentInv ? currentInv.quantityOnHand : 0;
+          const currentQty = Number(
+            branchInvRows.reduce((sum, i) => sum + i.quantityOnHand, 0).toFixed(4)
+          );
           const delta = Number((targetQty - currentQty).toFixed(4));
           if (delta !== 0) {
+            const hasPooledRow = branchInvRows.some((i) => !i.variantId);
+            const targetVariantId =
+              hasPooledRow || prod.variants.length === 0
+                ? null
+                : prod.variants[0]?.id || null;
             const adjResult = adjustBranchStock(state, {
               businessId: prod.businessId,
               branchId: targetBranchId,
               productId: prod.id,
-              variantId: null,
+              variantId: targetVariantId,
               productName: prod.name,
               sku: prod.sku,
               delta,

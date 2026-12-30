@@ -599,10 +599,10 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     setPModifiers(prod.modifiers);
     const initBranchId = selectedBranchId !== 'ALL' ? selectedBranchId : branches[0]?.id || '';
     setPStockBranchId(initBranchId);
-    const curInv = state.inventory.find(
-      (i) => i.branchId === initBranchId && i.productId === prod.id && !i.variantId
-    );
-    setPCurrentStockQty(String(curInv ? curInv.quantityOnHand : 0));
+    const curTotalQty = state.inventory
+      .filter((i) => i.branchId === initBranchId && i.productId === prod.id)
+      .reduce((sum, i) => sum + i.quantityOnHand, 0);
+    setPCurrentStockQty(String(Number(curTotalQty.toFixed(4))));
     setPStockEditReason('');
     setShowProductModal(true);
   };
@@ -610,10 +610,10 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   const handleStockBranchChange = (branchId: string) => {
     setPStockBranchId(branchId);
     if (editingProduct) {
-      const curInv = state.inventory.find(
-        (i) => i.branchId === branchId && i.productId === editingProduct.id && !i.variantId
-      );
-      setPCurrentStockQty(String(curInv ? curInv.quantityOnHand : 0));
+      const curTotalQty = state.inventory
+        .filter((i) => i.branchId === branchId && i.productId === editingProduct.id)
+        .reduce((sum, i) => sum + i.quantityOnHand, 0);
+      setPCurrentStockQty(String(Number(curTotalQty.toFixed(4))));
     }
   };
 
