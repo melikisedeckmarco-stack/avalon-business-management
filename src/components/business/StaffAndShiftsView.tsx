@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import type { Business, BusinessAppState, BusinessBranch } from '../../businessTypes.ts';
 import { getDefaultPermissionsForRole } from '../../data/businessDemoData.ts';
-import type { BusinessPermissionSet, UserAccount, UserRole } from '../../types.ts';
+import type { BusinessPermissionSet, OfficialIdType, UserAccount, UserRole } from '../../types.ts';
 import {
   formatDateTime,
   formatTzs,
@@ -63,6 +63,12 @@ interface StaffAndShiftsViewProps {
   onCreateEmployee: (payload: {
     name: string;
     email: string;
+    phone?: string;
+    idType?: OfficialIdType;
+    idNumber?: string;
+    address?: string;
+    guarantorName?: string;
+    guarantorPhone?: string;
     role: UserRole;
     businessId: string;
     branchId: string;
@@ -180,6 +186,12 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
   const [showEmpModal, setShowEmpModal] = useState(false);
   const [empName, setEmpName] = useState('');
   const [empEmail, setEmpEmail] = useState('');
+  const [empPhone, setEmpPhone] = useState('');
+  const [empIdType, setEmpIdType] = useState<OfficialIdType>('NIDA');
+  const [empIdNumber, setEmpIdNumber] = useState('');
+  const [empAddress, setEmpAddress] = useState('');
+  const [empGuarantorName, setEmpGuarantorName] = useState('');
+  const [empGuarantorPhone, setEmpGuarantorPhone] = useState('');
   const [empRole, setEmpRole] = useState<UserRole>('CASHIER');
   const [empBranchId, setEmpBranchId] = useState(effectiveBranchId);
   const [empAccessCode, setEmpAccessCode] = useState('');
@@ -370,6 +382,12 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
       const res = await onCreateEmployee({
         name: empName.trim(),
         email: empEmail.trim(),
+        phone: empPhone.trim() || undefined,
+        idType: empIdType,
+        idNumber: empIdNumber.trim() || undefined,
+        address: empAddress.trim() || undefined,
+        guarantorName: empGuarantorName.trim() || undefined,
+        guarantorPhone: empGuarantorPhone.trim() || undefined,
         role: empRole,
         businessId: business.id,
         branchId: empBranchId,
@@ -387,6 +405,12 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
       setShowEmpModal(false);
       setEmpName('');
       setEmpEmail('');
+      setEmpPhone('');
+      setEmpIdType('NIDA');
+      setEmpIdNumber('');
+      setEmpAddress('');
+      setEmpGuarantorName('');
+      setEmpGuarantorPhone('');
       setEmpTitle('');
       setEmpAccessCode('');
       setFeedback({
@@ -913,9 +937,29 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                     <div className="font-display font-bold text-sm text-royal-950">
                       {emp.name}
                     </div>
-                    <div className="text-xs text-slate-600">{emp.email}</div>
+                    <div className="text-xs text-slate-600">
+                      {emp.email}
+                      {emp.phone ? ` · ${emp.phone}` : ''}
+                    </div>
                     <div className="text-[11px] text-slate-500 mt-0.5">
                       {emp.title} · {emp.branchName}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 mt-1.5 text-[10px]">
+                      {emp.idNumber ? (
+                        <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono font-semibold">
+                          {emp.idType || 'NIDA'}: {emp.idNumber}
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-semibold">
+                          {t('Hajaweka ID', 'No ID')}
+                        </span>
+                      )}
+                      {emp.guarantorName && (
+                        <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 font-medium">
+                          {t('Mdhamini:', 'Guarantor:')} {emp.guarantorName}
+                          {emp.guarantorPhone ? ` (${emp.guarantorPhone})` : ''}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-blue-100 text-royal-900">
@@ -1332,6 +1376,52 @@ export const StaffAndShiftsView: React.FC<StaffAndShiftsViewProps> = ({
                 value={empTitle}
                 onChange={(e) => setEmpTitle(e.target.value)}
                 className="h-11 px-3 rounded-xl border border-slate-200 text-xs"
+              />
+              <input
+                type="tel"
+                placeholder={t('Simu ya Mfanyakazi (+255...)', 'Staff Phone (+255...)')}
+                value={empPhone}
+                onChange={(e) => setEmpPhone(e.target.value)}
+                className="h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono"
+              />
+              <select
+                value={empIdType}
+                onChange={(e) => setEmpIdType(e.target.value as OfficialIdType)}
+                className="h-11 px-3 rounded-xl border border-slate-200 text-xs bg-white font-semibold"
+              >
+                <option value="NIDA">NIDA (Kitambulisho cha Taifa)</option>
+                <option value="VOTER_ID">{t('Kitambulisho cha Mpiga Kura', 'Voter ID')}</option>
+                <option value="DRIVING_LICENSE">{t('Leseni ya Udereva', 'Driving License')}</option>
+                <option value="PASSPORT">{t('Pasipoti', 'Passport')}</option>
+                <option value="ZANZIBAR_ID">{t('Kitambulisho cha Mzanzibari', 'Zanzibar ID')}</option>
+              </select>
+              <input
+                type="text"
+                placeholder={t('Namba ya Kitambulisho (NIDA/Kura/Leseni)', 'ID Number')}
+                value={empIdNumber}
+                onChange={(e) => setEmpIdNumber(e.target.value)}
+                className="h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono"
+              />
+              <input
+                type="text"
+                placeholder={t('Makazi / Anwani Halisi', 'Physical Address')}
+                value={empAddress}
+                onChange={(e) => setEmpAddress(e.target.value)}
+                className="h-11 px-3 rounded-xl border border-slate-200 text-xs"
+              />
+              <input
+                type="text"
+                placeholder={t('Jina la Mdhamini', 'Guarantor Name')}
+                value={empGuarantorName}
+                onChange={(e) => setEmpGuarantorName(e.target.value)}
+                className="h-11 px-3 rounded-xl border border-slate-200 text-xs"
+              />
+              <input
+                type="tel"
+                placeholder={t('Simu ya Mdhamini', 'Guarantor Phone')}
+                value={empGuarantorPhone}
+                onChange={(e) => setEmpGuarantorPhone(e.target.value)}
+                className="h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono sm:col-span-2"
               />
             </div>
 

@@ -12,12 +12,14 @@ import {
   Database,
   Download,
   ExternalLink,
+  FileBadge2,
   Fingerprint,
   KeyRound,
   Laptop,
   LockKeyhole,
   MapPin,
   Navigation,
+  Package,
   Phone,
   Plus,
   Radio,
@@ -39,7 +41,7 @@ import type {
   LaunchActionTarget,
   LaunchReadinessReport,
 } from '../launchReadinessTypes.ts';
-import type { Branch, UserAccount, UserRole } from '../types.ts';
+import type { Branch, OfficialIdType, UserAccount, UserRole } from '../types.ts';
 import type {
   AdminPresenceSnapshot,
   DeviceLocationInfo,
@@ -62,8 +64,16 @@ import {
   registerFingerprintPasskey,
   type RegisteredBiometricCredential,
 } from '../utils/webauthnClient.ts';
+import {
+  buildDossierFromStaff,
+  downloadStaffKycDossierPdf,
+} from '../utils/staffDossierMedia.ts';
 
-async function fileToCompressedAvatarDataUrl(file: File): Promise<string> {
+async function fileToCompressedAvatarDataUrl(
+  file: File,
+  maxDim = 256,
+  maxBytes = 180_000
+): Promise<string> {
   if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type)) {
     throw new Error('Tafadhali chagua picha ya JPG, PNG au WebP.');
   }
@@ -76,7 +86,6 @@ async function fileToCompressedAvatarDataUrl(file: File): Promise<string> {
       el.src = objectUrl;
     });
 
-    const maxDim = 256;
     const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
     const width = Math.max(1, Math.round((img.width || maxDim) * scale));
     const height = Math.max(1, Math.round((img.height || maxDim) * scale));
@@ -86,16 +95,18 @@ async function fileToCompressedAvatarDataUrl(file: File): Promise<string> {
     canvas.height = height;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Browser haiwezi kuchakata picha.');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
     ctx.drawImage(img, 0, 0, width, height);
 
-    if (file.type === 'image/png') {
+    if (file.type === 'image/png' && maxDim <= 320) {
       const pngUrl = canvas.toDataURL('image/png');
-      if (pngUrl.length <= 180_000) return pngUrl;
+      if (pngUrl.length <= maxBytes) return pngUrl;
     }
 
-    for (const q of [0.82, 0.68, 0.55, 0.42]) {
+    for (const q of [0.84, 0.72, 0.6, 0.48, 0.36]) {
       const jpegUrl = canvas.toDataURL('image/jpeg', q);
-      if (jpegUrl.length <= 180_000) return jpegUrl;
+      if (jpegUrl.length <= maxBytes) return jpegUrl;
     }
     throw new Error('Picha ni kubwa sana hata baada ya kupunguzwa ukubwa. Chagua picha ndogo zaidi.');
   } finally {
@@ -229,6 +240,7 @@ interface AccountAndAdminModalProps {
   pushStatus?: PushAlarmStatus;
   onEnableBackgroundAlarms?: () => Promise<{ ok: boolean; status: PushAlarmStatus }>;
   onOpenGpsCenter?: () => void;
+  onOpenBranchAssets?: () => void;
   onLaunchAction?: (target: LaunchActionTarget) => void;
 }
 
@@ -264,6 +276,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   pushStatus = 'UNSUPPORTED',
   onEnableBackgroundAlarms,
   onOpenGpsCenter,
+  onOpenBranchAssets,
   onLaunchAction,
 }) => {
   const { t, lang } = useLanguage();
@@ -273,12 +286,25 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  // Self Profile (Photo + Phone for WhatsApp/SMS Digests)
+  // Self Profile (Photo + KYC IDs + Phone for WhatsApp/SMS Digests)
   const [profileName, setProfileName] = useState(user.name);
   const [profilePhone, setProfilePhone] = useState(user.phone || '');
   const [profileAvatarUrl, setProfileAvatarUrl] = useState(user.avatarUrl || '');
+  const [profileDob, setProfileDob] = useState(user.dob || '');
+  const [profileIdType, setProfileIdType] = useState<OfficialIdType>(user.idType || 'NIDA');
+  const [profileIdNumber, setProfileIdNumber] = useState(user.idNumber || '');
+  const [profileIdPhotoUrl, setProfileIdPhotoUrl] = useState(user.idPhotoUrl || '');
+  const [profileCertificatePhotoUrl, setProfileCertificatePhotoUrl] = useState(user.certificatePhotoUrl || '');
+  const [profileRegion, setProfileRegion] = useState(user.region || '');
+  const [profileAddress, setProfileAddress] = useState(user.address || '');
+  const [profileGuarantorName, setProfileGuarantorName] = useState(user.guarantorName || '');
+  const [profileGuarantorPhone, setProfileGuarantorPhone] = useState(user.guarantorPhone || '');
+  const [profileGuarantorRelation, setProfileGuarantorRelation] = useState(user.guarantorRelation || '');
+  const [profileGuarantorAddress, setProfileGuarantorAddress] = useState(user.guarantorAddress || '');
   const [savingProfile, setSavingProfile] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [exportingDossierId, setExportingDossierId] = useState<string | null>(null);
+  const [zoomedKycImage, setZoomedKycImage] = useState<{ title: string; url: string } | null>(null);
 
   // My devices & security
   const [mySessions, setMySessions] = useState<AuthSessionRecord[]>([]);
@@ -330,6 +356,18 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   const [stBizBranchId, setStBizBranchId] = useState('');
   const [stTerminalIds, setStTerminalIds] = useState<string[]>([]);
   const [stAccessCode, setStAccessCode] = useState('');
+  const [stDob, setStDob] = useState('');
+  const [stIdType, setStIdType] = useState<OfficialIdType>('NIDA');
+  const [stIdNumber, setStIdNumber] = useState('');
+  const [stIdPhotoUrl, setStIdPhotoUrl] = useState('');
+  const [stCertificatePhotoUrl, setStCertificatePhotoUrl] = useState('');
+  const [stRegion, setStRegion] = useState('');
+  const [stAddress, setStAddress] = useState('');
+  const [stGuarantorName, setStGuarantorName] = useState('');
+  const [stGuarantorPhone, setStGuarantorPhone] = useState('');
+  const [stGuarantorRelation, setStGuarantorRelation] = useState('');
+  const [stGuarantorAddress, setStGuarantorAddress] = useState('');
+  const [stGuarantorIdNumber, setStGuarantorIdNumber] = useState('');
   const [resetTarget, setResetTarget] = useState<StaffRecord | null>(null);
   const [resetCodeValue, setResetCodeValue] = useState('');
   const [confirmDeleteStaffId, setConfirmDeleteStaffId] = useState<string | null>(null);
@@ -359,6 +397,17 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
       setProfileName(user.name);
       setProfilePhone(user.phone || '');
       setProfileAvatarUrl(user.avatarUrl || '');
+      setProfileDob(user.dob || '');
+      setProfileIdType(user.idType || 'NIDA');
+      setProfileIdNumber(user.idNumber || '');
+      setProfileIdPhotoUrl(user.idPhotoUrl || '');
+      setProfileCertificatePhotoUrl(user.certificatePhotoUrl || '');
+      setProfileRegion(user.region || '');
+      setProfileAddress(user.address || '');
+      setProfileGuarantorName(user.guarantorName || '');
+      setProfileGuarantorPhone(user.guarantorPhone || '');
+      setProfileGuarantorRelation(user.guarantorRelation || '');
+      setProfileGuarantorAddress(user.guarantorAddress || '');
       if (initialStaffAccounts && initialStaffAccounts.length > 0 && staffList.length === 0) {
         setStaffList(initialStaffAccounts);
       }
@@ -781,6 +830,36 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     }
   };
 
+  const handleSelfKycDocUpload = async (
+    target: 'ID' | 'CERT',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingPhoto(true);
+    setFeedback(null);
+    try {
+      const dataUrl = await fileToCompressedAvatarDataUrl(file, 880, 320_000);
+      if (target === 'ID') setProfileIdPhotoUrl(dataUrl);
+      else setProfileCertificatePhotoUrl(dataUrl);
+      setFeedback({
+        type: 'ok',
+        text: t(
+          'Nyaraka imepakiwa. Bonyeza "Hifadhi Wasifu" kuhifadhi.',
+          'Document uploaded. Click "Save Profile" to save.'
+        ),
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : t('Imeshindwa kupakia nyaraka.', 'Failed to upload document.'),
+      });
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
   const handleStaffAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -788,7 +867,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     setUploadingPhoto(true);
     setFeedback(null);
     try {
-      const dataUrl = await fileToCompressedAvatarDataUrl(file);
+      const dataUrl = await fileToCompressedAvatarDataUrl(file, 360, 220_000);
       setStAvatarUrl(dataUrl);
     } catch (err) {
       setFeedback({
@@ -797,6 +876,29 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
           err instanceof Error
             ? err.message
             : t('Imeshindwa kupakia picha ya mfanyakazi.', 'Failed to upload staff photo.'),
+      });
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handleStaffKycDocUpload = async (
+    target: 'ID' | 'CERT',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingPhoto(true);
+    setFeedback(null);
+    try {
+      const dataUrl = await fileToCompressedAvatarDataUrl(file, 880, 320_000);
+      if (target === 'ID') setStIdPhotoUrl(dataUrl);
+      else setStCertificatePhotoUrl(dataUrl);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : t('Imeshindwa kupakia picha ya nyaraka.', 'Failed to upload document photo.'),
       });
     } finally {
       setUploadingPhoto(false);
@@ -814,6 +916,17 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
           name: profileName.trim() || user.name,
           phone: profilePhone.trim(),
           avatarUrl: profileAvatarUrl.trim(),
+          dob: profileDob.trim(),
+          idType: profileIdType,
+          idNumber: profileIdNumber.trim(),
+          idPhotoUrl: profileIdPhotoUrl.trim(),
+          certificatePhotoUrl: profileCertificatePhotoUrl.trim(),
+          region: profileRegion.trim(),
+          address: profileAddress.trim(),
+          guarantorName: profileGuarantorName.trim(),
+          guarantorPhone: profileGuarantorPhone.trim(),
+          guarantorRelation: profileGuarantorRelation.trim(),
+          guarantorAddress: profileGuarantorAddress.trim(),
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -831,8 +944,8 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
       setFeedback({
         type: 'ok',
         text: t(
-          'Wasifu wako, picha na namba ya simu (WhatsApp/SMS) zimehifadhiwa.',
-          'Your profile, photo, and phone number (WhatsApp/SMS) have been saved.'
+          'Wasifu wako, picha, kitambulisho, vyeti na taarifa za mdhamini zimehifadhiwa.',
+          'Your profile, photos, ID, certificates, and guarantor details have been saved.'
         ),
       });
       void onRefreshStates();
@@ -1033,6 +1146,18 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
     setStBizBranchId(firstBizStore?.id || '');
     setStTerminalIds([]);
     setStAccessCode('');
+    setStDob('');
+    setStIdType('NIDA');
+    setStIdNumber('');
+    setStIdPhotoUrl('');
+    setStCertificatePhotoUrl('');
+    setStRegion('');
+    setStAddress('');
+    setStGuarantorName('');
+    setStGuarantorPhone('');
+    setStGuarantorRelation('');
+    setStGuarantorAddress('');
+    setStGuarantorIdNumber('');
     setShowStaffForm(true);
   };
 
@@ -1068,6 +1193,18 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
 
     setStTerminalIds(emp.assignedTerminalIds || []);
     setStAccessCode('');
+    setStDob(emp.dob || '');
+    setStIdType(emp.idType || 'NIDA');
+    setStIdNumber(emp.idNumber || '');
+    setStIdPhotoUrl(emp.idPhotoUrl || '');
+    setStCertificatePhotoUrl(emp.certificatePhotoUrl || '');
+    setStRegion(emp.region || '');
+    setStAddress(emp.address || '');
+    setStGuarantorName(emp.guarantorName || '');
+    setStGuarantorPhone(emp.guarantorPhone || '');
+    setStGuarantorRelation(emp.guarantorRelation || '');
+    setStGuarantorAddress(emp.guarantorAddress || '');
+    setStGuarantorIdNumber(emp.guarantorIdNumber || '');
     setShowStaffForm(true);
   };
 
@@ -1091,6 +1228,18 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
         phone: stPhone.trim() || undefined,
         avatarUrl: stAvatarUrl.trim(),
         title: stTitle.trim() || undefined,
+        dob: stDob.trim(),
+        idType: stIdType,
+        idNumber: stIdNumber.trim(),
+        idPhotoUrl: stIdPhotoUrl.trim(),
+        certificatePhotoUrl: stCertificatePhotoUrl.trim(),
+        region: stRegion.trim(),
+        address: stAddress.trim(),
+        guarantorName: stGuarantorName.trim(),
+        guarantorPhone: stGuarantorPhone.trim(),
+        guarantorRelation: stGuarantorRelation.trim(),
+        guarantorAddress: stGuarantorAddress.trim(),
+        guarantorIdNumber: stGuarantorIdNumber.trim(),
         role: stRole,
         moduleAccess: stModule,
         businessId: resolvedBusinessId,
@@ -1669,6 +1818,199 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                         />
                       </div>
                     </div>
+                  </div>
+                </div>
+
+                <div className="border-t border-blue-200/80 pt-3 space-y-2.5">
+                  <div className="font-bold text-royal-950 flex items-center gap-1.5">
+                    <FileBadge2 className="w-3.5 h-3.5 text-royal-800" />
+                    <span>{t('Kitambulisho, Vyeti, Makazi & Mdhamini (KYC)', 'Official ID, Certificates, Address & Guarantor (KYC)')}</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        {t('Aina ya Kitambulisho', 'ID Type')}
+                      </label>
+                      <select
+                        value={profileIdType}
+                        onChange={(e) => setProfileIdType(e.target.value as OfficialIdType)}
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white font-semibold"
+                      >
+                        <option value="NIDA">NIDA (Kitambulisho cha Taifa)</option>
+                        <option value="VOTER_ID">{t('Kitambulisho cha Mpiga Kura', 'Voter ID')}</option>
+                        <option value="DRIVING_LICENSE">{t('Leseni ya Udereva', 'Driving License')}</option>
+                        <option value="PASSPORT">{t('Pasipoti (Passport)', 'Passport')}</option>
+                        <option value="ZANZIBAR_ID">{t('Kitambulisho cha Mzanzibari', 'Zanzibar ID')}</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        {t('Namba ya Kitambulisho', 'ID Number')}
+                      </label>
+                      <input
+                        type="text"
+                        value={profileIdNumber}
+                        onChange={(e) => setProfileIdNumber(e.target.value)}
+                        placeholder="1995XXXX-XXXXX-..."
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        {t('Tarehe ya Kuzaliwa', 'Date of Birth')}
+                      </label>
+                      <input
+                        type="date"
+                        value={profileDob}
+                        onChange={(e) => setProfileDob(e.target.value)}
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        {t('Mkoa / Wilaya', 'Region / District')}
+                      </label>
+                      <input
+                        type="text"
+                        value={profileRegion}
+                        onChange={(e) => setProfileRegion(e.target.value)}
+                        placeholder={t('Mf. Kagera / Bukoba', 'e.g. Geita / Nyankumbu')}
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        {t('Anwani / Mtaa Unaoishi', 'Residential Street / Ward Address')}
+                      </label>
+                      <input
+                        type="text"
+                        value={profileAddress}
+                        onChange={(e) => setProfileAddress(e.target.value)}
+                        placeholder={t('Kata, Mtaa, Nyumba Na.', 'Ward, Street, House No.')}
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                    <div className="rounded-xl border border-slate-200 bg-white p-2.5 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {profileIdPhotoUrl ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setZoomedKycImage({
+                                title: t('Picha ya Kitambulisho Chako', 'Your Official ID Photo'),
+                                url: profileIdPhotoUrl,
+                              })
+                            }
+                            className="cursor-pointer shrink-0"
+                          >
+                            <img
+                              src={profileIdPhotoUrl}
+                              alt="ID"
+                              className="w-12 h-9 rounded-lg object-cover border border-slate-300"
+                            />
+                          </button>
+                        ) : (
+                          <div className="w-12 h-9 rounded-lg bg-slate-100 flex items-center justify-center text-slate-400 shrink-0">
+                            <FileBadge2 className="w-4 h-4" />
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-800 truncate">
+                            {t('Picha ya Kitambulisho', 'ID Card Photo')}
+                          </div>
+                          <div className="text-[10px] text-slate-500 truncate">
+                            {profileIdPhotoUrl ? t('Imepakiwa (bonyeza kukuza)', 'Uploaded (tap to zoom)') : t('Bado haijapakiwa', 'Not uploaded yet')}
+                          </div>
+                        </div>
+                      </div>
+                      <label className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-royal-950 cursor-pointer shrink-0">
+                        {t('Pakia ID', 'Upload ID')}
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={(e) => void handleSelfKycDocUpload('ID', e)}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="rounded-xl border border-slate-200 bg-white p-2.5 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {profileCertificatePhotoUrl ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setZoomedKycImage({
+                                title: t('Picha ya Cheti Chako', 'Your Certificate Photo'),
+                                url: profileCertificatePhotoUrl,
+                              })
+                            }
+                            className="cursor-pointer shrink-0"
+                          >
+                            <img
+                              src={profileCertificatePhotoUrl}
+                              alt="Certificate"
+                              className="w-12 h-9 rounded-lg object-cover border border-slate-300"
+                            />
+                          </button>
+                        ) : (
+                          <div className="w-12 h-9 rounded-lg bg-slate-100 flex items-center justify-center text-slate-400 shrink-0">
+                            <Upload className="w-4 h-4" />
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-800 truncate">
+                            {t('Picha ya Cheti (DLDM / Elimu)', 'Certificate Photo (Optional)')}
+                          </div>
+                          <div className="text-[10px] text-slate-500 truncate">
+                            {profileCertificatePhotoUrl ? t('Imepakiwa (bonyeza kukuza)', 'Uploaded (tap to zoom)') : t('Hiari · pakia kama ipo', 'Optional')}
+                          </div>
+                        </div>
+                      </div>
+                      <label className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-royal-950 cursor-pointer shrink-0">
+                        {t('Pakia Cheti', 'Upload Cert')}
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={(e) => void handleSelfKycDocUpload('CERT', e)}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1">
+                    <input
+                      type="text"
+                      value={profileGuarantorName}
+                      onChange={(e) => setProfileGuarantorName(e.target.value)}
+                      placeholder={t('Jina la Mdhamini', 'Guarantor Name')}
+                      className="h-9 px-3 rounded-xl border border-slate-200 bg-white"
+                    />
+                    <input
+                      type="tel"
+                      value={profileGuarantorPhone}
+                      onChange={(e) => setProfileGuarantorPhone(e.target.value)}
+                      placeholder={t('Simu ya Mdhamini', 'Guarantor Phone')}
+                      className="h-9 px-3 rounded-xl border border-slate-200 bg-white font-mono"
+                    />
+                    <input
+                      type="text"
+                      value={profileGuarantorRelation}
+                      onChange={(e) => setProfileGuarantorRelation(e.target.value)}
+                      placeholder={t('Uhusiano (Mzazi/Mlezi)', 'Relation')}
+                      className="h-9 px-3 rounded-xl border border-slate-200 bg-white"
+                    />
+                    <input
+                      type="text"
+                      value={profileGuarantorAddress}
+                      onChange={(e) => setProfileGuarantorAddress(e.target.value)}
+                      placeholder={t('Makazi ya Mdhamini', 'Guarantor Address')}
+                      className="h-9 px-3 rounded-xl border border-slate-200 bg-white"
+                    />
                   </div>
                 </div>
 
@@ -2291,6 +2633,19 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                   </div>
                 )}
                 <div className="flex flex-wrap items-center gap-2">
+                  {onOpenBranchAssets && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenBranchAssets();
+                      }}
+                      className="min-h-[40px] px-3.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-royal-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Package className="w-4 h-4 text-amber-700" />
+                      <span>{t('Vifaa & Makabidhiano', 'Equipment & Handover')}</span>
+                    </button>
+                  )}
                   {staffList.some((emp) => emp.isDemoAccount) && (
                     confirmPurgeDemo ? (
                       <div className="flex items-center gap-1.5">
@@ -2535,6 +2890,166 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                         />
                       </div>
                     )}
+                  </div>
+
+                  {/* Staff KYC: ID, Certificates, Address & Guarantor */}
+                  <div className="border-t border-slate-200 pt-3 space-y-2.5">
+                    <div className="font-bold text-royal-950 flex items-center gap-1.5">
+                      <FileBadge2 className="w-3.5 h-3.5 text-amber-700" />
+                      <span>
+                        {t(
+                          'Taarifa za Utambulisho (KYC), Vyeti & Mdhamini (Kwa Uwajibikaji)',
+                          'Identification (KYC), Certificates & Guarantor Details'
+                        )}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <select
+                        value={stIdType}
+                        onChange={(e) => setStIdType(e.target.value as OfficialIdType)}
+                        className="h-10 px-3 rounded-xl border border-slate-200 bg-white font-semibold"
+                      >
+                        <option value="NIDA">NIDA (Kitambulisho cha Taifa)</option>
+                        <option value="VOTER_ID">{t('Kitambulisho cha Mpiga Kura', 'Voter ID')}</option>
+                        <option value="DRIVING_LICENSE">{t('Leseni ya Udereva', 'Driving License')}</option>
+                        <option value="PASSPORT">{t('Pasipoti (Passport)', 'Passport')}</option>
+                        <option value="ZANZIBAR_ID">{t('Kitambulisho cha Mzanzibari', 'Zanzibar ID')}</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={stIdNumber}
+                        onChange={(e) => setStIdNumber(e.target.value)}
+                        placeholder={t('Namba ya Kitambulisho (NIDA/Kura/Leseni)', 'ID Number')}
+                        className="h-10 px-3 rounded-xl border border-slate-200 bg-white font-mono"
+                      />
+                      <input
+                        type="date"
+                        value={stDob}
+                        onChange={(e) => setStDob(e.target.value)}
+                        title={t('Tarehe ya Kuzaliwa', 'Date of Birth')}
+                        className="h-10 px-3 rounded-xl border border-slate-200 bg-white"
+                      />
+                      <input
+                        type="text"
+                        value={stRegion}
+                        onChange={(e) => setStRegion(e.target.value)}
+                        placeholder={t('Mkoa / Wilaya', 'Region / District')}
+                        className="h-10 px-3 rounded-xl border border-slate-200 bg-white"
+                      />
+                      <input
+                        type="text"
+                        value={stAddress}
+                        onChange={(e) => setStAddress(e.target.value)}
+                        placeholder={t('Anwani Halisi / Mtaa wa Makazi', 'Physical / Street Address')}
+                        className="sm:col-span-2 h-10 px-3 rounded-xl border border-slate-200 bg-white"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="rounded-xl border border-slate-200 bg-white p-2.5 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {stIdPhotoUrl ? (
+                            <img
+                              src={stIdPhotoUrl}
+                              alt="ID"
+                              className="w-12 h-9 rounded-lg object-cover border border-slate-300 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-12 h-9 rounded-lg bg-slate-100 flex items-center justify-center text-slate-400 shrink-0">
+                              <FileBadge2 className="w-4 h-4" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-800 truncate">
+                              {t('Picha ya Kitambulisho', 'ID Card Photo')}
+                            </div>
+                            <div className="text-[10px] text-slate-500">
+                              {stIdPhotoUrl ? t('Imepakiwa tayari', 'Uploaded') : t('Pakia JPG/PNG', 'Upload JPG/PNG')}
+                            </div>
+                          </div>
+                        </div>
+                        <label className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-royal-950 cursor-pointer shrink-0">
+                          {t('Pakia ID', 'Upload ID')}
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp"
+                            onChange={(e) => void handleStaffKycDocUpload('ID', e)}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200 bg-white p-2.5 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {stCertificatePhotoUrl ? (
+                            <img
+                              src={stCertificatePhotoUrl}
+                              alt="Certificate"
+                              className="w-12 h-9 rounded-lg object-cover border border-slate-300 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-12 h-9 rounded-lg bg-slate-100 flex items-center justify-center text-slate-400 shrink-0">
+                              <Upload className="w-4 h-4" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-800 truncate">
+                              {t('Picha ya Cheti (DLDM / Elimu)', 'Certificate Photo')}
+                            </div>
+                            <div className="text-[10px] text-slate-500">
+                              {stCertificatePhotoUrl ? t('Imepakiwa tayari', 'Uploaded') : t('Hiari · JPG/PNG', 'Optional')}
+                            </div>
+                          </div>
+                        </div>
+                        <label className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-royal-950 cursor-pointer shrink-0">
+                          {t('Pakia Cheti', 'Upload Cert')}
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp"
+                            onChange={(e) => void handleStaffKycDocUpload('CERT', e)}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        type="text"
+                        value={stGuarantorName}
+                        onChange={(e) => setStGuarantorName(e.target.value)}
+                        placeholder={t('Jina la Mdhamini', 'Guarantor Name')}
+                        className="h-9 px-3 rounded-xl border border-slate-200 bg-white"
+                      />
+                      <input
+                        type="tel"
+                        value={stGuarantorPhone}
+                        onChange={(e) => setStGuarantorPhone(e.target.value)}
+                        placeholder={t('Simu ya Mdhamini', 'Guarantor Phone')}
+                        className="h-9 px-3 rounded-xl border border-slate-200 bg-white font-mono"
+                      />
+                      <input
+                        type="text"
+                        value={stGuarantorRelation}
+                        onChange={(e) => setStGuarantorRelation(e.target.value)}
+                        placeholder={t('Uhusiano (Mzazi/Mlezi)', 'Guarantor Relation')}
+                        className="h-9 px-3 rounded-xl border border-slate-200 bg-white"
+                      />
+                      <input
+                        type="text"
+                        value={stGuarantorAddress}
+                        onChange={(e) => setStGuarantorAddress(e.target.value)}
+                        placeholder={t('Makazi ya Mdhamini', 'Guarantor Address')}
+                        className="sm:col-span-2 h-9 px-3 rounded-xl border border-slate-200 bg-white"
+                      />
+                      <input
+                        type="text"
+                        value={stGuarantorIdNumber}
+                        onChange={(e) => setStGuarantorIdNumber(e.target.value)}
+                        placeholder={t('NIDA/ID ya Mdhamini (hiari)', 'Guarantor ID (optional)')}
+                        className="h-9 px-3 rounded-xl border border-slate-200 bg-white font-mono"
+                      />
+                    </div>
                   </div>
 
                   {branchTerminals.length > 0 && (
@@ -2797,6 +3312,69 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                               <span className="text-slate-500">{p.latestDeviceLabel}</span>
                             )}
                           </div>
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10px]">
+                            {emp.idNumber ? (
+                              <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono font-semibold">
+                                {emp.idType || 'NIDA'}: {emp.idNumber}
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-semibold">
+                                {t('Hajaweka Kitambulisho', 'No ID on file')}
+                              </span>
+                            )}
+                            {emp.guarantorName ? (
+                              <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 font-medium">
+                                {t('Mdhamini:', 'Guarantor:')} {emp.guarantorName}
+                                {emp.guarantorPhone ? ` (${emp.guarantorPhone})` : ''}
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-semibold">
+                                {t('Hana Mdhamini', 'No Guarantor')}
+                              </span>
+                            )}
+                            {emp.avatarUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setZoomedKycImage({
+                                    title: `${emp.name} — ${t('Picha / Passport Size', 'Passport Photo')}`,
+                                    url: emp.avatarUrl!,
+                                  })
+                                }
+                                className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-800 font-semibold hover:bg-blue-100 cursor-pointer"
+                              >
+                                {t('Picha Uso', 'Face Photo')}
+                              </button>
+                            )}
+                            {emp.idPhotoUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setZoomedKycImage({
+                                    title: `${emp.name} — ${emp.idType || 'ID'} (${emp.idNumber || ''})`,
+                                    url: emp.idPhotoUrl!,
+                                  })
+                                }
+                                className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-800 font-semibold hover:bg-blue-100 cursor-pointer"
+                              >
+                                {t('Picha ID', 'ID Photo')}
+                              </button>
+                            )}
+                            {emp.certificatePhotoUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setZoomedKycImage({
+                                    title: `${emp.name} — ${t('Cheti', 'Certificate')}`,
+                                    url: emp.certificatePhotoUrl!,
+                                  })
+                                }
+                                className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold hover:bg-emerald-100 cursor-pointer"
+                              >
+                                {t('Cheti', 'Cert')}
+                              </button>
+                            )}
+                          </div>
                           {activeAlarm ? (
                             <div className="inline-flex flex-wrap items-center gap-2 text-[11px] font-bold text-red-700 bg-red-50 border border-red-200 rounded-lg px-2 py-1 mt-1">
                               <BellRing className="w-3 h-3 animate-pulse" />
@@ -2841,6 +3419,38 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                             <span>{t('Pigisha Alarm', 'Ring Alarm')}</span>
                           </button>
                         )}
+                        <button
+                          type="button"
+                          disabled={exportingDossierId === emp.id}
+                          onClick={async () => {
+                            setExportingDossierId(emp.id);
+                            try {
+                              await downloadStaffKycDossierPdf(buildDossierFromStaff(emp));
+                              setFeedback({
+                                type: 'ok',
+                                text: t(
+                                  `Faili kamili la KYC la ${emp.name} limepakuliwa (PDF).`,
+                                  `${emp.name}'s full KYC dossier PDF downloaded.`
+                                ),
+                              });
+                            } catch (err) {
+                              setFeedback({
+                                type: 'err',
+                                text:
+                                  err instanceof Error
+                                    ? err.message
+                                    : t('Imeshindwa kutengeneza Faili la KYC.', 'Failed to export KYC dossier.'),
+                              });
+                            } finally {
+                              setExportingDossierId(null);
+                            }
+                          }}
+                          className="min-h-[34px] px-2.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 font-semibold text-blue-900 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                          title={t('Pakua Faili Kamili la KYC (Picha, ID, Cheti & Mdhamini)', 'Download Full KYC Dossier PDF')}
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>{exportingDossierId === emp.id ? '...' : t('Faili (PDF)', 'KYC PDF')}</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => openEditStaff(emp)}
@@ -3573,6 +4183,38 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
           canRevealHiddenKey={isOwner}
           authFetch={authFetch}
         />
+      )}
+      {zoomedKycImage && (
+        <div
+          className="fixed inset-0 z-[70] bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setZoomedKycImage(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 max-w-2xl w-full overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-[#071942] text-white flex items-center justify-between gap-2">
+              <span className="font-semibold text-xs sm:text-sm truncate">
+                {zoomedKycImage.title}
+              </span>
+              <button
+                type="button"
+                onClick={() => setZoomedKycImage(null)}
+                className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+                aria-label={t('Funga', 'Close')}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 bg-slate-50 flex items-center justify-center max-h-[75vh] overflow-auto">
+              <img
+                src={zoomedKycImage.url}
+                alt={zoomedKycImage.title}
+                className="max-w-full max-h-[68vh] rounded-xl object-contain border border-slate-200"
+              />
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

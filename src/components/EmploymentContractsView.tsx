@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Briefcase,
+  Building2,
   Calendar,
   Check,
   CheckCircle2,
+  Clock,
   Download,
   Edit3,
   Eraser,
@@ -25,14 +27,19 @@ import {
   Save,
   Scale,
   Search,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
   UserCheck,
+  UserPlus,
   UserX,
   Wallet,
   X,
 } from 'lucide-react';
-import type { Business } from '../businessTypes.ts';
+import type { Business, BusinessBranch } from '../businessTypes.ts';
 import type {
+  CompliancePermitCategory,
+  CompliancePermitRecord,
   ContractClauseItem,
   ContractLossIncident,
   ContractLossStatus,
@@ -46,7 +53,7 @@ import type {
   OwnerContractsStateResponse,
 } from '../contractTypes.ts';
 import { useLanguage } from '../i18n.tsx';
-import type { Branch, UserAccount } from '../types.ts';
+import type { Branch, UserAccount, UserRole } from '../types.ts';
 import {
   generateEmploymentContractMedia,
   renderContractPages,
@@ -67,6 +74,11 @@ import type {
   DirectMessageResult,
 } from '../utils/messagingClient.ts';
 import { triggerDownloadBlob } from '../utils/receiptMedia.ts';
+import {
+  buildDossierFromStaff,
+  downloadStaffKycDossierPdf,
+} from '../utils/staffDossierMedia.ts';
+import { loadUiSubState, saveUiSubState } from '../utils/storage.ts';
 import { AvalonOfficialSeal } from './AvalonOfficialSeal.tsx';
 import { SuccessNoticeBanner } from './SuccessNoticeBanner.tsx';
 
@@ -75,8 +87,10 @@ interface EmploymentContractsViewProps {
   authFetch: (url: string, options?: RequestInit) => Promise<Response>;
   isOffline: boolean;
   businesses: Business[];
+  businessBranches?: BusinessBranch[];
   moneyBranches: Branch[];
   staffAccounts: UserAccount[];
+  onStaffProvisioned?: () => void;
   onSendDirectMessage?: (payload: DirectMessagePayload) => Promise<DirectMessageResult>;
 }
 
@@ -268,24 +282,74 @@ const ID_TYPE_LABELS: Record<string, string> = {
   ZANZIBAR_ID: 'Zanzibar ID',
 };
 
+const PERMIT_CATEGORIES: Array<{
+  id: CompliancePermitCategory;
+  sw: string;
+  en: string;
+  defaultIssuer: string;
+}> = [
+  { id: 'BUSINESS_LICENSE', sw: 'Leseni ya Biashara', en: 'Business License', defaultIssuer: 'Halmashauri / Manispaa' },
+  { id: 'TMDA_ADDO_DLDM', sw: 'Kibali cha TMDA / ADDO (DLDM)', en: 'TMDA / ADDO License (DLDM)', defaultIssuer: 'TMDA / Pharmacy Council' },
+  { id: 'STAFF_CERTIFICATE', sw: 'Cheti cha Mhudumu / Mfamasia', en: 'Staff Professional License', defaultIssuer: 'Pharmacy Council / Chuo' },
+  { id: 'RENT_LEASE', sw: 'Mkataba wa Kodi ya Pango (Fremu)', en: 'Shop / Office Rent Lease', defaultIssuer: 'Mwenye Nyumba' },
+  { id: 'TRA_EFD', sw: 'TRA / EFD / Kodi ya Mapato', en: 'TRA / EFD Tax Compliance', defaultIssuer: 'TRA' },
+  { id: 'BOT_AGENCY', sw: 'Leseni ya Uwakala / BoT / Benki', en: 'Agency / Financial Permit', defaultIssuer: 'BoT / Bank Partner' },
+  { id: 'BRELA_ANNUAL', sw: 'BRELA Usajili & Annual Return', en: 'BRELA Annual Return', defaultIssuer: 'BRELA Tanzania' },
+  { id: 'OTHER', sw: 'Kibali / Nyaraka Nyingine', en: 'Other Permit / Certificate', defaultIssuer: 'Mamlaka Husika' },
+];
+
+function computePermitStatus(
+  expiryDate: string,
+  alertDaysBefore = 30
+): { daysRemaining: number; status: 'EXPIRED' | 'EXPIRING_SOON' | 'ACTIVE' } {
+  const expMs = Date.parse(`${expiryDate}T23:59:59`);
+  if (!Number.isFinite(expMs)) {
+    return { daysRemaining: 0, status: 'EXPIRED' };
+  }
+  const todayStart = new Date();
+  todayStart.setHours(0, 0, 0, 0);
+  const diffDays = Math.ceil((expMs - todayStart.getTime()) / 86_400_000);
+  if (diffDays <= 0) return { daysRemaining: diffDays, status: 'EXPIRED' };
+  if (diffDays <= Math.max(1, alertDaysBefore)) {
+    return { daysRemaining: diffDays, status: 'EXPIRING_SOON' };
+  }
+  return { daysRemaining: diffDays, status: 'ACTIVE' };
+}
+
 export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = ({
   user,
   authFetch,
   isOffline,
   businesses,
+  businessBranches = [],
   moneyBranches,
   staffAccounts,
+  onStaffProvisioned,
   onSendDirectMessage,
 }) => {
   const { t, lang } = useLanguage();
   const [activeTab, setActiveTab] = useState<
-    'CONTRACTS' | 'APPLICATIONS' | 'TEMPLATE' | 'LOSS_LEDGER'
-  >('CONTRACTS');
+    'CONTRACTS' | 'APPLICATIONS' | 'PERMITS' | 'TEMPLATE' | 'LOSS_LEDGER'
+  >(() => {
+    const saved = loadUiSubState<{ activeTab?: string }>(`contracts_ui:${user.id}`, {});
+    if (
+      saved.activeTab === 'CONTRACTS' ||
+      saved.activeTab === 'APPLICATIONS' ||
+      saved.activeTab === 'PERMITS' ||
+      saved.activeTab === 'TEMPLATE' ||
+      saved.activeTab === 'LOSS_LEDGER'
+    ) {
+      saveUiSubState(`contracts_ui:${user.id}`, {});
+      return saved.activeTab;
+    }
+    return 'CONTRACTS';
+  });
   const [loading, setLoading] = useState(true);
   const [template, setTemplate] = useState<EmploymentContractTemplate | null>(null);
   const [contracts, setContracts] = useState<EmploymentContract[]>([]);
   const [incidents, setIncidents] = useState<ContractLossIncident[]>([]);
   const [applications, setApplications] = useState<JobApplicationRecord[]>([]);
+  const [permits, setPermits] = useState<CompliancePermitRecord[]>([]);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Filters
@@ -320,6 +384,40 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
   const [rejectReasonInput, setRejectReasonInput] = useState('');
   const [rejectSendPoliteNotice, setRejectSendPoliteNotice] = useState(false);
   const [sourceApplicationId, setSourceApplicationId] = useState<string | null>(null);
+  const [exportingDossierKey, setExportingDossierKey] = useState<string | null>(null);
+
+  // One-Click Hire & Provision Staff Login Account Modal
+  const [hireModalApp, setHireModalApp] = useState<JobApplicationRecord | null>(null);
+  const [hireRole, setHireRole] = useState<UserRole>('CASHIER');
+  const [hireModuleAccess, setHireModuleAccess] = useState<'BUSINESS' | 'MONEY_SERVICES' | 'BOTH'>('BUSINESS');
+  const [hireBusinessId, setHireBusinessId] = useState('');
+  const [hireBranchId, setHireBranchId] = useState('');
+  const [hireEmail, setHireEmail] = useState('');
+  const [hireUsername, setHireUsername] = useState('');
+  const [hireAccessCode, setHireAccessCode] = useState('');
+  const [hireAlsoDraftContract, setHireAlsoDraftContract] = useState(true);
+  const [hiringStaffBusy, setHiringStaffBusy] = useState(false);
+
+  // Compliance Permits & Leases Vault State
+  const [permitSearch, setPermitSearch] = useState('');
+  const [permitFilter, setPermitFilter] = useState<'ALL' | 'EXPIRED' | 'EXPIRING_SOON' | 'ACTIVE'>('ALL');
+  const [permitFormOpen, setPermitFormOpen] = useState(false);
+  const [editingPermitId, setEditingPermitId] = useState<string | null>(null);
+  const [savingPermit, setSavingPermit] = useState(false);
+  const [permBizBranch, setPermBizBranch] = useState('');
+  const [permCategory, setPermCategory] = useState<CompliancePermitCategory>('BUSINESS_LICENSE');
+  const [permTitle, setPermTitle] = useState('');
+  const [permNumber, setPermNumber] = useState('');
+  const [permIssuer, setPermIssuer] = useState('');
+  const [permHolderName, setPermHolderName] = useState('');
+  const [permHolderPhone, setPermHolderPhone] = useState('');
+  const [permIssueDate, setPermIssueDate] = useState('');
+  const [permExpiryDate, setPermExpiryDate] = useState(() =>
+    new Date(Date.now() + 90 * 86_400_000).toISOString().slice(0, 10)
+  );
+  const [permAlertDays, setPermAlertDays] = useState('30');
+  const [permCostTzs, setPermCostTzs] = useState('');
+  const [permNotes, setPermNotes] = useState('');
 
   // Contract Form Modal (Create / Edit)
   const [formOpen, setFormOpen] = useState(false);
@@ -416,6 +514,7 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
       setContracts(data.contracts || []);
       setIncidents(data.incidents || []);
       setApplications(data.applications || []);
+      setPermits(data.permits || []);
     } catch {
       setNotice({
         type: 'err',
@@ -463,6 +562,13 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
       (inc) => inc.status === 'LEGAL_ESCALATED'
     ).length;
     const pendingAppsCount = applications.filter((a) => a.status === 'PENDING').length;
+    let permitsExpiredCount = 0;
+    let permitsSoonCount = 0;
+    for (const p of permits) {
+      const st = computePermitStatus(p.expiryDate, p.alertDaysBefore);
+      if (st.status === 'EXPIRED') permitsExpiredCount += 1;
+      else if (st.status === 'EXPIRING_SOON') permitsSoonCount += 1;
+    }
     return {
       activeCount,
       pendingCount,
@@ -470,8 +576,11 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
       totalLossRemainingTzs,
       legalCasesCount,
       pendingAppsCount,
+      permitsExpiredCount,
+      permitsSoonCount,
+      permitsAlertsCount: permitsExpiredCount + permitsSoonCount,
     };
-  }, [applications, contracts, incidents]);
+  }, [applications, contracts, incidents, permits]);
 
   const filteredContracts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -507,6 +616,27 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
       );
     });
   }, [appSearchQuery, appStatusFilter, applications]);
+
+  const filteredPermits = useMemo(() => {
+    const q = permitSearch.trim().toLowerCase();
+    return permits
+      .map((p) => ({
+        permit: p,
+        meta: computePermitStatus(p.expiryDate, p.alertDaysBefore),
+      }))
+      .filter(({ permit, meta }) => {
+        if (permitFilter !== 'ALL' && meta.status !== permitFilter) return false;
+        if (!q) return true;
+        return (
+          permit.title.toLowerCase().includes(q) ||
+          permit.businessOrBranchName.toLowerCase().includes(q) ||
+          permit.permitNumber.toLowerCase().includes(q) ||
+          permit.holderName.toLowerCase().includes(q) ||
+          permit.issuer.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => a.meta.daysRemaining - b.meta.daysRemaining);
+  }, [permitFilter, permitSearch, permits]);
 
   const openNewContractForm = () => {
     setSourceApplicationId(null);
@@ -676,10 +806,13 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
     }
   };
 
-  const openContractFromApplication = (appRecord: JobApplicationRecord) => {
+  const openContractFromApplication = (
+    appRecord: JobApplicationRecord,
+    provisionedStaffId?: string
+  ) => {
     setSourceApplicationId(appRecord.id);
     setEditingContractId(null);
-    setSelectedStaffId('');
+    setSelectedStaffId(provisionedStaffId || appRecord.linkedStaffUserId || '');
     const matchedVenture = ventureSuggestions.find((v) =>
       appRecord.preferredLocation.toLowerCase().includes(v.name.toLowerCase())
     );
@@ -897,6 +1030,362 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
         text: t(`Ombi ${appRecord.referenceCode} limefutwa.`, `Application ${appRecord.referenceCode} deleted.`),
       });
     }
+  };
+
+  const generateRandomAccessCode = () => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let out = 'AV';
+    for (let i = 0; i < 6; i += 1) {
+      out += chars[Math.floor(Math.random() * chars.length)];
+    }
+    return out;
+  };
+
+  const handleOpenHireStaffModal = (appRecord: JobApplicationRecord) => {
+    setHireModalApp(appRecord);
+    const posLower = `${appRecord.positionApplied} ${appRecord.preferredLocation}`.toLowerCase();
+    const isWakala = posLower.includes('wakala') || posLower.includes('cash') || posLower.includes('fedha');
+    const isManager = posLower.includes('manager') || posLower.includes('meneja') || posLower.includes('msimamizi');
+    setHireModuleAccess(isWakala ? 'MONEY_SERVICES' : 'BUSINESS');
+    setHireRole(isManager ? (isWakala ? 'MANAGER' : 'BUSINESS_MANAGER') : 'CASHIER');
+    const matchedBiz = businesses.find((b) =>
+      appRecord.preferredLocation.toLowerCase().includes(b.name.toLowerCase())
+    );
+    const firstBizId = matchedBiz?.id || businesses[0]?.id || '';
+    setHireBusinessId(firstBizId);
+    if (isWakala) {
+      const matchedMoneyBr = moneyBranches.find((b) =>
+        appRecord.preferredLocation.toLowerCase().includes(b.name.toLowerCase())
+      );
+      setHireBranchId(matchedMoneyBr?.id || moneyBranches[0]?.id || '');
+    } else {
+      const matchedBizBr = businessBranches.find(
+        (b) =>
+          b.businessId === firstBizId &&
+          appRecord.preferredLocation.toLowerCase().includes(b.name.toLowerCase())
+      );
+      const firstBizBr = businessBranches.find((b) => b.businessId === firstBizId);
+      setHireBranchId(matchedBizBr?.id || firstBizBr?.id || '');
+    }
+    const baseUser = appRecord.fullName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '.')
+      .replace(/^\.+|\.+$/g, '')
+      .slice(0, 18);
+    setHireUsername(baseUser || `staff${appRecord.referenceCode.slice(-4).toLowerCase()}`);
+    setHireEmail(
+      appRecord.email ||
+        `${baseUser || appRecord.referenceCode.toLowerCase()}@avalon.tz`
+    );
+    setHireAccessCode(generateRandomAccessCode());
+    setHireAlsoDraftContract(!appRecord.linkedContractId);
+  };
+
+  const handleConfirmHireStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!hireModalApp) return;
+    if (isOffline) {
+      setNotice({
+        type: 'err',
+        text: t('Unganisha mtandao ili kuunda akaunti ya mfanyakazi.', 'Connect online to provision staff login.'),
+      });
+      return;
+    }
+    setHiringStaffBusy(true);
+    try {
+      const res = await authFetch(
+        `/api/owner/contracts/applications/${hireModalApp.id}/hire-staff`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            role: hireRole,
+            moduleAccess: hireModuleAccess,
+            businessId: hireModuleAccess === 'MONEY_SERVICES' ? null : hireBusinessId || null,
+            branchId: hireBranchId || null,
+            assignedBranchIds:
+              hireModuleAccess !== 'MONEY_SERVICES' && hireBranchId ? [hireBranchId] : [],
+            email: hireEmail.trim(),
+            username: hireUsername.trim() || undefined,
+            accessCode: hireAccessCode.trim(),
+            title: hireModalApp.positionApplied,
+          }),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        staff?: UserAccount;
+        application?: JobApplicationRecord;
+        error?: string;
+      };
+      if (!res.ok || !data.staff || !data.application) {
+        setNotice({
+          type: 'err',
+          text:
+            data.error ||
+            t('Imeshindwa kuunda akaunti ya mfanyakazi.', 'Failed to provision staff account.'),
+        });
+        return;
+      }
+
+      const provisionedApp = data.application;
+      const createdStaff = data.staff;
+      setHireModalApp(null);
+      setViewingApplication(null);
+      onStaffProvisioned?.();
+      await loadContractsState();
+
+      setNotice({
+        type: 'ok',
+        text: t(
+          `${createdStaff.name} ameajiriwa na akaunti yake imeundwa (${createdStaff.email} · Namba ya Siri: ${hireAccessCode}). Picha, ID na Mdhamini zimehamishiwa moja kwa moja.`,
+          `${createdStaff.name} hired and staff login provisioned (${createdStaff.email}). Full KYC photos and guarantor copied automatically.`
+        ),
+      });
+
+      if (hireAlsoDraftContract) {
+        openContractFromApplication(provisionedApp, createdStaff.id);
+      }
+    } finally {
+      setHiringStaffBusy(false);
+    }
+  };
+
+  const handleDownloadContractDossier = async (c: EmploymentContract) => {
+    setExportingDossierKey(`ctr-${c.id}`);
+    try {
+      const linkedStaff = staffAccounts.find(
+        (s) =>
+          (c.employeeUserId && s.id === c.employeeUserId) ||
+          (c.employeeEmail && s.email.toLowerCase() === c.employeeEmail.toLowerCase()) ||
+          s.name.toLowerCase() === c.employeeName.toLowerCase()
+      );
+      if (linkedStaff) {
+        await downloadStaffKycDossierPdf(buildDossierFromStaff(linkedStaff, c));
+      } else {
+        await downloadStaffKycDossierPdf({
+          fullName: c.employeeName,
+          roleOrTitle: c.jobTitle,
+          branchOrVenture: `${c.ventureName} (${c.branchName || c.ventureCategory})`,
+          phone: c.employeePhone,
+          email: c.employeeEmail,
+          idType: 'NIDA',
+          idNumber: c.nidaNumber,
+          address: c.physicalAddress,
+          guarantorName: c.guarantorName,
+          guarantorPhone: c.guarantorPhone,
+          guarantorRelation: c.guarantorRelation,
+          guarantorIdNumber: c.guarantorNida,
+          contract: c,
+        });
+      }
+      setNotice({
+        type: 'ok',
+        text: t(
+          `Faili kamili la KYC la ${c.employeeName} limepakuliwa (PDF).`,
+          `Full KYC dossier for ${c.employeeName} downloaded.`
+        ),
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : t('Imeshindwa kupakua faili la KYC.', 'Failed to export KYC dossier.'),
+      });
+    } finally {
+      setExportingDossierKey(null);
+    }
+  };
+
+  const handleDownloadApplicantDossier = async (appItem: JobApplicationRecord) => {
+    setExportingDossierKey(`app-${appItem.id}`);
+    try {
+      const linkedCtr = appItem.linkedContractId
+        ? contracts.find((c) => c.id === appItem.linkedContractId) || null
+        : null;
+      await downloadStaffKycDossierPdf({
+        fullName: appItem.fullName,
+        roleOrTitle: appItem.positionApplied,
+        branchOrVenture: appItem.preferredLocation || 'AVALON',
+        phone: appItem.phone,
+        email: appItem.email,
+        dob: appItem.dateOfBirth,
+        idType: appItem.idType,
+        idNumber: appItem.idNumber,
+        region: appItem.regionDistrict,
+        address: [appItem.physicalAddress, appItem.wardStreet].filter(Boolean).join(', '),
+        avatarUrl: appItem.applicantPhotoDataUrl,
+        idPhotoUrl: appItem.idPhotoDataUrl,
+        certificatePhotoUrl: appItem.certificatePhotoDataUrl,
+        guarantorName: appItem.guarantorName,
+        guarantorPhone: appItem.guarantorPhone,
+        guarantorRelation: appItem.guarantorRelationship,
+        guarantorAddress: appItem.guarantorAddress,
+        guarantorIdNumber: appItem.guarantorIdNumber,
+        contract: linkedCtr,
+      });
+      setNotice({
+        type: 'ok',
+        text: t(
+          `Faili kamili la KYC la ${appItem.fullName} limepakuliwa (PDF).`,
+          `Full KYC dossier for ${appItem.fullName} downloaded.`
+        ),
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : t('Imeshindwa kupakua faili la KYC.', 'Failed to export KYC dossier.'),
+      });
+    } finally {
+      setExportingDossierKey(null);
+    }
+  };
+
+  const openNewPermitModal = (presetCategory?: CompliancePermitCategory) => {
+    setEditingPermitId(null);
+    const cat = presetCategory || 'BUSINESS_LICENSE';
+    const meta = PERMIT_CATEGORIES.find((c) => c.id === cat);
+    setPermCategory(cat);
+    setPermBizBranch(ventureSuggestions[0]?.name || 'AVALON Kuu');
+    setPermTitle(meta ? (lang === 'sw' ? meta.sw : meta.en) : '');
+    setPermNumber('');
+    setPermIssuer(meta?.defaultIssuer || '');
+    setPermHolderName('');
+    setPermHolderPhone('');
+    setPermIssueDate(new Date().toISOString().slice(0, 10));
+    setPermExpiryDate(new Date(Date.now() + 180 * 86_400_000).toISOString().slice(0, 10));
+    setPermAlertDays('30');
+    setPermCostTzs('');
+    setPermNotes('');
+    setPermitFormOpen(true);
+  };
+
+  const openEditPermitModal = (p: CompliancePermitRecord) => {
+    setEditingPermitId(p.id);
+    setPermCategory(p.category);
+    setPermBizBranch(p.businessOrBranchName);
+    setPermTitle(p.title);
+    setPermNumber(p.permitNumber);
+    setPermIssuer(p.issuer);
+    setPermHolderName(p.holderName);
+    setPermHolderPhone(p.holderPhone);
+    setPermIssueDate(p.issueDate);
+    setPermExpiryDate(p.expiryDate);
+    setPermAlertDays(String(p.alertDaysBefore || 30));
+    setPermCostTzs(p.renewalCostTzs ? String(p.renewalCostTzs) : '');
+    setPermNotes(p.notes);
+    setPermitFormOpen(true);
+  };
+
+  const handleSavePermit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isOffline) {
+      setNotice({
+        type: 'err',
+        text: t('Unganisha mtandao kuhifadhi kibali/pango.', 'Connect online to save permit/lease.'),
+      });
+      return;
+    }
+    setSavingPermit(true);
+    try {
+      const payload = {
+        businessOrBranchName: permBizBranch.trim() || 'AVALON Kuu',
+        category: permCategory,
+        title: permTitle.trim(),
+        permitNumber: permNumber.trim(),
+        issuer: permIssuer.trim(),
+        holderName: permHolderName.trim(),
+        holderPhone: permHolderPhone.trim(),
+        issueDate: permIssueDate.trim(),
+        expiryDate: permExpiryDate.trim(),
+        alertDaysBefore: Number(permAlertDays || 30),
+        renewalCostTzs: Number(permCostTzs || 0),
+        notes: permNotes.trim(),
+      };
+      const url = editingPermitId
+        ? `/api/owner/compliance-permits/${editingPermitId}`
+        : '/api/owner/compliance-permits';
+      const res = await authFetch(url, {
+        method: editingPermitId ? 'PATCH' : 'POST',
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        permit?: CompliancePermitRecord;
+        error?: string;
+      };
+      if (!res.ok || !data.permit) {
+        setNotice({
+          type: 'err',
+          text: data.error || t('Imeshindwa kuhifadhi kibali.', 'Failed to save permit.'),
+        });
+        return;
+      }
+      setPermitFormOpen(false);
+      setNotice({
+        type: 'ok',
+        text: editingPermitId
+          ? t(`Rekodi ya ${data.permit.title} imesasishwa.`, `${data.permit.title} updated.`)
+          : t(`Kibali/Pango kipya (${data.permit.title}) kimehifadhiwa.`, `${data.permit.title} saved.`),
+      });
+      await loadContractsState();
+    } finally {
+      setSavingPermit(false);
+    }
+  };
+
+  const handleDeletePermit = async (p: CompliancePermitRecord) => {
+    const res = await authFetch(`/api/owner/compliance-permits/${p.id}`, {
+      method: 'DELETE',
+    });
+    if (res.ok) {
+      setPermits((prev) => prev.filter((x) => x.id !== p.id));
+      setNotice({
+        type: 'ok',
+        text: t(`${p.title} kimefutwa.`, `${p.title} deleted.`),
+      });
+    }
+  };
+
+  const handleSendPermitReminder = async (p: CompliancePermitRecord) => {
+    if (!onSendDirectMessage) return;
+    const recipient = p.holderPhone || user.phone || '';
+    if (!recipient) {
+      setNotice({
+        type: 'err',
+        text: t(
+          'Weka namba ya simu ya mhusika au yako ili kutuma ukumbusho.',
+          'Add a holder phone number or your profile phone to send reminders.'
+        ),
+      });
+      return;
+    }
+    const meta = computePermitStatus(p.expiryDate, p.alertDaysBefore);
+    const body = `KUMBUSHO LA AVALON: "${p.title}" (${p.businessOrBranchName}${
+      p.permitNumber ? `, No: ${p.permitNumber}` : ''
+    }) ${
+      meta.daysRemaining <= 0
+        ? `IMEKWISHA MUDA (${p.expiryDate}).`
+        : `inaisha muda tarehe ${p.expiryDate} (zimebaki siku ${meta.daysRemaining}).`
+    }${p.renewalCostTzs > 0 ? ` Gharama ya makadirio: ${formatTzs(p.renewalCostTzs)}.` : ''}`;
+    const res = await onSendDirectMessage({
+      channel: 'WHATSAPP',
+      recipient,
+      subject: `Ukumbusho wa Kibali/Pango: ${p.title}`,
+      body,
+      relatedEntityType: 'GENERAL',
+      relatedEntityId: p.id,
+      messageKind: 'GENERAL',
+    });
+    setNotice({
+      type: res.ok ? 'ok' : 'err',
+      text: res.ok
+        ? t(`Ukumbusho wa WhatsApp umetumwa kwa ${recipient}.`, `WhatsApp reminder sent to ${recipient}.`)
+        : res.notice || t('Imeshindwa kutuma ukumbusho.', 'Failed to send reminder.'),
+    });
   };
 
   const handleUpdateContractSignaturesOrStatus = async (
@@ -1473,6 +1962,17 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
                 Icon: Briefcase,
               },
               {
+                id: 'PERMITS' as const,
+                label:
+                  kpiSummary.permitsAlertsCount > 0
+                    ? t(
+                        `Vibali & Pango (${permits.length}) · ${kpiSummary.permitsAlertsCount} Tahadhari`,
+                        `Permits & Leases (${permits.length}) · ${kpiSummary.permitsAlertsCount} Alerts`
+                      )
+                    : t(`Vibali, Leseni & Pango (${permits.length})`, `Permits & Leases (${permits.length})`),
+                Icon: ShieldCheck,
+              },
+              {
                 id: 'TEMPLATE' as const,
                 label: t('Muundo Mkuu wa Mkataba', 'Master Contract Template'),
                 Icon: Scale,
@@ -1705,6 +2205,16 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
                             >
                               <Download className="w-3.5 h-3.5" />
                               <span>PDF</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={exportingDossierKey === `ctr-${c.id}`}
+                              onClick={() => void handleDownloadContractDossier(c)}
+                              className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-900 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                              title={t('Pakua Faili Kamili la KYC (Picha, ID, Cheti & Mdhamini)', 'Download Full KYC Dossier')}
+                            >
+                              <FileBadge2 className="w-3.5 h-3.5" />
+                              <span>{exportingDossierKey === `ctr-${c.id}` ? '...' : t('Faili KYC', 'KYC PDF')}</span>
                             </button>
                             <button
                               type="button"
@@ -1956,6 +2466,18 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
                               )}
                               <span className="sr-only sm:not-sr-only">PDF</span>
                             </button>
+                            <button
+                              type="button"
+                              disabled={exportingDossierKey === `app-${appItem.id}`}
+                              onClick={() => void handleDownloadApplicantDossier(appItem)}
+                              title={t('Pakua Faili Kamili la KYC (Passport, ID, Cheti & Mdhamini)', 'Download Full KYC Dossier PDF')}
+                              className="px-2 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-900 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                            >
+                              <FileBadge2 className="w-3.5 h-3.5" />
+                              <span className="sr-only sm:not-sr-only">
+                                {exportingDossierKey === `app-${appItem.id}` ? '...' : 'KYC'}
+                              </span>
+                            </button>
                             {appItem.status !== 'HIRED' && (
                               <button
                                 type="button"
@@ -1980,14 +2502,25 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
                                 <span>{t('Kataa', 'Reject')}</span>
                               </button>
                             )}
+                            {!appItem.linkedStaffUserId && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenHireStaffModal(appItem)}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                                title={t('Ajiri na Unda Akaunti ya Mfanyakazi moja kwa moja na picha & KYC zake zote', 'Hire & Create Staff Account with all KYC automatically')}
+                              >
+                                <UserPlus className="w-3.5 h-3.5" />
+                                <span>{t('Ajiri + Akaunti', 'Hire + Login')}</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => openContractFromApplication(appItem)}
                               className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-                              title={t('Ajiri na Andaa Mkataba wa Ajira', 'Hire & Draft Employment Contract')}
+                              title={t('Andaa Mkataba wa Ajira', 'Draft Employment Contract')}
                             >
                               <FileCheck2 className="w-3.5 h-3.5" />
-                              <span>{t('Ajiri / Mkataba', 'Hire -> Contract')}</span>
+                              <span>{t('Mkataba', 'Contract')}</span>
                             </button>
                           </div>
                         </td>
@@ -2357,6 +2890,250 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
               </table>
             </div>
           )}
+        </section>
+      )}
+
+      {/* TAB 4: COMPLIANCE PERMITS, BUSINESS LICENSES & RENT LEASES VAULT */}
+      {activeTab === 'PERMITS' && (
+        <section className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-emerald-600" />
+                <span>
+                  {t(
+                    'Kabati la Leseni, Vibali (TMDA / DLDM / BRELA / TRA) & Kodi za Pango',
+                    'Business Licenses, Permits (TMDA / DLDM / BRELA / TRA) & Rent Leases Vault'
+                  )}
+                </span>
+              </h2>
+              <p className="text-xs text-slate-500">
+                {t(
+                  'Fuatilia tarehe ya kuisha muda kwa leseni za halmashauri, vibali vya duka la dawa (ADDO), vyeti vya wafanyakazi, mikataba ya fremu na TRA ili usipigwe faini ghafla.',
+                  'Track expiration dates across business licenses, DLDM/ADDO permits, staff certificates, shop rent leases, and TRA obligations.'
+                )}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => openNewPermitModal()}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-[#071942] hover:bg-[#0c265f] text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{t('Sajili Kibali / Leseni / Pango', 'Add Permit / License / Lease')}</span>
+            </button>
+          </div>
+
+          {/* Summary Strip + Filters */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <button
+              type="button"
+              onClick={() => setPermitFilter('EXPIRED')}
+              className={`text-left rounded-xl border p-4 cursor-pointer transition-colors ${
+                permitFilter === 'EXPIRED'
+                  ? 'border-rose-400 bg-rose-50'
+                  : 'border-slate-200 bg-white hover:bg-slate-50'
+              }`}
+            >
+              <div className="text-xs font-semibold text-rose-700 flex items-center gap-1.5">
+                <ShieldAlert className="w-4 h-4" />
+                <span>{t('Zimekwisha Muda (EXPIRED)', 'Expired')}</span>
+              </div>
+              <div className="mt-1 font-mono text-2xl font-bold text-rose-800 tabular-nums">
+                {kpiSummary.permitsExpiredCount}
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPermitFilter('EXPIRING_SOON')}
+              className={`text-left rounded-xl border p-4 cursor-pointer transition-colors ${
+                permitFilter === 'EXPIRING_SOON'
+                  ? 'border-amber-400 bg-amber-50'
+                  : 'border-slate-200 bg-white hover:bg-slate-50'
+              }`}
+            >
+              <div className="text-xs font-semibold text-amber-700 flex items-center gap-1.5">
+                <Clock className="w-4 h-4" />
+                <span>{t('Zinakaribia Kuisha Muda', 'Expiring Soon')}</span>
+              </div>
+              <div className="mt-1 font-mono text-2xl font-bold text-amber-800 tabular-nums">
+                {kpiSummary.permitsSoonCount}
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPermitFilter('ALL')}
+              className={`text-left rounded-xl border p-4 cursor-pointer transition-colors ${
+                permitFilter === 'ALL'
+                  ? 'border-royal-700 bg-slate-50'
+                  : 'border-slate-200 bg-white hover:bg-slate-50'
+              }`}
+            >
+              <div className="text-xs font-semibold text-slate-600 flex items-center gap-1.5">
+                <Building2 className="w-4 h-4" />
+                <span>{t('Rekodi Zote Zilizohifadhiwa', 'Total Stored Permits')}</span>
+              </div>
+              <div className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                {permits.length}
+              </div>
+            </button>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={permitSearch}
+                  onChange={(e) => setPermitSearch(e.target.value)}
+                  placeholder={t('Tafuta leseni, DLDM, pango, duka...', 'Search license, DLDM, rent, branch...')}
+                  className="min-h-[36px] pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-900 w-64"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="text-slate-500 font-medium">{t('Ongeza haraka:', 'Quick add:')}</span>
+                {(
+                  [
+                    { id: 'TMDA_ADDO_DLDM' as const, label: 'TMDA / DLDM' },
+                    { id: 'BUSINESS_LICENSE' as const, label: t('Leseni ya Biashara', 'Biz License') },
+                    { id: 'RENT_LEASE' as const, label: t('Kodi ya Pango', 'Rent Lease') },
+                    { id: 'STAFF_CERTIFICATE' as const, label: t('Cheti cha Mhudumu', 'Staff Cert') },
+                  ]
+                ).map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => openNewPermitModal(preset.id)}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-amber-50 hover:border-amber-300 font-semibold text-slate-700 cursor-pointer"
+                  >
+                    + {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {filteredPermits.length === 0 ? (
+              <div className="p-10 text-center space-y-2.5">
+                <ShieldCheck className="w-9 h-9 text-slate-300 mx-auto" />
+                <div className="text-sm font-semibold text-slate-900">
+                  {permits.length === 0
+                    ? t('Bado hujarekodi leseni, vibali au kodi za pango.', 'No permits or rent leases recorded yet.')
+                    : t('Hakuna rekodi zinazolingana na kichujio hiki.', 'No records match this filter.')}
+                </div>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                  {t(
+                    'Weka Leseni ya Halmashauri, Kibali cha TMDA/ADDO cha Duka la Dawa, Vyeti vya Wahudumu, TRA na Mikataba ya Fremu ili upate tahadhari mapema siku 30 kabla ya kuisha.',
+                    'Add municipal licenses, TMDA/ADDO pharmacy permits, staff certificates, TRA and rent leases for 30-day early alerts.'
+                  )}
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 font-semibold">
+                      <th className="py-3 px-4">{t('Kibali / Leseni & Duka', 'Permit / License & Unit')}</th>
+                      <th className="py-3 px-4">{t('Mamlaka & Namba', 'Issuer & Number')}</th>
+                      <th className="py-3 px-4">{t('Mhusika / Mwenye Nyumba', 'Holder / Landlord')}</th>
+                      <th className="py-3 px-4">{t('Muda wa Kuisha', 'Expiry Countdown')}</th>
+                      <th className="py-3 px-4 text-right">{t('Gharama Makadirio', 'Est. Renewal')}</th>
+                      <th className="py-3 px-4 text-right">{t('Vitendo', 'Actions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredPermits.map(({ permit, meta }) => {
+                      const catMeta = PERMIT_CATEGORIES.find((c) => c.id === permit.category);
+                      return (
+                        <tr key={permit.id} className="hover:bg-slate-50/70">
+                          <td className="py-3 px-4 align-top">
+                            <div className="text-[11px] font-semibold text-amber-800">
+                              {catMeta ? (lang === 'sw' ? catMeta.sw : catMeta.en) : permit.category}
+                            </div>
+                            <div className="font-bold text-slate-900 mt-0.5">{permit.title}</div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">
+                              {permit.businessOrBranchName}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 align-top">
+                            <div className="font-semibold text-slate-800">{permit.issuer || '-'}</div>
+                            {permit.permitNumber && (
+                              <div className="font-mono text-[11px] text-slate-600 mt-0.5">
+                                No: {permit.permitNumber}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 align-top">
+                            <div className="font-medium text-slate-800">{permit.holderName || '-'}</div>
+                            {permit.holderPhone && (
+                              <div className="font-mono text-[11px] text-slate-500 tabular-nums mt-0.5">
+                                {permit.holderPhone}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 align-top">
+                            <div className="font-mono font-semibold text-slate-900 tabular-nums">
+                              {permit.expiryDate}
+                            </div>
+                            <div
+                              className={`text-[11px] font-bold mt-0.5 tabular-nums ${
+                                meta.status === 'EXPIRED'
+                                  ? 'text-rose-700'
+                                  : meta.status === 'EXPIRING_SOON'
+                                  ? 'text-amber-700'
+                                  : 'text-emerald-700'
+                              }`}
+                            >
+                              {meta.daysRemaining <= 0
+                                ? t(
+                                    `IMEKWISHA (${Math.abs(meta.daysRemaining)} siku zimepita)`,
+                                    `EXPIRED (${Math.abs(meta.daysRemaining)}d ago)`
+                                  )
+                                : t(`Zimebaki siku ${meta.daysRemaining}`, `${meta.daysRemaining}d left`)}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-right align-top font-mono font-semibold text-slate-900 tabular-nums">
+                            {permit.renewalCostTzs > 0 ? formatTzs(permit.renewalCostTzs) : '—'}
+                          </td>
+                          <td className="py-3 px-4 align-top">
+                            <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                              {onSendDirectMessage && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSendPermitReminder(permit)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                  title={t('Tuma Ukumbusho kwa WhatsApp', 'Send WhatsApp Reminder')}
+                                >
+                                  <MessageCircle className="w-3.5 h-3.5" />
+                                  <span>{t('Kumbusha', 'Remind')}</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openEditPermitModal(permit)}
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>{t('Hariri / Ongeza Muda', 'Edit / Renew')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeletePermit(permit)}
+                                className="p-1.5 rounded-lg border border-rose-200 hover:bg-rose-50 text-rose-700 cursor-pointer"
+                                aria-label={t('Futa kibali', 'Delete permit')}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </section>
       )}
 
@@ -3292,6 +4069,20 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
+                      disabled={exportingDossierKey === `app-${viewingApplication.id}`}
+                      onClick={() => void handleDownloadApplicantDossier(viewingApplication)}
+                      className="px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                      title={t('Pakua Faili Kamili la KYC (Picha, ID, Cheti & Mdhamini)', 'Download Full KYC Dossier')}
+                    >
+                      <FileBadge2 className="w-3.5 h-3.5" />
+                      <span>
+                        {exportingDossierKey === `app-${viewingApplication.id}`
+                          ? '...'
+                          : t('Faili KYC (PDF)', 'Full KYC PDF')}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
                       disabled={exportingCvPdfId === viewingApplication.id}
                       onClick={() => void handleDownloadApplicantCvPdf(viewingApplication)}
                       className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#071942] font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
@@ -3959,6 +4750,47 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
                           </div>
                         </div>
                       </div>
+
+                      {viewingApplication.certificatePhotoDataUrl && (
+                        <div className="bg-white rounded-xl border border-slate-200 p-4 flex items-center gap-4">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setZoomedAppImage({
+                                title: `${viewingApplication.fullName} — ${t('Cheti cha Elimu / Ujuzi', 'Uploaded Certificate')}`,
+                                url: viewingApplication.certificatePhotoDataUrl!,
+                              })
+                            }
+                            className="w-32 h-24 rounded-xl border border-slate-300 overflow-hidden shrink-0 cursor-pointer hover:ring-2 hover:ring-amber-400"
+                          >
+                            <img
+                              src={viewingApplication.certificatePhotoDataUrl}
+                              alt="Certificate"
+                              className="w-full h-full object-cover"
+                            />
+                          </button>
+                          <div className="space-y-1 min-w-0">
+                            <div className="text-[11px] font-bold text-slate-500 uppercase">
+                              {t('Cheti Kilichoambatanishwa (DLDM / Elimu)', 'Attached Certificate')}
+                            </div>
+                            <div className="text-xs font-semibold text-emerald-700">
+                              {t('Mwombaji amepakia picha ya cheti chake', 'Applicant attached a certificate photo')}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setZoomedAppImage({
+                                  title: `${viewingApplication.fullName} — ${t('Cheti cha Elimu / Ujuzi', 'Uploaded Certificate')}`,
+                                  url: viewingApplication.certificatePhotoDataUrl!,
+                                })
+                              }
+                              className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                            >
+                              {t('Bonyeza kukuza picha ya cheti', 'Tap to enlarge certificate photo')}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -4038,14 +4870,31 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
                       <span>{t('Muite Usaili (Tuma Wito)', 'Call for Interview')}</span>
                     </button>
 
+                    {!viewingApplication.linkedStaffUserId ? (
+                      <button
+                        type="button"
+                        disabled={appActionBusy}
+                        onClick={() => handleOpenHireStaffModal(viewingApplication)}
+                        className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>{t('Ajiri & Unda Akaunti ya Kazi', 'Hire & Create Staff Login')}</span>
+                      </button>
+                    ) : (
+                      <span className="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                        <UserCheck className="w-3.5 h-3.5" />
+                        <span>{t('Akaunti Imeundwa', 'Account Provisioned')}</span>
+                      </span>
+                    )}
+
                     <button
                       type="button"
                       disabled={appActionBusy}
                       onClick={() => openContractFromApplication(viewingApplication)}
-                      className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                      className="px-3.5 py-2 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <FileCheck2 className="w-3.5 h-3.5" />
-                      <span>{t('Ajiri & Tengeneza Mkataba', 'Hire & Create Contract')}</span>
+                      <span>{t('Andaa Mkataba wa Ajira', 'Draft Employment Contract')}</span>
                     </button>
 
                     <button
@@ -4299,6 +5148,442 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
             onClick={(e) => e.stopPropagation()}
             className="max-w-full max-h-[82vh] rounded-xl border border-white/20 object-contain bg-white"
           />
+        </div>
+      )}
+
+      {/* MODAL 10: ONE-CLICK HIRE & PROVISION STAFF ACCOUNT WITH FULL KYC */}
+      {hireModalApp && (
+        <div
+          className="fixed inset-0 z-[135] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setHireModalApp(null)}
+        >
+          <div
+            className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#071942] text-white px-5 py-4 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display font-bold text-base text-amber-300">
+                  {t('Ajiri & Unda Akaunti ya Mfanyakazi', 'Hire & Provision Staff Login')}
+                </h2>
+                <p className="text-[11px] text-blue-100">
+                  {hireModalApp.fullName} · {hireModalApp.positionApplied}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHireModalApp(null)}
+                className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleConfirmHireStaff(e)} className="p-5 space-y-3.5 overflow-y-auto text-xs">
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 flex items-center gap-3">
+                {hireModalApp.applicantPhotoDataUrl ? (
+                  <img
+                    src={hireModalApp.applicantPhotoDataUrl}
+                    alt={hireModalApp.fullName}
+                    className="w-12 h-12 rounded-xl object-cover border border-emerald-300 shrink-0"
+                  />
+                ) : null}
+                <div className="min-w-0 text-[11px] text-emerald-950">
+                  <div className="font-bold">
+                    {t('Nyaraka zote zitahamishiwa kiotomatiki:', 'All KYC carried over automatically:')}
+                  </div>
+                  <div className="text-emerald-800 mt-0.5">
+                    {hireModalApp.idType}: {hireModalApp.idNumber} · {t('Mdhamini', 'Guarantor')}:{' '}
+                    {hireModalApp.guarantorName} ({hireModalApp.guarantorPhone})
+                    {hireModalApp.certificatePhotoDataUrl ? ` · ${t('Cheti kipo', 'Cert attached')}` : ''}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Cheo Kwenye Mfumo', 'System Role')}</span>
+                  <select
+                    value={hireRole}
+                    onChange={(e) => setHireRole(e.target.value as UserRole)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900"
+                  >
+                    <option value="CASHIER">{t('Muhudumu / Cashier / Mfamasia', 'Cashier / Attendant')}</option>
+                    <option value="BUSINESS_MANAGER">{t('Meneja wa Duka / Biashara', 'Business Manager')}</option>
+                    <option value="MANAGER">{t('Meneja wa Wakala (Cash Point)', 'Agency Manager')}</option>
+                    <option value="AUDITOR">{t('Mkaguzi (Auditor)', 'Auditor')}</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Moduli Anayohusika', 'Assigned Module')}</span>
+                  <select
+                    value={hireModuleAccess}
+                    onChange={(e) =>
+                      setHireModuleAccess(
+                        e.target.value as 'BUSINESS' | 'MONEY_SERVICES' | 'BOTH'
+                      )
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900"
+                  >
+                    <option value="BUSINESS">{t('Maduka / Saloon / DLDM / Stationery', 'Business Shops / POS')}</option>
+                    <option value="MONEY_SERVICES">{t('Wakala wa Fedha (Cash Point)', 'Money Services / Wakala')}</option>
+                    <option value="BOTH">{t('Zote Mbili (Duka + Wakala)', 'Both Modules')}</option>
+                  </select>
+                </label>
+              </div>
+
+              {hireModuleAccess !== 'MONEY_SERVICES' && businesses.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="space-y-1">
+                    <span className="font-semibold text-slate-700">{t('Biashara / Duka', 'Business')}</span>
+                    <select
+                      value={hireBusinessId}
+                      onChange={(e) => {
+                        const bId = e.target.value;
+                        setHireBusinessId(bId);
+                        const firstBr = businessBranches.find((b) => b.businessId === bId);
+                        setHireBranchId(firstBr?.id || '');
+                      }}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900"
+                    >
+                      {businesses.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="font-semibold text-slate-700">{t('Tawi la Duka', 'Store Branch')}</span>
+                    <select
+                      value={hireBranchId}
+                      onChange={(e) => setHireBranchId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900"
+                    >
+                      <option value="">{t('Matawi Yote ya Biashara', 'All Branches')}</option>
+                      {businessBranches
+                        .filter((br) => !hireBusinessId || br.businessId === hireBusinessId)
+                        .map((br) => (
+                          <option key={br.id} value={br.id}>
+                            {br.name}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                </div>
+              )}
+
+              {hireModuleAccess === 'MONEY_SERVICES' && moneyBranches.length > 0 && (
+                <label className="space-y-1 block">
+                  <span className="font-semibold text-slate-700">{t('Tawi la Wakala / Cash Point', 'Money Services Branch')}</span>
+                  <select
+                    value={hireBranchId}
+                    onChange={(e) => setHireBranchId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900"
+                  >
+                    {moneyBranches.map((br) => (
+                      <option key={br.id} value={br.id}>
+                        {br.name} ({br.code})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Barua Pepe ya Kuingia *', 'Login Email *')}</span>
+                  <input
+                    required
+                    type="email"
+                    value={hireEmail}
+                    onChange={(e) => setHireEmail(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Username (Hiari)', 'Username (Optional)')}</span>
+                  <input
+                    type="text"
+                    value={hireUsername}
+                    onChange={(e) => setHireUsername(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono"
+                  />
+                </label>
+              </div>
+
+              <label className="space-y-1 block">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-700">
+                    {t('Namba ya Siri ya Kuanzia (Angalau 8) *', 'Initial Access Code (Min 8 chars) *')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setHireAccessCode(generateRandomAccessCode())}
+                    className="text-[11px] font-semibold text-royal-800 hover:underline cursor-pointer"
+                  >
+                    {t('Tengeneza Namba Mpya', 'Regenerate')}
+                  </button>
+                </div>
+                <input
+                  required
+                  minLength={8}
+                  type="text"
+                  value={hireAccessCode}
+                  onChange={(e) => setHireAccessCode(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono font-bold tracking-wider"
+                />
+              </label>
+
+              <label className="flex items-center gap-2 pt-1 cursor-pointer text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={hireAlsoDraftContract}
+                  onChange={(e) => setHireAlsoDraftContract(e.target.checked)}
+                  className="accent-[#071942]"
+                />
+                <span>
+                  {t(
+                    'Fungua fomu ya Mkataba wa Ajira moja kwa moja baada ya kuunda akaunti',
+                    'Immediately open Employment Contract draft after creating account'
+                  )}
+                </span>
+              </label>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setHireModalApp(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 font-semibold cursor-pointer"
+                >
+                  {t('Ghairi', 'Cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={hiringStaffBusy}
+                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>
+                    {hiringStaffBusy
+                      ? t('Inaunda Akaunti...', 'Provisioning...')
+                      : t('Ajiri & Unda Akaunti Sasa', 'Hire & Create Staff Login')}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 11: ADD / EDIT COMPLIANCE PERMIT OR LEASE */}
+      {permitFormOpen && (
+        <div
+          className="fixed inset-0 z-[135] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPermitFormOpen(false)}
+        >
+          <div
+            className="w-full max-w-xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#071942] text-white px-5 py-4 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display font-bold text-base text-amber-300">
+                  {editingPermitId
+                    ? t('Hariri / Ongeza Muda wa Kibali au Pango', 'Edit / Renew Permit or Lease')
+                    : t('Sajili Kibali, Leseni au Kodi ya Pango', 'Add Permit, License or Rent Lease')}
+                </h2>
+                <p className="text-[11px] text-blue-100">
+                  {t(
+                    'Mfumo utakuonya kiotomatiki kabla muda wake haujakwisha.',
+                    'The executive overview will automatically alert you before expiry.'
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPermitFormOpen(false)}
+                className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSavePermit(e)} className="p-5 space-y-3.5 overflow-y-auto text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Aina ya Nyaraka *', 'Category *')}</span>
+                  <select
+                    value={permCategory}
+                    onChange={(e) => {
+                      const cat = e.target.value as CompliancePermitCategory;
+                      setPermCategory(cat);
+                      const meta = PERMIT_CATEGORIES.find((x) => x.id === cat);
+                      if (meta && !editingPermitId) {
+                        if (!permIssuer) setPermIssuer(meta.defaultIssuer);
+                      }
+                    }}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900"
+                  >
+                    {PERMIT_CATEGORIES.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {lang === 'sw' ? c.sw : c.en}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Biashara / Tawi Husika *', 'Shop / Branch *')}</span>
+                  <input
+                    required
+                    list="avalon-venture-suggestions"
+                    type="text"
+                    value={permBizBranch}
+                    onChange={(e) => setPermBizBranch(e.target.value)}
+                    placeholder="Mfano: AVALON DLDM / Saloon / Wakala Kuu"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                  />
+                </label>
+              </div>
+
+              <label className="space-y-1 block">
+                <span className="font-semibold text-slate-700">{t('Jina Kamili la Kibali / Pango *', 'Permit / Lease Title *')}</span>
+                <input
+                  required
+                  type="text"
+                  value={permTitle}
+                  onChange={(e) => setPermTitle(e.target.value)}
+                  placeholder="Mfano: Kibali cha TMDA DLDM 2026 / Pango la Fremu Kariakoo"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                />
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Mamlaka / Mtoaji', 'Issuer / Authority')}</span>
+                  <input
+                    type="text"
+                    value={permIssuer}
+                    onChange={(e) => setPermIssuer(e.target.value)}
+                    placeholder="TMDA / Halmashauri / TRA / Mwenye Nyumba"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Namba ya Leseni / Mkataba', 'Permit / Reference No.')}</span>
+                  <input
+                    type="text"
+                    value={permNumber}
+                    onChange={(e) => setPermNumber(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Jina la Mhusika / Mwenye Nyumba', 'Holder / Landlord Name')}</span>
+                  <input
+                    type="text"
+                    value={permHolderName}
+                    onChange={(e) => setPermHolderName(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Simu ya Ukumbusho / Mwenye Nyumba', 'Reminder / Landlord Phone')}</span>
+                  <input
+                    type="text"
+                    value={permHolderPhone}
+                    onChange={(e) => setPermHolderPhone(e.target.value)}
+                    placeholder="+255..."
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Tarehe ya Kutolewa', 'Issue Date')}</span>
+                  <input
+                    type="date"
+                    value={permIssueDate}
+                    onChange={(e) => setPermIssueDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Tarehe ya Kuisha Muda *', 'Expiry Date *')}</span>
+                  <input
+                    required
+                    type="date"
+                    value={permExpiryDate}
+                    onChange={(e) => setPermExpiryDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">{t('Onya Siku Kabla', 'Alert Days Before')}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={permAlertDays}
+                    onChange={(e) => setPermAlertDays(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono"
+                  />
+                </label>
+              </div>
+
+              <label className="space-y-1 block">
+                <span className="font-semibold text-slate-700">{t('Makadirio ya Gharama ya Kulipia / Kuhuisha (TZS)', 'Estimated Renewal / Rent Cost (TZS)')}</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={permCostTzs}
+                  onChange={(e) => setPermCostTzs(e.target.value)}
+                  placeholder="0"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 font-mono"
+                />
+              </label>
+
+              <label className="space-y-1 block">
+                <span className="font-semibold text-slate-700">{t('Maelezo / Masharti ya Ziada', 'Notes')}</span>
+                <textarea
+                  rows={2}
+                  value={permNotes}
+                  onChange={(e) => setPermNotes(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                />
+              </label>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPermitFormOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 font-semibold cursor-pointer"
+                >
+                  {t('Ghairi', 'Cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingPermit}
+                  className="px-4 py-2 rounded-lg bg-[#071942] text-amber-300 font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>
+                    {savingPermit
+                      ? t('Inahifadhi...', 'Saving...')
+                      : editingPermitId
+                      ? t('Hifadhi Mabadiliko', 'Save Update')
+                      : t('Sajili Kibali / Pango', 'Save Permit / Lease')}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>

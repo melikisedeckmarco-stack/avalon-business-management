@@ -56,6 +56,8 @@ import type {
   MessagingSettings,
 } from '../hotspotAndMessagingTypes.ts';
 import type {
+  CompliancePermitCategory,
+  CompliancePermitRecord,
   ContractLossIncident,
   EmploymentContract,
   EmploymentContractTemplate,
@@ -3027,6 +3029,69 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied045 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('045_agent_kyc_photos');
+  if (!applied045) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      const agentCols = db.prepare(`PRAGMA table_info(avalon_pay_agents)`).all() as Array<{ name: string }>;
+      if (!agentCols.some((c) => c.name === 'photo_url')) {
+        db.exec(`ALTER TABLE avalon_pay_agents ADD COLUMN photo_url TEXT NOT NULL DEFAULT '';`);
+      }
+      if (!agentCols.some((c) => c.name === 'id_photo_url')) {
+        db.exec(`ALTER TABLE avalon_pay_agents ADD COLUMN id_photo_url TEXT NOT NULL DEFAULT '';`);
+      }
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('045_agent_kyc_photos', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied046 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('046_compliance_permits');
+  if (!applied046) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS compliance_permits (
+          id TEXT PRIMARY KEY,
+          business_or_branch_name TEXT NOT NULL,
+          category TEXT NOT NULL,
+          title TEXT NOT NULL,
+          permit_number TEXT NOT NULL DEFAULT '',
+          issuer TEXT NOT NULL DEFAULT '',
+          holder_name TEXT NOT NULL DEFAULT '',
+          holder_phone TEXT NOT NULL DEFAULT '',
+          issue_date TEXT NOT NULL DEFAULT '',
+          expiry_date TEXT NOT NULL,
+          alert_days_before INTEGER NOT NULL DEFAULT 30,
+          renewal_cost_tzs REAL NOT NULL DEFAULT 0,
+          notes TEXT NOT NULL DEFAULT '',
+          updated_by TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_compliance_permits_expiry
+          ON compliance_permits(expiry_date ASC);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('046_compliance_permits', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -3044,6 +3109,18 @@ export function sanitizeUserProfile(u: UserAccount): UserAccount {
     ...(u.username ? { username: u.username } : {}),
     ...(u.phone ? { phone: u.phone } : {}),
     ...(u.avatarUrl ? { avatarUrl: u.avatarUrl } : {}),
+    ...(u.dob ? { dob: u.dob } : {}),
+    ...(u.idType ? { idType: u.idType } : {}),
+    ...(u.idNumber ? { idNumber: u.idNumber } : {}),
+    ...(u.idPhotoUrl ? { idPhotoUrl: u.idPhotoUrl } : {}),
+    ...(u.certificatePhotoUrl ? { certificatePhotoUrl: u.certificatePhotoUrl } : {}),
+    ...(u.address ? { address: u.address } : {}),
+    ...(u.region ? { region: u.region } : {}),
+    ...(u.guarantorName ? { guarantorName: u.guarantorName } : {}),
+    ...(u.guarantorPhone ? { guarantorPhone: u.guarantorPhone } : {}),
+    ...(u.guarantorRelation ? { guarantorRelation: u.guarantorRelation } : {}),
+    ...(u.guarantorAddress ? { guarantorAddress: u.guarantorAddress } : {}),
+    ...(u.guarantorIdNumber ? { guarantorIdNumber: u.guarantorIdNumber } : {}),
     role: u.role,
     branchId: u.branchId,
     branchName: u.branchName,
@@ -4030,9 +4107,10 @@ export function upsertStoredUser(
   db.prepare(`
     INSERT INTO app_users (
       id, email, role, business_id, salt, code_hash, profile_json,
-      is_demo_account, tokens_valid_after, updated_at, active, created_by, created_at
+      is_demo_account, tokens_valid_after, updated_at, active, created_by, created_at,
+      dob, id_type, id_number, address, region
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       email = excluded.email,
       role = excluded.role,
@@ -4043,7 +4121,12 @@ export function upsertStoredUser(
       is_demo_account = excluded.is_demo_account,
       tokens_valid_after = excluded.tokens_valid_after,
       updated_at = excluded.updated_at,
-      active = excluded.active
+      active = excluded.active,
+      dob = excluded.dob,
+      id_type = excluded.id_type,
+      id_number = excluded.id_number,
+      address = excluded.address,
+      region = excluded.region
   `).run(
     clean.id,
     clean.email.toLowerCase(),
@@ -4057,7 +4140,12 @@ export function upsertStoredUser(
     nowIso,
     activeInt,
     createdBy,
-    createdAt
+    createdAt,
+    clean.dob || '',
+    clean.idType || 'NIDA',
+    clean.idNumber || '',
+    clean.address || '',
+    clean.region || 'Dar es Salaam'
   );
   return clean;
 }
@@ -16239,11 +16327,17 @@ export interface AvalonPayAgentRecord {
   businessName: string;
   ownerName: string;
   phone: string;
+  dob: string;
+  idType: string;
+  idNumber: string;
   nidaNumber: string;
+  address: string;
   region: string;
   districtArea: string;
   guarantorName: string;
   guarantorPhone: string;
+  photoUrl: string;
+  idPhotoUrl: string;
   floatBalanceTzs: number;
   commissionEarnedTzs: number;
   dailyLimitTzs: number;
@@ -16263,6 +16357,8 @@ export interface AvalonPayPublicAgentDirectoryItem {
 }
 
 function mapAvalonPayAgentRow(r: Record<string, unknown>): AvalonPayAgentRecord {
+  const nidaNum = String(r.nida_number || '');
+  const idNum = String(r.id_number || '') || nidaNum;
   return {
     id: String(r.id),
     agentCode: String(r.agent_code),
@@ -16270,11 +16366,17 @@ function mapAvalonPayAgentRow(r: Record<string, unknown>): AvalonPayAgentRecord 
     businessName: String(r.business_name),
     ownerName: String(r.owner_name),
     phone: String(r.phone),
-    nidaNumber: String(r.nida_number || ''),
+    dob: String(r.dob || ''),
+    idType: String(r.id_type || 'NIDA'),
+    idNumber: idNum,
+    nidaNumber: nidaNum || idNum,
+    address: String(r.address || ''),
     region: String(r.region || 'Dar es Salaam'),
     districtArea: String(r.district_area || ''),
     guarantorName: String(r.guarantor_name || ''),
     guarantorPhone: String(r.guarantor_phone || ''),
+    photoUrl: String(r.photo_url || ''),
+    idPhotoUrl: String(r.id_photo_url || ''),
     floatBalanceTzs: Number(r.float_balance_tzs || 0),
     commissionEarnedTzs: Number(r.commission_earned_tzs || 0),
     dailyLimitTzs: Number(r.daily_limit_tzs || 5_000_000),
@@ -16322,13 +16424,15 @@ function generateUniqueAgentCodes(): { agentCode: string; tillNumber: string } {
   return { agentCode, tillNumber };
 }
 
+const AVALON_AGENT_SELECT_COLS = `id, agent_code, till_number, business_name, owner_name, phone, dob, id_type, id_number, nida_number,
+  address, region, district_area, guarantor_name, guarantor_phone, photo_url, id_photo_url,
+  float_balance_tzs, commission_earned_tzs, daily_limit_tzs, status, created_by, created_at, updated_at`;
+
 export function listAvalonPayAgents(): AvalonPayAgentRecord[] {
   const db = ensureDb();
   const rows = db
     .prepare(
-      `SELECT id, agent_code, till_number, business_name, owner_name, phone, nida_number,
-              region, district_area, guarantor_name, guarantor_phone,
-              float_balance_tzs, commission_earned_tzs, daily_limit_tzs, status, created_by, created_at, updated_at
+      `SELECT ${AVALON_AGENT_SELECT_COLS}
        FROM avalon_pay_agents ORDER BY created_at DESC LIMIT 200`
     )
     .all() as Array<Record<string, unknown>>;
@@ -16383,9 +16487,7 @@ export function findAvalonPayAgentById(id: string): AvalonPayAgentRecord | null 
   const db = ensureDb();
   const row = db
     .prepare(
-      `SELECT id, agent_code, till_number, business_name, owner_name, phone, nida_number,
-              region, district_area, guarantor_name, guarantor_phone,
-              float_balance_tzs, commission_earned_tzs, daily_limit_tzs, status, created_by, created_at, updated_at
+      `SELECT ${AVALON_AGENT_SELECT_COLS}
        FROM avalon_pay_agents WHERE id = ? LIMIT 1`
     )
     .get(id) as Record<string, unknown> | undefined;
@@ -16398,9 +16500,7 @@ export function findAvalonPayAgentByPhone(
   const db = ensureDb();
   const row = db
     .prepare(
-      `SELECT id, agent_code, till_number, business_name, owner_name, phone, nida_number,
-              region, district_area, guarantor_name, guarantor_phone,
-              float_balance_tzs, commission_earned_tzs, daily_limit_tzs, status, created_by, created_at, updated_at
+      `SELECT ${AVALON_AGENT_SELECT_COLS}
        FROM avalon_pay_agents WHERE phone = ? LIMIT 1`
     )
     .get(normalizedPhone) as Record<string, unknown> | undefined;
@@ -16411,11 +16511,17 @@ export function createAvalonPayAgent(input: {
   businessName: string;
   ownerName: string;
   phone: string;
+  dob?: string;
+  idType?: string;
+  idNumber?: string;
   nidaNumber: string;
+  address?: string;
   region: string;
   districtArea: string;
   guarantorName: string;
   guarantorPhone: string;
+  photoUrl?: string;
+  idPhotoUrl?: string;
   dailyLimitTzs: number;
   pin: string;
   status?: 'TRIAL' | 'ACTIVE';
@@ -16428,12 +16534,16 @@ export function createAvalonPayAgent(input: {
   const pinSalt = crypto.randomBytes(16).toString('hex');
   const pinHash = crypto.scryptSync(input.pin, pinSalt, 32).toString('hex');
   const safeDailyLimit = Math.max(100_000, Math.min(500_000_000, Math.round(input.dailyLimitTzs)));
+  const finalIdType = (input.idType || 'NIDA').trim().toUpperCase();
+  const finalIdNumber = (input.idNumber || input.nidaNumber || '').trim();
+  const finalNida = (input.nidaNumber || finalIdNumber).trim();
   db.prepare(
     `INSERT INTO avalon_pay_agents (
-       id, agent_code, till_number, business_name, owner_name, phone, nida_number,
-       region, district_area, guarantor_name, guarantor_phone,
+       id, agent_code, till_number, business_name, owner_name, phone,
+       dob, id_type, id_number, nida_number, address, region, district_area,
+       guarantor_name, guarantor_phone, photo_url, id_photo_url,
        pin_salt, pin_hash, float_balance_tzs, commission_earned_tzs, daily_limit_tzs, status, created_by, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`
   ).run(
     id,
     agentCode,
@@ -16441,11 +16551,17 @@ export function createAvalonPayAgent(input: {
     input.businessName,
     input.ownerName,
     input.phone,
-    input.nidaNumber,
+    input.dob || '',
+    finalIdType,
+    finalIdNumber,
+    finalNida,
+    input.address || '',
     input.region,
     input.districtArea,
     input.guarantorName,
     input.guarantorPhone,
+    input.photoUrl || '',
+    input.idPhotoUrl || '',
     pinSalt,
     pinHash,
     safeDailyLimit,
@@ -16463,11 +16579,17 @@ export function updateAvalonPayAgent(
     status?: AvalonPayAgentStatus;
     businessName?: string;
     ownerName?: string;
+    dob?: string;
+    idType?: string;
+    idNumber?: string;
     nidaNumber?: string;
+    address?: string;
     region?: string;
     districtArea?: string;
     guarantorName?: string;
     guarantorPhone?: string;
+    photoUrl?: string;
+    idPhotoUrl?: string;
     dailyLimitTzs?: number;
     newPin?: string;
   }
@@ -16481,21 +16603,40 @@ export function updateAvalonPayAgent(
       ? Math.max(100_000, Math.min(500_000_000, Math.round(patch.dailyLimitTzs)))
       : current.dailyLimitTzs;
 
+  const nextIdNumber =
+    patch.idNumber !== undefined
+      ? patch.idNumber
+      : patch.nidaNumber !== undefined
+        ? patch.nidaNumber
+        : current.idNumber;
+  const nextNida =
+    patch.nidaNumber !== undefined
+      ? patch.nidaNumber
+      : patch.idNumber !== undefined
+        ? patch.idNumber
+        : current.nidaNumber;
+
   db.prepare(
     `UPDATE avalon_pay_agents
-     SET status = ?, business_name = ?, owner_name = ?, nida_number = ?,
-         region = ?, district_area = ?, guarantor_name = ?, guarantor_phone = ?,
-         daily_limit_tzs = ?, updated_at = ?
+     SET status = ?, business_name = ?, owner_name = ?, dob = ?, id_type = ?, id_number = ?, nida_number = ?,
+         address = ?, region = ?, district_area = ?, guarantor_name = ?, guarantor_phone = ?,
+         photo_url = ?, id_photo_url = ?, daily_limit_tzs = ?, updated_at = ?
      WHERE id = ?`
   ).run(
     patch.status ?? current.status,
     patch.businessName !== undefined ? patch.businessName : current.businessName,
     patch.ownerName !== undefined ? patch.ownerName : current.ownerName,
-    patch.nidaNumber !== undefined ? patch.nidaNumber : current.nidaNumber,
+    patch.dob !== undefined ? patch.dob : current.dob,
+    patch.idType !== undefined ? patch.idType : current.idType,
+    nextIdNumber,
+    nextNida,
+    patch.address !== undefined ? patch.address : current.address,
     patch.region !== undefined ? patch.region : current.region,
     patch.districtArea !== undefined ? patch.districtArea : current.districtArea,
     patch.guarantorName !== undefined ? patch.guarantorName : current.guarantorName,
     patch.guarantorPhone !== undefined ? patch.guarantorPhone : current.guarantorPhone,
+    patch.photoUrl !== undefined ? patch.photoUrl : current.photoUrl,
+    patch.idPhotoUrl !== undefined ? patch.idPhotoUrl : current.idPhotoUrl,
     safeDailyLimit,
     nowIso,
     id
@@ -16530,9 +16671,7 @@ function findAvalonPayAgentAuthRowByIdentifier(
   const db = ensureDb();
   const trimmed = rawIdentifier.trim();
   if (!trimmed) return undefined;
-  const cols = `id, agent_code, till_number, business_name, owner_name, phone, nida_number,
-                region, district_area, guarantor_name, guarantor_phone,
-                pin_salt, pin_hash, float_balance_tzs, commission_earned_tzs, daily_limit_tzs, status, created_by, created_at, updated_at`;
+  const cols = `${AVALON_AGENT_SELECT_COLS}, pin_salt, pin_hash`;
   if (trimmed.toUpperCase().startsWith('AV-AG-')) {
     return db
       .prepare(`SELECT ${cols} FROM avalon_pay_agents WHERE UPPER(agent_code) = UPPER(?) LIMIT 1`)
@@ -17983,19 +18122,27 @@ export function upgradeCustomerToAvalonAgent(input: {
   accountId: string;
   businessName: string;
   ownerName: string;
+  dob?: string;
+  idType?: string;
+  idNumber?: string;
   nidaNumber: string;
+  address?: string;
   region: string;
   districtArea: string;
   guarantorName: string;
   guarantorPhone: string;
+  photoUrl?: string;
+  idPhotoUrl?: string;
   initialFloatTzs?: number;
   dailyLimitTzs?: number;
 }):
   | { ok: true; agent: AvalonPayAgentRecord; accountNo: string }
   | { ok: false; code: 'CUSTOMER_NOT_FOUND' | 'ALREADY_AGENT' | 'INVALID_NIDA' | 'MISSING_FIELDS' } {
   const db = ensureDb();
-  const nidaClean = String(input.nidaNumber || '').trim();
-  if (nidaClean.length < 8 || !input.businessName.trim() || !input.guarantorName.trim()) {
+  const idTypeClean = (input.idType || 'NIDA').trim().toUpperCase();
+  const idNumClean = String(input.idNumber || input.nidaNumber || '').trim();
+  const nidaClean = String(input.nidaNumber || idNumClean || '').trim();
+  if (idNumClean.length < 5 || !input.businessName.trim() || !input.guarantorName.trim()) {
     return { ok: false, code: 'MISSING_FIELDS' };
   }
 
@@ -18018,9 +18165,18 @@ export function upgradeCustomerToAvalonAgent(input: {
       return { ok: false, code: 'ALREADY_AGENT' };
     }
 
-    // Update customer NIDA
-    db.prepare(`UPDATE avalon_pay_accounts SET nida_number = ?, updated_at = ? WHERE id = ?`).run(
+    // Update customer KYC metadata
+    db.prepare(
+      `UPDATE avalon_pay_accounts
+       SET id_type = ?, id_number = ?, nida_number = ?, address = ?, region = ?, dob = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      idTypeClean,
+      idNumClean,
       nidaClean,
+      (input.address || String(custRow.address || '')).trim(),
+      input.region.trim() || String(custRow.region || 'Dar es Salaam'),
+      (input.dob || String(custRow.dob || '')).trim(),
       new Date().toISOString(),
       input.accountId
     );
@@ -18036,10 +18192,11 @@ export function upgradeCustomerToAvalonAgent(input: {
 
     db.prepare(
       `INSERT INTO avalon_pay_agents (
-         id, agent_code, till_number, business_name, owner_name, phone, nida_number,
-         region, district_area, guarantor_name, guarantor_phone,
+         id, agent_code, till_number, business_name, owner_name, phone,
+         dob, id_type, id_number, nida_number, address, region, district_area,
+         guarantor_name, guarantor_phone, photo_url, id_photo_url,
          pin_salt, pin_hash, float_balance_tzs, daily_limit_tzs, status, created_by, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'TRIAL', 'CUSTOMER_UPGRADE', ?, ?)`
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'TRIAL', 'CUSTOMER_UPGRADE', ?, ?)`
     ).run(
       agentId,
       agentCode,
@@ -18047,11 +18204,17 @@ export function upgradeCustomerToAvalonAgent(input: {
       input.businessName.trim(),
       input.ownerName.trim() || String(custRow.full_name),
       phone,
+      (input.dob || '').trim(),
+      idTypeClean,
+      idNumClean,
       nidaClean,
+      (input.address || '').trim(),
       input.region.trim() || 'Dar es Salaam',
       input.districtArea.trim(),
       input.guarantorName.trim(),
       input.guarantorPhone.trim(),
+      input.photoUrl || '',
+      input.idPhotoUrl || '',
       pinSalt,
       pinHash,
       initialFloat,
@@ -18430,6 +18593,101 @@ export function listAvalonPayAgentServedCustomerTxs(
     .all(agentId, safeLimit) as Array<Record<string, unknown>>;
   return rows.map(mapAccountTxRow);
 }
+
+function mapCompliancePermitRow(r: Record<string, unknown>): CompliancePermitRecord {
+  return {
+    id: String(r.id),
+    businessOrBranchName: String(r.business_or_branch_name || 'AVALON'),
+    category: (String(r.category || 'BUSINESS_LICENSE') as CompliancePermitCategory),
+    title: String(r.title || ''),
+    permitNumber: String(r.permit_number || ''),
+    issuer: String(r.issuer || ''),
+    holderName: String(r.holder_name || ''),
+    holderPhone: String(r.holder_phone || ''),
+    issueDate: String(r.issue_date || ''),
+    expiryDate: String(r.expiry_date || ''),
+    alertDaysBefore: Number(r.alert_days_before ?? 30),
+    renewalCostTzs: Number(r.renewal_cost_tzs ?? 0),
+    notes: String(r.notes || ''),
+    updatedBy: String(r.updated_by || ''),
+    createdAt: String(r.created_at || ''),
+    updatedAt: String(r.updated_at || ''),
+  };
+}
+
+export function listCompliancePermits(limit = 300): CompliancePermitRecord[] {
+  const db = ensureDb();
+  const safeLimit = Math.min(500, Math.max(1, Math.round(limit)));
+  const rows = db
+    .prepare(
+      `SELECT * FROM compliance_permits
+       ORDER BY expiry_date ASC, updated_at DESC
+       LIMIT ?`
+    )
+    .all(safeLimit) as Array<Record<string, unknown>>;
+  return rows.map(mapCompliancePermitRow);
+}
+
+export function getCompliancePermitById(id: string): CompliancePermitRecord | null {
+  const db = ensureDb();
+  const row = db
+    .prepare(`SELECT * FROM compliance_permits WHERE id = ?`)
+    .get(id) as Record<string, unknown> | undefined;
+  return row ? mapCompliancePermitRow(row) : null;
+}
+
+export function upsertCompliancePermit(
+  record: CompliancePermitRecord
+): CompliancePermitRecord {
+  const db = ensureDb();
+  db.prepare(
+    `INSERT INTO compliance_permits (
+       id, business_or_branch_name, category, title, permit_number, issuer,
+       holder_name, holder_phone, issue_date, expiry_date, alert_days_before,
+       renewal_cost_tzs, notes, updated_by, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       business_or_branch_name = excluded.business_or_branch_name,
+       category = excluded.category,
+       title = excluded.title,
+       permit_number = excluded.permit_number,
+       issuer = excluded.issuer,
+       holder_name = excluded.holder_name,
+       holder_phone = excluded.holder_phone,
+       issue_date = excluded.issue_date,
+       expiry_date = excluded.expiry_date,
+       alert_days_before = excluded.alert_days_before,
+       renewal_cost_tzs = excluded.renewal_cost_tzs,
+       notes = excluded.notes,
+       updated_by = excluded.updated_by,
+       updated_at = excluded.updated_at`
+  ).run(
+    record.id,
+    record.businessOrBranchName,
+    record.category,
+    record.title,
+    record.permitNumber,
+    record.issuer,
+    record.holderName,
+    record.holderPhone,
+    record.issueDate,
+    record.expiryDate,
+    record.alertDaysBefore,
+    record.renewalCostTzs,
+    record.notes,
+    record.updatedBy,
+    record.createdAt,
+    record.updatedAt
+  );
+  return getCompliancePermitById(record.id) || record;
+}
+
+export function deleteCompliancePermit(id: string): boolean {
+  const db = ensureDb();
+  const res = db.prepare(`DELETE FROM compliance_permits WHERE id = ?`).run(id);
+  return res.changes > 0;
+}
+
 
 
 

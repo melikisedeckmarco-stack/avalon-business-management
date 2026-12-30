@@ -182,7 +182,23 @@ function sanitizeAvatarUrl(raw: unknown): string | undefined {
   if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(val) && val.length <= 400_000) {
     return val;
   }
-  throw new Error('Profile photo must be an https:// image URL or PNG/JPEG/WebP data image under 300KB.');
+  throw new Error('Photo must be an https:// image URL or PNG/JPEG/WebP data image under 300KB.');
+}
+
+function sanitizeOfficialIdType(
+  raw: unknown
+): 'NIDA' | 'VOTER_ID' | 'DRIVING_LICENSE' | 'PASSPORT' | 'ZANZIBAR_ID' | undefined {
+  const val = asStr(raw).trim().toUpperCase();
+  if (
+    val === 'NIDA' ||
+    val === 'VOTER_ID' ||
+    val === 'DRIVING_LICENSE' ||
+    val === 'PASSPORT' ||
+    val === 'ZANZIBAR_ID'
+  ) {
+    return val;
+  }
+  return undefined;
 }
 
 const ALLOWED_BIZ_PERM_KEYS = [
@@ -2204,6 +2220,18 @@ async function startServer() {
       username?: unknown;
       phone?: unknown;
       avatarUrl?: unknown;
+      dob?: unknown;
+      idType?: unknown;
+      idNumber?: unknown;
+      idPhotoUrl?: unknown;
+      certificatePhotoUrl?: unknown;
+      address?: unknown;
+      region?: unknown;
+      guarantorName?: unknown;
+      guarantorPhone?: unknown;
+      guarantorRelation?: unknown;
+      guarantorAddress?: unknown;
+      guarantorIdNumber?: unknown;
       role?: unknown;
       moduleAccess?: unknown;
       branchId?: unknown;
@@ -2220,12 +2248,26 @@ async function startServer() {
     const username = asStr(body.username).trim().toLowerCase() || undefined;
     const phone = asStr(body.phone).trim() || undefined;
     let avatarUrl: string | undefined;
+    let idPhotoUrl: string | undefined;
+    let certificatePhotoUrl: string | undefined;
     try {
       avatarUrl = sanitizeAvatarUrl(body.avatarUrl);
+      idPhotoUrl = sanitizeAvatarUrl(body.idPhotoUrl);
+      certificatePhotoUrl = sanitizeAvatarUrl(body.certificatePhotoUrl);
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid profile photo.' });
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid photo upload.' });
       return;
     }
+    const dob = asStr(body.dob).trim().slice(0, 30) || undefined;
+    const idType = sanitizeOfficialIdType(body.idType);
+    const idNumber = asStr(body.idNumber).trim().slice(0, 60) || undefined;
+    const address = asStr(body.address).trim().slice(0, 180) || undefined;
+    const region = asStr(body.region).trim().slice(0, 80) || undefined;
+    const guarantorName = asStr(body.guarantorName).trim().slice(0, 120) || undefined;
+    const guarantorPhone = asStr(body.guarantorPhone).trim().slice(0, 40) || undefined;
+    const guarantorRelation = asStr(body.guarantorRelation).trim().slice(0, 80) || undefined;
+    const guarantorAddress = asStr(body.guarantorAddress).trim().slice(0, 180) || undefined;
+    const guarantorIdNumber = asStr(body.guarantorIdNumber).trim().slice(0, 60) || undefined;
     const roleRaw = asStr(body.role).trim().toUpperCase() as UserRole;
     const moduleRaw = (asStr(body.moduleAccess).trim().toUpperCase() ||
       'MONEY_SERVICES') as 'MONEY_SERVICES' | 'BUSINESS' | 'BOTH';
@@ -2315,6 +2357,18 @@ async function startServer() {
       ...(username ? { username } : {}),
       ...(phone ? { phone } : {}),
       ...(avatarUrl ? { avatarUrl } : {}),
+      ...(dob ? { dob } : {}),
+      ...(idType ? { idType } : {}),
+      ...(idNumber ? { idNumber } : {}),
+      ...(idPhotoUrl ? { idPhotoUrl } : {}),
+      ...(certificatePhotoUrl ? { certificatePhotoUrl } : {}),
+      ...(address ? { address } : {}),
+      ...(region ? { region } : {}),
+      ...(guarantorName ? { guarantorName } : {}),
+      ...(guarantorPhone ? { guarantorPhone } : {}),
+      ...(guarantorRelation ? { guarantorRelation } : {}),
+      ...(guarantorAddress ? { guarantorAddress } : {}),
+      ...(guarantorIdNumber ? { guarantorIdNumber } : {}),
       role: roleRaw,
       branchId: branchIdInput,
       branchName,
@@ -2378,6 +2432,18 @@ async function startServer() {
       username?: unknown;
       phone?: unknown;
       avatarUrl?: unknown;
+      dob?: unknown;
+      idType?: unknown;
+      idNumber?: unknown;
+      idPhotoUrl?: unknown;
+      certificatePhotoUrl?: unknown;
+      address?: unknown;
+      region?: unknown;
+      guarantorName?: unknown;
+      guarantorPhone?: unknown;
+      guarantorRelation?: unknown;
+      guarantorAddress?: unknown;
+      guarantorIdNumber?: unknown;
       role?: unknown;
       moduleAccess?: unknown;
       branchId?: unknown;
@@ -2400,6 +2466,24 @@ async function startServer() {
         nextAvatarUrl = sanitizeAvatarUrl(body.avatarUrl);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid profile photo.' });
+        return;
+      }
+    }
+    let nextIdPhotoUrl = existing.profile.idPhotoUrl;
+    if (body.idPhotoUrl !== undefined) {
+      try {
+        nextIdPhotoUrl = sanitizeAvatarUrl(body.idPhotoUrl);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid ID card photo.' });
+        return;
+      }
+    }
+    let nextCertPhotoUrl = existing.profile.certificatePhotoUrl;
+    if (body.certificatePhotoUrl !== undefined) {
+      try {
+        nextCertPhotoUrl = sanitizeAvatarUrl(body.certificatePhotoUrl);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid certificate photo.' });
         return;
       }
     }
@@ -2519,6 +2603,11 @@ async function startServer() {
       ? sanitizePermissionOverrides(body.permissions)
       : undefined;
 
+    const nextIdType =
+      body.idType !== undefined
+        ? sanitizeOfficialIdType(body.idType) || existing.profile.idType
+        : existing.profile.idType;
+
     const updatedProfile: UserAccount = {
       ...existing.profile,
       name: body.name !== undefined ? asStr(body.name).trim() || existing.profile.name : existing.profile.name,
@@ -2526,6 +2615,18 @@ async function startServer() {
       username: nextUsername,
       phone: body.phone !== undefined ? asStr(body.phone).trim() || undefined : existing.profile.phone,
       avatarUrl: nextAvatarUrl,
+      dob: body.dob !== undefined ? asStr(body.dob).trim().slice(0, 30) || undefined : existing.profile.dob,
+      idType: nextIdType,
+      idNumber: body.idNumber !== undefined ? asStr(body.idNumber).trim().slice(0, 60) || undefined : existing.profile.idNumber,
+      idPhotoUrl: nextIdPhotoUrl,
+      certificatePhotoUrl: nextCertPhotoUrl,
+      address: body.address !== undefined ? asStr(body.address).trim().slice(0, 180) || undefined : existing.profile.address,
+      region: body.region !== undefined ? asStr(body.region).trim().slice(0, 80) || undefined : existing.profile.region,
+      guarantorName: body.guarantorName !== undefined ? asStr(body.guarantorName).trim().slice(0, 120) || undefined : existing.profile.guarantorName,
+      guarantorPhone: body.guarantorPhone !== undefined ? asStr(body.guarantorPhone).trim().slice(0, 40) || undefined : existing.profile.guarantorPhone,
+      guarantorRelation: body.guarantorRelation !== undefined ? asStr(body.guarantorRelation).trim().slice(0, 80) || undefined : existing.profile.guarantorRelation,
+      guarantorAddress: body.guarantorAddress !== undefined ? asStr(body.guarantorAddress).trim().slice(0, 180) || undefined : existing.profile.guarantorAddress,
+      guarantorIdNumber: body.guarantorIdNumber !== undefined ? asStr(body.guarantorIdNumber).trim().slice(0, 60) || undefined : existing.profile.guarantorIdNumber,
       role: existing.profile.role === 'OWNER' ? 'OWNER' : nextRole,
       moduleAccess: existing.profile.role === 'OWNER' ? 'BOTH' : nextModule,
       branchId: nextBranchId,

@@ -3,25 +3,34 @@ import type express from 'express';
 import {
   appendMoneyAuditDirect,
   buildDefaultEmploymentContractTemplate,
+  deleteCompliancePermit,
   deleteContractLossIncident,
   deleteEmploymentContract,
   deleteJobApplication,
+  getBranchAndBusinessNamesLight,
+  getCompliancePermitById,
   getContractLossIncidentById,
   getEmploymentContractById,
   getEmploymentContractTemplate,
   getJobApplicationById,
   getJobApplicationByReference,
+  getStoredUsers,
+  listCompliancePermits,
   listContractLossIncidents,
   listEmploymentContracts,
   listJobApplications,
   updateEmploymentContractTemplate,
+  upsertCompliancePermit,
   upsertContractLossIncident,
   upsertEmploymentContract,
   upsertJobApplication,
+  upsertStoredUser,
   withDbTransaction,
 } from '../db/sqliteStore.ts';
 import type {
   ApplicantIdType,
+  CompliancePermitCategory,
+  CompliancePermitRecord,
   ContractClauseItem,
   ContractDeductionEntry,
   ContractLossIncident,
@@ -35,12 +44,13 @@ import type {
   JobApplicationStatus,
   JobScreeningAnswer,
 } from '../contractTypes.ts';
+import { getDefaultPermissionsForRole } from '../data/businessDemoData.ts';
 import {
   AVALON_TEMP_PO_BOX,
   detectScreeningSector,
   getScreeningQuestionsForPosition,
 } from '../utils/jobScreening.ts';
-import type { UserAccount } from '../types.ts';
+import type { UserAccount, UserRole } from '../types.ts';
 import { resolveClientIp } from './authSecurity.ts';
 
 interface AuthedRequest extends express.Request {
@@ -376,6 +386,7 @@ export function registerEmploymentContractsRoutes(
 
     let applicantPhotoDataUrl = '';
     let idPhotoDataUrl = '';
+    let certificatePhotoDataUrl = '';
     try {
       applicantPhotoDataUrl = sanitizeApplicantImageDataUrl(
         body.applicantPhotoDataUrl,
@@ -385,6 +396,12 @@ export function registerEmploymentContractsRoutes(
         body.idPhotoDataUrl,
         'picha ya kitambulisho chako'
       );
+      if (typeof body.certificatePhotoDataUrl === 'string' && body.certificatePhotoDataUrl.trim()) {
+        certificatePhotoDataUrl = sanitizeApplicantImageDataUrl(
+          body.certificatePhotoDataUrl,
+          'picha ya cheti chako'
+        );
+      }
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Picha hazikukubalika.',
@@ -443,6 +460,7 @@ export function registerEmploymentContractsRoutes(
       idNumber,
       applicantPhotoDataUrl,
       idPhotoDataUrl,
+      ...(certificatePhotoDataUrl ? { certificatePhotoDataUrl } : {}),
       guarantorName,
       guarantorPhone,
       guarantorRelationship,
@@ -521,7 +539,7 @@ export function registerEmploymentContractsRoutes(
     });
   });
 
-  // 1. Get full Owner contracts state (Master Template, All Contracts, Loss Incidents, Job Applications)
+  // 1. Get full Owner contracts state (Master Template, All Contracts, Loss Incidents, Job Applications, Compliance Permits)
   app.get('/api/owner/contracts/state', requireAuth, (req: AuthedRequest, res) => {
     const user = requireOwner(req, res);
     if (!user) return;
@@ -530,6 +548,7 @@ export function registerEmploymentContractsRoutes(
       contracts: listEmploymentContracts(),
       incidents: listContractLossIncidents(),
       applications: listJobApplications(),
+      permits: listCompliancePermits(),
     });
   });
 
@@ -631,6 +650,185 @@ export function registerEmploymentContractsRoutes(
       severity: 'INFO',
     });
     res.json({ ok: true, deletedId: appId });
+  });
+
+  // 1E. One-Click Hire & Provision Staff Login Account carrying full KYC & Photos (Owner only)
+  app.post('/api/owner/contracts/applications/:id/hire-staff', requireAuth, (req: AuthedRequest, res) => {
+    const actor = requireOwner(req, res);
+    if (!actor) return;
+
+    const appId = asStr(req.params.id).trim();
+    const existing = getJobApplicationById(appId);
+    if (!existing) {
+      res.status(404).json({ error: 'Ombi la kazi halikupatikana.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+
+    const name = sanitizeText(body.name, 120) || existing.fullName;
+    const email = (asStr(body.email).trim() || existing.email || '').toLowerCase();
+    const username = asStr(body.username).trim().toLowerCase() || undefined;
+    const phone = sanitizeText(body.phone, 40) || existing.phone || undefined;
+    const title = sanitizeText(body.title, 100) || existing.positionApplied || 'Staff';
+    const roleRaw = (asStr(body.role).trim().toUpperCase() || 'CASHIER') as UserRole;
+    const moduleRaw = (asStr(body.moduleAccess).trim().toUpperCase() ||
+      'BUSINESS') as 'MONEY_SERVICES' | 'BUSINESS' | 'BOTH';
+    const accessCode = asStr(body.accessCode).trim();
+    const branchIdInput = asStr(body.branchId).trim() || null;
+    const businessIdInput = asStr(body.businessId).trim() || null;
+    const assignedBranchIdsInput = Array.isArray(body.assignedBranchIds)
+      ? body.assignedBranchIds.filter(
+          (x): x is string => typeof x === 'string' && x.trim().length > 0
+        )
+      : [];
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Barua pepe sahihi ya mfanyakazi inahitajika kwa ajili ya kuingia.' });
+      return;
+    }
+    if (
+      roleRaw !== 'BUSINESS_MANAGER' &&
+      roleRaw !== 'MANAGER' &&
+      roleRaw !== 'CASHIER' &&
+      roleRaw !== 'AUDITOR'
+    ) {
+      res.status(400).json({ error: 'Cheo cha akaunti hakitambuliki.' });
+      return;
+    }
+    if (
+      moduleRaw !== 'MONEY_SERVICES' &&
+      moduleRaw !== 'BUSINESS' &&
+      moduleRaw !== 'BOTH'
+    ) {
+      res.status(400).json({ error: 'Moduli ya akaunti si sahihi.' });
+      return;
+    }
+    if (accessCode.length < 8) {
+      res.status(400).json({ error: 'Namba ya siri (Access Code) lazima iwe angalau herufi/tarakimu 8.' });
+      return;
+    }
+
+    const existingUsers = getStoredUsers();
+    if (
+      existingUsers.some(
+        (u) =>
+          u.profile.email.toLowerCase() === email ||
+          (username && u.profile.username?.toLowerCase() === username)
+      )
+    ) {
+      res.status(409).json({
+        error: 'Barua pepe au jina la mtumiaji (username) tayari linatumika na mfanyakazi mwingine.',
+      });
+      return;
+    }
+
+    const lightLookup = getBranchAndBusinessNamesLight();
+    const moneyBranch = branchIdInput
+      ? lightLookup.moneyBranches.find((b) => b.id === branchIdInput)
+      : undefined;
+    const bizBranch = branchIdInput
+      ? lightLookup.bizBranches.find((b) => b.id === branchIdInput)
+      : undefined;
+    const assignedBizBranch = assignedBranchIdsInput
+      .map((id) => lightLookup.bizBranches.find((b) => b.id === id))
+      .find((b) => Boolean(b));
+
+    const resolvedBusinessId =
+      moduleRaw === 'MONEY_SERVICES'
+        ? null
+        : bizBranch
+        ? bizBranch.businessId
+        : businessIdInput || assignedBizBranch?.businessId || null;
+
+    const biz = resolvedBusinessId
+      ? lightLookup.businesses.find((b) => b.id === resolvedBusinessId)
+      : undefined;
+
+    const branchName =
+      moneyBranch?.name ||
+      bizBranch?.name ||
+      biz?.name ||
+      (roleRaw === 'AUDITOR' ? 'Matawi Yote' : 'Tawi Kuu');
+
+    const addressJoined = [existing.physicalAddress, existing.wardStreet]
+      .filter(Boolean)
+      .join(', ')
+      .slice(0, 180);
+
+    const newStaffId = `usr-staff-${crypto.randomBytes(6).toString('hex')}`;
+    const staffProfile: UserAccount = {
+      id: newStaffId,
+      name,
+      email,
+      ...(username ? { username } : {}),
+      ...(phone ? { phone } : {}),
+      ...(existing.applicantPhotoDataUrl ? { avatarUrl: existing.applicantPhotoDataUrl } : {}),
+      ...(existing.dateOfBirth ? { dob: existing.dateOfBirth } : {}),
+      ...(existing.idType ? { idType: existing.idType } : {}),
+      ...(existing.idNumber ? { idNumber: existing.idNumber } : {}),
+      ...(existing.idPhotoDataUrl ? { idPhotoUrl: existing.idPhotoDataUrl } : {}),
+      ...(existing.certificatePhotoDataUrl
+        ? { certificatePhotoUrl: existing.certificatePhotoDataUrl }
+        : {}),
+      ...(addressJoined ? { address: addressJoined } : {}),
+      ...(existing.regionDistrict ? { region: existing.regionDistrict } : {}),
+      ...(existing.guarantorName ? { guarantorName: existing.guarantorName } : {}),
+      ...(existing.guarantorPhone ? { guarantorPhone: existing.guarantorPhone } : {}),
+      ...(existing.guarantorRelationship
+        ? { guarantorRelation: existing.guarantorRelationship }
+        : {}),
+      ...(existing.guarantorAddress ? { guarantorAddress: existing.guarantorAddress } : {}),
+      ...(existing.guarantorIdNumber ? { guarantorIdNumber: existing.guarantorIdNumber } : {}),
+      role: roleRaw,
+      branchId: branchIdInput,
+      branchName,
+      deviceId: `DEV-${roleRaw.slice(0, 3)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      title,
+      moduleAccess: moduleRaw,
+      ...(resolvedBusinessId ? { businessId: resolvedBusinessId } : {}),
+      ...(biz ? { businessName: biz.name } : {}),
+      ...(assignedBranchIdsInput.length > 0 ? { assignedBranchIds: assignedBranchIdsInput } : {}),
+      permissions: getDefaultPermissionsForRole(roleRaw),
+      active: true,
+    };
+
+    const nowIso = new Date().toISOString();
+    const result = withDbTransaction(() => {
+      const created = upsertStoredUser(staffProfile, accessCode, {
+        isDemoAccount: false,
+        createdBy: actor.id,
+      });
+      const updatedApp = upsertJobApplication({
+        ...existing,
+        status: 'HIRED',
+        linkedStaffUserId: created.id,
+        reviewedBy: actor.name,
+        reviewedAt: nowIso,
+        updatedAt: nowIso,
+      });
+      return { created, updatedApp };
+    });
+
+    appendMoneyAuditDirect({
+      userId: actor.id,
+      userName: actor.name,
+      userRole: actor.role,
+      branchId: result.created.branchId || 'ALL',
+      deviceId: req.authDeviceId || actor.deviceId,
+      action: 'BRANCH_CREATED',
+      summary: `Hired applicant ${existing.referenceCode} (${result.created.name}) -> provisioned ${result.created.role} login with full KYC`,
+      severity: 'INFO',
+    });
+
+    res.status(201).json({
+      ok: true,
+      staff: result.created,
+      application: result.updatedApp,
+    });
   });
 
   // 2. Update or Reset Master Universal Contract Template
@@ -1361,4 +1559,171 @@ export function registerEmploymentContractsRoutes(
       res.json({ ok: true, deletedId: incidentId });
     }
   );
+
+  // 10. Compliance Permits, Business Licenses, Staff Certificates & Rent Leases Vault (Owner only)
+  const sanitizePermitCategory = (raw: unknown): CompliancePermitCategory => {
+    const s = asStr(raw).trim().toUpperCase();
+    if (
+      s === 'BUSINESS_LICENSE' ||
+      s === 'TMDA_ADDO_DLDM' ||
+      s === 'STAFF_CERTIFICATE' ||
+      s === 'TRA_EFD' ||
+      s === 'RENT_LEASE' ||
+      s === 'BOT_AGENCY' ||
+      s === 'BRELA_ANNUAL' ||
+      s === 'OTHER'
+    ) {
+      return s;
+    }
+    return 'BUSINESS_LICENSE';
+  };
+
+  app.get('/api/owner/compliance-permits', requireAuth, (req: AuthedRequest, res) => {
+    const user = requireOwner(req, res);
+    if (!user) return;
+    res.json({ ok: true, permits: listCompliancePermits() });
+  });
+
+  app.post('/api/owner/compliance-permits', requireAuth, (req: AuthedRequest, res) => {
+    const user = requireOwner(req, res);
+    if (!user) return;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const title = sanitizeText(body.title, 160);
+    const expiryDate = sanitizeText(body.expiryDate, 20);
+    if (title.length < 2) {
+      res.status(400).json({ error: 'Jina la kibali, leseni au pango linahitajika.' });
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(expiryDate)) {
+      res.status(400).json({ error: 'Tarehe ya kuisha muda (YYYY-MM-DD) inahitajika.' });
+      return;
+    }
+    const alertDaysNum = Number(body.alertDaysBefore ?? 30);
+    const renewalCostNum = Number(body.renewalCostTzs ?? 0);
+    const nowIso = new Date().toISOString();
+    const record: CompliancePermitRecord = {
+      id: `prm-${crypto.randomBytes(6).toString('hex')}`,
+      businessOrBranchName: sanitizeText(body.businessOrBranchName, 140) || 'AVALON Kuu',
+      category: sanitizePermitCategory(body.category),
+      title,
+      permitNumber: sanitizeText(body.permitNumber, 80),
+      issuer: sanitizeText(body.issuer, 120),
+      holderName: sanitizeText(body.holderName, 120),
+      holderPhone: sanitizeText(body.holderPhone, 40),
+      issueDate: sanitizeText(body.issueDate, 20),
+      expiryDate,
+      alertDaysBefore: Number.isFinite(alertDaysNum)
+        ? Math.max(1, Math.min(365, Math.round(alertDaysNum)))
+        : 30,
+      renewalCostTzs: Number.isFinite(renewalCostNum)
+        ? Math.max(0, Math.round(renewalCostNum))
+        : 0,
+      notes: sanitizeText(body.notes, 600),
+      updatedBy: user.name,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const saved = upsertCompliancePermit(record);
+    appendMoneyAuditDirect({
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      branchId: 'ALL',
+      deviceId: req.authDeviceId || user.deviceId,
+      action: 'SETTINGS_UPDATED',
+      summary: `Added compliance permit/lease: ${saved.title} (${saved.businessOrBranchName}) exp ${saved.expiryDate}`,
+      severity: 'INFO',
+    });
+    res.status(201).json({ ok: true, permit: saved });
+  });
+
+  app.patch('/api/owner/compliance-permits/:id', requireAuth, (req: AuthedRequest, res) => {
+    const user = requireOwner(req, res);
+    if (!user) return;
+    const id = asStr(req.params.id).trim();
+    const existing = getCompliancePermitById(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Kibali au rekodi haikupatikana.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const expiryDate =
+      body.expiryDate !== undefined
+        ? sanitizeText(body.expiryDate, 20)
+        : existing.expiryDate;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(expiryDate)) {
+      res.status(400).json({ error: 'Tarehe ya kuisha muda (YYYY-MM-DD) si sahihi.' });
+      return;
+    }
+    const alertDaysNum =
+      body.alertDaysBefore !== undefined
+        ? Number(body.alertDaysBefore)
+        : existing.alertDaysBefore;
+    const renewalCostNum =
+      body.renewalCostTzs !== undefined
+        ? Number(body.renewalCostTzs)
+        : existing.renewalCostTzs;
+    const updated = upsertCompliancePermit({
+      ...existing,
+      businessOrBranchName:
+        body.businessOrBranchName !== undefined
+          ? sanitizeText(body.businessOrBranchName, 140) || existing.businessOrBranchName
+          : existing.businessOrBranchName,
+      category:
+        body.category !== undefined
+          ? sanitizePermitCategory(body.category)
+          : existing.category,
+      title:
+        body.title !== undefined
+          ? sanitizeText(body.title, 160) || existing.title
+          : existing.title,
+      permitNumber:
+        body.permitNumber !== undefined
+          ? sanitizeText(body.permitNumber, 80)
+          : existing.permitNumber,
+      issuer:
+        body.issuer !== undefined ? sanitizeText(body.issuer, 120) : existing.issuer,
+      holderName:
+        body.holderName !== undefined
+          ? sanitizeText(body.holderName, 120)
+          : existing.holderName,
+      holderPhone:
+        body.holderPhone !== undefined
+          ? sanitizeText(body.holderPhone, 40)
+          : existing.holderPhone,
+      issueDate:
+        body.issueDate !== undefined
+          ? sanitizeText(body.issueDate, 20)
+          : existing.issueDate,
+      expiryDate,
+      alertDaysBefore: Number.isFinite(alertDaysNum)
+        ? Math.max(1, Math.min(365, Math.round(alertDaysNum)))
+        : existing.alertDaysBefore,
+      renewalCostTzs: Number.isFinite(renewalCostNum)
+        ? Math.max(0, Math.round(renewalCostNum))
+        : existing.renewalCostTzs,
+      notes: body.notes !== undefined ? sanitizeText(body.notes, 600) : existing.notes,
+      updatedBy: user.name,
+      updatedAt: new Date().toISOString(),
+    });
+    res.json({ ok: true, permit: updated });
+  });
+
+  app.delete('/api/owner/compliance-permits/:id', requireAuth, (req: AuthedRequest, res) => {
+    const user = requireOwner(req, res);
+    if (!user) return;
+    const id = asStr(req.params.id).trim();
+    const deleted = deleteCompliancePermit(id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Kibali au rekodi haikupatikana.' });
+      return;
+    }
+    res.json({ ok: true, deletedId: id });
+  });
 }

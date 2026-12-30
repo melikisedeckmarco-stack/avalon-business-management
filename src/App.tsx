@@ -2969,8 +2969,10 @@ export default function App() {
           authFetch={authFetch}
           isOffline={isOffline}
           businesses={businessState.businesses}
+          businessBranches={businessState.branches}
           moneyBranches={serverState.branches}
           staffAccounts={staffAccounts}
+          onStaffProvisioned={() => void refreshStaffAccounts()}
           onSendDirectMessage={handleSendDirectMessage}
         />
       )}
@@ -3142,6 +3144,7 @@ export default function App() {
               onDeleteBranch={handleDeleteBranch}
               onPurgeDemoData={handlePurgeDemoData}
               onFreshStart={handleFreshStart}
+              onOpenBranchAssets={() => setShowBranchAssetsModal(true)}
             />
           )}
 
@@ -3577,6 +3580,7 @@ export default function App() {
           setAdminModalState((prev) => ({ ...prev, open: false }));
           handleSelectModule('GPS_CENTER');
         }}
+        onOpenBranchAssets={() => setShowBranchAssetsModal(true)}
         onLaunchAction={(target) => {
           setAdminModalState((prev) => ({ ...prev, open: false }));
           const targetBiz =

@@ -171,7 +171,8 @@ export const PublicJobApplicationModal: React.FC<PublicJobApplicationModalProps>
   const [idNumber, setIdNumber] = useState('');
   const [applicantPhotoDataUrl, setApplicantPhotoDataUrl] = useState('');
   const [idPhotoDataUrl, setIdPhotoDataUrl] = useState('');
-  const [processingPhoto, setProcessingPhoto] = useState<'SELFIE' | 'ID' | null>(null);
+  const [certificatePhotoDataUrl, setCertificatePhotoDataUrl] = useState('');
+  const [processingPhoto, setProcessingPhoto] = useState<'SELFIE' | 'ID' | 'CERT' | null>(null);
 
   const [guarantorName, setGuarantorName] = useState('');
   const [guarantorPhone, setGuarantorPhone] = useState('');
@@ -285,7 +286,7 @@ export const PublicJobApplicationModal: React.FC<PublicJobApplicationModalProps>
   };
 
   const handleSelectPhoto = async (
-    kind: 'SELFIE' | 'ID',
+    kind: 'SELFIE' | 'ID' | 'CERT',
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
     const file = e.target.files?.[0];
@@ -300,7 +301,8 @@ export const PublicJobApplicationModal: React.FC<PublicJobApplicationModalProps>
         kind === 'SELFIE' ? 240_000 : 310_000
       );
       if (kind === 'SELFIE') setApplicantPhotoDataUrl(dataUrl);
-      else setIdPhotoDataUrl(dataUrl);
+      else if (kind === 'ID') setIdPhotoDataUrl(dataUrl);
+      else setCertificatePhotoDataUrl(dataUrl);
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -391,6 +393,7 @@ export const PublicJobApplicationModal: React.FC<PublicJobApplicationModalProps>
           idNumber,
           applicantPhotoDataUrl,
           idPhotoDataUrl,
+          certificatePhotoDataUrl,
           guarantorName,
           guarantorPhone,
           guarantorRelationship,
@@ -1254,6 +1257,71 @@ export const PublicJobApplicationModal: React.FC<PublicJobApplicationModalProps>
                           type="file"
                           accept="image/jpeg,image/png,image/webp"
                           onChange={(e) => void handleSelectPhoto('ID', e)}
+                          className="hidden"
+                        />
+                      </label>
+                    )}
+                  </div>
+
+                  {/* Photo 3: Certificate (Optional - DLDM / Academic / Professional) */}
+                  <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-3 space-y-2 sm:col-span-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-semibold text-slate-800">
+                        {t(
+                          'Picha ya Cheti (DLDM / Elimu / Ujuzi — Hiari)',
+                          'Certificate Photo (DLDM / Education / Trade — Optional)'
+                        )}
+                      </div>
+                      {certificatePhotoDataUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setCertificatePhotoDataUrl('')}
+                          className="text-[11px] text-rose-700 font-semibold hover:underline cursor-pointer"
+                        >
+                          {t('Ondoa', 'Remove')}
+                        </button>
+                      )}
+                    </div>
+                    {certificatePhotoDataUrl ? (
+                      <div className="flex items-center gap-3">
+                        <img
+                          src={certificatePhotoDataUrl}
+                          alt="Certificate"
+                          className="w-24 h-16 rounded-lg object-cover border border-slate-300 shrink-0"
+                        />
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-semibold text-emerald-700">
+                            {t('Cheti kimepakiwa tayari', 'Certificate photo uploaded')}
+                          </div>
+                          <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 bg-white text-[11px] font-semibold text-slate-700 cursor-pointer hover:bg-slate-100">
+                            <Camera className="w-3.5 h-3.5" />
+                            <span>{t('Badili Picha ya Cheti', 'Change Certificate')}</span>
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              onChange={(e) => void handleSelectPhoto('CERT', e)}
+                              className="hidden"
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    ) : (
+                      <label className="flex items-center justify-center gap-2 min-h-[48px] px-3 rounded-lg bg-white border border-slate-300 hover:border-[#071942] text-xs font-semibold text-[#071942] cursor-pointer transition-colors">
+                        {processingPhoto === 'CERT' ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <FileText className="w-4 h-4 text-amber-600" />
+                        )}
+                        <span>
+                          {t(
+                            'Pakia Picha ya Cheti (kama una cheti cha DLDM, chuo au Form IV)',
+                            'Upload Certificate Photo (DLDM, College, or School Certificate)'
+                          )}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={(e) => void handleSelectPhoto('CERT', e)}
                           className="hidden"
                         />
                       </label>

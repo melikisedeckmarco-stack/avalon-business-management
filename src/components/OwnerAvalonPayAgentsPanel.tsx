@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
+  Camera,
   CheckCircle2,
   Copy,
+  FileBadge2,
   KeyRound,
   Lock,
   Search,
@@ -13,8 +15,47 @@ import {
   Unlock,
   UserPlus,
   Wallet,
+  X,
 } from 'lucide-react';
+import type { OfficialIdType } from '../types';
 import { formatTzs } from '../utils/formatters';
+
+async function compressAgentKycPhoto(
+  file: File,
+  maxDim: number,
+  maxBytes: number
+): Promise<string> {
+  if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type)) {
+    throw new Error('Chagua picha halisi ya JPG, PNG au WebP.');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Imeshindwa kusoma picha.'));
+      el.src = objectUrl;
+    });
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const width = Math.max(1, Math.round((img.width || maxDim) * scale));
+    const height = Math.max(1, Math.round((img.height || maxDim) * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Browser haiwezi kuchakata picha.');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    for (const q of [0.84, 0.72, 0.6, 0.48]) {
+      const url = canvas.toDataURL('image/jpeg', q);
+      if (url.length <= maxBytes) return url;
+    }
+    throw new Error('Picha ni kubwa sana. Chagua picha ndogo zaidi.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
 export interface OwnerAvalonPayAgent {
   id: string;
@@ -23,7 +64,13 @@ export interface OwnerAvalonPayAgent {
   businessName: string;
   ownerName: string;
   phone: string;
+  idType?: OfficialIdType;
+  idNumber?: string;
   nidaNumber: string;
+  dob?: string;
+  address?: string;
+  photoUrl?: string;
+  idPhotoUrl?: string;
   region: string;
   districtArea: string;
   guarantorName: string;
@@ -90,7 +137,14 @@ export const OwnerAvalonPayAgentsPanel: React.FC<OwnerAvalonPayAgentsPanelProps>
   const [businessName, setBusinessName] = useState('');
   const [ownerName, setOwnerName] = useState('');
   const [phone, setPhone] = useState('');
+  const [idType, setIdType] = useState<OfficialIdType>('NIDA');
   const [nidaNumber, setNidaNumber] = useState('');
+  const [dob, setDob] = useState('');
+  const [address, setAddress] = useState('');
+  const [photoUrl, setPhotoUrl] = useState('');
+  const [idPhotoUrl, setIdPhotoUrl] = useState('');
+  const [uploadingPhoto, setUploadingPhoto] = useState<'FACE' | 'ID' | null>(null);
+  const [zoomedAgentImage, setZoomedAgentImage] = useState<{ title: string; url: string } | null>(null);
   const [region, setRegion] = useState('Dar es Salaam');
   const [districtArea, setDistrictArea] = useState('');
   const [guarantorName, setGuarantorName] = useState('');
@@ -211,6 +265,30 @@ export const OwnerAvalonPayAgentsPanel: React.FC<OwnerAvalonPayAgentsPanelProps>
     });
   }, [agents, searchQuery, statusFilter]);
 
+  const handlePickAgentPhoto = async (
+    target: 'FACE' | 'ID',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError(null);
+    setUploadingPhoto(target);
+    try {
+      const dataUrl = await compressAgentKycPhoto(
+        file,
+        target === 'FACE' ? 480 : 880,
+        target === 'FACE' ? 220_000 : 320_000
+      );
+      if (target === 'FACE') setPhotoUrl(dataUrl);
+      else setIdPhotoUrl(dataUrl);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('Imeshindwa kupakia picha.', 'Failed to upload photo.'));
+    } finally {
+      setUploadingPhoto(null);
+    }
+  };
+
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -224,7 +302,13 @@ export const OwnerAvalonPayAgentsPanel: React.FC<OwnerAvalonPayAgentsPanelProps>
           businessName: businessName.trim(),
           ownerName: ownerName.trim(),
           phone: phone.trim(),
+          idType,
+          idNumber: nidaNumber.trim(),
           nidaNumber: nidaNumber.trim(),
+          dob: dob.trim(),
+          address: address.trim(),
+          photoUrl,
+          idPhotoUrl,
           region: region.trim() || 'Dar es Salaam',
           districtArea: districtArea.trim(),
           guarantorName: guarantorName.trim(),
@@ -249,7 +333,12 @@ export const OwnerAvalonPayAgentsPanel: React.FC<OwnerAvalonPayAgentsPanelProps>
       setBusinessName('');
       setOwnerName('');
       setPhone('');
+      setIdType('NIDA');
       setNidaNumber('');
+      setDob('');
+      setAddress('');
+      setPhotoUrl('');
+      setIdPhotoUrl('');
       setDistrictArea('');
       setGuarantorName('');
       setGuarantorPhone('');
@@ -516,15 +605,93 @@ export const OwnerAvalonPayAgentsPanel: React.FC<OwnerAvalonPayAgentsPanelProps>
               />
             </div>
           </div>
-          <div className="space-y-1">
-            <label className="text-[11px] font-bold text-slate-700">{t('Namba ya Kitambulisho cha Taifa (NIDA) *', 'National ID Number (NIDA) *')}</label>
-            <input
-              required
-              value={nidaNumber}
-              onChange={(e) => setNidaNumber(e.target.value)}
-              placeholder="19900101-12345-00001-11"
-              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-slate-700">{t('Aina ya Kitambulisho *', 'Official ID Type *')}</label>
+              <select
+                value={idType}
+                onChange={(e) => setIdType(e.target.value as OfficialIdType)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold text-slate-900"
+              >
+                <option value="NIDA">NIDA (Taifa)</option>
+                <option value="VOTER_ID">{t('Mpiga Kura', 'Voter ID')}</option>
+                <option value="DRIVING_LICENSE">{t('Leseni ya Udereva', 'Driving License')}</option>
+                <option value="PASSPORT">{t('Pasipoti', 'Passport')}</option>
+                <option value="ZANZIBAR_ID">{t('Mzanzibari', 'Zanzibar ID')}</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-slate-700">{t('Namba ya Kitambulisho *', 'ID Number *')}</label>
+              <input
+                required
+                value={nidaNumber}
+                onChange={(e) => setNidaNumber(e.target.value)}
+                placeholder="19900101-12345-00001-11"
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-slate-700">{t('Tarehe ya Kuzaliwa', 'Date of Birth')}</label>
+              <input
+                type="date"
+                value={dob}
+                onChange={(e) => setDob(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-slate-700">{t('Makazi Halisi / Mtaa', 'Street Address')}</label>
+              <input
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder={t('Kata / Mtaa / Nyumba', 'Ward / Street')}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-2 flex items-center gap-2 cursor-pointer hover:border-[#071942]">
+              {photoUrl ? (
+                <img src={photoUrl} alt="Passport" className="w-9 h-9 rounded object-cover border border-slate-300 shrink-0" />
+              ) : (
+                <Camera className="w-4 h-4 text-[#071942] shrink-0" />
+              )}
+              <span className="text-[11px] font-semibold text-slate-800 truncate">
+                {uploadingPhoto === 'FACE'
+                  ? t('Inapakia...', 'Uploading...')
+                  : photoUrl
+                  ? t('Picha Uso (Tayari)', 'Face Photo (OK)')
+                  : t('Pakia Passport Size', 'Upload Face Photo')}
+              </span>
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={(e) => void handlePickAgentPhoto('FACE', e)}
+                className="hidden"
+              />
+            </label>
+            <label className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-2 flex items-center gap-2 cursor-pointer hover:border-[#071942]">
+              {idPhotoUrl ? (
+                <img src={idPhotoUrl} alt="ID" className="w-11 h-9 rounded object-cover border border-slate-300 shrink-0" />
+              ) : (
+                <FileBadge2 className="w-4 h-4 text-amber-600 shrink-0" />
+              )}
+              <span className="text-[11px] font-semibold text-slate-800 truncate">
+                {uploadingPhoto === 'ID'
+                  ? t('Inapakia...', 'Uploading...')
+                  : idPhotoUrl
+                  ? t('Picha ID (Tayari)', 'ID Photo (OK)')
+                  : t('Pakia Picha ya ID', 'Upload ID Photo')}
+              </span>
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={(e) => void handlePickAgentPhoto('ID', e)}
+                className="hidden"
+              />
+            </label>
           </div>
           <div className="grid grid-cols-2 gap-2.5">
             <div className="space-y-1">
@@ -637,26 +804,47 @@ export const OwnerAvalonPayAgentsPanel: React.FC<OwnerAvalonPayAgentsPanelProps>
                   className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-2.5"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-display font-bold text-sm text-[#071942]">
-                          {ag.businessName}
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${
-                            ag.status === 'ACTIVE'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : ag.status === 'FROZEN'
-                                ? 'bg-red-100 text-red-800'
-                                : 'bg-amber-100 text-amber-800'
-                          }`}
+                    <div className="flex items-start gap-2.5">
+                      {ag.photoUrl ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setZoomedAgentImage({
+                              title: `${ag.ownerName} (${ag.businessName})`,
+                              url: ag.photoUrl!,
+                            })
+                          }
+                          className="cursor-pointer shrink-0"
                         >
-                          {ag.status}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-600 mt-0.5">
-                        {ag.ownerName} · {ag.region}
-                        {ag.districtArea ? ` (${ag.districtArea})` : ''}
+                          <img
+                            src={ag.photoUrl}
+                            alt={ag.ownerName}
+                            className="w-10 h-10 rounded-xl object-cover border border-slate-300"
+                          />
+                        </button>
+                      ) : null}
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-display font-bold text-sm text-[#071942]">
+                            {ag.businessName}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${
+                              ag.status === 'ACTIVE'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : ag.status === 'FROZEN'
+                                  ? 'bg-red-100 text-red-800'
+                                  : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {ag.status}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-600 mt-0.5">
+                          {ag.ownerName} · {ag.region}
+                          {ag.districtArea ? ` (${ag.districtArea})` : ''}
+                          {ag.address ? ` · ${ag.address}` : ''}
+                        </div>
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -686,8 +874,22 @@ export const OwnerAvalonPayAgentsPanel: React.FC<OwnerAvalonPayAgentsPanelProps>
                       <div className="font-mono font-bold text-slate-800">{ag.phone}</div>
                     </div>
                     <div className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5">
-                      <div className="text-[10px] text-slate-500">NIDA</div>
-                      <div className="font-mono font-bold text-slate-800 break-all">{ag.nidaNumber}</div>
+                      <div className="text-[10px] text-slate-500">{ag.idType || 'NIDA'}</div>
+                      <div className="font-mono font-bold text-slate-800 break-all">{ag.idNumber || ag.nidaNumber}</div>
+                      {ag.idPhotoUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setZoomedAgentImage({
+                              title: `${ag.ownerName} — ${ag.idType || 'NIDA'} (${ag.idNumber || ag.nidaNumber})`,
+                              url: ag.idPhotoUrl!,
+                            })
+                          }
+                          className="text-[10px] text-blue-700 font-bold hover:underline cursor-pointer mt-0.5"
+                        >
+                          {t('Angalia Picha ya ID', 'View ID Photo')}
+                        </button>
+                      )}
                     </div>
                     <div className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5">
                       <div className="text-[10px] text-slate-500">{t('Float / Kamisheni', 'Float / Comm.')}</div>
@@ -954,6 +1156,36 @@ export const OwnerAvalonPayAgentsPanel: React.FC<OwnerAvalonPayAgentsPanelProps>
           </div>
         )}
       </div>
+
+      {zoomedAgentImage && (
+        <div
+          className="fixed inset-0 z-[70] bg-slate-950/80 flex items-center justify-center p-4"
+          onClick={() => setZoomedAgentImage(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 max-w-xl w-full overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-[#071942] text-white flex items-center justify-between gap-2">
+              <span className="font-semibold text-xs truncate">{zoomedAgentImage.title}</span>
+              <button
+                type="button"
+                onClick={() => setZoomedAgentImage(null)}
+                className="p-1 rounded hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 bg-slate-50 flex items-center justify-center max-h-[75vh] overflow-auto">
+              <img
+                src={zoomedAgentImage.url}
+                alt={zoomedAgentImage.title}
+                className="max-w-full max-h-[65vh] rounded-xl object-contain border border-slate-200"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

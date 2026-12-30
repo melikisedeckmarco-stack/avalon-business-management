@@ -86,6 +86,13 @@ export interface Branch {
   activeStaffCount: number;
 }
 
+export type OfficialIdType =
+  | 'NIDA'
+  | 'VOTER_ID'
+  | 'DRIVING_LICENSE'
+  | 'PASSPORT'
+  | 'ZANZIBAR_ID';
+
 export interface UserAccount {
   id: string;
   name: string;
@@ -93,6 +100,18 @@ export interface UserAccount {
   username?: string;
   phone?: string;
   avatarUrl?: string;
+  dob?: string;
+  idType?: OfficialIdType;
+  idNumber?: string;
+  idPhotoUrl?: string;
+  certificatePhotoUrl?: string;
+  address?: string;
+  region?: string;
+  guarantorName?: string;
+  guarantorPhone?: string;
+  guarantorRelation?: string;
+  guarantorAddress?: string;
+  guarantorIdNumber?: string;
   role: UserRole;
   branchId: string | null;
   branchName: string;

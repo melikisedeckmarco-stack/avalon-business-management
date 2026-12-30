@@ -18,6 +18,10 @@ import {
   Users,
 } from 'lucide-react';
 import type { BusinessAppState, BusinessRoute } from '../../businessTypes.ts';
+import type {
+  CompliancePermitRecord,
+  OwnerContractsStateResponse,
+} from '../../contractTypes.ts';
 import type { LaunchReadinessReport } from '../../launchReadinessTypes.ts';
 import type {
   PrintWatcherBusinessSummary,
@@ -99,6 +103,9 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
     useState<PrintWatcherOverviewResponse | null>(null);
   const [launchReadiness, setLaunchReadiness] = useState<LaunchReadinessReport | null>(null);
   const [hideLaunchStrip, setHideLaunchStrip] = useState(false);
+  const [activeMonthlyPayrollTzs, setActiveMonthlyPayrollTzs] = useState(0);
+  const [activeContractsCount, setActiveContractsCount] = useState(0);
+  const [compliancePermits, setCompliancePermits] = useState<CompliancePermitRecord[]>([]);
 
   useEffect(() => {
     let active = true;
@@ -156,6 +163,36 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
     moneyState.branches.length,
   ]);
 
+  useEffect(() => {
+    if (user.role !== 'OWNER') return;
+    let active = true;
+    const loadOwnerContractsAndPermits = async () => {
+      try {
+        const fetcher =
+          authFetch ||
+          ((u: string, opts?: RequestInit) => fetch(u, { ...opts, credentials: 'include' }));
+        const res = await fetcher('/api/owner/contracts/state');
+        if (!res.ok) return;
+        const data = (await res.json()) as OwnerContractsStateResponse;
+        if (!active || !data) return;
+        const activeContracts = (data.contracts || []).filter((c) => c.status === 'ACTIVE');
+        const payrollSum = activeContracts.reduce(
+          (sum, c) => sum + Number(c.monthlySalaryTzs || 0),
+          0
+        );
+        setActiveContractsCount(activeContracts.length);
+        setActiveMonthlyPayrollTzs(payrollSum);
+        setCompliancePermits(data.permits || []);
+      } catch {
+        // Ignore transient offline error
+      }
+    };
+    void loadOwnerContractsAndPermits();
+    return () => {
+      active = false;
+    };
+  }, [authFetch, user.role]);
+
   const printWatcherByBizId = useMemo(() => {
     const map = new Map<string, PrintWatcherBusinessSummary>();
     for (const row of printWatcherOverview?.summaries || []) {
@@ -199,6 +236,28 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
       ? Math.max(0, Math.min(100, Math.round((monthCombinedNetProfitTzs / monthlyTargetTzs) * 100)))
       : 0;
   const monthTargetDeltaTzs = monthCombinedNetProfitTzs - monthlyTargetTzs;
+  const monthNetAfterPayrollTzs = monthCombinedNetProfitTzs - activeMonthlyPayrollTzs;
+
+  const urgentComplianceAlerts = useMemo(() => {
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    return compliancePermits
+      .map((p) => {
+        const expMs = Date.parse(`${p.expiryDate}T23:59:59`);
+        const daysRemaining = Number.isFinite(expMs)
+          ? Math.ceil((expMs - todayStart.getTime()) / 86_400_000)
+          : 0;
+        const status: 'EXPIRED' | 'EXPIRING_SOON' | 'ACTIVE' =
+          daysRemaining <= 0
+            ? 'EXPIRED'
+            : daysRemaining <= Math.max(1, p.alertDaysBefore || 30)
+            ? 'EXPIRING_SOON'
+            : 'ACTIVE';
+        return { permit: p, daysRemaining, status };
+      })
+      .filter((x) => x.status !== 'ACTIVE')
+      .sort((a, b) => a.daysRemaining - b.daysRemaining);
+  }, [compliancePermits]);
 
   // Per-unit evening closing status for Today (Every Business + Every Cash Point Branch)
   const eveningUnitRows = useMemo(() => {
@@ -717,6 +776,24 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
                     `${formatTzs(Math.abs(monthTargetDeltaTzs))} left to reach target (${monthTargetProgressPct}%)`
                   )}
             </div>
+            {activeContractsCount > 0 && (
+              <div className="mt-1 text-[11px] tabular-nums flex flex-wrap items-center gap-x-1.5">
+                <span className="text-blue-300">
+                  {t(`Mishahara (${activeContractsCount}):`, `Payroll (${activeContractsCount}):`)}{' '}
+                  {formatTzs(activeMonthlyPayrollTzs, true)} ·
+                </span>
+                <span
+                  className={
+                    monthNetAfterPayrollTzs >= 0
+                      ? 'font-bold text-emerald-300'
+                      : 'font-bold text-rose-300'
+                  }
+                >
+                  {t('Baki halisi:', 'After payroll:')}{' '}
+                  {formatTzs(monthNetAfterPayrollTzs, true)}
+                </span>
+              </div>
+            )}
           </div>
         </div>
       </section>
@@ -930,10 +1007,11 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
         )}
       </section>
 
-      {/* Operational Alerts Strip: Print Watcher Gap + DLDM Expiry + Staff Commissions */}
+      {/* Operational Alerts Strip: Print Watcher Gap + DLDM Expiry + Compliance Permits + Staff Commissions */}
       {(pwBusinesses.some((pw) => pw.unrecordedGapTzs > 0 || pw.onlineDevices < pw.activeDevices) ||
         todayOverview.totals.totalExpiredCount > 0 ||
         todayOverview.totals.totalExpiringSoonCount > 0 ||
+        urgentComplianceAlerts.length > 0 ||
         todayOverview.totals.posStaffCommissionsTzs > 0) && (
         <section className="rounded-2xl bg-amber-50/80 border border-amber-200 px-5 py-4 space-y-2.5 text-xs">
           <div className="flex items-center gap-2 font-display font-bold text-sm text-royal-950">
@@ -941,6 +1019,37 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
             <span>{t('Tahadhari za Uendeshaji (Leo)', 'Operational Alerts (Today)')}</span>
           </div>
           <div className="space-y-2">
+            {urgentComplianceAlerts.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-amber-200/80 rounded-xl px-3.5 py-2.5">
+                <div className="text-slate-800">
+                  <strong>{t('Vibali, Leseni & Pango:', 'Permits & Leases:')}</strong>{' '}
+                  {urgentComplianceAlerts
+                    .slice(0, 2)
+                    .map(({ permit, daysRemaining, status }) =>
+                      status === 'EXPIRED'
+                        ? `${permit.title} (${permit.businessOrBranchName}) — ${t('IMEKWISHA MUDA', 'EXPIRED')}`
+                        : `${permit.title} (${permit.businessOrBranchName}) — ${t(
+                            `zimebaki siku ${daysRemaining}`,
+                            `${daysRemaining}d left`
+                          )}`
+                    )
+                    .join(' · ')}
+                  {urgentComplianceAlerts.length > 2 &&
+                    ` · +${urgentComplianceAlerts.length - 2} ${t('nyingine', 'more')}`}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    saveUiSubState(`contracts_ui:${user.id}`, { activeTab: 'PERMITS' });
+                    onSetModule('EMPLOYMENT_CONTRACTS');
+                  }}
+                  className="font-semibold text-royal-900 hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  {t('Simamia Vibali & Pango →', 'Manage Permits & Leases →')}
+                </button>
+              </div>
+            )}
+
             {pwBusinesses
               .filter((pw) => pw.unrecordedGapTzs > 0 || pw.onlineDevices < pw.activeDevices)
               .map((pw) => (

@@ -178,6 +178,7 @@ export interface JobApplicationRecord {
   idNumber: string;
   applicantPhotoDataUrl: string;
   idPhotoDataUrl: string;
+  certificatePhotoDataUrl?: string;
   guarantorName: string;
   guarantorPhone: string;
   guarantorRelationship: string;
@@ -193,9 +194,39 @@ export interface JobApplicationRecord {
   ownerNotes: string;
   rejectionReason: string;
   linkedContractId: string | null;
+  linkedStaffUserId?: string | null;
   reviewedBy: string | null;
   reviewedAt: string | null;
   submittedIp?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type CompliancePermitCategory =
+  | 'BUSINESS_LICENSE'
+  | 'TMDA_ADDO_DLDM'
+  | 'STAFF_CERTIFICATE'
+  | 'TRA_EFD'
+  | 'RENT_LEASE'
+  | 'BOT_AGENCY'
+  | 'BRELA_ANNUAL'
+  | 'OTHER';
+
+export interface CompliancePermitRecord {
+  id: string;
+  businessOrBranchName: string;
+  category: CompliancePermitCategory;
+  title: string;
+  permitNumber: string;
+  issuer: string;
+  holderName: string;
+  holderPhone: string;
+  issueDate: string;
+  expiryDate: string;
+  alertDaysBefore: number;
+  renewalCostTzs: number;
+  notes: string;
+  updatedBy: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -205,5 +236,6 @@ export interface OwnerContractsStateResponse {
   contracts: EmploymentContract[];
   incidents: ContractLossIncident[];
   applications?: JobApplicationRecord[];
+  permits?: CompliancePermitRecord[];
 }
 

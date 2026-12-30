@@ -5033,6 +5033,14 @@ Return STRICTLY valid JSON conforming to the schema.`;
     const body = req.body as {
       name?: string;
       email?: string;
+      phone?: string;
+      idType?: string;
+      idNumber?: string;
+      address?: string;
+      region?: string;
+      dob?: string;
+      guarantorName?: string;
+      guarantorPhone?: string;
       role?: UserRole;
       businessId?: string;
       branchId?: string;
@@ -5099,10 +5107,35 @@ Return STRICTLY valid JSON conforming to the schema.`;
           ...sanitizeBizPermOverrides(body.permissions),
         };
 
+        const rawIdType = asStr(body.idType).trim().toUpperCase();
+        const safeIdType =
+          rawIdType === 'NIDA' ||
+          rawIdType === 'VOTER_ID' ||
+          rawIdType === 'DRIVING_LICENSE' ||
+          rawIdType === 'PASSPORT' ||
+          rawIdType === 'ZANZIBAR_ID'
+            ? rawIdType
+            : undefined;
+        const phone = asStr(body.phone).trim().slice(0, 40) || undefined;
+        const idNumber = asStr(body.idNumber).trim().slice(0, 60) || undefined;
+        const address = asStr(body.address).trim().slice(0, 180) || undefined;
+        const region = asStr(body.region).trim().slice(0, 80) || undefined;
+        const dob = asStr(body.dob).trim().slice(0, 30) || undefined;
+        const guarantorName = asStr(body.guarantorName).trim().slice(0, 120) || undefined;
+        const guarantorPhone = asStr(body.guarantorPhone).trim().slice(0, 40) || undefined;
+
         const profile: UserAccount = {
           id: makeId('usr-biz'),
           name,
           email,
+          ...(phone ? { phone } : {}),
+          ...(dob ? { dob } : {}),
+          ...(safeIdType ? { idType: safeIdType } : {}),
+          ...(idNumber ? { idNumber } : {}),
+          ...(address ? { address } : {}),
+          ...(region ? { region } : {}),
+          ...(guarantorName ? { guarantorName } : {}),
+          ...(guarantorPhone ? { guarantorPhone } : {}),
           role,
           branchId: br.id,
           branchName: role === 'BUSINESS_MANAGER' ? `${biz.name} (All Stores)` : br.name,

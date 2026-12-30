@@ -93,6 +93,30 @@ function normalizePhone(raw: unknown): string {
   return String(raw || '').replace(/[^\d+]/g, '').trim();
 }
 
+function sanitizeAgentIdType(raw: unknown): string {
+  const s = String(raw || '').trim().toUpperCase();
+  if (
+    s === 'NIDA' ||
+    s === 'VOTER_ID' ||
+    s === 'DRIVING_LICENSE' ||
+    s === 'PASSPORT' ||
+    s === 'ZANZIBAR_ID'
+  ) {
+    return s;
+  }
+  return 'NIDA';
+}
+
+function sanitizeOptionalAgentPhoto(raw: unknown, label: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^https:\/\/[^\s"'<>]+$/i.test(s) && s.length <= 512) return s;
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(s) && s.length <= 400_000) {
+    return s;
+  }
+  throw new Error(`Muundo wa ${label} si sahihi (tumia JPG, PNG au WebP chini ya 300KB).`);
+}
+
 function readCustomerToken(req: express.Request): string {
   const auth = String(req.headers.authorization || '').trim();
   if (auth.toLowerCase().startsWith('bearer ')) {
@@ -416,16 +440,30 @@ export function registerAvalonPayRoutes(
     const body = (req.body || {}) as Record<string, unknown>;
     const businessName = String(body.businessName || '').trim().slice(0, 100);
     const ownerName = String(body.ownerName || '').trim().slice(0, 100);
-    const nidaNumber = String(body.nidaNumber || '').trim().slice(0, 40);
+    const dob = String(body.dob || '').trim().slice(0, 30);
+    const idType = sanitizeAgentIdType(body.idType);
+    const idNumber = String(body.idNumber || body.nidaNumber || '').trim().slice(0, 40);
+    const nidaNumber = String(body.nidaNumber || idNumber || '').trim().slice(0, 40);
+    const address = String(body.address || '').trim().slice(0, 160);
     const region = String(body.region || '').trim().slice(0, 60);
     const districtArea = String(body.districtArea || '').trim().slice(0, 60);
     const guarantorName = String(body.guarantorName || '').trim().slice(0, 100);
     const guarantorPhone = String(body.guarantorPhone || '').trim().slice(0, 30);
     const initialFloatTzs = Number(body.initialFloatTzs || 0);
 
-    if (!businessName || !nidaNumber || nidaNumber.length < 8 || !guarantorName || !guarantorPhone) {
+    let photoUrl = '';
+    let idPhotoUrl = '';
+    try {
+      photoUrl = sanitizeOptionalAgentPhoto(body.photoUrl, 'picha yako (Passport Size)');
+      idPhotoUrl = sanitizeOptionalAgentPhoto(body.idPhotoUrl, 'picha ya kitambulisho');
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Picha hazikukubalika.' });
+      return;
+    }
+
+    if (!businessName || !idNumber || idNumber.length < 5 || !guarantorName || !guarantorPhone) {
       res.status(400).json({
-        error: 'Jaza taarifa zote muhimu: Jina la Biashara, Namba ya NIDA (halali), na Taarifa za Mdhamini.',
+        error: 'Jaza taarifa zote muhimu: Jina la Biashara, Aina na Namba ya Kitambulisho (halali), na Taarifa za Mdhamini.',
       });
       return;
     }
@@ -434,11 +472,17 @@ export function registerAvalonPayRoutes(
       accountId: session.account.id,
       businessName,
       ownerName: ownerName || session.account.fullName,
+      dob,
+      idType,
+      idNumber,
       nidaNumber,
+      address,
       region,
       districtArea,
       guarantorName,
       guarantorPhone,
+      photoUrl,
+      idPhotoUrl,
       initialFloatTzs,
     });
 
@@ -451,7 +495,7 @@ export function registerAvalonPayRoutes(
         res.status(404).json({ error: 'Akaunti haijapatikana.' });
         return;
       }
-      res.status(400).json({ error: 'Imeshindikana kusajili wakala. Hakiki taarifa zako za NIDA.' });
+      res.status(400).json({ error: 'Imeshindikana kusajili wakala. Hakiki taarifa zako za kitambulisho.' });
       return;
     }
 
@@ -1407,13 +1451,27 @@ export function registerAvalonPayRoutes(
     const businessName = String(body.businessName || '').trim().slice(0, 120);
     const ownerName = String(body.ownerName || '').trim().slice(0, 120);
     const phone = normalizePhone(body.phone);
-    const nidaNumber = String(body.nidaNumber || '').trim().slice(0, 40);
+    const dob = String(body.dob || '').trim().slice(0, 30);
+    const idType = sanitizeAgentIdType(body.idType);
+    const idNumber = String(body.idNumber || body.nidaNumber || '').trim().slice(0, 40);
+    const nidaNumber = String(body.nidaNumber || idNumber || '').trim().slice(0, 40);
+    const address = String(body.address || '').trim().slice(0, 160);
     const region = String(body.region || '').trim().slice(0, 80) || 'Dar es Salaam';
     const districtArea = String(body.districtArea || '').trim().slice(0, 120);
     const guarantorName = String(body.guarantorName || '').trim().slice(0, 120);
     const guarantorPhone = normalizePhone(body.guarantorPhone);
     const pin = String(body.pin || '').trim();
     const dailyLimitTzs = Number(body.dailyLimitTzs || 5_000_000);
+
+    let photoUrl = '';
+    let idPhotoUrl = '';
+    try {
+      photoUrl = sanitizeOptionalAgentPhoto(body.photoUrl, 'picha ya wakala (Passport Size)');
+      idPhotoUrl = sanitizeOptionalAgentPhoto(body.idPhotoUrl, 'picha ya kitambulisho');
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Picha si sahihi.' });
+      return;
+    }
 
     if (businessName.length < 2) {
       res.status(400).json({ error: 'Weka jina la duka / kituo cha wakala.' });
@@ -1428,9 +1486,8 @@ export function registerAvalonPayRoutes(
       res.status(400).json({ error: 'Weka namba sahihi ya simu ya wakala.' });
       return;
     }
-    const nidaDigits = nidaNumber.replace(/\D/g, '');
-    if (nidaDigits.length < 8) {
-      res.status(400).json({ error: 'Namba ya Kitambulisho cha Taifa (NIDA) ni lazima (angalau tarakimu 8).' });
+    if (idNumber.length < 5) {
+      res.status(400).json({ error: 'Namba ya Kitambulisho (NIDA/Mpiga Kura/Leseni/Pasipoti) ni lazima (angalau herufi 5).' });
       return;
     }
     if (!/^\d{4,6}$/.test(pin)) {
@@ -1455,11 +1512,17 @@ export function registerAvalonPayRoutes(
       businessName,
       ownerName,
       phone,
+      dob,
+      idType,
+      idNumber,
       nidaNumber,
+      address,
       region,
       districtArea,
       guarantorName,
       guarantorPhone,
+      photoUrl,
+      idPhotoUrl,
       dailyLimitTzs,
       pin,
       status: settings.isRegistered ? 'ACTIVE' : 'TRIAL',
@@ -1487,7 +1550,7 @@ export function registerAvalonPayRoutes(
     });
   });
 
-  // 9. Owner-only Update Agent (status / limit / NIDA / details / PIN reset)
+  // 9. Owner-only Update Agent (status / limit / KYC / details / PIN reset)
   app.patch('/api/owner/avalon-pay/agents/:id', requireAuth, (req: AuthedRequest, res) => {
     const owner = requireOwner(req, res);
     if (!owner) return;
@@ -1501,11 +1564,17 @@ export function registerAvalonPayRoutes(
       status?: AvalonPayAgentStatus;
       businessName?: string;
       ownerName?: string;
+      dob?: string;
+      idType?: string;
+      idNumber?: string;
       nidaNumber?: string;
+      address?: string;
       region?: string;
       districtArea?: string;
       guarantorName?: string;
       guarantorPhone?: string;
+      photoUrl?: string;
+      idPhotoUrl?: string;
       dailyLimitTzs?: number;
       newPin?: string;
     } = {};
@@ -1526,18 +1595,40 @@ export function registerAvalonPayRoutes(
       const v = String(body.ownerName).trim().slice(0, 120);
       if (v.length >= 3) patch.ownerName = v;
     }
+    if (body.dob !== undefined) patch.dob = String(body.dob).trim().slice(0, 30);
+    if (body.idType !== undefined) patch.idType = sanitizeAgentIdType(body.idType);
+    if (body.idNumber !== undefined) {
+      const v = String(body.idNumber).trim().slice(0, 40);
+      if (v.length < 5) {
+        res.status(400).json({ error: 'Namba ya kitambulisho lazima iwe angalau herufi 5.' });
+        return;
+      }
+      patch.idNumber = v;
+    }
     if (body.nidaNumber !== undefined) {
       const v = String(body.nidaNumber).trim().slice(0, 40);
-      if (v.replace(/\D/g, '').length < 8) {
-        res.status(400).json({ error: 'Namba ya NIDA lazima iwe angalau tarakimu 8.' });
+      if (v.length < 5) {
+        res.status(400).json({ error: 'Namba ya kitambulisho lazima iwe angalau herufi 5.' });
         return;
       }
       patch.nidaNumber = v;
     }
+    if (body.address !== undefined) patch.address = String(body.address).trim().slice(0, 160);
     if (body.region !== undefined) patch.region = String(body.region).trim().slice(0, 80);
     if (body.districtArea !== undefined) patch.districtArea = String(body.districtArea).trim().slice(0, 120);
     if (body.guarantorName !== undefined) patch.guarantorName = String(body.guarantorName).trim().slice(0, 120);
     if (body.guarantorPhone !== undefined) patch.guarantorPhone = normalizePhone(body.guarantorPhone);
+    try {
+      if (body.photoUrl !== undefined) {
+        patch.photoUrl = sanitizeOptionalAgentPhoto(body.photoUrl, 'picha ya wakala');
+      }
+      if (body.idPhotoUrl !== undefined) {
+        patch.idPhotoUrl = sanitizeOptionalAgentPhoto(body.idPhotoUrl, 'picha ya kitambulisho');
+      }
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Picha si sahihi.' });
+      return;
+    }
     if (body.dailyLimitTzs !== undefined) {
       const limit = Number(body.dailyLimitTzs);
       if (!Number.isFinite(limit) || limit < 100_000) {

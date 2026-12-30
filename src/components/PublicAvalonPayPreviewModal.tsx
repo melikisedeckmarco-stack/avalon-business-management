@@ -5,6 +5,7 @@ import {
   ArrowLeftRight,
   ArrowUpRight,
   Calculator,
+  Camera,
   Check,
   CheckCircle2,
   Clock,
@@ -12,6 +13,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileBadge2,
   FileText,
   KeyRound,
   Loader2,
@@ -26,6 +28,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import type { OfficialIdType } from '../types.ts';
 import { useLanguage } from '../i18n.tsx';
 import { formatTzs } from '../utils/formatters.ts';
 import { downloadAvalonPayReceiptPng } from '../utils/avalonPayReceiptPng.ts';
@@ -35,6 +38,43 @@ import {
   AvalonPayAgentPortalTab,
   AvalonPayPublicAgentsDirectory,
 } from './AvalonPayAgentPortalTab.tsx';
+
+async function compressAgentUpgradePhoto(
+  file: File,
+  maxDim: number,
+  maxBytes: number
+): Promise<string> {
+  if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type)) {
+    throw new Error('Chagua picha ya JPG, PNG au WebP.');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Imeshindwa kusoma picha.'));
+      el.src = objectUrl;
+    });
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const width = Math.max(1, Math.round((img.width || maxDim) * scale));
+    const height = Math.max(1, Math.round((img.height || maxDim) * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Browser haiwezi kuchakata picha.');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    for (const q of [0.84, 0.72, 0.6, 0.48]) {
+      const url = canvas.toDataURL('image/jpeg', q);
+      if (url.length <= maxBytes) return url;
+    }
+    throw new Error('Picha ni kubwa sana. Chagua picha ndogo.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
 export type AvalonPayPublicModalTab =
   | 'PREVIEW'
@@ -173,7 +213,13 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
   const [upgradeBusinessName, setUpgradeBusinessName] = useState('');
   const [upgradeOwnerName, setUpgradeOwnerName] = useState('');
+  const [upgradeIdType, setUpgradeIdType] = useState<OfficialIdType>('NIDA');
   const [upgradeNida, setUpgradeNida] = useState('');
+  const [upgradeDob, setUpgradeDob] = useState('');
+  const [upgradeAddress, setUpgradeAddress] = useState('');
+  const [upgradePhotoUrl, setUpgradePhotoUrl] = useState('');
+  const [upgradeIdPhotoUrl, setUpgradeIdPhotoUrl] = useState('');
+  const [uploadingUpgradePhoto, setUploadingUpgradePhoto] = useState<'FACE' | 'ID' | null>(null);
   const [upgradeRegion, setUpgradeRegion] = useState('Dar es Salaam');
   const [upgradeDistrict, setUpgradeDistrict] = useState('');
   const [upgradeGuarantorName, setUpgradeGuarantorName] = useState('');
@@ -516,11 +562,35 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
     }
   };
 
+  const handlePickUpgradePhoto = async (
+    kind: 'FACE' | 'ID',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUpgradeError(null);
+    setUploadingUpgradePhoto(kind);
+    try {
+      const dataUrl = await compressAgentUpgradePhoto(
+        file,
+        kind === 'FACE' ? 480 : 880,
+        kind === 'FACE' ? 220_000 : 320_000
+      );
+      if (kind === 'FACE') setUpgradePhotoUrl(dataUrl);
+      else setUpgradeIdPhotoUrl(dataUrl);
+    } catch (err) {
+      setUpgradeError(err instanceof Error ? err.message : t('Imeshindwa kupakia picha.', 'Upload failed.'));
+    } finally {
+      setUploadingUpgradePhoto(null);
+    }
+  };
+
   const handleUpgradeToAgent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!customerToken) return;
-    if (!upgradeBusinessName.trim() || !upgradeNida.trim() || upgradeNida.trim().length < 8 || !upgradeGuarantorName.trim()) {
-      setUpgradeError(t('Jaza jina la biashara, NIDA halali, na mdhamini.', 'Fill business name, valid NIDA, and guarantor.'));
+    if (!upgradeBusinessName.trim() || !upgradeNida.trim() || upgradeNida.trim().length < 5 || !upgradeGuarantorName.trim()) {
+      setUpgradeError(t('Jaza jina la biashara, namba halali ya kitambulisho, na mdhamini.', 'Fill business name, valid ID number, and guarantor.'));
       return;
     }
     setUpgradingAgent(true);
@@ -536,7 +606,13 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
         body: JSON.stringify({
           businessName: upgradeBusinessName.trim(),
           ownerName: upgradeOwnerName.trim() || walletProfile?.fullName,
+          idType: upgradeIdType,
+          idNumber: upgradeNida.trim(),
           nidaNumber: upgradeNida.trim(),
+          dob: upgradeDob.trim(),
+          address: upgradeAddress.trim(),
+          photoUrl: upgradePhotoUrl,
+          idPhotoUrl: upgradeIdPhotoUrl,
           region: upgradeRegion.trim(),
           districtArea: upgradeDistrict.trim(),
           guarantorName: upgradeGuarantorName.trim(),
@@ -1005,15 +1081,28 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
                               </div>
                               <div>
                                 <label className="block font-bold text-slate-700 mb-1">
-                                  {t('Namba ya NIDA (Kitambulisho cha Taifa)', 'NIDA Number')}
+                                  {t('Aina & Namba ya Kitambulisho *', 'Official ID Type & Number *')}
                                 </label>
-                                <input
-                                  required
-                                  value={upgradeNida}
-                                  onChange={(e) => setUpgradeNida(e.target.value)}
-                                  placeholder="19950101-12345-00001-12"
-                                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
-                                />
+                                <div className="flex gap-1.5">
+                                  <select
+                                    value={upgradeIdType}
+                                    onChange={(e) => setUpgradeIdType(e.target.value as OfficialIdType)}
+                                    className="px-2 py-2 rounded-lg border border-slate-300 bg-white font-semibold text-slate-900 shrink-0"
+                                  >
+                                    <option value="NIDA">NIDA</option>
+                                    <option value="VOTER_ID">{t('Kura', 'Voter')}</option>
+                                    <option value="DRIVING_LICENSE">{t('Leseni', 'License')}</option>
+                                    <option value="PASSPORT">{t('Pasipoti', 'Passport')}</option>
+                                    <option value="ZANZIBAR_ID">{t('Mzanzibari', 'ZNZ ID')}</option>
+                                  </select>
+                                  <input
+                                    required
+                                    value={upgradeNida}
+                                    onChange={(e) => setUpgradeNida(e.target.value)}
+                                    placeholder="19950101-12345-00001-12"
+                                    className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
+                                  />
+                                </div>
                               </div>
                               <div>
                                 <label className="block font-bold text-slate-700 mb-1">
@@ -1034,6 +1123,70 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
                                     className="px-2.5 py-2 rounded-lg border border-slate-300 text-slate-900"
                                   />
                                 </div>
+                              </div>
+                              <div>
+                                <label className="block font-bold text-slate-700 mb-1">
+                                  {t('Tarehe ya Kuzaliwa', 'Date of Birth')}
+                                </label>
+                                <input
+                                  type="date"
+                                  value={upgradeDob}
+                                  onChange={(e) => setUpgradeDob(e.target.value)}
+                                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                                />
+                              </div>
+                              <div>
+                                <label className="block font-bold text-slate-700 mb-1">
+                                  {t('Anwani Halisi / Makazi ya Duka', 'Physical Street Address')}
+                                </label>
+                                <input
+                                  value={upgradeAddress}
+                                  onChange={(e) => setUpgradeAddress(e.target.value)}
+                                  placeholder={t('Mtaa, Kata, Nyumba Na.', 'Street, Ward, House No.')}
+                                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
+                                />
+                              </div>
+                              <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <label className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-2.5 flex items-center gap-2 cursor-pointer hover:border-[#071942]">
+                                  {upgradePhotoUrl ? (
+                                    <img src={upgradePhotoUrl} alt="Passport" className="w-10 h-10 rounded object-cover border border-slate-300 shrink-0" />
+                                  ) : (
+                                    <Camera className="w-4 h-4 text-[#071942] shrink-0" />
+                                  )}
+                                  <span className="text-[11px] font-semibold text-slate-800 truncate">
+                                    {uploadingUpgradePhoto === 'FACE'
+                                      ? t('Inapakia...', 'Uploading...')
+                                      : upgradePhotoUrl
+                                      ? t('Picha Yako (Imepakiwa)', 'Your Face Photo (OK)')
+                                      : t('Pakia Picha Yako (Passport Size)', 'Upload Your Photo (Passport)')}
+                                  </span>
+                                  <input
+                                    type="file"
+                                    accept="image/jpeg,image/png,image/webp"
+                                    onChange={(e) => void handlePickUpgradePhoto('FACE', e)}
+                                    className="hidden"
+                                  />
+                                </label>
+                                <label className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-2.5 flex items-center gap-2 cursor-pointer hover:border-[#071942]">
+                                  {upgradeIdPhotoUrl ? (
+                                    <img src={upgradeIdPhotoUrl} alt="ID" className="w-12 h-10 rounded object-cover border border-slate-300 shrink-0" />
+                                  ) : (
+                                    <FileBadge2 className="w-4 h-4 text-amber-600 shrink-0" />
+                                  )}
+                                  <span className="text-[11px] font-semibold text-slate-800 truncate">
+                                    {uploadingUpgradePhoto === 'ID'
+                                      ? t('Inapakia...', 'Uploading...')
+                                      : upgradeIdPhotoUrl
+                                      ? t('Picha ya Kitambulisho (Imepakiwa)', 'ID Photo (OK)')
+                                      : t('Pakia Picha ya Kitambulisho', 'Upload Official ID Photo')}
+                                  </span>
+                                  <input
+                                    type="file"
+                                    accept="image/jpeg,image/png,image/webp"
+                                    onChange={(e) => void handlePickUpgradePhoto('ID', e)}
+                                    className="hidden"
+                                  />
+                                </label>
                               </div>
                               <div>
                                 <label className="block font-bold text-slate-700 mb-1">

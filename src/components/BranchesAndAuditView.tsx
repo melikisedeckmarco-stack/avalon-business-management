@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Building2, Edit3, Plus, RotateCcw, ShieldAlert, Trash2, Users, X } from 'lucide-react';
+import { Building2, Edit3, Package, Plus, RotateCcw, ShieldAlert, Trash2, Users, X } from 'lucide-react';
 import { DEMO_USERS } from '../data/demoData';
 import { useLanguage } from '../i18n';
 import type {
@@ -49,6 +49,7 @@ interface BranchesViewProps {
   onFreshStart?: (
     mode: 'MONEY_RESET' | 'FULL_RESET'
   ) => Promise<{ ok: boolean; error?: string }>;
+  onOpenBranchAssets?: () => void;
 }
 
 export const BranchesView: React.FC<BranchesViewProps> = ({
@@ -62,6 +63,7 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
   onDeleteBranch,
   onPurgeDemoData,
   onFreshStart,
+  onOpenBranchAssets,
 }) => {
   const { t } = useLanguage();
   const [name, setName] = useState('');
@@ -281,9 +283,21 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
           </p>
         </div>
 
-        {user.role === 'OWNER' && (
+        {(user.role === 'OWNER' || user.role === 'MANAGER' || user.role === 'BUSINESS_MANAGER') && (
           <div className="flex flex-wrap items-center gap-2">
-            {onFreshStart && (
+            {onOpenBranchAssets && (
+              <button
+                type="button"
+                onClick={onOpenBranchAssets}
+                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-royal-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Package className="w-3.5 h-3.5 text-royal-800" />
+                <span>
+                  {t('Vifaa vya Tawi & Makabidhiano', 'Branch Equipment & Handover')}
+                </span>
+              </button>
+            )}
+            {user.role === 'OWNER' && onFreshStart && (
               <button
                 type="button"
                 onClick={() => setShowFreshStartPanel((s) => !s)}
@@ -295,7 +309,7 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
                 </span>
               </button>
             )}
-            {hasSampleDemoBranches && onPurgeDemoData && (
+            {user.role === 'OWNER' && hasSampleDemoBranches && onPurgeDemoData && (
               confirmPurge ? (
                 <div className="flex items-center gap-1.5">
                   <button
@@ -324,16 +338,18 @@ export const BranchesView: React.FC<BranchesViewProps> = ({
                 </button>
               )
             )}
-            <button
-              type="button"
-              onClick={() => setShowForm((s) => !s)}
-              className="min-h-[42px] px-4 py-2 rounded-xl bg-royal-900 hover:bg-royal-800 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-4 h-4 text-amber-400" />
-              <span>
-                {showForm ? 'Close Form' : 'Add Branch'}
-              </span>
-            </button>
+            {user.role === 'OWNER' && (
+              <button
+                type="button"
+                onClick={() => setShowForm((s) => !s)}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-royal-900 hover:bg-royal-800 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4 text-amber-400" />
+                <span>
+                  {showForm ? 'Close Form' : 'Add Branch'}
+                </span>
+              </button>
+            )}
           </div>
         )}
       </div>
