@@ -70,7 +70,7 @@ class AvalonAnthemController {
     if (!this.audioEl) {
       const el = new Audio(ANTHEM_AUDIO_URL);
       el.loop = true;
-      el.preload = 'auto';
+      el.preload = 'none';
       el.volume = this.state.volume;
       el.addEventListener('play', () => {
         this.state.isPlaying = true;

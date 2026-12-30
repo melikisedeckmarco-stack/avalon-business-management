@@ -1007,7 +1007,7 @@ export default function App() {
     void checkPulse();
     const timer = window.setInterval(() => {
       void checkPulse();
-    }, 12000);
+    }, 45000);
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         void checkPulse();

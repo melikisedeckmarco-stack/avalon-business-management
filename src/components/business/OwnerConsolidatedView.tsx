@@ -117,8 +117,10 @@ export const OwnerConsolidatedView: React.FC<OwnerConsolidatedViewProps> = ({
     };
     void loadPwOverview();
     const timer = window.setInterval(() => {
-      void loadPwOverview();
-    }, 30_000);
+      if (document.visibilityState === 'visible') {
+        void loadPwOverview();
+      }
+    }, 90_000);
     return () => {
       active = false;
       window.clearInterval(timer);

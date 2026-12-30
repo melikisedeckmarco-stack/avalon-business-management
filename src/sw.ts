@@ -113,6 +113,25 @@ registerRoute(
   })
 );
 
+registerRoute(
+  ({ url, request }) =>
+    request.destination === 'image' &&
+    url.origin === sw.location.origin &&
+    (url.pathname.startsWith('/promo-media/') || url.pathname.startsWith('/assets/')),
+  new CacheFirst({
+    cacheName: 'avalon-images-cache',
+    plugins: [
+      new ExpirationPlugin({
+        maxEntries: 40,
+        maxAgeSeconds: 60 * 60 * 24 * 30,
+      }),
+      new CacheableResponsePlugin({
+        statuses: [200],
+      }),
+    ],
+  })
+);
+
 sw.addEventListener('push', (event: SwPushEvent) => {
   let payload: {
     type?: string;

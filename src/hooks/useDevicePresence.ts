@@ -40,8 +40,8 @@ interface UseDevicePresenceOptions {
 }
 
 const RECONNECT_DELAYS_MS = [1500, 3000, 6000, 12000, 20000];
-const HEARTBEAT_INTERVAL_MS = 30_000;
-const GPS_REFRESH_INTERVAL_MS = 120_000;
+const HEARTBEAT_INTERVAL_MS = 90_000;
+const GPS_REFRESH_INTERVAL_MS = 300_000;
 
 let sharedAudioCtx: AudioContext | null = null;
 
@@ -677,7 +677,9 @@ export function useDevicePresence({
     void sendHeartbeat();
 
     const hbTimer = window.setInterval(() => {
-      void sendHeartbeat();
+      if (document.visibilityState === 'visible') {
+        void sendHeartbeat();
+      }
     }, HEARTBEAT_INTERVAL_MS);
 
     const onVisibility = () => {

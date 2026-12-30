@@ -404,8 +404,10 @@ export const GpsCommandCenterView: React.FC<GpsCommandCenterViewProps> = ({
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      void loadOverview(true);
-    }, 20_000);
+      if (document.visibilityState === 'visible') {
+        void loadOverview(true);
+      }
+    }, 60_000);
     return () => window.clearInterval(timer);
   }, [loadOverview]);
 

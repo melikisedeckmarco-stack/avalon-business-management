@@ -62,8 +62,16 @@ export default defineConfig(() => {
           ],
         },
         injectManifest: {
-          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          globPatterns: ['assets/**/*.{js,css,png,svg,woff,woff2}', 'index.html'],
+          globIgnores: [
+            'assets/aistudio/**',
+            'promo-media/**',
+            'src/assets/**',
+            'welcome.html',
+            'google*.html',
+            '**/*.map',
+          ],
         },
         devOptions: {
           enabled: false,
@@ -95,6 +103,22 @@ export default defineConfig(() => {
           manualChunks(id: string) {
             if (id.includes('node_modules/firebase') || id.includes('node_modules/@firebase')) {
               return 'firebase';
+            }
+            if (id.includes('node_modules/leaflet')) {
+              return 'leaflet';
+            }
+            if (id.includes('node_modules/motion') || id.includes('node_modules/framer-motion')) {
+              return 'motion';
+            }
+            if (id.includes('node_modules/lucide-react')) {
+              return 'icons';
+            }
+            if (
+              id.includes('node_modules/react/') ||
+              id.includes('node_modules/react-dom/') ||
+              id.includes('node_modules/scheduler/')
+            ) {
+              return 'react-vendor';
             }
           },
         },

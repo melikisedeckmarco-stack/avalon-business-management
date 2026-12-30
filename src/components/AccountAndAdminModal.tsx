@@ -502,8 +502,10 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   useEffect(() => {
     if (!isOpen || !isOwner || (tab !== 'STAFF' && tab !== 'FLEET')) return;
     const timer = window.setInterval(() => {
-      void loadPresence();
-    }, 20_000);
+      if (document.visibilityState === 'visible') {
+        void loadPresence();
+      }
+    }, 60_000);
     return () => window.clearInterval(timer);
   }, [isOpen, isOwner, tab, loadPresence]);
 

@@ -280,7 +280,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       if (!isOffline && document.visibilityState === 'visible') {
         void loadState();
       }
-    }, 15_000);
+    }, 45_000);
     return () => {
       window.clearInterval(tick);
       window.clearInterval(poll);

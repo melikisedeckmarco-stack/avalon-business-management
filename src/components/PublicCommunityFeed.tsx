@@ -288,8 +288,10 @@ export const PublicCommunityFeed: React.FC<PublicCommunityFeedProps> = ({
   useEffect(() => {
     void fetchPosts();
     const timer = window.setInterval(() => {
-      void fetchPosts();
-    }, 15_000);
+      if (document.visibilityState === 'visible') {
+        void fetchPosts();
+      }
+    }, 60_000);
     return () => window.clearInterval(timer);
   }, [fetchPosts]);
 
