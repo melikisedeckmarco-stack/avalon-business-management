@@ -230,3 +230,26 @@ export function formatPhoneForSms(rawPhone?: string | null): string {
   const cleaned = rawPhone.trim().replace(/[^\d+]/g, '');
   return cleaned;
 }
+
+export function isPlaceholderPhoneNumber(rawPhone?: string | null): boolean {
+  if (!rawPhone) return true;
+  const digits = String(rawPhone).replace(/\D+/g, '');
+  if (!digits) return true;
+  if (/^(?:255|0)?70+$/.test(digits)) return true;
+  if (/^(?:255|0)?0+$/.test(digits)) return true;
+  return false;
+}
+
+export function resolveDisplayBranchPhone(
+  rawBranchPhone?: string | null,
+  fallbackBusinessPhone?: string | null
+): string {
+  if (rawBranchPhone && !isPlaceholderPhoneNumber(rawBranchPhone)) {
+    return rawBranchPhone.trim();
+  }
+  if (fallbackBusinessPhone && !isPlaceholderPhoneNumber(fallbackBusinessPhone)) {
+    return fallbackBusinessPhone.trim();
+  }
+  return '';
+}
+

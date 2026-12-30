@@ -30,6 +30,10 @@ import type {
 import { BUSINESS_DEMO_USERS, INITIAL_BUSINESS_STATE } from '../data/businessDemoData.ts';
 import { DEMO_USERS, INITIAL_DEMO_STATE } from '../data/demoData.ts';
 import { formatPaymentAccountsForSms } from '../constants/paymentChannels.ts';
+import {
+  isPlaceholderPhoneNumber,
+  resolveDisplayBranchPhone,
+} from '../utils/formatters.ts';
 import { resolveEffectiveProductPrices, type PriceTier } from '../utils/pricing.ts';
 import type {
   AlarmStatus,
@@ -3086,6 +3090,75 @@ function runMigrations(db: DatabaseSync): void {
       db.prepare(
         `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
       ).run('046_compliance_permits', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied047 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('047_clean_placeholder_branch_phone');
+  if (!applied047) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      const msgRow = db
+        .prepare(`SELECT business_phone, business_whatsapp FROM messaging_settings WHERE id = 'default'`)
+        .get() as { business_phone?: string; business_whatsapp?: string } | undefined;
+      const ownerRow = db
+        .prepare(
+          `SELECT profile_json FROM app_users WHERE role = 'OWNER' AND is_demo_account = 0 LIMIT 1`
+        )
+        .get() as { profile_json?: string } | undefined;
+      let ownerPhone = '';
+      if (ownerRow?.profile_json) {
+        try {
+          const parsedOwner = JSON.parse(ownerRow.profile_json) as { phone?: string };
+          if (parsedOwner.phone && !isPlaceholderPhoneNumber(parsedOwner.phone)) {
+            ownerPhone = parsedOwner.phone.trim();
+          }
+        } catch {
+          // Ignore malformed owner JSON
+        }
+      }
+      const fallbackPhone =
+        resolveDisplayBranchPhone(msgRow?.business_phone, msgRow?.business_whatsapp) ||
+        ownerPhone;
+
+      const branchRows = db
+        .prepare(`SELECT id, payload_json FROM biz_branches`)
+        .all() as Array<{ id: string; payload_json: string }>;
+      const updateStmt = db.prepare(`UPDATE biz_branches SET payload_json = ? WHERE id = ?`);
+      let changedCount = 0;
+      for (const row of branchRows) {
+        try {
+          const parsed = JSON.parse(row.payload_json) as BusinessBranch;
+          if (!parsed.phone || isPlaceholderPhoneNumber(parsed.phone)) {
+            const nextPhone = fallbackPhone || '';
+            if ((parsed.phone || '') !== nextPhone) {
+              parsed.phone = nextPhone;
+              updateStmt.run(JSON.stringify(parsed), row.id);
+              changedCount += 1;
+            }
+          }
+        } catch {
+          // Skip malformed row
+        }
+      }
+      if (changedCount > 0) {
+        const verRow = db
+          .prepare(`SELECT value FROM app_meta WHERE key = 'businessVersion'`)
+          .get() as { value?: string } | undefined;
+        const nextVer = Number(verRow?.value || 1) + 1;
+        db.prepare(
+          `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('businessVersion', ?)`
+        ).run(String(nextVer));
+      }
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('047_clean_placeholder_branch_phone', nowIso);
       db.exec('COMMIT;');
     } catch (err) {
       db.exec('ROLLBACK;');

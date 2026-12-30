@@ -512,6 +512,7 @@ export type BusinessAuditAction =
   | 'BUSINESS_UPDATED'
   | 'BUSINESS_DELETED'
   | 'STORE_CREATED'
+  | 'STORE_UPDATED'
   | 'STORE_DELETED'
   | 'PRODUCT_CREATED'
   | 'PRODUCT_UPDATED'

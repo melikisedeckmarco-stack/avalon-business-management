@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Building2,
+  Pencil,
   Plus,
   Settings2,
   ShieldAlert,
@@ -16,7 +17,11 @@ import type {
 } from '../../businessTypes.ts';
 import { useLanguage } from '../../i18n.tsx';
 import type { UserAccount } from '../../types.ts';
-import { formatDateTime, formatTzs } from '../../utils/formatters.ts';
+import {
+  formatDateTime,
+  formatTzs,
+  resolveDisplayBranchPhone,
+} from '../../utils/formatters.ts';
 
 interface BusinessSettingsViewProps {
   user: UserAccount;
@@ -33,6 +38,7 @@ interface BusinessSettingsViewProps {
     initialBranchName: string;
     initialBranchCode: string;
     initialBranchRegion: string;
+    initialBranchPhone?: string;
   }) => Promise<{ ok: boolean; business?: Business; error?: string }>;
   onUpdateBusinessSettings: (
     businessId: string,
@@ -48,6 +54,17 @@ interface BusinessSettingsViewProps {
     managerName: string;
     openingPosCashTzs: number;
   }) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateBranch?: (
+    branchId: string,
+    payload: {
+      name?: string;
+      region?: string;
+      address?: string;
+      phone?: string;
+      managerName?: string;
+      openingPosCashTzs?: number;
+    }
+  ) => Promise<{ ok: boolean; error?: string }>;
   onDeleteBusiness?: (
     businessId: string
   ) => Promise<{ ok: boolean; error?: string }>;
@@ -65,6 +82,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
   onCreateBusiness,
   onUpdateBusinessSettings,
   onCreateBranch,
+  onUpdateBranch,
   onDeleteBusiness,
   onDeleteBranch,
   onSelectBusiness,
@@ -97,9 +115,19 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
   const [stCode, setStCode] = useState('');
   const [stRegion, setStRegion] = useState('Dar es Salaam');
   const [stAddress, setStAddress] = useState('');
-  const [stPhone, setStPhone] = useState('+255 700 000 000');
+  const [stPhone, setStPhone] = useState('');
   const [stManager, setStManager] = useState(user.name);
   const [stOpeningCash, setStOpeningCash] = useState('250000');
+
+  // Edit Store Modal
+  const [editBranch, setEditBranch] = useState<BusinessBranch | null>(null);
+  const [edName, setEdName] = useState('');
+  const [edRegion, setEdRegion] = useState('');
+  const [edAddress, setEdAddress] = useState('');
+  const [edPhone, setEdPhone] = useState('');
+  const [edManager, setEdManager] = useState('');
+  const [edOpeningCash, setEdOpeningCash] = useState('0');
+  const [savingEditBranch, setSavingEditBranch] = useState(false);
 
   // New Business Modal (Owner only)
   const [showBizModal, setShowBizModal] = useState(false);
@@ -111,6 +139,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
   const [bzBranchName, setBzBranchName] = useState('');
   const [bzBranchCode, setBzBranchCode] = useState('');
   const [bzRegion, setBzRegion] = useState('Dar es Salaam');
+  const [bzBranchPhone, setBzBranchPhone] = useState('');
 
   // Delete confirmation state (no window.confirm inside iframe)
   const [confirmDeleteBranch, setConfirmDeleteBranch] = useState<BusinessBranch | null>(null);
@@ -165,7 +194,48 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
     setStName('');
     setStCode('');
     setStAddress('');
+    setStPhone('');
     setFeedback({ type: 'ok', text: t(`Duka jipya limeundwa chini ya ${business.name}.`, `Created new store under ${business.name}.`) });
+  };
+
+  const openEditBranchModal = (br: BusinessBranch) => {
+    setEditBranch(br);
+    setEdName(br.name || '');
+    setEdRegion(br.region || '');
+    setEdAddress(br.address || '');
+    setEdPhone(resolveDisplayBranchPhone(br.phone));
+    setEdManager(br.managerName || '');
+    setEdOpeningCash(String(br.openingPosCashTzs ?? 0));
+  };
+
+  const handleSaveEditBranch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editBranch || !onUpdateBranch) return;
+    setSavingEditBranch(true);
+    try {
+      const res = await onUpdateBranch(editBranch.id, {
+        name: edName.trim(),
+        region: edRegion.trim(),
+        address: edAddress.trim(),
+        phone: edPhone.trim(),
+        managerName: edManager.trim(),
+        openingPosCashTzs: Number(edOpeningCash || 0),
+      });
+      if (!res.ok) {
+        setFeedback({
+          type: 'err',
+          text: res.error || t('Imeshindikana kusasisha taarifa za duka.', 'Could not update store.'),
+        });
+        return;
+      }
+      setFeedback({
+        type: 'ok',
+        text: t(`Taarifa za duka "${edName.trim()}" zimehifadhiwa.`, `Saved updates for "${edName.trim()}".`),
+      });
+      setEditBranch(null);
+    } finally {
+      setSavingEditBranch(false);
+    }
   };
 
   const handleCreateBusiness = async (e: React.FormEvent) => {
@@ -180,6 +250,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
       initialBranchName: bzBranchName.trim(),
       initialBranchCode: bzBranchCode.trim(),
       initialBranchRegion: bzRegion.trim(),
+      initialBranchPhone: bzBranchPhone.trim() || undefined,
     });
     if (!res.ok) {
       setFeedback({ type: 'err', text: res.error || t('Imeshindikana kuunda biashara.', 'Could not create business.') });
@@ -191,6 +262,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
     setBzDesc('');
     setBzBranchName('');
     setBzBranchCode('');
+    setBzBranchPhone('');
     if (res.business) {
       onSelectBusiness(res.business.id);
     }
@@ -329,7 +401,9 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
             {t(`Maduka Chini ya ${business.name} (${branches.length})`, `Stores Under ${business.name} (${branches.length})`)}
           </h2>
           <div className="space-y-2.5">
-            {branches.map((br) => (
+            {branches.map((br) => {
+              const cleanPhone = resolveDisplayBranchPhone(br.phone);
+              return (
               <div
                 key={br.id}
                 className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 flex items-start justify-between gap-2 text-xs"
@@ -343,16 +417,28 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
                     {br.address}, {br.region}
                   </div>
                   <div className="text-slate-500 mt-0.5">
-                    {t('Meneja', 'Manager')}: {br.managerName} · {br.phone}
+                    {t('Meneja', 'Manager')}: {br.managerName}
+                    {cleanPhone ? ` · ${cleanPhone}` : ''}
                   </div>
                 </div>
-                <div className="flex items-start gap-2.5 shrink-0">
+                <div className="flex items-start gap-2 shrink-0">
                   <div className="text-right font-mono tabular-nums">
                     <div className="text-[10px] text-slate-500">{t('Taslimu ya Kufungulia POS', 'Opening POS Cash')}</div>
                     <div className="font-bold text-royal-950">
                       {formatTzs(br.openingPosCashTzs)}
                     </div>
                   </div>
+                  {canEditSettings && onUpdateBranch && (
+                    <button
+                      type="button"
+                      onClick={() => openEditBranchModal(br)}
+                      title={t(`Hariri ${br.name}`, `Edit store ${br.name}`)}
+                      className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-royal-900 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>{t('Hariri', 'Edit')}</span>
+                    </button>
+                  )}
                   {canCreateBusiness && onDeleteBranch && (
                     <button
                       type="button"
@@ -366,7 +452,8 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
                   )}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
@@ -572,7 +659,7 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
             <div className="grid grid-cols-2 gap-2.5">
               <input
                 type="text"
-                placeholder={t('Simu', 'Phone')}
+                placeholder={t('Simu ya Duka (mf. 0613 601 119)', 'Store Phone (e.g. 0613 601 119)')}
                 value={stPhone}
                 onChange={(e) => setStPhone(e.target.value)}
                 className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
@@ -610,6 +697,115 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
                 className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
               >
                 {t('Unda Duka', 'Create Store')}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Edit Store Modal */}
+      {editBranch && business && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveEditBranch}
+            className="bg-white rounded-2xl border border-slate-200 w-full max-w-md p-6 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold text-royal-950">
+                {t('Hariri Duka / Tawi', 'Edit Store / Branch')} · {editBranch.code}
+              </h2>
+              <button type="button" onClick={() => setEditBranch(null)} className="cursor-pointer">
+                <X className="w-5 h-5 text-slate-400" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                {t('Jina la Duka *', 'Store Name *')}
+              </label>
+              <input
+                type="text"
+                required
+                value={edName}
+                onChange={(e) => setEdName(e.target.value)}
+                className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  {t('Mkoa', 'Region')}
+                </label>
+                <input
+                  type="text"
+                  value={edRegion}
+                  onChange={(e) => setEdRegion(e.target.value)}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  {t('Simu ya Duka (Kwenye Risiti)', 'Store Phone (On Receipts)')}
+                </label>
+                <input
+                  type="text"
+                  placeholder={t('mf. 0613 601 119', 'e.g. 0613 601 119')}
+                  value={edPhone}
+                  onChange={(e) => setEdPhone(e.target.value)}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                {t('Anuani / Mtaa', 'Street Address')}
+              </label>
+              <input
+                type="text"
+                value={edAddress}
+                onChange={(e) => setEdAddress(e.target.value)}
+                className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  {t('Meneja wa Duka', 'Store Manager')}
+                </label>
+                <input
+                  type="text"
+                  value={edManager}
+                  onChange={(e) => setEdManager(e.target.value)}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  {t('Taslimu ya Kufungulia POS', 'Opening POS Cash')}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={edOpeningCash}
+                  onChange={(e) => setEdOpeningCash(e.target.value)}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={savingEditBranch}
+                onClick={() => setEditBranch(null)}
+                className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                {t('Ghairi', 'Cancel')}
+              </button>
+              <button
+                type="submit"
+                disabled={savingEditBranch}
+                className="min-h-[44px] px-5 rounded-xl bg-royal-900 text-white text-xs font-semibold cursor-pointer"
+              >
+                {savingEditBranch ? t('Inahifadhi...', 'Saving...') : t('Hifadhi Mabadiliko', 'Save Changes')}
               </button>
             </div>
           </form>
@@ -728,6 +924,13 @@ export const BusinessSettingsView: React.FC<BusinessSettingsViewProps> = ({
                 value={bzRegion}
                 onChange={(e) => setBzRegion(e.target.value)}
                 className="h-10 px-3 rounded-xl border border-slate-200 text-xs"
+              />
+              <input
+                type="text"
+                placeholder={t('Simu ya Duka la Kwanza (mf. 0613 601 119)', 'Initial Store Phone (e.g. 0613 601 119)')}
+                value={bzBranchPhone}
+                onChange={(e) => setBzBranchPhone(e.target.value)}
+                className="sm:col-span-2 h-10 px-3 rounded-xl border border-slate-200 text-xs"
               />
             </div>
             <div className="flex justify-end gap-2 pt-2">

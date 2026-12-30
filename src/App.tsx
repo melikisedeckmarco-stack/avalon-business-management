@@ -3197,6 +3197,9 @@ export default function App() {
           onCreateBranch={(p) =>
             bizRequest('/api/business/branches', 'POST', p)
           }
+          onUpdateBranch={(branchId, p) =>
+            bizRequest(`/api/business/branches/${branchId}`, 'PATCH', p)
+          }
           onSelectBusiness={(bizId) => {
             setSelectedBusinessId(bizId);
             setSelectedBizBranchId('ALL');
@@ -3502,6 +3505,9 @@ export default function App() {
               }
               onCreateBranch={(p) =>
                 bizRequest('/api/business/branches', 'POST', p)
+              }
+              onUpdateBranch={(branchId, p) =>
+                bizRequest(`/api/business/branches/${branchId}`, 'PATCH', p)
               }
               onDeleteBusiness={async (bizId) => {
                 const res = await bizRequest(

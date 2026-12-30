@@ -50,7 +50,12 @@ import {
 import { revokeAllUserSessions } from './authSecurity.ts';
 import { dispatchOutboxItem } from './hotspotAndMessagingRoutes.ts';
 import type { BusinessPermissionSet, UserAccount, UserRole } from '../types.ts';
-import { containsSensitiveSecretPattern, formatTzs } from '../utils/formatters.ts';
+import {
+  containsSensitiveSecretPattern,
+  formatTzs,
+  isPlaceholderPhoneNumber,
+  resolveDisplayBranchPhone,
+} from '../utils/formatters.ts';
 
 export interface AuthedBizRequest extends express.Request {
   authUser?: UserAccount;
@@ -66,6 +71,18 @@ function makeId(prefix: string): string {
 
 function normCode(val: unknown): string {
   return asStr(val).trim().toUpperCase().replace(/\s+/g, '');
+}
+
+function resolveDefaultBranchPhone(requestedPhone: unknown, fallbackUserPhone?: string): string {
+  let bizPhone = '';
+  try {
+    const msg = getMessagingSettingsRow();
+    bizPhone = resolveDisplayBranchPhone(msg.businessPhone, msg.businessWhatsapp);
+  } catch {
+    bizPhone = '';
+  }
+  const fallback = bizPhone || (!isPlaceholderPhoneNumber(fallbackUserPhone) ? asStr(fallbackUserPhone).trim() : '');
+  return resolveDisplayBranchPhone(asStr(requestedPhone), fallback);
 }
 
 function normalizeOptionalIsoDate(val: unknown): string | null {
@@ -1396,6 +1413,10 @@ export function registerBusinessRoutes(
 
         let initialBranch: BusinessBranch | null = null;
         if (body.initialBranchName && body.initialBranchName.trim()) {
+          const initialBranchPhone = resolveDefaultBranchPhone(
+            (body as { initialBranchPhone?: string }).initialBranchPhone,
+            user.phone
+          );
           initialBranch = {
             id: makeId('sb'),
             businessId: biz.id,
@@ -1403,7 +1424,7 @@ export function registerBusinessRoutes(
             name: body.initialBranchName.trim(),
             region: (body.initialBranchRegion || 'Dar es Salaam').trim(),
             address: 'Main Street',
-            phone: '+255 700 000 000',
+            phone: initialBranchPhone,
             managerName: user.name,
             openingPosCashTzs: 200_000,
             active: true,
@@ -1546,7 +1567,7 @@ export function registerBusinessRoutes(
           name,
           region: (asStr(body.region) || 'Dar es Salaam').trim(),
           address: (asStr(body.address) || 'Town Center').trim(),
-          phone: (asStr(body.phone) || '+255 700 000 000').trim(),
+          phone: resolveDefaultBranchPhone(body.phone, user.phone),
           managerName: (asStr(body.managerName) || user.name).trim(),
           openingPosCashTzs: Math.round(rawOpeningCash),
           active: true,
@@ -1573,6 +1594,83 @@ export function registerBusinessRoutes(
     } catch (err: unknown) {
       const e = err as { status?: number; message?: string };
       res.status(e.status || 400).json({ error: e.message || 'Failed to create store.' });
+    }
+  });
+
+  // 4b. Update store/branch details (Owner or assigned Business Manager)
+  app.patch('/api/business/branches/:id', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    const branchId = asStr(req.params.id);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      name?: string;
+      region?: string;
+      address?: string;
+      phone?: string;
+      managerName?: string;
+      openingPosCashTzs?: number;
+      active?: boolean;
+    };
+
+    try {
+      const updated = withDbTransaction(() => {
+        const state = getBusinessState();
+        const branch = state.branches.find((b) => b.id === branchId);
+        if (!branch) throw { status: 404, message: 'Store not found.' };
+
+        if (
+          user.role !== 'OWNER' &&
+          !(user.role === 'BUSINESS_MANAGER' && user.businessId === branch.businessId)
+        ) {
+          throw {
+            status: 403,
+            message: 'Only Owner or assigned Business Manager can update store details.',
+          };
+        }
+
+        if (typeof body.name === 'string') {
+          const nextName = body.name.trim();
+          if (!nextName) throw { status: 400, message: 'Store name cannot be empty.' };
+          branch.name = nextName;
+        }
+        if (typeof body.region === 'string') branch.region = body.region.trim();
+        if (typeof body.address === 'string') branch.address = body.address.trim();
+        if (typeof body.phone === 'string') {
+          const trimmed = body.phone.trim();
+          branch.phone = trimmed && !isPlaceholderPhoneNumber(trimmed) ? trimmed : '';
+        }
+        if (typeof body.managerName === 'string' && body.managerName.trim()) {
+          branch.managerName = body.managerName.trim();
+        }
+        if (body.openingPosCashTzs !== undefined) {
+          const cash = Number(body.openingPosCashTzs);
+          if (!Number.isFinite(cash) || cash < 0) {
+            throw { status: 400, message: 'Opening POS cash must be a non-negative number.' };
+          }
+          branch.openingPosCashTzs = Math.round(cash);
+        }
+        if (typeof body.active === 'boolean' && user.role === 'OWNER') {
+          branch.active = body.active;
+        }
+
+        appendBizAudit(state, {
+          userId: user.id,
+          userName: user.name,
+          userRole: user.role,
+          businessId: branch.businessId,
+          branchId: branch.id,
+          deviceId: user.deviceId,
+          action: 'STORE_UPDATED',
+          summary: `Updated store ${branch.name} (${branch.code})${branch.phone ? ` · Phone: ${branch.phone}` : ''}`,
+          severity: 'INFO',
+        });
+
+        saveBusinessState(state);
+        return branch;
+      });
+      res.json({ branch: updated });
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status || 400).json({ error: e.message || 'Failed to update store.' });
     }
   });
 

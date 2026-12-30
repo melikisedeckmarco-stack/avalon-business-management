@@ -5,7 +5,7 @@ import type {
   CustomerCreditRepayment,
   PosSale,
 } from '../businessTypes.ts';
-import { formatDateTime, formatTzs } from './formatters.ts';
+import { formatDateTime, formatTzs, resolveDisplayBranchPhone } from './formatters.ts';
 import { AVALON_RECEIPT_SEAL_LINE } from './avalonSeal.ts';
 
 export type ThermalPaperWidth = 58 | 80;
@@ -140,11 +140,12 @@ export function printPosSaleThermalReceipt(params: {
       </div>`
     : '';
 
+  const displayBranchPhone = resolveDisplayBranchPhone(branch?.phone);
   const html = `
     <div class="center">
       <div class="title">${escapeHtml(business.name)}</div>
       ${branch ? `<div class="muted">${escapeHtml(branch.name)}</div>` : ''}
-      ${branch?.phone ? `<div class="muted">Simu: ${escapeHtml(branch.phone)}</div>` : ''}
+      ${displayBranchPhone ? `<div class="muted">Simu: ${escapeHtml(displayBranchPhone)}</div>` : ''}
       <div class="muted">${escapeHtml(sale.receiptNumber)}</div>
       <div class="muted">${escapeHtml(formatDateTime(sale.completedAt || sale.createdAt))}</div>
     </div>

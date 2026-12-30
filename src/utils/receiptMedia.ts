@@ -11,6 +11,7 @@ import {
   formatDateTime,
   formatTzs,
   PROVIDER_NAMES,
+  resolveDisplayBranchPhone,
   TRANSACTION_TYPE_LABELS,
 } from './formatters.ts';
 import { renderAvalonSealCanvasImage } from './avalonSeal.ts';
@@ -218,9 +219,10 @@ export async function renderPosReceiptCanvas(params: {
   branch?: BusinessBranch;
   sale: PosSale;
   customerPhone?: string;
+  businessPhone?: string;
   promoToken?: { promoCode: string; tokenAmountTzs: number } | null;
 }): Promise<HTMLCanvasElement> {
-  const { business, branch, sale, customerPhone, promoToken } = params;
+  const { business, branch, sale, customerPhone, businessPhone, promoToken } = params;
   const width = 760;
   const padX = 48;
   const contentW = width - padX * 2;
@@ -270,7 +272,11 @@ export async function renderPosReceiptCanvas(params: {
   ctx.lineWidth = 4;
   ctx.strokeRect(10, 10, width - 20, height - 20);
 
-  const branchLine = [branch?.name, branch?.phone ? `Simu: ${branch.phone}` : '']
+  const displayBranchPhone = resolveDisplayBranchPhone(branch?.phone, businessPhone);
+  const branchLine = [
+    branch?.name,
+    displayBranchPhone ? `Simu: ${displayBranchPhone}` : '',
+  ]
     .filter(Boolean)
     .join(' · ');
   paintReceiptHeader({
@@ -471,6 +477,7 @@ export async function generatePosReceiptMedia(params: {
   branch?: BusinessBranch;
   sale: PosSale;
   customerPhone?: string;
+  businessPhone?: string;
   promoToken?: { promoCode: string; tokenAmountTzs: number } | null;
   format?: ReceiptMediaFormat;
 }): Promise<GeneratedReceiptMedia> {
