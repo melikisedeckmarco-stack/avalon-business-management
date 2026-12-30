@@ -3193,7 +3193,11 @@ export default function App() {
                 };
               }}
               onAiAutoCatalog={async (p) => {
-                const res = await bizRequest<{ addedCategories: number; addedProducts: number }>(
+                const res = await bizRequest<{
+                  addedCategories: number;
+                  addedProducts: number;
+                  businessName?: string;
+                }>(
                   '/api/business/ai-auto-catalog',
                   'POST',
                   p
@@ -3202,6 +3206,7 @@ export default function App() {
                   ok: res.ok,
                   addedCategories: res.data?.addedCategories,
                   addedProducts: res.data?.addedProducts,
+                  businessName: res.data?.businessName,
                   error: res.error,
                 };
               }}

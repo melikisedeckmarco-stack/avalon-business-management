@@ -1,5 +1,6 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Archive,
   Check,
   CheckSquare,
@@ -96,7 +97,41 @@ interface ProductsCatalogViewProps {
     branchId: string;
     customTopic?: string;
     catalogMode?: 'RETAIL' | 'WHOLESALE' | 'BOTH';
-  }) => Promise<{ ok: boolean; addedCategories?: number; addedProducts?: number; error?: string }>;
+  }) => Promise<{
+    ok: boolean;
+    addedCategories?: number;
+    addedProducts?: number;
+    businessName?: string;
+    error?: string;
+  }>;
+}
+
+type CatalogSector = 'PHARMACY' | 'HARDWARE' | 'ELECTRICAL' | 'STATIONERY' | 'SALON' | 'GROCERY';
+
+const SECTOR_DEFAULT_TOPIC: Record<CatalogSector, string> = {
+  PHARMACY: 'DLDM and pharmacy goods (Madawa ya Binadamu)',
+  HARDWARE: 'Hardware na vifaa vya ujenzi na mabomba',
+  ELECTRICAL: 'Vifaa vya umeme, nyaya na taa LED',
+  STATIONERY: 'Stationery na vifaa vya ofisi na shule',
+  SALON: 'Saluni, vipodozi na huduma za nywele',
+  GROCERY: 'Duka la vyakula, nafaka na supermarket',
+};
+
+function detectCatalogSector(rawText: string): CatalogSector | null {
+  const s = (rawText || '').toLowerCase();
+  if (!s.trim()) return null;
+  if (/pharmacy|dldm|dawa|afya|hospital|dispensary|medical|clinic|drug/i.test(s)) return 'PHARMACY';
+  if (/electrical|electric|umeme|solar|cable|wiring/i.test(s)) return 'ELECTRICAL';
+  if (/hardware|ujenzi|vyuma|mabomba|building|cement|saruji/i.test(s)) return 'HARDWARE';
+  if (/stationery|vitabu|kalamu|ofisi|printing/i.test(s)) return 'STATIONERY';
+  if (/salon|saluni|vipodozi|nywele|cosmetics|beauty/i.test(s)) return 'SALON';
+  if (/grocery|vyakula|nafaka|supermarket|fmcg|duka la chakula/i.test(s)) return 'GROCERY';
+  return null;
+}
+
+function getDefaultTopicForBusiness(biz: Pick<Business, 'industry' | 'name'>): string {
+  const sector = detectCatalogSector(`${biz.industry || ''} ${biz.name || ''}`);
+  return sector ? SECTOR_DEFAULT_TOPIC[sector] : '';
 }
 
 const SAMPLE_CSV = `name,sku,barcode,category,purchaseCostTzs,sellingPriceTzs,wholesalePriceTzs,unitOfMeasure,minStockLevel,openingQty,expiryDate,expiryAlertDays
@@ -190,9 +225,51 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   const [csvBranchId, setCsvBranchId] = useState(branches[0]?.id || '');
   const [isAiGeneratingCatalog, setIsAiGeneratingCatalog] = useState(false);
   const [showAiModal, setShowAiModal] = useState(false);
-  const [aiTopic, setAiTopic] = useState('');
+  const [aiTopic, setAiTopic] = useState(() => getDefaultTopicForBusiness(business));
   const [aiCatalogMode, setAiCatalogMode] = useState<'RETAIL' | 'WHOLESALE' | 'BOTH'>('BOTH');
+  const [aiTargetBusinessId, setAiTargetBusinessId] = useState<string>(business.id);
+  const [aiTargetBranchId, setAiTargetBranchId] = useState<string>(
+    selectedBranchId !== 'ALL' ? selectedBranchId : branches[0]?.id || ''
+  );
   const [scannerMode, setScannerMode] = useState<'SEARCH' | 'FORM' | null>(null);
+
+  // Reset AI modal target store, branch, and topic whenever the active business changes
+  // so a previous store's preset (e.g. Stationery) never leaks into another store (e.g. DLDM).
+  useEffect(() => {
+    setAiTargetBusinessId(business.id);
+    setAiTargetBranchId(
+      selectedBranchId !== 'ALL' && branches.some((b) => b.id === selectedBranchId)
+        ? selectedBranchId
+        : branches[0]?.id || ''
+    );
+    setAiTopic(getDefaultTopicForBusiness(business));
+  }, [business.id, business.industry, business.name, branches, selectedBranchId]);
+
+  const aiTargetBusiness = useMemo(
+    () => state.businesses.find((b) => b.id === aiTargetBusinessId) || business,
+    [state.businesses, aiTargetBusinessId, business]
+  );
+
+  const aiTargetBranches = useMemo(
+    () => state.branches.filter((b) => b.businessId === aiTargetBusiness.id),
+    [state.branches, aiTargetBusiness.id]
+  );
+
+  const aiTopicSector = useMemo(() => detectCatalogSector(aiTopic), [aiTopic]);
+  const aiTargetSector = useMemo(
+    () => detectCatalogSector(`${aiTargetBusiness.industry || ''} ${aiTargetBusiness.name || ''}`),
+    [aiTargetBusiness.industry, aiTargetBusiness.name]
+  );
+  const aiSuggestedBusiness = useMemo(() => {
+    if (user.role !== 'OWNER' || !aiTopicSector || aiTopicSector === aiTargetSector) return null;
+    return (
+      state.businesses.find(
+        (b) =>
+          b.id !== aiTargetBusiness.id &&
+          detectCatalogSector(`${b.industry || ''} ${b.name || ''}`) === aiTopicSector
+      ) || null
+    );
+  }, [user.role, state.businesses, aiTopicSector, aiTargetSector, aiTargetBusiness.id]);
 
   // Quick inline price edit state
   const [inlineEditId, setInlineEditId] = useState<string | null>(null);
@@ -358,10 +435,14 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     setIsAiGeneratingCatalog(true);
     setFeedback(null);
     const topicToUse = (customTopic !== undefined ? customTopic : aiTopic).trim();
+    const targetBizId = user.role === 'OWNER' ? aiTargetBusiness.id : business.id;
+    const validBranchId = aiTargetBranches.some((b) => b.id === aiTargetBranchId)
+      ? aiTargetBranchId
+      : aiTargetBranches[0]?.id || '';
     try {
       const res = await onAiAutoCatalog({
-        businessId: business.id,
-        branchId: selectedBranchId !== 'ALL' ? selectedBranchId : branches[0]?.id || '',
+        businessId: targetBizId,
+        branchId: validBranchId,
         customTopic: topicToUse || undefined,
         catalogMode: aiCatalogMode,
       });
@@ -376,9 +457,10 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
           : aiCatalogMode === 'WHOLESALE'
           ? 'Jumla'
           : 'Rejareja + Pakiti za Jumla';
+      const targetName = res.businessName || aiTargetBusiness.name;
       setFeedback({
         type: 'ok',
-        text: `SUCCESSFUL: AI imejaza makundi ${res.addedCategories ?? 0} na bidhaa ${res.addedProducts ?? 0} (${modeText}) kwa ${business.name}${topicToUse ? ` (${topicToUse})` : ''}!`,
+        text: `SUCCESSFUL: AI imejaza makundi ${res.addedCategories ?? 0} na bidhaa ${res.addedProducts ?? 0} (${modeText}) kwa ${targetName}${topicToUse ? ` (${topicToUse})` : ''}!`,
       });
     } catch {
       setFeedback({ type: 'err', text: 'Hitilafu ya mtandao wakati wa kuzalisha katalogi ya AI.' });
@@ -952,20 +1034,13 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    if (!aiTopic) {
-                      const combined = (business.industry + ' ' + business.name).toLowerCase();
-                      if (/pharmacy|dldm|dawa|afya|hospital|dispensary/i.test(combined)) {
-                        setAiTopic('DLDM and pharmacy goods (Madawa ya Binadamu)');
-                      } else if (/hardware|ujenzi|vyuma|mabomba/i.test(combined)) {
-                        setAiTopic('Hardware na vifaa vya ujenzi na mabomba');
-                      } else if (/electrical|umeme|solar/i.test(combined)) {
-                        setAiTopic('Vifaa vya umeme, nyaya na taa LED');
-                      } else if (/stationery|vitabu|ofisi/i.test(combined)) {
-                        setAiTopic('Stationery na vifaa vya ofisi na shule');
-                      } else if (/salon|saluni|vipodozi/i.test(combined)) {
-                        setAiTopic('Saluni, vipodozi na huduma za nywele');
-                      }
-                    }
+                    setAiTargetBusinessId(business.id);
+                    setAiTargetBranchId(
+                      selectedBranchId !== 'ALL' && branches.some((b) => b.id === selectedBranchId)
+                        ? selectedBranchId
+                        : branches[0]?.id || ''
+                    );
+                    setAiTopic(getDefaultTopicForBusiness(business));
                     setShowAiModal(true);
                   }}
                   disabled={isAiGeneratingCatalog}
@@ -2447,7 +2522,9 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                     Jaza AI Catalog (Deep Search & Presets)
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Biashara: <span className="font-semibold text-slate-800">{business.name}</span> · Sekta: {business.industry}
+                    Duka lengwa:{' '}
+                    <span className="font-semibold text-royal-900">{aiTargetBusiness.name}</span> · Sekta:{' '}
+                    {aiTargetBusiness.industry}
                   </p>
                 </div>
               </div>
@@ -2462,6 +2539,101 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
             </div>
 
             <div className="space-y-3">
+              {/* Target Store & Branch Selectors */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-royal-50/70 border border-royal-200/80">
+                <div>
+                  <label className="block text-[11px] font-bold text-royal-950 mb-1">
+                    Duka / Biashara ya Kujaza Bidhaa *
+                  </label>
+                  {user.role === 'OWNER' ? (
+                    <select
+                      value={aiTargetBusiness.id}
+                      disabled={isAiGeneratingCatalog}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        const nextBiz = state.businesses.find((b) => b.id === nextId);
+                        const nextBranches = state.branches.filter((b) => b.businessId === nextId);
+                        setAiTargetBusinessId(nextId);
+                        setAiTargetBranchId(nextBranches[0]?.id || '');
+                        if (nextBiz) {
+                          setAiTopic(getDefaultTopicForBusiness(nextBiz));
+                        }
+                      }}
+                      className="w-full h-10 px-2.5 rounded-lg border border-royal-200 bg-white text-xs font-semibold text-royal-950 focus:outline-none focus:ring-2 focus:ring-royal-700"
+                    >
+                      {state.businesses.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name} ({b.industry})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="h-10 px-2.5 rounded-lg border border-royal-200 bg-white flex items-center text-xs font-semibold text-royal-950 truncate">
+                      {business.name}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-royal-950 mb-1">
+                    Tawi la Stoki ya Kuanzia
+                  </label>
+                  <select
+                    value={
+                      aiTargetBranches.some((b) => b.id === aiTargetBranchId)
+                        ? aiTargetBranchId
+                        : aiTargetBranches[0]?.id || ''
+                    }
+                    disabled={isAiGeneratingCatalog || aiTargetBranches.length === 0}
+                    onChange={(e) => setAiTargetBranchId(e.target.value)}
+                    className="w-full h-10 px-2.5 rounded-lg border border-royal-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-royal-700"
+                  >
+                    {aiTargetBranches.length === 0 ? (
+                      <option value="">Hakuna tawi</option>
+                    ) : (
+                      aiTargetBranches.map((br) => (
+                        <option key={br.id} value={br.id}>
+                          {br.name}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+              </div>
+
+              {aiTopicSector && aiTargetSector && aiTopicSector !== aiTargetSector && (
+                <div className="p-3 rounded-xl border-2 border-amber-400 bg-amber-50 text-amber-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-bold">
+                        Tahadhari: Bidhaa haziendani na duka lililochaguliwa!
+                      </div>
+                      <p className="text-[11px] text-amber-900 mt-0.5">
+                        Umechagua mada ya <strong>{aiTopicSector}</strong>, lakini duka lengwa ni{' '}
+                        <strong>{aiTargetBusiness.name}</strong> ({aiTargetBusiness.industry}).
+                      </p>
+                    </div>
+                  </div>
+                  {aiSuggestedBusiness && (
+                    <button
+                      type="button"
+                      disabled={isAiGeneratingCatalog}
+                      onClick={() => {
+                        const nextBranches = state.branches.filter(
+                          (b) => b.businessId === aiSuggestedBusiness.id
+                        );
+                        setAiTargetBusinessId(aiSuggestedBusiness.id);
+                        setAiTargetBranchId(nextBranches[0]?.id || '');
+                      }}
+                      className="px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-royal-950 font-bold text-[11px] cursor-pointer shrink-0 whitespace-nowrap shadow-xs"
+                    >
+                      Badili kwenda {aiSuggestedBusiness.name}
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   Aina ya Uuzaji (Mfumo wa Kujaza Bidhaa &amp; Bei):
@@ -2609,7 +2781,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                 ) : (
                   <>
                     <Sparkles className="w-4 h-4 text-white" />
-                    <span>🚀 Jaza Bidhaa 35-50+ Sasa</span>
+                    <span>🚀 Jaza kwa {aiTargetBusiness.name}</span>
                   </>
                 )}
               </button>

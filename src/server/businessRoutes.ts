@@ -2535,8 +2535,9 @@ export function registerBusinessRoutes(
     }
   });
 
-  function getTanzanianPresetCatalog(industry: string, businessName: string, customTopic?: string) {
-    const text = ((industry || '') + ' ' + (businessName || '') + ' ' + (customTopic || '')).toUpperCase();
+  function matchCatalogSector(rawText: string): 'PHARMACY' | 'ELECTRICAL' | 'HARDWARE' | 'STATIONERY' | 'SALON' | null {
+    const text = (rawText || '').toUpperCase();
+    if (!text.trim()) return null;
     if (
       text.includes('PHARMACY') ||
       text.includes('DLDM') ||
@@ -2548,6 +2549,56 @@ export function registerBusinessRoutes(
       text.includes('CLINIC') ||
       text.includes('DRUG')
     ) {
+      return 'PHARMACY';
+    }
+    if (
+      text.includes('ELECTRICAL') ||
+      text.includes('UMEME') ||
+      text.includes('ELECTRIC') ||
+      text.includes('CABLE') ||
+      text.includes('WIRING') ||
+      text.includes('SOLAR')
+    ) {
+      return 'ELECTRICAL';
+    }
+    if (
+      text.includes('HARDWARE') ||
+      text.includes('UJENZI') ||
+      text.includes('VYUMA') ||
+      text.includes('MABOMBA') ||
+      text.includes('BUILDING')
+    ) {
+      return 'HARDWARE';
+    }
+    if (
+      text.includes('STATIONERY') ||
+      text.includes('VITABU') ||
+      text.includes('KALAMU') ||
+      text.includes('OFISI') ||
+      text.includes('PRINTING')
+    ) {
+      return 'STATIONERY';
+    }
+    if (
+      text.includes('SALON') ||
+      text.includes('SALUNI') ||
+      text.includes('NYWELE') ||
+      text.includes('VIPODOZI') ||
+      text.includes('COSMETICS') ||
+      text.includes('BEAUTY')
+    ) {
+      return 'SALON';
+    }
+    return null;
+  }
+
+  function getTanzanianPresetCatalog(industry: string, businessName: string, customTopic?: string) {
+    // Prioritize explicit customTopic so a user prompt overrides a mismatched store name/industry,
+    // and fall back to the store's own industry/name when customTopic is blank or generic.
+    const sector =
+      matchCatalogSector(customTopic || '') ||
+      matchCatalogSector(`${industry || ''} ${businessName || ''}`);
+    if (sector === 'PHARMACY') {
       return {
         categories: [
           { name: 'Dawa za Maumivu, Homa & Misuli (Pain & Fever)', colorHex: '#dc2626' },
@@ -2634,14 +2685,7 @@ export function registerBusinessRoutes(
         ]
       };
     }
-    if (
-      text.includes('ELECTRICAL') ||
-      text.includes('UMEME') ||
-      text.includes('ELECTRIC') ||
-      text.includes('CABLE') ||
-      text.includes('WIRING') ||
-      text.includes('SOLAR')
-    ) {
+    if (sector === 'ELECTRICAL') {
       return {
         categories: [
           { name: 'Nyaya & Cables (Wire)', colorHex: '#1849ab' },
@@ -2679,13 +2723,7 @@ export function registerBusinessRoutes(
         ]
       };
     }
-    if (
-      text.includes('HARDWARE') ||
-      text.includes('UJENZI') ||
-      text.includes('VYUMA') ||
-      text.includes('MABOMBA') ||
-      text.includes('BUILDING')
-    ) {
+    if (sector === 'HARDWARE') {
       return {
         categories: [
           { name: 'Vifaa vya Ujenzi & Nondo (Building & Steel)', colorHex: '#1849ab' },
@@ -2722,13 +2760,7 @@ export function registerBusinessRoutes(
         ]
       };
     }
-    if (
-      text.includes('STATIONERY') ||
-      text.includes('VITABU') ||
-      text.includes('KALAMU') ||
-      text.includes('OFISI') ||
-      text.includes('PRINTING')
-    ) {
+    if (sector === 'STATIONERY') {
       return {
         categories: [
           { name: 'Kalamu & Karatasi (Pens & Paper)', colorHex: '#1849ab' },
@@ -2759,14 +2791,7 @@ export function registerBusinessRoutes(
         ]
       };
     }
-    if (
-      text.includes('SALON') ||
-      text.includes('SALUNI') ||
-      text.includes('NYWELE') ||
-      text.includes('VIPODOZI') ||
-      text.includes('COSMETICS') ||
-      text.includes('BEAUTY')
-    ) {
+    if (sector === 'SALON') {
       return {
         categories: [
           { name: 'Dawa & Matibabu ya Nywele (Hair Relaxers & Treatments)', colorHex: '#db2777' },
@@ -3140,7 +3165,14 @@ Return STRICTLY valid JSON conforming to the schema.`;
         }
       }
 
-      const branchId = asStr(body.branchId) || state.branches.find((b) => b.businessId === businessId)?.id || '';
+      const requestedBranchId = asStr(body.branchId).trim();
+      const bizBranchIds = state.branches
+        .filter((b) => b.businessId === businessId)
+        .map((b) => b.id);
+      const branchId =
+        requestedBranchId && bizBranchIds.includes(requestedBranchId)
+          ? requestedBranchId
+          : bizBranchIds[0] || '';
       const now = new Date().toISOString();
 
       const resultStats = withDbTransaction(() => {
@@ -3296,7 +3328,7 @@ Return STRICTLY valid JSON conforming to the schema.`;
         return { addedCategories, addedProducts };
       });
 
-      res.json({ ok: true, ...resultStats });
+      res.json({ ok: true, businessId, businessName: biz.name, ...resultStats });
     } catch (err: unknown) {
       const e = err as { status?: number; message?: string };
       res.status(e.status || 502).json({ error: e.message || 'AI Auto-Catalog generation failed.' });
