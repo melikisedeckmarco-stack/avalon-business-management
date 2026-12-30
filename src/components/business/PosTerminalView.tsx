@@ -540,6 +540,69 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
       .filter((i) => i.branchId !== effectiveBranchId && i.productId === productId)
       .reduce((sum, i) => sum + i.quantityOnHand, 0);
 
+  const getOtherBranchesLabel = (productId: string): string => {
+    const totals = new Map<string, number>();
+    for (const inv of state.inventory) {
+      if (inv.branchId === effectiveBranchId || inv.productId !== productId) continue;
+      if (inv.quantityOnHand <= 0) continue;
+      totals.set(inv.branchId, Number(((totals.get(inv.branchId) || 0) + inv.quantityOnHand).toFixed(4)));
+    }
+    if (totals.size === 0) return '';
+    return Array.from(totals.entries())
+      .map(([bId, qty]) => {
+        const brName =
+          state.branches.find((b) => b.id === bId)?.name || bId;
+        return `${brName}: ${qty}`;
+      })
+      .join(' · ');
+  };
+
+  const posStockSummary = useMemo(() => {
+    const tracked = bizProducts.filter((p) => p.trackStock);
+    let inStockCount = 0;
+    let totalThisBranchRows = 0;
+    let totalOtherBranchQty = 0;
+    const bizProductIds = new Set(tracked.map((p) => p.id));
+
+    const branchQtyByProd = new Map<string, number>();
+    for (const inv of state.inventory) {
+      if (!bizProductIds.has(inv.productId)) continue;
+      if (inv.branchId === effectiveBranchId) {
+        totalThisBranchRows += 1;
+        branchQtyByProd.set(
+          inv.productId,
+          (branchQtyByProd.get(inv.productId) || 0) + inv.quantityOnHand
+        );
+      } else if (inv.quantityOnHand > 0) {
+        totalOtherBranchQty += inv.quantityOnHand;
+      }
+    }
+    for (const p of tracked) {
+      if ((branchQtyByProd.get(p.id) || 0) > 0) inStockCount += 1;
+    }
+    const otherBranchesWithStock = Array.from(
+      new Set(
+        state.inventory
+          .filter(
+            (i) =>
+              i.businessId === business.id &&
+              i.branchId !== effectiveBranchId &&
+              i.quantityOnHand > 0
+          )
+          .map((i) => state.branches.find((b) => b.id === i.branchId)?.name || i.branchId)
+      )
+    );
+    return {
+      trackedCount: tracked.length,
+      inStockCount,
+      outCount: tracked.length - inStockCount,
+      totalThisBranchRows,
+      totalOtherBranchQty: Number(totalOtherBranchQty.toFixed(4)),
+      otherBranchesWithStock,
+      allBizInventoryRows: state.inventory.filter((i) => i.businessId === business.id).length,
+    };
+  }, [bizProducts, state.inventory, state.branches, effectiveBranchId, business.id]);
+
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
     return bizProducts.filter((p) => {
@@ -1586,6 +1649,58 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
               </div>
             )}
 
+            {/* Contextual Branch / Zero-Stock Diagnostic Banner */}
+            {branches.length === 0 ? (
+              <div className="rounded-xl px-4 py-3 bg-red-50 border border-red-200 text-red-900 text-xs flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <div className="font-bold">
+                    {t(
+                      'Akaunti hii haijapangiwa tawi la duka hili (Matawi: 0)',
+                      'No store branch is assigned to this account (0 branches)'
+                    )}
+                  </div>
+                  <p className="text-red-800">
+                    {t(
+                      `Bidhaa zote ${bizProducts.length} zinaonekana "Stock: 0" kwa sababu mfumo haujui ni tawi lipi la ${business.name} unalouza. Mmiliki aingie Akaunti / Wafanyakazi na akupangie tawi sahihi la duka hili.`,
+                      `All ${bizProducts.length} items appear as "Stock: 0" because no branch of ${business.name} is linked to this user account. Ask the Owner to assign a valid branch in Staff Settings.`
+                    )}
+                  </p>
+                </div>
+              </div>
+            ) : (
+              posStockSummary.trackedCount > 0 &&
+              posStockSummary.inStockCount === 0 && (
+                <div className="rounded-xl px-4 py-3 bg-amber-50 border border-amber-300 text-amber-950 text-xs flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <div className="font-bold">
+                      {t(
+                        `Tawi "${activeBranch?.name || effectiveBranchId}" lina salio 0 kwa bidhaa zote ${posStockSummary.trackedCount}`,
+                        `Branch "${activeBranch?.name || effectiveBranchId}" has 0 stock across all ${posStockSummary.trackedCount} tracked items`
+                      )}
+                    </div>
+                    <p className="text-amber-900">
+                      {posStockSummary.totalOtherBranchQty > 0
+                        ? t(
+                            `Stoki ipo kwenye tawi jingine (${posStockSummary.otherBranchesWithStock.join(', ')}). Badilisha tawi hapo juu au hamisha mzigo kuja tawi hili.`,
+                            `Stock exists in another branch (${posStockSummary.otherBranchesWithStock.join(', ')}). Switch branch above or transfer stock here.`
+                          )
+                        : user.role === 'OWNER' || user.role === 'BUSINESS_MANAGER' || user.role === 'MANAGER'
+                        ? t(
+                            `Hakuna stoki yenye idadi > 0 kwenye database ya tawi hili (rekodi za stoki: ${posStockSummary.totalThisBranchRows}, jumla biashara nzima: ${posStockSummary.allBizInventoryRows}). Nenda ukurasa wa Stoo / Inventory → Rekebisha Stoki au Pokea Mzigo (PO) kuingiza idadi halisi.`,
+                            `No positive stock records exist for this branch in the database (branch rows: ${posStockSummary.totalThisBranchRows}, business total: ${posStockSummary.allBizInventoryRows}). Open Inventory Control → Adjust Stock or Receive PO to enter real stock.`
+                          )
+                        : t(
+                            `Kwenye mfumo, tawi hili lina salio 0 kwa sasa (rekodi: ${posStockSummary.totalThisBranchRows}). Wasiliana na Mmiliki/Meneja aingize stoki kwenye Stoo / Inventory.`,
+                            `This branch currently has 0 stock in the system (records: ${posStockSummary.totalThisBranchRows}). Contact the Owner/Manager to add stock in Inventory.`
+                          )}
+                    </p>
+                  </div>
+                </div>
+              )
+            )}
+
             {/* Product Grid */}
             <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3 pt-2">
               {filteredProducts.map((prod) => {
@@ -1697,10 +1812,10 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                         </div>
                       )}
                       {otherBranchQty > 0 && (
-                        <div className="mt-1 text-[10px] text-amber-700 font-semibold">
+                        <div className="mt-1 text-[10px] text-amber-700 font-semibold leading-snug">
                           {t(
-                            `Stoki (${otherBranchQty}) ipo tawi jingine`,
-                            `${otherBranchQty} in other branch`
+                            `Stoki ipo tawi jingine: ${getOtherBranchesLabel(prod.id)}`,
+                            `In other branch: ${getOtherBranchesLabel(prod.id)}`
                           )}
                         </div>
                       )}

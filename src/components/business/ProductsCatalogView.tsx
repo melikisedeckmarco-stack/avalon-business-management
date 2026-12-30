@@ -1160,6 +1160,45 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
           </label>
         </div>
 
+        {(() => {
+          const trackedList = bizProducts.filter((p) => p.trackStock && !p.archived);
+          if (trackedList.length === 0) return null;
+          const inStockCount = trackedList.filter((p) => getProductStockInScope(p) > 0).length;
+          const outCount = trackedList.length - inStockCount;
+          const scopeLabel =
+            selectedBranchId === 'ALL'
+              ? t('Matawi Yote', 'All Branches')
+              : branches.find((b) => b.id === selectedBranchId)?.name || selectedBranchId;
+          return (
+            <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-slate-500 font-medium">
+                  {t('Hali ya Stoki', 'Stock Status')} ({scopeLabel}):
+                </span>
+                <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                  {inStockCount} {t('zina stoki', 'in stock')}
+                </span>
+                <span className="text-slate-300">·</span>
+                <span
+                  className={`font-mono font-bold tabular-nums ${
+                    outCount > 0 ? 'text-red-600' : 'text-slate-500'
+                  }`}
+                >
+                  {outCount} {t('salio 0', 'out (0)')}
+                </span>
+              </div>
+              {outCount === trackedList.length && (
+                <span className="text-[11px] font-semibold text-amber-800">
+                  {t(
+                    'Hakuna bidhaa yenye stoki > 0 kwenye tawi hili — jaza kupitia Stoo / Inventory au Hariri Bidhaa.',
+                    'No items have stock > 0 in this branch — add stock via Inventory Control or Edit Product.'
+                  )}
+                </span>
+              )}
+            </div>
+          );
+        })()}
+
         {bizCategories.length > 0 && (
           <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2">
             <span className="text-[11px] font-semibold text-slate-500">
