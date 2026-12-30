@@ -18204,6 +18204,217 @@ export function createBranchAsset(input: {
   );
 }
 
+export function updateBranchAsset(
+  id: string,
+  patch: {
+    branchId?: string;
+    branchName?: string;
+    itemName?: string;
+    category?: string;
+    serialNumber?: string;
+    qty?: number;
+    condition?: string;
+    status?: string;
+    assignedStaffName?: string;
+    assignedStaffPhone?: string;
+    notes?: string;
+  }
+): BranchAssetRecord | null {
+  const db = ensureDb();
+  const existing = db
+    .prepare(`SELECT * FROM branch_inventory_assets WHERE id = ?`)
+    .get(id) as Record<string, unknown> | undefined;
+  if (!existing) return null;
+
+  const nowIso = new Date().toISOString();
+  const nextQty =
+    typeof patch.qty === 'number' && Number.isFinite(patch.qty)
+      ? Math.max(1, Math.round(patch.qty))
+      : Number(existing.qty || 1);
+
+  db.prepare(
+    `UPDATE branch_inventory_assets
+     SET branch_id = ?,
+         branch_name = ?,
+         item_name = ?,
+         category = ?,
+         serial_number = ?,
+         qty = ?,
+         condition = ?,
+         status = ?,
+         assigned_staff_name = ?,
+         assigned_staff_phone = ?,
+         notes = ?,
+         updated_at = ?
+     WHERE id = ?`
+  ).run(
+    patch.branchId !== undefined ? patch.branchId.trim() || 'MAIN' : String(existing.branch_id || 'MAIN'),
+    patch.branchName !== undefined ? patch.branchName.trim() || 'Duka Kuu' : String(existing.branch_name || 'Duka Kuu'),
+    patch.itemName !== undefined ? patch.itemName.trim() || String(existing.item_name) : String(existing.item_name),
+    patch.category !== undefined ? patch.category.trim() || 'VITENDEA KAZI' : String(existing.category || 'VITENDEA KAZI'),
+    patch.serialNumber !== undefined ? patch.serialNumber.trim() : String(existing.serial_number || ''),
+    nextQty,
+    patch.condition !== undefined ? patch.condition.trim() || 'NEW' : String(existing.condition || 'NEW'),
+    patch.status !== undefined ? patch.status.trim() || 'ASSIGNED' : String(existing.status || 'ASSIGNED'),
+    patch.assignedStaffName !== undefined
+      ? patch.assignedStaffName.trim()
+      : String(existing.assigned_staff_name || ''),
+    patch.assignedStaffPhone !== undefined
+      ? patch.assignedStaffPhone.trim()
+      : String(existing.assigned_staff_phone || ''),
+    patch.notes !== undefined ? patch.notes.trim() : String(existing.notes || ''),
+    nowIso,
+    id
+  );
+
+  const updated = db
+    .prepare(`SELECT * FROM branch_inventory_assets WHERE id = ?`)
+    .get(id) as Record<string, unknown> | undefined;
+  return updated ? mapBranchAssetRow(updated) : null;
+}
+
+export function deleteBranchAsset(id: string): boolean {
+  const db = ensureDb();
+  const res = db.prepare(`DELETE FROM branch_inventory_assets WHERE id = ?`).run(id);
+  return res.changes > 0;
+}
+
+export interface BranchAuthorizedDeviceRecord {
+  deviceToken: string;
+  branchId: string;
+  branchName: string;
+  deviceName: string;
+  deviceType: string;
+  isApproved: boolean;
+  lastActiveAt: string;
+  createdAt: string;
+}
+
+function mapAuthorizedDeviceRow(r: Record<string, unknown>): BranchAuthorizedDeviceRecord {
+  return {
+    deviceToken: String(r.device_token),
+    branchId: String(r.branch_id || 'MAIN'),
+    branchName: String(r.branch_name || 'Duka Kuu'),
+    deviceName: String(r.device_name || ''),
+    deviceType: String(r.device_type || 'PC'),
+    isApproved: Number(r.is_approved || 0) === 1,
+    lastActiveAt: String(r.last_active_at || r.created_at || ''),
+    createdAt: String(r.created_at || ''),
+  };
+}
+
+export function listBranchAuthorizedDevices(
+  branchId?: string,
+  limit = 200
+): BranchAuthorizedDeviceRecord[] {
+  const db = ensureDb();
+  const safeLimit = Math.min(300, Math.max(1, Math.round(limit)));
+  if (branchId && branchId !== 'ALL') {
+    const rows = db
+      .prepare(
+        `SELECT * FROM branch_authorized_devices
+         WHERE branch_id = ?
+         ORDER BY last_active_at DESC
+         LIMIT ?`
+      )
+      .all(branchId, safeLimit) as Array<Record<string, unknown>>;
+    return rows.map(mapAuthorizedDeviceRow);
+  }
+  const rows = db
+    .prepare(
+      `SELECT * FROM branch_authorized_devices
+       ORDER BY last_active_at DESC
+       LIMIT ?`
+    )
+    .all(safeLimit) as Array<Record<string, unknown>>;
+  return rows.map(mapAuthorizedDeviceRow);
+}
+
+export function createBranchAuthorizedDevice(input: {
+  branchId: string;
+  branchName: string;
+  deviceName: string;
+  deviceType: string;
+  isApproved?: boolean;
+}): BranchAuthorizedDeviceRecord {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  const deviceToken = `AV-DEV-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+  const isApproved = input.isApproved === false ? 0 : 1;
+
+  db.prepare(
+    `INSERT INTO branch_authorized_devices (
+       device_token, branch_id, branch_name, device_name, device_type,
+       is_approved, last_active_at, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    deviceToken,
+    input.branchId.trim() || 'MAIN',
+    input.branchName.trim() || 'Duka Kuu',
+    input.deviceName.trim(),
+    input.deviceType.trim() || 'PC',
+    isApproved,
+    nowIso,
+    nowIso
+  );
+
+  return mapAuthorizedDeviceRow(
+    db
+      .prepare(`SELECT * FROM branch_authorized_devices WHERE device_token = ?`)
+      .get(deviceToken) as Record<string, unknown>
+  );
+}
+
+export function updateBranchAuthorizedDevice(
+  deviceToken: string,
+  patch: {
+    branchId?: string;
+    branchName?: string;
+    deviceName?: string;
+    deviceType?: string;
+    isApproved?: boolean;
+  }
+): BranchAuthorizedDeviceRecord | null {
+  const db = ensureDb();
+  const existing = db
+    .prepare(`SELECT * FROM branch_authorized_devices WHERE device_token = ?`)
+    .get(deviceToken) as Record<string, unknown> | undefined;
+  if (!existing) return null;
+
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `UPDATE branch_authorized_devices
+     SET branch_id = ?,
+         branch_name = ?,
+         device_name = ?,
+         device_type = ?,
+         is_approved = ?,
+         last_active_at = ?
+     WHERE device_token = ?`
+  ).run(
+    patch.branchId !== undefined ? patch.branchId.trim() || 'MAIN' : String(existing.branch_id || 'MAIN'),
+    patch.branchName !== undefined ? patch.branchName.trim() || 'Duka Kuu' : String(existing.branch_name || 'Duka Kuu'),
+    patch.deviceName !== undefined ? patch.deviceName.trim() || String(existing.device_name) : String(existing.device_name),
+    patch.deviceType !== undefined ? patch.deviceType.trim() || 'PC' : String(existing.device_type || 'PC'),
+    patch.isApproved !== undefined ? (patch.isApproved ? 1 : 0) : Number(existing.is_approved || 0),
+    nowIso,
+    deviceToken
+  );
+
+  const updated = db
+    .prepare(`SELECT * FROM branch_authorized_devices WHERE device_token = ?`)
+    .get(deviceToken) as Record<string, unknown> | undefined;
+  return updated ? mapAuthorizedDeviceRow(updated) : null;
+}
+
+export function deleteBranchAuthorizedDevice(deviceToken: string): boolean {
+  const db = ensureDb();
+  const res = db
+    .prepare(`DELETE FROM branch_authorized_devices WHERE device_token = ?`)
+    .run(deviceToken);
+  return res.changes > 0;
+}
+
 export function listAvalonPayAgentServedCustomerTxs(
   agentId: string,
   limit = 40

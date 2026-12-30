@@ -2,17 +2,29 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Award,
   CheckCircle2,
+  Download,
+  Edit3,
+  Image as ImageIcon,
+  Loader2,
   Package,
   Plus,
   Printer,
+  ScanBarcode,
   Search,
   ShieldCheck,
+  Trash2,
   UserCheck,
   X,
 } from 'lucide-react';
 import type { UserAccount } from '../../types';
 import { formatDateTime } from '../../utils/formatters';
 import { useLanguage } from '../../i18n';
+import {
+  generateBranchAssetBarcodeStickerPng,
+  generateBranchAssetCertificatePdf,
+  generateBranchAssetCertificatePng,
+} from '../../utils/branchAssetMedia';
+import { triggerDownloadBlob } from '../../utils/receiptMedia';
 
 interface BranchItem {
   id: string;
@@ -41,6 +53,7 @@ interface BranchAssetRecord {
   serialNumber: string;
   qty: number;
   condition: string;
+  status?: string;
   assignedStaffName: string;
   assignedStaffPhone: string;
   ownerSignature: string;
@@ -48,6 +61,29 @@ interface BranchAssetRecord {
   notes: string;
   createdAt: string;
 }
+
+type AssetStatus = 'ASSIGNED' | 'RETURNED' | 'MAINTENANCE' | 'LOST';
+
+interface EditingAssetState {
+  id: string;
+  barcode: string;
+  branchId: string;
+  itemName: string;
+  category: string;
+  serialNumber: string;
+  qty: string;
+  condition: string;
+  status: AssetStatus;
+  assignedStaffName: string;
+  assignedStaffPhone: string;
+  notes: string;
+}
+
+const normalizeAssetStatus = (raw?: string): AssetStatus => {
+  const s = (raw || 'ASSIGNED').trim().toUpperCase();
+  if (s === 'RETURNED' || s === 'MAINTENANCE' || s === 'LOST') return s;
+  return 'ASSIGNED';
+};
 
 interface BranchAssetsModalProps {
   user: UserAccount;
@@ -159,13 +195,18 @@ export const BranchAssetsModal: React.FC<BranchAssetsModalProps> = ({
   staffList,
   authFetch,
 }) => {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const [assets, setAssets] = useState<BranchAssetRecord[]>([]);
   const [loading, setLoading] = useState(false);
+  const [exportingAsset, setExportingAsset] = useState<'PDF' | 'PNG' | 'BARCODE' | null>(null);
   const [selectedBranchFilter, setSelectedBranchFilter] = useState<string>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | AssetStatus>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
   const [showAddForm, setShowAddForm] = useState(false);
   const [selectedAssetForPrint, setSelectedAssetForPrint] = useState<BranchAssetRecord | null>(null);
+  const [editingAsset, setEditingAsset] = useState<EditingAssetState | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [savingAction, setSavingAction] = useState(false);
 
   // New Asset Form state
   const [branchId, setBranchId] = useState(branches[0]?.id || 'MAIN');
@@ -438,8 +479,195 @@ export const BranchAssetsModal: React.FC<BranchAssetsModalProps> = ({
     }, 60);
   };
 
+  const handleDownloadAsset = async (
+    asset: BranchAssetRecord,
+    kind: 'PDF' | 'PNG' | 'BARCODE'
+  ) => {
+    setExportingAsset(kind);
+    try {
+      const result =
+        kind === 'PDF'
+          ? await generateBranchAssetCertificatePdf(asset, lang)
+          : kind === 'PNG'
+          ? await generateBranchAssetCertificatePng(asset, lang)
+          : await generateBranchAssetBarcodeStickerPng(asset);
+      triggerDownloadBlob(result.blob, result.fileName);
+      setMsg({
+        type: 'ok',
+        text:
+          kind === 'PDF'
+            ? t(
+                `Hati ya makabidhiano (PDF) ya ${asset.itemName} imepakuliwa tayari kwa kuprint.`,
+                `Handover certificate PDF for ${asset.itemName} downloaded.`
+              )
+            : kind === 'PNG'
+            ? t(
+                `Picha (PNG) ya hati ya makabidhiano imepakuliwa.`,
+                `Handover certificate PNG downloaded.`
+              )
+            : t(
+                `Lebo ya barcode (${asset.barcode}) imepakuliwa tayari kwa kuprint na kubandika.`,
+                `Barcode sticker (${asset.barcode}) downloaded.`
+              ),
+      });
+    } catch (err) {
+      setMsg({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : t('Imeshindikana kupakua faili.', 'Failed to download file.'),
+      });
+    } finally {
+      setExportingAsset(null);
+    }
+  };
+
+  const openEditModal = (asset: BranchAssetRecord) => {
+    setMsg(null);
+    setConfirmDeleteId(null);
+    setEditingAsset({
+      id: asset.id,
+      barcode: asset.barcode,
+      branchId: asset.branchId || branches[0]?.id || 'MAIN',
+      itemName: asset.itemName,
+      category: asset.category,
+      serialNumber: asset.serialNumber || '',
+      qty: String(asset.qty || 1),
+      condition: asset.condition || 'INATUMIKA / GOOD WORKING',
+      status: normalizeAssetStatus(asset.status),
+      assignedStaffName: asset.assignedStaffName || '',
+      assignedStaffPhone: asset.assignedStaffPhone || '',
+      notes: asset.notes || '',
+    });
+  };
+
+  const handleSaveAssetEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAsset) return;
+    if (!editingAsset.itemName.trim()) {
+      setMsg({
+        type: 'err',
+        text: t('Tafadhali jaza jina la kifaa.', 'Please enter the item name.'),
+      });
+      return;
+    }
+    const chosenBranch = branches.find((b) => b.id === editingAsset.branchId);
+    setSavingAction(true);
+    setMsg(null);
+    try {
+      const res = await authFetch(
+        `/api/owner/avalon-pay/branch-assets/${encodeURIComponent(editingAsset.id)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            branchId: editingAsset.branchId,
+            branchName: chosenBranch?.name || undefined,
+            itemName: editingAsset.itemName.trim(),
+            category: editingAsset.category,
+            serialNumber: editingAsset.serialNumber.trim() || 'S/N-N/A',
+            qty: Math.max(1, Number(editingAsset.qty) || 1),
+            condition: editingAsset.condition,
+            status: editingAsset.status,
+            assignedStaffName: editingAsset.assignedStaffName.trim(),
+            assignedStaffPhone: editingAsset.assignedStaffPhone.trim(),
+            notes: editingAsset.notes.trim(),
+            filterBranchId: selectedBranchFilter,
+          }),
+        }
+      );
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        if (Array.isArray(data.assets)) setAssets(data.assets);
+        if (selectedAssetForPrint?.id === editingAsset.id && data.asset) {
+          setSelectedAssetForPrint(data.asset);
+        }
+        setEditingAsset(null);
+        setMsg({
+          type: 'ok',
+          text: t(
+            `Taarifa za kifaa (${editingAsset.barcode}) zimesasishwa.`,
+            `Asset (${editingAsset.barcode}) updated successfully.`
+          ),
+        });
+      } else {
+        setMsg({
+          type: 'err',
+          text: data?.error || t('Imeshindikana kusasisha kifaa.', 'Failed to update asset.'),
+        });
+      }
+    } catch {
+      setMsg({
+        type: 'err',
+        text: t('Hitilafu ya mtandao wakati wa kusasisha kifaa.', 'Network error while updating asset.'),
+      });
+    } finally {
+      setSavingAction(false);
+    }
+  };
+
+  const handleDeleteAsset = async (id: string) => {
+    setSavingAction(true);
+    setMsg(null);
+    try {
+      const res = await authFetch(
+        `/api/owner/avalon-pay/branch-assets/${encodeURIComponent(id)}?branchId=${encodeURIComponent(selectedBranchFilter)}`,
+        { method: 'DELETE' }
+      );
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        if (Array.isArray(data.assets)) setAssets(data.assets);
+        if (selectedAssetForPrint?.id === id) setSelectedAssetForPrint(null);
+        setConfirmDeleteId(null);
+        setMsg({
+          type: 'ok',
+          text: t('Rekodi ya kifaa imefutwa.', 'Asset record deleted.'),
+        });
+      } else {
+        setMsg({
+          type: 'err',
+          text: data?.error || t('Imeshindikana kufuta kifaa.', 'Failed to delete asset.'),
+        });
+      }
+    } catch {
+      setMsg({
+        type: 'err',
+        text: t('Hitilafu ya mtandao wakati wa kufuta kifaa.', 'Network error while deleting asset.'),
+      });
+    } finally {
+      setSavingAction(false);
+    }
+  };
+
+  const getStatusMeta = (raw?: string) => {
+    const s = normalizeAssetStatus(raw);
+    if (s === 'RETURNED') {
+      return {
+        label: t('IMERUDISHWA', 'RETURNED'),
+        cls: 'bg-slate-200 text-slate-800 border-slate-300',
+      };
+    }
+    if (s === 'MAINTENANCE') {
+      return {
+        label: t('MATENGENEZO', 'MAINTENANCE'),
+        cls: 'bg-amber-100 text-amber-900 border-amber-300',
+      };
+    }
+    if (s === 'LOST') {
+      return {
+        label: t('IMEPOTEA', 'LOST'),
+        cls: 'bg-rose-100 text-rose-800 border-rose-300',
+      };
+    }
+    return {
+      label: t('IMEKABIDHIWA', 'ASSIGNED'),
+      cls: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+    };
+  };
+
   const filteredAssets = assets.filter((a) => {
     if (selectedBranchFilter !== 'ALL' && a.branchId !== selectedBranchFilter) return false;
+    if (statusFilter !== 'ALL' && normalizeAssetStatus(a.status) !== statusFilter) return false;
     if (!searchTerm.trim()) return true;
     const q = searchTerm.toLowerCase();
     return (
@@ -513,6 +741,19 @@ export const BranchAssetsModal: React.FC<BranchAssetsModalProps> = ({
                   {b.region ? ` (${b.region})` : ''}
                 </option>
               ))}
+            </select>
+
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'ALL' | AssetStatus)}
+              aria-label={t('Chuja kwa hali', 'Filter by status')}
+              className="py-2 px-3 bg-white border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 font-medium text-slate-700"
+            >
+              <option value="ALL">{t('Hali Zote', 'All Statuses')}</option>
+              <option value="ASSIGNED">{t('Imekabidhiwa', 'Assigned')}</option>
+              <option value="RETURNED">{t('Imerudishwa', 'Returned')}</option>
+              <option value="MAINTENANCE">{t('Matengenezo', 'Maintenance')}</option>
+              <option value="LOST">{t('Imepotea', 'Lost')}</option>
             </select>
           </div>
 
@@ -826,76 +1067,135 @@ export const BranchAssetsModal: React.FC<BranchAssetsModalProps> = ({
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {filteredAssets.map((asset) => (
-                <div
-                  key={asset.id}
-                  className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm hover:shadow-md transition-all flex flex-col justify-between"
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-2 mb-2">
-                      <span className="px-2.5 py-1 bg-blue-50 text-blue-800 rounded-lg text-[11px] font-bold">
-                        {asset.category}
-                      </span>
-                      <span className="text-xs font-bold text-slate-600 text-right">
-                        {asset.branchName}
-                      </span>
-                    </div>
-
-                    <h4 className="font-bold text-slate-900 text-base mb-1">{asset.itemName}</h4>
-                    <p className="text-xs text-slate-500 mb-3">
-                      S/N: <span className="font-mono text-slate-700">{asset.serialNumber || 'N/A'}</span> · Qty: <strong>{asset.qty}</strong>
-                    </p>
-
-                    {/* Barcode badge */}
-                    <div className="bg-white p-2.5 rounded-xl border border-slate-200 mb-3 flex flex-col items-center gap-2">
-                      <Code39Barcode value={asset.barcode} height={36} />
-                      <button
-                        type="button"
-                        onClick={() => setSelectedAssetForPrint(asset)}
-                        className="w-full py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
-                        title="Print Barcode & Handover Certificate"
-                      >
-                        <Printer className="w-3.5 h-3.5" />
-                        <span>{t('Print Barcode & Hati', 'Print Barcode & Receipt')}</span>
-                      </button>
-                    </div>
-
-                    <div className="space-y-1.5 text-xs text-slate-600 mb-4 bg-slate-50 p-3 rounded-xl border border-slate-200">
-                      <div className="flex items-center gap-2">
-                        <UserCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <span>
-                          {t('Kukabidhiwa kwa:', 'Assigned to:')}{' '}
-                          <strong className="text-slate-800">{asset.assignedStaffName}</strong>
+              {filteredAssets.map((asset) => {
+                const statusMeta = getStatusMeta(asset.status);
+                const isConfirmingDelete = confirmDeleteId === asset.id;
+                return (
+                  <div
+                    key={asset.id}
+                    className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm hover:shadow-md transition-all flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2 mb-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="px-2 py-0.5 bg-blue-50 text-blue-800 rounded-lg text-[10px] font-bold">
+                            {asset.category}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border ${statusMeta.cls}`}
+                          >
+                            {statusMeta.label}
+                          </span>
+                        </div>
+                        <span className="text-xs font-bold text-slate-600 text-right shrink-0">
+                          {asset.branchName}
                         </span>
                       </div>
-                      <div className="text-[11px] text-slate-500 pl-6">
-                        {t('Simu:', 'Phone:')} {asset.assignedStaffPhone}
+
+                      <h4 className="font-bold text-slate-900 text-base mb-1">{asset.itemName}</h4>
+                      <p className="text-xs text-slate-500 mb-3">
+                        S/N: <span className="font-mono text-slate-700">{asset.serialNumber || 'N/A'}</span> · Qty: <strong>{asset.qty}</strong>
+                      </p>
+
+                      {/* Barcode badge */}
+                      <div className="bg-white p-2.5 rounded-xl border border-slate-200 mb-3 flex flex-col items-center gap-2">
+                        <Code39Barcode value={asset.barcode} height={36} />
+                        <button
+                          type="button"
+                          onClick={() => setSelectedAssetForPrint(asset)}
+                          className="w-full py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
+                          title="Print Barcode & Handover Certificate"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>{t('Print Barcode & Hati', 'Print Barcode & Receipt')}</span>
+                        </button>
                       </div>
-                      <div className="text-[11px] text-slate-500 pl-6">
-                        {t('Tarehe:', 'Date:')} {formatDateTime(asset.createdAt)}
+
+                      <div className="space-y-1.5 text-xs text-slate-600 mb-4 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                        <div className="flex items-center gap-2">
+                          <UserCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                          <span>
+                            {t('Kukabidhiwa kwa:', 'Assigned to:')}{' '}
+                            <strong className="text-slate-800">{asset.assignedStaffName}</strong>
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 pl-6">
+                          {t('Simu:', 'Phone:')} {asset.assignedStaffPhone}
+                        </div>
+                        <div className="text-[11px] text-slate-500 pl-6">
+                          {t('Tarehe:', 'Date:')} {formatDateTime(asset.createdAt)}
+                        </div>
+                        {asset.notes && (
+                          <div className="text-[11px] text-slate-500 pl-6 italic">"{asset.notes}"</div>
+                        )}
                       </div>
-                      {asset.notes && (
-                        <div className="text-[11px] text-slate-500 pl-6 italic">"{asset.notes}"</div>
+                    </div>
+
+                    {/* Signatures status & actions */}
+                    <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-emerald-700 font-semibold flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>{t('Imetiwa Sahihi', 'Handover Signed')}</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedAssetForPrint(asset)}
+                          className="text-blue-600 font-bold hover:underline cursor-pointer"
+                        >
+                          {t('Tazama Hati', 'View Certificate')}
+                        </button>
+                      </div>
+
+                      {isConfirmingDelete ? (
+                        <div className="flex items-center justify-between gap-2 bg-rose-50 border border-rose-200 rounded-xl px-2.5 py-2">
+                          <span className="text-[11px] font-semibold text-rose-800">
+                            {t('Futa rekodi hii?', 'Delete this asset?')}
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={savingAction}
+                              onClick={() => void handleDeleteAsset(asset.id)}
+                              className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold rounded-lg cursor-pointer disabled:opacity-60"
+                            >
+                              {t('Thibitisha', 'Confirm')}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingAction}
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-2 py-1 bg-white border border-slate-300 text-slate-700 text-[11px] font-semibold rounded-lg cursor-pointer"
+                            >
+                              {t('Hapana', 'No')}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(asset)}
+                            className="flex-1 py-1.5 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>{t('Hariri / Hali', 'Edit / Status')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(asset.id)}
+                            aria-label={t('Futa kifaa', 'Delete asset')}
+                            className="py-1.5 px-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold rounded-lg flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>{t('Futa', 'Delete')}</span>
+                          </button>
+                        </div>
                       )}
                     </div>
                   </div>
-
-                  {/* Signatures status */}
-                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-[11px]">
-                    <span className="text-emerald-700 font-semibold flex items-center gap-1">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>{t('Imetiwa Sahihi', 'Handover Signed')}</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedAssetForPrint(asset)}
-                      className="text-blue-600 font-bold hover:underline cursor-pointer"
-                    >
-                      {t('Tazama Hati', 'View Certificate')}
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -959,6 +1259,11 @@ export const BranchAssetsModal: React.FC<BranchAssetsModalProps> = ({
                     <div className="font-bold text-emerald-700">
                       {selectedAssetForPrint.condition} · x{selectedAssetForPrint.qty}
                     </div>
+                    <span
+                      className={`inline-block mt-1 px-2 py-0.5 rounded-md text-[10px] font-bold border ${getStatusMeta(selectedAssetForPrint.status).cls}`}
+                    >
+                      {getStatusMeta(selectedAssetForPrint.status).label}
+                    </span>
                   </div>
                 </div>
 
@@ -1036,23 +1341,298 @@ export const BranchAssetsModal: React.FC<BranchAssetsModalProps> = ({
                 </div>
               </div>
 
-              <div className="flex justify-end gap-3 mt-5">
+              <div className="flex flex-wrap items-center justify-end gap-2 mt-5">
                 <button
                   type="button"
-                  onClick={() => setSelectedAssetForPrint(null)}
-                  className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-sm font-semibold cursor-pointer"
+                  disabled={exportingAsset !== null}
+                  onClick={() => void handleDownloadAsset(selectedAssetForPrint, 'BARCODE')}
+                  className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
-                  {t('Funga', 'Close')}
+                  {exportingAsset === 'BARCODE' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ScanBarcode className="w-3.5 h-3.5" />
+                  )}
+                  <span>{t('Pakua Barcode', 'Barcode Label')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingAsset !== null}
+                  onClick={() => void handleDownloadAsset(selectedAssetForPrint, 'PNG')}
+                  className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {exportingAsset === 'PNG' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ImageIcon className="w-3.5 h-3.5" />
+                  )}
+                  <span>{t('Pakua PNG', 'Download PNG')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingAsset !== null}
+                  onClick={() => void handleDownloadAsset(selectedAssetForPrint, 'PDF')}
+                  className="px-4 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {exportingAsset === 'PDF' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  <span>{t('Pakua PDF (A4)', 'Download PDF')}</span>
                 </button>
                 <button
                   type="button"
                   onClick={handlePrintCertificate}
-                  className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold flex items-center gap-2 cursor-pointer"
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Printer className="w-4 h-4" />
-                  <span>{t('Chapisha Hati & Barcode', 'Print Certificate & Barcode')}</span>
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>{t('Print Sasa', 'Print Now')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedAssetForPrint(null)}
+                  className="px-3.5 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-semibold cursor-pointer"
+                >
+                  {t('Funga', 'Close')}
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+        {/* Edit Asset / Status Update Modal */}
+        {editingAsset && (
+          <div className="fixed inset-0 z-[70] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+            <div className="bg-white rounded-2xl max-w-xl w-full p-6 shadow-2xl border border-slate-200 text-slate-800 max-h-[90vh] overflow-y-auto">
+              <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-200">
+                <div>
+                  <h3 className="font-bold text-lg text-slate-900">
+                    {t('Hariri Kifaa & Badili Hali', 'Edit Asset & Update Status')}
+                  </h3>
+                  <p className="text-xs font-mono text-slate-500">{editingAsset.barcode}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingAsset(null)}
+                  className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                  aria-label={t('Funga', 'Close')}
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveAssetEdit} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+                    {t('Hali ya Kifaa (Status)', 'Asset Status')}
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {(['ASSIGNED', 'RETURNED', 'MAINTENANCE', 'LOST'] as AssetStatus[]).map(
+                      (st) => {
+                        const meta = getStatusMeta(st);
+                        const active = editingAsset.status === st;
+                        return (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => setEditingAsset({ ...editingAsset, status: st })}
+                            className={`px-2.5 py-2 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                              active
+                                ? 'ring-2 ring-blue-600 ' + meta.cls
+                                : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {meta.label}
+                          </button>
+                        );
+                      }
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                      {t('Duka / Tawi', 'Store / Branch')}
+                    </label>
+                    <select
+                      value={editingAsset.branchId}
+                      onChange={(e) =>
+                        setEditingAsset({ ...editingAsset, branchId: e.target.value })
+                      }
+                      className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-medium focus:ring-2 focus:ring-blue-600"
+                    >
+                      {branches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                          {b.groupLabel ? ` · ${b.groupLabel}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                      {t('Kundi / Aina', 'Category')}
+                    </label>
+                    <select
+                      value={editingAsset.category}
+                      onChange={(e) =>
+                        setEditingAsset({ ...editingAsset, category: e.target.value })
+                      }
+                      className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-medium focus:ring-2 focus:ring-blue-600"
+                    >
+                      <option value="VITENDEA KAZI (POS/PC/SIM)">
+                        VITENDEA KAZI (POS / PC / SIM / Router)
+                      </option>
+                      <option value="VIFAA VYA STATIONERY">
+                        VIFAA VYA STATIONERY (Printer, Laminator, Copier)
+                      </option>
+                      <option value="SIMU YA MIAMALA (MACRODROID SMS)">
+                        SIMU YA MIAMALA (MacroDroid SMS Forwarding Phone)
+                      </option>
+                      <option value="MALI YA KAMPUNI">
+                        MALI YA KAMPUNI (Cash Drawer, Safe, Furniture)
+                      </option>
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                      {t('Jina la Kifaa *', 'Item Name *')}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={editingAsset.itemName}
+                      onChange={(e) =>
+                        setEditingAsset({ ...editingAsset, itemName: e.target.value })
+                      }
+                      className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-medium focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                      Serial No / IMEI
+                    </label>
+                    <input
+                      type="text"
+                      value={editingAsset.serialNumber}
+                      onChange={(e) =>
+                        setEditingAsset({ ...editingAsset, serialNumber: e.target.value })
+                      }
+                      className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-medium focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                        {t('Idadi', 'Qty')}
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={editingAsset.qty}
+                        onChange={(e) =>
+                          setEditingAsset({ ...editingAsset, qty: e.target.value })
+                        }
+                        className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-medium focus:ring-2 focus:ring-blue-600"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                        {t('Hali ya Mwili', 'Condition')}
+                      </label>
+                      <select
+                        value={editingAsset.condition}
+                        onChange={(e) =>
+                          setEditingAsset({ ...editingAsset, condition: e.target.value })
+                        }
+                        className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium focus:ring-2 focus:ring-blue-600"
+                      >
+                        <option value="MPYA / BRAND NEW">MPYA</option>
+                        <option value="NZURI SANA / EXCELLENT">NZURI SANA</option>
+                        <option value="INATUMIKA / GOOD WORKING">INATUMIKA</option>
+                        <option value="INAHITAJI MATENGENEZO">MATENGENEZO</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                      {t('Jina la Mfanyakazi', 'Assigned Staff Name')}
+                    </label>
+                    <input
+                      type="text"
+                      list="branch-asset-staff-options"
+                      value={editingAsset.assignedStaffName}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const matched = staffList.find((s) => s.name === val);
+                        setEditingAsset({
+                          ...editingAsset,
+                          assignedStaffName: val,
+                          assignedStaffPhone: matched?.phone || matched?.email || editingAsset.assignedStaffPhone,
+                        });
+                      }}
+                      className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-medium focus:ring-2 focus:ring-blue-600"
+                    />
+                    <datalist id="branch-asset-staff-options">
+                      {staffList.map((s) => (
+                        <option key={s.id} value={s.name} />
+                      ))}
+                    </datalist>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                      {t('Simu ya Mfanyakazi', 'Staff Phone')}
+                    </label>
+                    <input
+                      type="text"
+                      value={editingAsset.assignedStaffPhone}
+                      onChange={(e) =>
+                        setEditingAsset({ ...editingAsset, assignedStaffPhone: e.target.value })
+                      }
+                      className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-medium focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                      {t('Maelezo / Sababu ya Mabadiliko', 'Notes / Reason')}
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={editingAsset.notes}
+                      onChange={(e) =>
+                        setEditingAsset({ ...editingAsset, notes: e.target.value })
+                      }
+                      className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-medium focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingAsset(null)}
+                    className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-semibold text-sm rounded-xl cursor-pointer"
+                  >
+                    {t('Ghairi', 'Cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingAction}
+                    className="px-5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold text-sm rounded-xl shadow flex items-center gap-2 cursor-pointer"
+                  >
+                    {savingAction && <Loader2 className="w-4 h-4 animate-spin" />}
+                    <span>{t('Hifadhi Mabadiliko', 'Save Changes')}</span>
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
         )}

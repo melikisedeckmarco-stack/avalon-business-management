@@ -54,6 +54,12 @@ import {
   upgradeCustomerToAvalonAgent,
   listBranchAssets,
   createBranchAsset,
+  updateBranchAsset,
+  deleteBranchAsset,
+  listBranchAuthorizedDevices,
+  createBranchAuthorizedDevice,
+  updateBranchAuthorizedDevice,
+  deleteBranchAuthorizedDevice,
 } from '../db/sqliteStore.ts';
 import type { UserAccount } from '../types.ts';
 import { resolveClientIp } from './authSecurity.ts';
@@ -1770,6 +1776,205 @@ export function registerAvalonPayRoutes(
       asset,
       assets: listBranchAssets(filterBranchId, 150),
       audit: listAvalonPayAudit(40),
+    });
+  });
+
+  const ALLOWED_ASSET_STATUSES = new Set(['ASSIGNED', 'RETURNED', 'MAINTENANCE', 'LOST']);
+  const ALLOWED_DEVICE_TYPES = new Set(['PC', 'POS', 'PHONE_MACRODROID', 'PHONE_STAFF', 'PRINTER', 'OTHER']);
+
+  app.patch('/api/owner/avalon-pay/branch-assets/:id', requireAuth, (req: AuthedRequest, res) => {
+    const owner = requireOwner(req, res);
+    if (!owner) return;
+    const id = String(req.params.id || '').trim();
+    if (!id) {
+      res.status(400).json({ error: 'Asset ID inahitajika.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawStatus = typeof body.status === 'string' ? body.status.trim().toUpperCase() : undefined;
+    if (rawStatus !== undefined && !ALLOWED_ASSET_STATUSES.has(rawStatus)) {
+      res.status(400).json({ error: 'Hali (status) ya kifaa si sahihi.' });
+      return;
+    }
+    const filterBranchId = String(body.filterBranchId || 'ALL').trim().slice(0, 50) || 'ALL';
+    const updated = updateBranchAsset(id, {
+      branchId: typeof body.branchId === 'string' ? body.branchId.slice(0, 50) : undefined,
+      branchName: typeof body.branchName === 'string' ? body.branchName.slice(0, 100) : undefined,
+      itemName: typeof body.itemName === 'string' ? body.itemName.slice(0, 120) : undefined,
+      category: typeof body.category === 'string' ? body.category.slice(0, 60) : undefined,
+      serialNumber: typeof body.serialNumber === 'string' ? body.serialNumber.slice(0, 100) : undefined,
+      qty: typeof body.qty === 'number' || typeof body.qty === 'string' ? Number(body.qty) : undefined,
+      condition: typeof body.condition === 'string' ? body.condition.slice(0, 40) : undefined,
+      status: rawStatus,
+      assignedStaffName:
+        typeof body.assignedStaffName === 'string' ? body.assignedStaffName.slice(0, 100) : undefined,
+      assignedStaffPhone:
+        typeof body.assignedStaffPhone === 'string' ? body.assignedStaffPhone.slice(0, 30) : undefined,
+      notes: typeof body.notes === 'string' ? body.notes.slice(0, 250) : undefined,
+    });
+
+    if (!updated) {
+      res.status(404).json({ error: 'Kifaa hakikupatikana.' });
+      return;
+    }
+
+    appendAvalonPayAudit({
+      actor: owner.name || owner.username || owner.email,
+      action: 'BRANCH_ASSET_UPDATED',
+      summary: `Mali "${updated.itemName}" (${updated.barcode}) imesasishwa — hali: ${updated.status}`,
+      details: { id: updated.id, barcode: updated.barcode, status: updated.status },
+    });
+
+    res.json({
+      ok: true,
+      asset: updated,
+      assets: listBranchAssets(filterBranchId, 150),
+    });
+  });
+
+  app.delete('/api/owner/avalon-pay/branch-assets/:id', requireAuth, (req: AuthedRequest, res) => {
+    const owner = requireOwner(req, res);
+    if (!owner) return;
+    const id = String(req.params.id || '').trim();
+    const filterBranchId =
+      typeof req.query.branchId === 'string' ? req.query.branchId.trim().slice(0, 50) : 'ALL';
+    if (!id) {
+      res.status(400).json({ error: 'Asset ID inahitajika.' });
+      return;
+    }
+    const deleted = deleteBranchAsset(id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Kifaa hakikupatikana.' });
+      return;
+    }
+
+    appendAvalonPayAudit({
+      actor: owner.name || owner.username || owner.email,
+      action: 'BRANCH_ASSET_DELETED',
+      summary: `Rekodi ya kifaa (${id}) imefutwa na mmiliki.`,
+      details: { id },
+    });
+
+    res.json({
+      ok: true,
+      assets: listBranchAssets(filterBranchId, 150),
+    });
+  });
+
+  // 15. Branch Authorized Devices Allowlist (PCs, POS, MacroDroid SMS Phones)
+  app.get('/api/owner/avalon-pay/authorized-devices', requireAuth, (req: AuthedRequest, res) => {
+    const owner = requireOwner(req, res);
+    if (!owner) return;
+    const branchId = typeof req.query.branchId === 'string' ? req.query.branchId.trim() : 'ALL';
+    res.json({
+      ok: true,
+      devices: listBranchAuthorizedDevices(branchId, 200),
+    });
+  });
+
+  app.post('/api/owner/avalon-pay/authorized-devices', requireAuth, (req: AuthedRequest, res) => {
+    const owner = requireOwner(req, res);
+    if (!owner) return;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const branchId = String(body.branchId || 'MAIN').trim().slice(0, 50);
+    const branchName = String(body.branchName || 'Duka Kuu').trim().slice(0, 100);
+    const deviceName = String(body.deviceName || '').trim().slice(0, 120);
+    const rawType = String(body.deviceType || 'PC').trim().toUpperCase();
+    const deviceType = ALLOWED_DEVICE_TYPES.has(rawType) ? rawType : 'OTHER';
+    const isApproved = body.isApproved === false ? false : true;
+    const filterBranchId = String(body.filterBranchId || 'ALL').trim().slice(0, 50) || 'ALL';
+
+    if (!deviceName) {
+      res.status(400).json({ error: 'Tafadhali jaza jina la kifaa (mf. PC ya Stationery 1).' });
+      return;
+    }
+
+    const device = createBranchAuthorizedDevice({
+      branchId,
+      branchName,
+      deviceName,
+      deviceType,
+      isApproved,
+    });
+
+    appendAvalonPayAudit({
+      actor: owner.name || owner.username || owner.email,
+      action: 'AUTHORIZED_DEVICE_ADDED',
+      summary: `Kifaa "${device.deviceName}" (${device.deviceType}) kimeidhinishwa kwa ${device.branchName}`,
+      details: { deviceToken: device.deviceToken, branchId: device.branchId, deviceType: device.deviceType },
+    });
+
+    res.json({
+      ok: true,
+      device,
+      devices: listBranchAuthorizedDevices(filterBranchId, 200),
+    });
+  });
+
+  app.patch('/api/owner/avalon-pay/authorized-devices/:token', requireAuth, (req: AuthedRequest, res) => {
+    const owner = requireOwner(req, res);
+    if (!owner) return;
+    const token = String(req.params.token || '').trim();
+    if (!token) {
+      res.status(400).json({ error: 'Token ya kifaa inahitajika.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawType = typeof body.deviceType === 'string' ? body.deviceType.trim().toUpperCase() : undefined;
+    const filterBranchId = String(body.filterBranchId || 'ALL').trim().slice(0, 50) || 'ALL';
+    const updated = updateBranchAuthorizedDevice(token, {
+      branchId: typeof body.branchId === 'string' ? body.branchId.slice(0, 50) : undefined,
+      branchName: typeof body.branchName === 'string' ? body.branchName.slice(0, 100) : undefined,
+      deviceName: typeof body.deviceName === 'string' ? body.deviceName.slice(0, 120) : undefined,
+      deviceType: rawType !== undefined ? (ALLOWED_DEVICE_TYPES.has(rawType) ? rawType : 'OTHER') : undefined,
+      isApproved: typeof body.isApproved === 'boolean' ? body.isApproved : undefined,
+    });
+
+    if (!updated) {
+      res.status(404).json({ error: 'Kifaa hakikupatikana.' });
+      return;
+    }
+
+    appendAvalonPayAudit({
+      actor: owner.name || owner.username || owner.email,
+      action: 'AUTHORIZED_DEVICE_UPDATED',
+      summary: `Kifaa "${updated.deviceName}" — ${updated.isApproved ? 'KIMERUHUSIWA' : 'KIMESITISHWA'}`,
+      details: { deviceToken: updated.deviceToken, isApproved: updated.isApproved },
+    });
+
+    res.json({
+      ok: true,
+      device: updated,
+      devices: listBranchAuthorizedDevices(filterBranchId, 200),
+    });
+  });
+
+  app.delete('/api/owner/avalon-pay/authorized-devices/:token', requireAuth, (req: AuthedRequest, res) => {
+    const owner = requireOwner(req, res);
+    if (!owner) return;
+    const token = String(req.params.token || '').trim();
+    const filterBranchId =
+      typeof req.query.branchId === 'string' ? req.query.branchId.trim().slice(0, 50) : 'ALL';
+    if (!token) {
+      res.status(400).json({ error: 'Token ya kifaa inahitajika.' });
+      return;
+    }
+    const deleted = deleteBranchAuthorizedDevice(token);
+    if (!deleted) {
+      res.status(404).json({ error: 'Kifaa hakikupatikana.' });
+      return;
+    }
+
+    appendAvalonPayAudit({
+      actor: owner.name || owner.username || owner.email,
+      action: 'AUTHORIZED_DEVICE_DELETED',
+      summary: `Kifaa (${token}) kimeondolewa kwenye orodha ya vifaa vinavyoruhusiwa.`,
+      details: { deviceToken: token },
+    });
+
+    res.json({
+      ok: true,
+      devices: listBranchAuthorizedDevices(filterBranchId, 200),
     });
   });
 }

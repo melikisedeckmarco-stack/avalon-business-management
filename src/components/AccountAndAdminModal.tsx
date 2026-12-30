@@ -55,6 +55,7 @@ import { formatDateTime } from '../utils/formatters.ts';
 import { useLanguage } from '../i18n.tsx';
 import { AvalonAnthemControl } from './AvalonAnthemControl.tsx';
 import { AvalonOfficialSeal, AvalonSealModal } from './AvalonOfficialSeal.tsx';
+import { AuthorizedBranchDevicesPanel } from './AuthorizedBranchDevicesPanel.tsx';
 import {
   isPlatformBiometricAvailable,
   isWebAuthnSupported,
@@ -3065,6 +3066,25 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                   <div className="p-4 text-slate-500">{t('Hakuna vikao vya vifaa vilivyo wazi.', 'No fleet sessions active.')}</div>
                 )}
               </div>
+
+              <AuthorizedBranchDevicesPanel
+                authFetch={authFetch}
+                branches={[
+                  ...businessBranches.map((b) => {
+                    const biz = businesses.find((x) => x.id === b.businessId);
+                    return {
+                      id: b.id,
+                      name: b.name,
+                      groupLabel: biz ? biz.name : 'Store',
+                    };
+                  }),
+                  ...moneyBranches.map((b) => ({
+                    id: b.id,
+                    name: b.name,
+                    groupLabel: 'Cash Point',
+                  })),
+                ]}
+              />
             </div>
           )}
 

@@ -20,6 +20,7 @@ import {
   MessageCircle,
   Phone,
   Plus,
+  Printer,
   RotateCcw,
   Save,
   Scale,
@@ -48,6 +49,7 @@ import { useLanguage } from '../i18n.tsx';
 import type { Branch, UserAccount } from '../types.ts';
 import {
   generateEmploymentContractMedia,
+  renderContractPages,
   type ContractMediaFormat,
 } from '../utils/contractMedia.ts';
 import { formatTzs } from '../utils/formatters.ts';
@@ -975,6 +977,46 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
       setNotice({
         type: 'err',
         text: err instanceof Error ? err.message : 'Imeshindwa kutengeneza faili.',
+      });
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  const handlePrintContract = async (contract: EmploymentContract) => {
+    if (!template) return;
+    setExportingFormat(`print-${contract.id}`);
+    try {
+      const pages = await renderContractPages({ contract, template, lang });
+      const existing = document.getElementById('contract-print-container');
+      if (existing) existing.remove();
+      const container = document.createElement('div');
+      container.id = 'contract-print-container';
+      container.style.position = 'fixed';
+      container.style.left = '-9999px';
+      container.style.top = '0';
+      container.style.width = '100%';
+      pages.forEach((canvas) => {
+        const img = document.createElement('img');
+        img.src = canvas.toDataURL('image/jpeg', 0.92);
+        container.appendChild(img);
+      });
+      document.body.appendChild(container);
+      document.body.classList.add('printing-contract');
+      const cleanup = () => {
+        document.body.classList.remove('printing-contract');
+        container.remove();
+        window.removeEventListener('afterprint', cleanup);
+      };
+      window.addEventListener('afterprint', cleanup);
+      window.setTimeout(() => {
+        window.print();
+        window.setTimeout(cleanup, 1500);
+      }, 150);
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Imeshindwa kuandaa nakala ya kuprint.',
       });
     } finally {
       setExportingFormat(null);
@@ -2652,6 +2694,15 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
                 >
                   <ImageIcon className="w-3.5 h-3.5" />
                   <span>{t('Pakua PNG', 'Download PNG')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingFormat !== null}
+                  onClick={() => void handlePrintContract(viewingContract)}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>{t('Print (A4)', 'Print (A4)')}</span>
                 </button>
                 <button
                   type="button"
