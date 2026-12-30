@@ -1,28 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BellRing, X } from 'lucide-react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
-import { AccountAndAdminModal } from './components/AccountAndAdminModal';
 import { AppShell } from './components/AppShell';
-import { GlobalSearchModal } from './components/GlobalSearchModal';
-import { AuditLogsView, BranchesView } from './components/BranchesAndAuditView';
-import { DashboardView } from './components/DashboardView';
-import { DeviceAlarmOverlay } from './components/DeviceAlarmOverlay';
-import { FloatManagementView } from './components/FloatManagementView';
-import { GpsCommandCenterView } from './components/GpsCommandCenterView';
 import { GpsLocationPromptBar } from './components/GpsLocationPromptBar';
 import { playNewOrderChime, useDevicePresence } from './hooks/useDevicePresence';
 import { usePublicLiveSocket } from './hooks/usePublicLiveSocket';
-import { HotspotView } from './components/HotspotView';
-import { LedgerView } from './components/LedgerView';
-import { LoginScreen } from './components/LoginScreen';
-import { PublicWebsiteLanding } from './components/PublicWebsiteLanding';
-import { PublicSpinLotteryPage } from './components/PublicSpinLotteryPage';
-import { PublicWifiPortal } from './components/PublicWifiPortal';
-import { MessagingCenterView } from './components/MessagingCenterView';
-import { SpinLotteryAdminView } from './components/SpinLotteryAdminView';
-import { CustomerOrdersAdminView } from './components/CustomerOrdersAdminView';
-import { EmploymentContractsView } from './components/EmploymentContractsView';
-import { AvalonPayBlueprintView } from './components/AvalonPayBlueprintView';
 import { auth, signInWithGoogle, signOutFirebase } from './firebase';
 import {
   loadCloudVaultFromFirestore,
@@ -31,23 +13,150 @@ import {
   type RemoteWorkspaceIndex,
 } from './services/cloudVault';
 import { PWAOfflineBanner } from './components/PWAControls';
-import { ReportsView } from './components/ReportsView';
-import {
-  TransactionFormView,
-  type SmsImageScanResponse,
-} from './components/TransactionFormView';
-import { BusinessDashboardView } from './components/business/BusinessDashboardView';
-import { BusinessReportsView } from './components/business/BusinessReportsView';
-import { BusinessSettingsView } from './components/business/BusinessSettingsView';
-import { CustomersAndLoyaltyView } from './components/business/CustomersAndLoyaltyView';
-import { InventoryControlView } from './components/business/InventoryControlView';
-import { OwnerConsolidatedView } from './components/business/OwnerConsolidatedView';
-import { PosTerminalView } from './components/business/PosTerminalView';
-import { ProductsCatalogView } from './components/business/ProductsCatalogView';
-import { PurchasesAndSuppliersView } from './components/business/PurchasesAndSuppliersView';
-import { StaffAndShiftsView } from './components/business/StaffAndShiftsView';
-import { BranchAssetsModal } from './components/business/BranchAssetsModal';
+import type { SmsImageScanResponse } from './components/TransactionFormView';
 import avalonEagleLogo from './assets/avalon-eagle.png';
+
+const AccountAndAdminModal = lazy(() =>
+  import('./components/AccountAndAdminModal').then((m) => ({ default: m.AccountAndAdminModal }))
+);
+const GlobalSearchModal = lazy(() =>
+  import('./components/GlobalSearchModal').then((m) => ({ default: m.GlobalSearchModal }))
+);
+const AuditLogsView = lazy(() =>
+  import('./components/BranchesAndAuditView').then((m) => ({ default: m.AuditLogsView }))
+);
+const BranchesView = lazy(() =>
+  import('./components/BranchesAndAuditView').then((m) => ({ default: m.BranchesView }))
+);
+const DashboardView = lazy(() =>
+  import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
+);
+const DeviceAlarmOverlay = lazy(() =>
+  import('./components/DeviceAlarmOverlay').then((m) => ({ default: m.DeviceAlarmOverlay }))
+);
+const FloatManagementView = lazy(() =>
+  import('./components/FloatManagementView').then((m) => ({ default: m.FloatManagementView }))
+);
+const GpsCommandCenterView = lazy(() =>
+  import('./components/GpsCommandCenterView').then((m) => ({ default: m.GpsCommandCenterView }))
+);
+const HotspotView = lazy(() =>
+  import('./components/HotspotView').then((m) => ({ default: m.HotspotView }))
+);
+const LedgerView = lazy(() =>
+  import('./components/LedgerView').then((m) => ({ default: m.LedgerView }))
+);
+const LoginScreen = lazy(() =>
+  import('./components/LoginScreen').then((m) => ({ default: m.LoginScreen }))
+);
+const PublicWebsiteLanding = lazy(() =>
+  import('./components/PublicWebsiteLanding').then((m) => ({ default: m.PublicWebsiteLanding }))
+);
+const PublicSpinLotteryPage = lazy(() =>
+  import('./components/PublicSpinLotteryPage').then((m) => ({ default: m.PublicSpinLotteryPage }))
+);
+const PublicWifiPortal = lazy(() =>
+  import('./components/PublicWifiPortal').then((m) => ({ default: m.PublicWifiPortal }))
+);
+const MessagingCenterView = lazy(() =>
+  import('./components/MessagingCenterView').then((m) => ({ default: m.MessagingCenterView }))
+);
+const SpinLotteryAdminView = lazy(() =>
+  import('./components/SpinLotteryAdminView').then((m) => ({ default: m.SpinLotteryAdminView }))
+);
+const CustomerOrdersAdminView = lazy(() =>
+  import('./components/CustomerOrdersAdminView').then((m) => ({
+    default: m.CustomerOrdersAdminView,
+  }))
+);
+const EmploymentContractsView = lazy(() =>
+  import('./components/EmploymentContractsView').then((m) => ({
+    default: m.EmploymentContractsView,
+  }))
+);
+const AvalonPayBlueprintView = lazy(() =>
+  import('./components/AvalonPayBlueprintView').then((m) => ({ default: m.AvalonPayBlueprintView }))
+);
+const ReportsView = lazy(() =>
+  import('./components/ReportsView').then((m) => ({ default: m.ReportsView }))
+);
+const TransactionFormView = lazy(() =>
+  import('./components/TransactionFormView').then((m) => ({ default: m.TransactionFormView }))
+);
+const BusinessDashboardView = lazy(() =>
+  import('./components/business/BusinessDashboardView').then((m) => ({
+    default: m.BusinessDashboardView,
+  }))
+);
+const BusinessReportsView = lazy(() =>
+  import('./components/business/BusinessReportsView').then((m) => ({
+    default: m.BusinessReportsView,
+  }))
+);
+const BusinessSettingsView = lazy(() =>
+  import('./components/business/BusinessSettingsView').then((m) => ({
+    default: m.BusinessSettingsView,
+  }))
+);
+const CustomersAndLoyaltyView = lazy(() =>
+  import('./components/business/CustomersAndLoyaltyView').then((m) => ({
+    default: m.CustomersAndLoyaltyView,
+  }))
+);
+const InventoryControlView = lazy(() =>
+  import('./components/business/InventoryControlView').then((m) => ({
+    default: m.InventoryControlView,
+  }))
+);
+const OwnerConsolidatedView = lazy(() =>
+  import('./components/business/OwnerConsolidatedView').then((m) => ({
+    default: m.OwnerConsolidatedView,
+  }))
+);
+const PosTerminalView = lazy(() =>
+  import('./components/business/PosTerminalView').then((m) => ({ default: m.PosTerminalView }))
+);
+const ProductsCatalogView = lazy(() =>
+  import('./components/business/ProductsCatalogView').then((m) => ({
+    default: m.ProductsCatalogView,
+  }))
+);
+const PurchasesAndSuppliersView = lazy(() =>
+  import('./components/business/PurchasesAndSuppliersView').then((m) => ({
+    default: m.PurchasesAndSuppliersView,
+  }))
+);
+const StaffAndShiftsView = lazy(() =>
+  import('./components/business/StaffAndShiftsView').then((m) => ({
+    default: m.StaffAndShiftsView,
+  }))
+);
+const BranchAssetsModal = lazy(() =>
+  import('./components/business/BranchAssetsModal').then((m) => ({ default: m.BranchAssetsModal }))
+);
+
+function LazyViewFallback({ fullScreen = false }: { fullScreen?: boolean }) {
+  return (
+    <div
+      className={
+        fullScreen
+          ? 'min-h-screen bg-royal-950 text-white flex flex-col items-center justify-center p-6 text-center gap-3'
+          : 'min-h-[40vh] flex flex-col items-center justify-center p-6 text-center gap-3 text-slate-600'
+      }
+    >
+      <div
+        className={
+          fullScreen
+            ? 'w-9 h-9 rounded-full border-2 border-amber-400 border-t-transparent animate-spin'
+            : 'w-8 h-8 rounded-full border-2 border-royal-700 border-t-transparent animate-spin'
+        }
+      />
+      <p className={fullScreen ? 'text-xs text-blue-200' : 'text-xs text-slate-500'}>
+        Inapakia ukurasa...
+      </p>
+    </div>
+  );
+}
 import type {
   Business,
   BusinessAppState,
@@ -2612,14 +2721,16 @@ export default function App() {
   if (isWifiPortalRoute) {
     return (
       <>
-        <PublicWifiPortal
-          onBackHome={() => {
-            setIsWifiPortalRoute(false);
-            if (typeof window !== 'undefined') {
-              window.history.pushState({}, '', '/');
-            }
-          }}
-        />
+        <Suspense fallback={<LazyViewFallback fullScreen />}>
+          <PublicWifiPortal
+            onBackHome={() => {
+              setIsWifiPortalRoute(false);
+              if (typeof window !== 'undefined') {
+                window.history.pushState({}, '', '/');
+              }
+            }}
+          />
+        </Suspense>
         <PWAOfflineBanner isOffline={isOffline} />
       </>
     );
@@ -2628,21 +2739,23 @@ export default function App() {
   if (isSpinLotteryRoute) {
     return (
       <>
-        <PublicSpinLotteryPage
-          onBackHome={() => {
-            setIsSpinLotteryRoute(false);
-            if (typeof window !== 'undefined') {
-              window.history.pushState({}, '', '/');
-            }
-          }}
-          onOpenLogin={() => {
-            setIsSpinLotteryRoute(false);
-            setShowLoginView(true);
-            if (typeof window !== 'undefined') {
-              window.history.pushState({}, '', '/login');
-            }
-          }}
-        />
+        <Suspense fallback={<LazyViewFallback fullScreen />}>
+          <PublicSpinLotteryPage
+            onBackHome={() => {
+              setIsSpinLotteryRoute(false);
+              if (typeof window !== 'undefined') {
+                window.history.pushState({}, '', '/');
+              }
+            }}
+            onOpenLogin={() => {
+              setIsSpinLotteryRoute(false);
+              setShowLoginView(true);
+              if (typeof window !== 'undefined') {
+                window.history.pushState({}, '', '/login');
+              }
+            }}
+          />
+        </Suspense>
         <PWAOfflineBanner isOffline={isOffline} />
       </>
     );
@@ -2671,55 +2784,59 @@ export default function App() {
     if (!showLoginView) {
       return (
         <>
-          <PublicWebsiteLanding
-            onLoginSuccess={handleLoginSuccess}
-            onOpenLogin={() => {
-              setShowLoginView(true);
-              if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
-                window.history.pushState({}, '', '/login');
-              }
-            }}
-            onOpenWifiPortal={() => {
-              setIsWifiPortalRoute(true);
-              if (typeof window !== 'undefined' && window.location.pathname !== '/wifi') {
-                window.history.pushState({}, '', '/wifi');
-              }
-            }}
-            onOpenSpinLottery={() => {
-              setIsSpinLotteryRoute(true);
-              if (typeof window !== 'undefined' && window.location.pathname !== '/spin') {
-                window.history.pushState({}, '', '/spin');
-              }
-            }}
-          />
+          <Suspense fallback={<LazyViewFallback fullScreen />}>
+            <PublicWebsiteLanding
+              onLoginSuccess={handleLoginSuccess}
+              onOpenLogin={() => {
+                setShowLoginView(true);
+                if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+                  window.history.pushState({}, '', '/login');
+                }
+              }}
+              onOpenWifiPortal={() => {
+                setIsWifiPortalRoute(true);
+                if (typeof window !== 'undefined' && window.location.pathname !== '/wifi') {
+                  window.history.pushState({}, '', '/wifi');
+                }
+              }}
+              onOpenSpinLottery={() => {
+                setIsSpinLotteryRoute(true);
+                if (typeof window !== 'undefined' && window.location.pathname !== '/spin') {
+                  window.history.pushState({}, '', '/spin');
+                }
+              }}
+            />
+          </Suspense>
           <PWAOfflineBanner isOffline={isOffline} />
         </>
       );
     }
     return (
       <>
-        <LoginScreen
-          onLoginSuccess={(payload) => {
-            if (typeof window !== 'undefined' && window.location.pathname === '/login') {
-              window.history.replaceState({}, '', '/');
-            }
-            handleLoginSuccess(payload);
-          }}
-          onBackToWebsite={() => {
-            setShowLoginView(false);
-            if (typeof window !== 'undefined' && window.location.pathname === '/login') {
-              window.history.pushState({}, '', '/');
-            }
-          }}
-          onOpenSpinLottery={() => {
-            setIsSpinLotteryRoute(true);
-            setShowLoginView(false);
-            if (typeof window !== 'undefined' && window.location.pathname !== '/spin') {
-              window.history.pushState({}, '', '/spin');
-            }
-          }}
-          isOffline={isOffline}
-        />
+        <Suspense fallback={<LazyViewFallback fullScreen />}>
+          <LoginScreen
+            onLoginSuccess={(payload) => {
+              if (typeof window !== 'undefined' && window.location.pathname === '/login') {
+                window.history.replaceState({}, '', '/');
+              }
+              handleLoginSuccess(payload);
+            }}
+            onBackToWebsite={() => {
+              setShowLoginView(false);
+              if (typeof window !== 'undefined' && window.location.pathname === '/login') {
+                window.history.pushState({}, '', '/');
+              }
+            }}
+            onOpenSpinLottery={() => {
+              setIsSpinLotteryRoute(true);
+              setShowLoginView(false);
+              if (typeof window !== 'undefined' && window.location.pathname !== '/spin') {
+                window.history.pushState({}, '', '/spin');
+              }
+            }}
+            isOffline={isOffline}
+          />
+        </Suspense>
         <PWAOfflineBanner isOffline={isOffline} />
       </>
     );
@@ -2816,6 +2933,7 @@ export default function App() {
       onClosePlaybookModal={() => setPlaybookModalOpen(false)}
       authFetch={authFetch}
     >
+      <Suspense fallback={<LazyViewFallback />}>
       {/* EXECUTIVE CONSOLIDATED OVERVIEW */}
       {safeModule === 'OWNER_CONSOLIDATED' && (
         <OwnerConsolidatedView
@@ -3411,8 +3529,11 @@ export default function App() {
           )}
         </>
       )}
+      </Suspense>
 
-      <AccountAndAdminModal
+      {adminModalState.open && (
+        <Suspense fallback={null}>
+          <AccountAndAdminModal
         isOpen={adminModalState.open}
         initialTab={adminModalState.tab}
         onClose={() => setAdminModalState((prev) => ({ ...prev, open: false }))}
@@ -3493,6 +3614,8 @@ export default function App() {
           }
         }}
       />
+        </Suspense>
+      )}
       {!isOffline && devicePresence.activeAlarms.length === 0 && (
         <GpsLocationPromptBar
           gpsStatus={devicePresence.gpsStatus}
@@ -3501,10 +3624,14 @@ export default function App() {
           onEnableBackgroundAlarms={devicePresence.enableBackgroundAlarms}
         />
       )}
-      <DeviceAlarmOverlay
-        alarms={devicePresence.activeAlarms}
-        onAcknowledge={devicePresence.ackAlarm}
-      />
+      {devicePresence.activeAlarms.length > 0 && (
+        <Suspense fallback={null}>
+          <DeviceAlarmOverlay
+            alarms={devicePresence.activeAlarms}
+            onAcknowledge={devicePresence.ackAlarm}
+          />
+        </Suspense>
+      )}
       {newOrderToast && safeModule !== 'CUSTOMER_ORDERS' && (
         <div className="fixed top-16 right-3 sm:right-6 z-40 max-w-xs sm:max-w-sm bg-[#071942] text-white border border-amber-400/50 rounded-2xl shadow-2xl p-3.5 flex items-start gap-3 animate-bounce no-print">
           <div className="w-9 h-9 rounded-xl bg-amber-400 text-[#071942] flex items-center justify-center shrink-0">
@@ -3542,7 +3669,9 @@ export default function App() {
           </button>
         </div>
       )}
-      <GlobalSearchModal
+      {searchModalOpen && (
+        <Suspense fallback={null}>
+          <GlobalSearchModal
         isOpen={searchModalOpen}
         onClose={() => setSearchModalOpen(false)}
         user={user}
@@ -3562,8 +3691,12 @@ export default function App() {
         onOpenAdmin={(tab) => setAdminModalState({ open: true, tab })}
         onOpenQr={() => setQrModalOpen(true)}
         onOpenPlaybook={() => setPlaybookModalOpen(true)}
-      />
-      <BranchAssetsModal
+          />
+        </Suspense>
+      )}
+      {showBranchAssetsModal && (
+        <Suspense fallback={null}>
+          <BranchAssetsModal
         isOpen={showBranchAssetsModal}
         onClose={() => setShowBranchAssetsModal(false)}
         user={user}
@@ -3588,7 +3721,9 @@ export default function App() {
           })),
         ]}
         staffList={staffAccounts}
-      />
+          />
+        </Suspense>
+      )}
       <PWAOfflineBanner isOffline={isOffline} />
     </AppShell>
   );

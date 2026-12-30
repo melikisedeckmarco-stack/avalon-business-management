@@ -132,6 +132,27 @@ registerRoute(
   })
 );
 
+// Cache Vite-hashed immutable JS/CSS chunks on first visit so external customers
+// never download owner/admin code, while repeat visits cost 0 KB and stay offline-ready.
+registerRoute(
+  ({ url, request }) =>
+    url.origin === sw.location.origin &&
+    url.pathname.startsWith('/assets/') &&
+    (request.destination === 'script' || request.destination === 'style'),
+  new CacheFirst({
+    cacheName: 'avalon-code-chunks-cache',
+    plugins: [
+      new ExpirationPlugin({
+        maxEntries: 60,
+        maxAgeSeconds: 60 * 60 * 24 * 30,
+      }),
+      new CacheableResponsePlugin({
+        statuses: [200],
+      }),
+    ],
+  })
+);
+
 sw.addEventListener('push', (event: SwPushEvent) => {
   let payload: {
     type?: string;

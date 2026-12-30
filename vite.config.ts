@@ -25,8 +25,6 @@ export default defineConfig(() => {
           'icon.svg',
           'icon-maskable.svg',
           'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
           'offline.html',
         ],
         manifest: {
@@ -63,7 +61,7 @@ export default defineConfig(() => {
         },
         injectManifest: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['assets/**/*.{js,css,png,svg,woff,woff2}', 'index.html'],
+          globPatterns: ['index.html', 'assets/avalon-eagle-*.png'],
           globIgnores: [
             'assets/aistudio/**',
             'promo-media/**',
