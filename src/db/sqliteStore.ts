@@ -2996,6 +2996,37 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied044 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('044_branch_authorized_devices');
+  if (!applied044) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS branch_authorized_devices (
+          device_token TEXT PRIMARY KEY,
+          branch_id TEXT NOT NULL DEFAULT 'MAIN',
+          branch_name TEXT NOT NULL DEFAULT 'Duka Kuu',
+          device_name TEXT NOT NULL,
+          device_type TEXT NOT NULL DEFAULT 'PC',
+          is_approved INTEGER NOT NULL DEFAULT 1,
+          last_active_at TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_authorized_devices_branch
+          ON branch_authorized_devices(branch_id, last_active_at DESC);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('044_branch_authorized_devices', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
