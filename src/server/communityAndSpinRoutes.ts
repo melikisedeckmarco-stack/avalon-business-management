@@ -150,7 +150,7 @@ function isManagerOrOwner(actor: UserAccount): boolean {
  * - `string[]`: strict list of allowed business branch IDs (empty `[]` means no store access)
  */
 function resolveActorOrderBranchIds(actor: UserAccount): string[] | null {
-  if (actor.moduleAccess === 'MONEY_SERVICES') {
+  if (actor.moduleAccess === 'MONEY_SERVICES' || actor.moduleAccess === 'HOTSPOT_WIFI') {
     return [];
   }
   const role = actor.role;
@@ -394,6 +394,29 @@ export function registerCommunityAndSpinRoutes(
     }
   }, 25_000);
   if (typeof pingInterval.unref === 'function') pingInterval.unref();
+
+  const blockWifiOnlyStaff: express.RequestHandler = (req: AuthedRequest, res, next) => {
+    const actor = req.authUser;
+    if (actor && actor.role !== 'OWNER' && actor.moduleAccess === 'HOTSPOT_WIFI') {
+      res.status(403).json({
+        error: 'Akaunti hii ina ruhusa ya Wi-Fi & Hotspot pekee.',
+      });
+      return;
+    }
+    next();
+  };
+
+  app.use(
+    [
+      '/api/spin',
+      '/api/animal-spin',
+      '/api/community',
+      '/api/business/customer-orders',
+      '/api/wakala',
+    ],
+    requireAuth,
+    blockWifiOnlyStaff
+  );
 
   // -------------------------------------------------------------------------
   // PUBLIC COMMUNITY CHATTING (Pre-Login & Public Feed)

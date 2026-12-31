@@ -120,7 +120,7 @@ service cloud.firestore {
         profile.branchName is string && profile.branchName.size() >= 1 && profile.branchName.size() <= 120 &&
         profile.deviceId is string && profile.deviceId.size() >= 2 && profile.deviceId.size() <= 64 &&
         (!('title' in profile) || profile.title == null || (profile.title is string && profile.title.size() <= 120)) &&
-        (!('moduleAccess' in profile) || profile.moduleAccess in ['MONEY_SERVICES', 'BUSINESS', 'BOTH']) &&
+        (!('moduleAccess' in profile) || profile.moduleAccess in ['MONEY_SERVICES', 'BUSINESS', 'BOTH', 'HOTSPOT_WIFI']) &&
         (!('businessId' in profile) || profile.businessId == null || (profile.businessId is string && profile.businessId.size() <= 128)) &&
         (!('businessName' in profile) || profile.businessName == null || (profile.businessName is string && profile.businessName.size() <= 120)) &&
         (!('assignedBranchIds' in profile) || profile.assignedBranchIds == null || (profile.assignedBranchIds is list && profile.assignedBranchIds.size() <= 50 && (profile.assignedBranchIds.size() == 0 || profile.assignedBranchIds[0] is string))) &&
@@ -174,7 +174,7 @@ service cloud.firestore {
         data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
         data.role in ['OWNER', 'BUSINESS_MANAGER', 'MANAGER', 'CASHIER', 'AUDITOR'] &&
-        data.moduleAccess in ['MONEY_SERVICES', 'BUSINESS', 'BOTH'] &&
+        data.moduleAccess in ['MONEY_SERVICES', 'BUSINESS', 'BOTH', 'HOTSPOT_WIFI'] &&
         data.active is bool &&
         data.salt is string && data.salt.size() >= 8 && data.salt.size() <= 128 &&
         data.codeHash is string && data.codeHash.size() >= 16 && data.codeHash.size() <= 256 &&

@@ -199,7 +199,7 @@ function getAllowedBusinessIds(user: UserAccount, state: BusinessAppState): stri
   if (user.role === 'OWNER' || user.role === 'AUDITOR') {
     return state.businesses.map((b) => b.id);
   }
-  if (user.moduleAccess === 'MONEY_SERVICES') {
+  if (user.moduleAccess === 'MONEY_SERVICES' || user.moduleAccess === 'HOTSPOT_WIFI') {
     return [];
   }
 
@@ -228,11 +228,14 @@ function getAllowedBusinessIds(user: UserAccount, state: BusinessAppState): stri
 }
 
 function isBusinessUserAllowed(user: UserAccount): boolean {
-  if (user.role === 'OWNER' || user.role === 'AUDITOR') return true;
+  if (user.role === 'OWNER') return true;
+  if (user.moduleAccess === 'HOTSPOT_WIFI' || user.moduleAccess === 'MONEY_SERVICES') {
+    return false;
+  }
+  if (user.role === 'AUDITOR') return true;
   if (user.role === 'BUSINESS_MANAGER' || user.role === 'MANAGER') return true;
   return Boolean(
-    user.moduleAccess !== 'MONEY_SERVICES' &&
-      (user.businessId || user.branchId || (user.assignedBranchIds && user.assignedBranchIds.length > 0))
+    user.businessId || user.branchId || (user.assignedBranchIds && user.assignedBranchIds.length > 0)
   );
 }
 

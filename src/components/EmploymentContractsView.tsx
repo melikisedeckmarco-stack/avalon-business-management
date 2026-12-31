@@ -389,7 +389,9 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
   // One-Click Hire & Provision Staff Login Account Modal
   const [hireModalApp, setHireModalApp] = useState<JobApplicationRecord | null>(null);
   const [hireRole, setHireRole] = useState<UserRole>('CASHIER');
-  const [hireModuleAccess, setHireModuleAccess] = useState<'BUSINESS' | 'MONEY_SERVICES' | 'BOTH'>('BUSINESS');
+  const [hireModuleAccess, setHireModuleAccess] = useState<
+    'BUSINESS' | 'MONEY_SERVICES' | 'BOTH' | 'HOTSPOT_WIFI'
+  >('BUSINESS');
   const [hireBusinessId, setHireBusinessId] = useState('');
   const [hireBranchId, setHireBranchId] = useState('');
   const [hireEmail, setHireEmail] = useState('');
@@ -1100,10 +1102,17 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
           body: JSON.stringify({
             role: hireRole,
             moduleAccess: hireModuleAccess,
-            businessId: hireModuleAccess === 'MONEY_SERVICES' ? null : hireBusinessId || null,
+            businessId:
+              hireModuleAccess === 'MONEY_SERVICES' || hireModuleAccess === 'HOTSPOT_WIFI'
+                ? null
+                : hireBusinessId || null,
             branchId: hireBranchId || null,
             assignedBranchIds:
-              hireModuleAccess !== 'MONEY_SERVICES' && hireBranchId ? [hireBranchId] : [],
+              hireModuleAccess !== 'MONEY_SERVICES' &&
+              hireModuleAccess !== 'HOTSPOT_WIFI' &&
+              hireBranchId
+                ? [hireBranchId]
+                : [],
             email: hireEmail.trim(),
             username: hireUsername.trim() || undefined,
             accessCode: hireAccessCode.trim(),
@@ -5221,19 +5230,22 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
                     value={hireModuleAccess}
                     onChange={(e) =>
                       setHireModuleAccess(
-                        e.target.value as 'BUSINESS' | 'MONEY_SERVICES' | 'BOTH'
+                        e.target.value as 'BUSINESS' | 'MONEY_SERVICES' | 'BOTH' | 'HOTSPOT_WIFI'
                       )
                     }
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900"
                   >
                     <option value="BUSINESS">{t('Maduka / Saloon / DLDM / Stationery', 'Business Shops / POS')}</option>
                     <option value="MONEY_SERVICES">{t('Wakala wa Fedha (Cash Point)', 'Money Services / Wakala')}</option>
-                    <option value="BOTH">{t('Zote Mbili (Duka + Wakala)', 'Both Modules')}</option>
+                    <option value="HOTSPOT_WIFI">{t('Wi-Fi & Hotspot Pekee (Bila POS / Wakala)', 'Wi-Fi & Hotspot Only')}</option>
+                    <option value="BOTH">{t('Zote Mbili (Duka + Wakala + Wi-Fi)', 'All Modules')}</option>
                   </select>
                 </label>
               </div>
 
-              {hireModuleAccess !== 'MONEY_SERVICES' && businesses.length > 0 && (
+              {hireModuleAccess !== 'MONEY_SERVICES' &&
+                hireModuleAccess !== 'HOTSPOT_WIFI' &&
+                businesses.length > 0 && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <label className="space-y-1">
                     <span className="font-semibold text-slate-700">{t('Biashara / Duka', 'Business')}</span>
@@ -5274,9 +5286,14 @@ export const EmploymentContractsView: React.FC<EmploymentContractsViewProps> = (
                 </div>
               )}
 
-              {hireModuleAccess === 'MONEY_SERVICES' && moneyBranches.length > 0 && (
+              {(hireModuleAccess === 'MONEY_SERVICES' || hireModuleAccess === 'HOTSPOT_WIFI') &&
+                moneyBranches.length > 0 && (
                 <label className="space-y-1 block">
-                  <span className="font-semibold text-slate-700">{t('Tawi la Wakala / Cash Point', 'Money Services Branch')}</span>
+                  <span className="font-semibold text-slate-700">
+                    {hireModuleAccess === 'HOTSPOT_WIFI'
+                      ? t('Tawi la Wi-Fi / Router (Hiari)', 'Wi-Fi Branch Scope (Optional)')
+                      : t('Tawi la Wakala / Cash Point', 'Money Services Branch')}
+                  </span>
                   <select
                     value={hireBranchId}
                     onChange={(e) => setHireBranchId(e.target.value)}

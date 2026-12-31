@@ -526,6 +526,8 @@ export default function App() {
     const defaultModule: AppModule =
       u.role === 'OWNER' || (u.role === 'AUDITOR' && u.moduleAccess === 'BOTH')
         ? 'OWNER_CONSOLIDATED'
+        : u.moduleAccess === 'HOTSPOT_WIFI'
+        ? 'HOTSPOT_WIFI'
         : u.moduleAccess === 'BUSINESS' || u.role === 'BUSINESS_MANAGER'
         ? 'BUSINESS_MANAGEMENT'
         : 'MONEY_SERVICES';
@@ -718,7 +720,11 @@ export default function App() {
   const hasMoneyAccess = useMemo(
     () =>
       Boolean(
-        user && user.moduleAccess !== 'BUSINESS' && user.role !== 'BUSINESS_MANAGER'
+        user &&
+          (user.role === 'OWNER' ||
+            (user.moduleAccess !== 'BUSINESS' &&
+              user.moduleAccess !== 'HOTSPOT_WIFI' &&
+              user.role !== 'BUSINESS_MANAGER'))
       ),
     [user]
   );
@@ -727,10 +733,11 @@ export default function App() {
     () =>
       Boolean(
         user &&
-          (user.moduleAccess === 'BOTH' ||
-            user.moduleAccess === 'BUSINESS' ||
-            user.role === 'OWNER' ||
-            user.role === 'BUSINESS_MANAGER')
+          (user.role === 'OWNER' ||
+            (user.moduleAccess !== 'HOTSPOT_WIFI' &&
+              (user.moduleAccess === 'BOTH' ||
+                user.moduleAccess === 'BUSINESS' ||
+                user.role === 'BUSINESS_MANAGER')))
       ),
     [user]
   );
@@ -1002,6 +1009,10 @@ export default function App() {
   }, [userId, userRole, authFetch, isOffline, demoModeAllowed]);
 
   const refreshOutboxCount = useCallback(async () => {
+    if (userModuleAccess === 'HOTSPOT_WIFI') {
+      setOutboxPendingCount(0);
+      return;
+    }
     const localCount = loadLocalOfflineOutbox().length;
     if (!userId || isOffline) {
       setOutboxPendingCount(localCount);
@@ -1022,10 +1033,15 @@ export default function App() {
     } catch {
       setOutboxPendingCount(localCount);
     }
-  }, [userId, isOffline, authFetch]);
+  }, [userId, userModuleAccess, isOffline, authFetch]);
 
   const refreshPendingOrdersCount = useCallback(async () => {
-    if (!userId || isOffline) {
+    if (
+      !userId ||
+      isOffline ||
+      userModuleAccess === 'HOTSPOT_WIFI' ||
+      userModuleAccess === 'MONEY_SERVICES'
+    ) {
       setPendingCustomerOrdersCount(0);
       return;
     }
@@ -1054,7 +1070,7 @@ export default function App() {
     } catch {
       // Ignore transient poll errors
     }
-  }, [userId, isOffline, authFetch]);
+  }, [userId, userModuleAccess, isOffline, authFetch]);
 
   const userOrderScopeRef = useRef<{
     hasAccess: boolean;
@@ -1064,7 +1080,11 @@ export default function App() {
   }>({ hasAccess: false, isUnrestricted: false, branchIds: [], businessId: '' });
 
   userOrderScopeRef.current = useMemo(() => {
-    if (!user || user.moduleAccess === 'MONEY_SERVICES') {
+    if (
+      !user ||
+      user.moduleAccess === 'MONEY_SERVICES' ||
+      user.moduleAccess === 'HOTSPOT_WIFI'
+    ) {
       return { hasAccess: false, isUnrestricted: false, branchIds: [], businessId: '' };
     }
     if (user.role === 'OWNER') {
@@ -1300,6 +1320,8 @@ export default function App() {
         (u.role === 'AUDITOR' && u.moduleAccess === 'BOTH')
       ) {
         defaultModule = 'OWNER_CONSOLIDATED';
+      } else if (u.moduleAccess === 'HOTSPOT_WIFI') {
+        defaultModule = 'HOTSPOT_WIFI';
       } else if (u.moduleAccess === 'BUSINESS' || u.role === 'BUSINESS_MANAGER') {
         defaultModule = 'BUSINESS_MANAGEMENT';
       } else {
@@ -2687,6 +2709,8 @@ export default function App() {
   // Enforce safe module & route boundaries (computed before early returns so hooks never change count)
   const safeModule: AppModule = !user
     ? activeModule
+    : user.role !== 'OWNER' && user.moduleAccess === 'HOTSPOT_WIFI'
+    ? 'HOTSPOT_WIFI'
     : (activeModule === 'EMPLOYMENT_CONTRACTS' || activeModule === 'AVALON_PAY_BLUEPRINT') &&
       user.role !== 'OWNER'
     ? hasBizAccess

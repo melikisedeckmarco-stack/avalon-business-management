@@ -676,7 +676,7 @@ export function registerEmploymentContractsRoutes(
     const title = sanitizeText(body.title, 100) || existing.positionApplied || 'Staff';
     const roleRaw = (asStr(body.role).trim().toUpperCase() || 'CASHIER') as UserRole;
     const moduleRaw = (asStr(body.moduleAccess).trim().toUpperCase() ||
-      'BUSINESS') as 'MONEY_SERVICES' | 'BUSINESS' | 'BOTH';
+      'BUSINESS') as 'MONEY_SERVICES' | 'BUSINESS' | 'BOTH' | 'HOTSPOT_WIFI';
     const accessCode = asStr(body.accessCode).trim();
     const branchIdInput = asStr(body.branchId).trim() || null;
     const businessIdInput = asStr(body.businessId).trim() || null;
@@ -702,7 +702,8 @@ export function registerEmploymentContractsRoutes(
     if (
       moduleRaw !== 'MONEY_SERVICES' &&
       moduleRaw !== 'BUSINESS' &&
-      moduleRaw !== 'BOTH'
+      moduleRaw !== 'BOTH' &&
+      moduleRaw !== 'HOTSPOT_WIFI'
     ) {
       res.status(400).json({ error: 'Moduli ya akaunti si sahihi.' });
       return;
@@ -738,7 +739,7 @@ export function registerEmploymentContractsRoutes(
       .find((b) => Boolean(b));
 
     const resolvedBusinessId =
-      moduleRaw === 'MONEY_SERVICES'
+      moduleRaw === 'MONEY_SERVICES' || moduleRaw === 'HOTSPOT_WIFI'
         ? null
         : bizBranch
         ? bizBranch.businessId

@@ -2716,8 +2716,15 @@ export function registerHotspotAndMessagingRoutes(
   // DIRECT IN-APP EMAIL / SMS / WHATSAPP + PERSISTENT OUTBOX
   // =========================================================================
 
+  const isWifiOnlyStaff = (user: UserAccount) =>
+    user.role !== 'OWNER' && user.moduleAccess === 'HOTSPOT_WIFI';
+
   app.get('/api/messages/state', requireAuth, (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    if (isWifiOnlyStaff(user)) {
+      res.status(403).json({ error: 'Akaunti hii ina ruhusa ya Wi-Fi & Hotspot pekee.' });
+      return;
+    }
     const isOwner = user.role === 'OWNER';
     const isMgr = user.role === 'MANAGER' || user.role === 'BUSINESS_MANAGER';
     const rawSettings = getMessagingSettingsRow();
@@ -2782,6 +2789,11 @@ export function registerHotspotAndMessagingRoutes(
   });
 
   app.get('/api/messages/contacts', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (isWifiOnlyStaff(user)) {
+      res.status(403).json({ error: 'Akaunti hii ina ruhusa ya Wi-Fi & Hotspot pekee.' });
+      return;
+    }
     const q = asStr(req.query.q).trim().slice(0, 120);
     const rawLimit = Number(req.query.limit);
     const limit = Number.isFinite(rawLimit) ? Math.max(10, Math.min(300, Math.floor(rawLimit))) : 120;
@@ -2791,6 +2803,10 @@ export function registerHotspotAndMessagingRoutes(
 
   app.post('/api/messages/contacts/import', requireAuth, (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    if (isWifiOnlyStaff(user)) {
+      res.status(403).json({ error: 'Akaunti hii ina ruhusa ya Wi-Fi & Hotspot pekee.' });
+      return;
+    }
     if (user.role === 'AUDITOR') {
       res.status(403).json({ error: 'Wakaguzi (Auditor) hawaruhusiwi kuongeza contacts.' });
       return;
@@ -3006,6 +3022,10 @@ export function registerHotspotAndMessagingRoutes(
 
   app.get('/api/messages/whatsapp-bridge/status', requireAuth, (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    if (isWifiOnlyStaff(user)) {
+      res.status(403).json({ error: 'Akaunti hii ina ruhusa ya Wi-Fi & Hotspot pekee.' });
+      return;
+    }
     const full = getWhatsAppBridgeStatus();
     if (user.role !== 'OWNER') {
       res.json({
@@ -3092,6 +3112,10 @@ export function registerHotspotAndMessagingRoutes(
   // Queue & dispatch a single message or batch (e.g. receipt + customer thank-you)
   app.post('/api/messages/send', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    if (isWifiOnlyStaff(user)) {
+      res.status(403).json({ error: 'Akaunti hii ina ruhusa ya Wi-Fi & Hotspot pekee.' });
+      return;
+    }
     if (user.role === 'AUDITOR') {
       res.status(403).json({ error: 'Auditor accounts cannot dispatch external messages.' });
       return;
@@ -3227,6 +3251,10 @@ export function registerHotspotAndMessagingRoutes(
   // Bulk flush offline browser outbox items when phone comes back online
   app.post('/api/messages/sync-offline', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    if (isWifiOnlyStaff(user)) {
+      res.status(403).json({ error: 'Akaunti hii ina ruhusa ya Wi-Fi & Hotspot pekee.' });
+      return;
+    }
     if (user.role === 'AUDITOR') {
       res.status(403).json({ error: 'Auditor accounts cannot dispatch external messages.' });
       return;
@@ -3261,6 +3289,10 @@ export function registerHotspotAndMessagingRoutes(
 
   app.post('/api/messages/retry-all', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    if (isWifiOnlyStaff(user)) {
+      res.status(403).json({ error: 'Akaunti hii ina ruhusa ya Wi-Fi & Hotspot pekee.' });
+      return;
+    }
     if (user.role !== 'OWNER' && user.role !== 'MANAGER' && user.role !== 'BUSINESS_MANAGER') {
       res.status(403).json({ error: 'Huna ruhusa ya kutuma upya foleni yote ya ujumbe.' });
       return;
@@ -3291,6 +3323,10 @@ export function registerHotspotAndMessagingRoutes(
 
   app.post('/api/messages/:id/mark-sent', requireAuth, (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    if (isWifiOnlyStaff(user)) {
+      res.status(403).json({ error: 'Akaunti hii ina ruhusa ya Wi-Fi & Hotspot pekee.' });
+      return;
+    }
     if (user.role === 'AUDITOR') {
       res.status(403).json({ error: 'Auditor accounts are read-only.' });
       return;
@@ -3325,6 +3361,10 @@ export function registerHotspotAndMessagingRoutes(
 
   app.post('/api/messages/:id/retry', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    if (isWifiOnlyStaff(user)) {
+      res.status(403).json({ error: 'Akaunti hii ina ruhusa ya Wi-Fi & Hotspot pekee.' });
+      return;
+    }
     if (user.role === 'AUDITOR') {
       res.status(403).json({ error: 'Auditor accounts are read-only.' });
       return;

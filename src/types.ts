@@ -119,7 +119,7 @@ export interface UserAccount {
   deviceId: string;
   title: string;
   demoAccessCode?: string;
-  moduleAccess?: 'MONEY_SERVICES' | 'BUSINESS' | 'BOTH';
+  moduleAccess?: 'MONEY_SERVICES' | 'BUSINESS' | 'BOTH' | 'HOTSPOT_WIFI';
   businessId?: string | null;
   businessName?: string;
   assignedBranchIds?: string[];

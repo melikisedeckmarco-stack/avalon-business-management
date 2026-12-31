@@ -100,7 +100,7 @@
         },
         "moduleAccess": {
           "type": "string",
-          "enum": ["MONEY_SERVICES", "BUSINESS", "BOTH"]
+          "enum": ["MONEY_SERVICES", "BUSINESS", "BOTH", "HOTSPOT_WIFI"]
         },
         "active": {
           "type": "boolean"

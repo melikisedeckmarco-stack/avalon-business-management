@@ -297,9 +297,10 @@ function hasSensitiveInput(values: Array<string | undefined>): boolean {
 }
 
 function hasMoneyModuleAccess(user: UserAccount): boolean {
-  if (user.role === 'OWNER' || user.role === 'AUDITOR') return true;
+  if (user.role === 'OWNER') return true;
+  if (user.moduleAccess === 'BUSINESS' || user.moduleAccess === 'HOTSPOT_WIFI') return false;
   if (user.role === 'BUSINESS_MANAGER') return false;
-  return user.moduleAccess !== 'BUSINESS';
+  return true;
 }
 
 function filterStateForUser(
@@ -2284,7 +2285,7 @@ async function startServer() {
     const guarantorIdNumber = asStr(body.guarantorIdNumber).trim().slice(0, 60) || undefined;
     const roleRaw = asStr(body.role).trim().toUpperCase() as UserRole;
     const moduleRaw = (asStr(body.moduleAccess).trim().toUpperCase() ||
-      'MONEY_SERVICES') as 'MONEY_SERVICES' | 'BUSINESS' | 'BOTH';
+      'MONEY_SERVICES') as 'MONEY_SERVICES' | 'BUSINESS' | 'BOTH' | 'HOTSPOT_WIFI';
     const accessCode = asStr(body.accessCode);
     const branchIdInput = asStr(body.branchId).trim() || null;
     const businessIdInput = asStr(body.businessId).trim() || null;
@@ -2309,7 +2310,8 @@ async function startServer() {
     if (
       moduleRaw !== 'MONEY_SERVICES' &&
       moduleRaw !== 'BUSINESS' &&
-      moduleRaw !== 'BOTH'
+      moduleRaw !== 'BOTH' &&
+      moduleRaw !== 'HOTSPOT_WIFI'
     ) {
       res.status(400).json({ error: 'Invalid moduleAccess.' });
       return;
@@ -2349,7 +2351,7 @@ async function startServer() {
       .find((b) => Boolean(b));
 
     const resolvedBusinessId =
-      moduleRaw === 'MONEY_SERVICES'
+      moduleRaw === 'MONEY_SERVICES' || moduleRaw === 'HOTSPOT_WIFI'
         ? null
         : bizBranch
         ? bizBranch.businessId
@@ -2551,9 +2553,18 @@ async function startServer() {
       !canModifyAccessScope
         ? existing.profile.moduleAccess || 'MONEY_SERVICES'
         : body.moduleAccess !== undefined
-        ? (asStr(body.moduleAccess).trim().toUpperCase() as 'MONEY_SERVICES' | 'BUSINESS' | 'BOTH')
+        ? (asStr(body.moduleAccess).trim().toUpperCase() as
+            | 'MONEY_SERVICES'
+            | 'BUSINESS'
+            | 'BOTH'
+            | 'HOTSPOT_WIFI')
         : existing.profile.moduleAccess || 'MONEY_SERVICES';
-    if (nextModule !== 'MONEY_SERVICES' && nextModule !== 'BUSINESS' && nextModule !== 'BOTH') {
+    if (
+      nextModule !== 'MONEY_SERVICES' &&
+      nextModule !== 'BUSINESS' &&
+      nextModule !== 'BOTH' &&
+      nextModule !== 'HOTSPOT_WIFI'
+    ) {
       res.status(400).json({ error: 'Invalid moduleAccess.' });
       return;
     }
@@ -2591,7 +2602,7 @@ async function startServer() {
     const resolvedBusinessId =
       existing.profile.role === 'OWNER'
         ? existing.profile.businessId ?? null
-        : nextModule === 'MONEY_SERVICES'
+        : nextModule === 'MONEY_SERVICES' || nextModule === 'HOTSPOT_WIFI'
         ? null
         : bizBranch
         ? bizBranch.businessId

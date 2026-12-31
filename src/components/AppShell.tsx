@@ -466,16 +466,19 @@ export const AppShell: React.FC<AppShellProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onOpenSearch]);
 
+  const isWifiOnly = user.role !== 'OWNER' && user.moduleAccess === 'HOTSPOT_WIFI';
   const hasMoneyAccess =
-    user.moduleAccess !== 'BUSINESS' && user.role !== 'BUSINESS_MANAGER';
+    !isWifiOnly && user.moduleAccess !== 'BUSINESS' && user.role !== 'BUSINESS_MANAGER';
   const hasBizAccess =
-    user.moduleAccess === 'BOTH' ||
-    user.moduleAccess === 'BUSINESS' ||
-    user.role === 'OWNER' ||
-    user.role === 'BUSINESS_MANAGER';
+    !isWifiOnly &&
+    (user.moduleAccess === 'BOTH' ||
+      user.moduleAccess === 'BUSINESS' ||
+      user.role === 'OWNER' ||
+      user.role === 'BUSINESS_MANAGER');
   const canSeeConsolidated =
-    user.role === 'OWNER' ||
-    (user.role === 'AUDITOR' && user.moduleAccess === 'BOTH');
+    !isWifiOnly &&
+    (user.role === 'OWNER' ||
+      (user.role === 'AUDITOR' && user.moduleAccess === 'BOTH'));
 
   const allowedMoneyNav = MONEY_NAV_ITEMS.filter((item) =>
     item.roles.includes(user.role)
@@ -522,16 +525,20 @@ export const AppShell: React.FC<AppShellProps> = ({
           },
         ]
       : []),
-    {
-      id: 'CUSTOMER_ORDERS',
-      swLabel: 'Oda za Wateja',
-      enLabel: 'Customer Orders',
-      shortSw: 'Oda',
-      shortEn: 'Orders',
-      icon: ShoppingBag,
-      group: 'CORE',
-      badge: pendingCustomerOrdersCount > 0 ? pendingCustomerOrdersCount : undefined,
-    },
+    ...(!isWifiOnly
+      ? [
+          {
+            id: 'CUSTOMER_ORDERS' as AppModule,
+            swLabel: 'Oda za Wateja',
+            enLabel: 'Customer Orders',
+            shortSw: 'Oda',
+            shortEn: 'Orders',
+            icon: ShoppingBag,
+            group: 'CORE' as const,
+            badge: pendingCustomerOrdersCount > 0 ? pendingCustomerOrdersCount : undefined,
+          },
+        ]
+      : []),
   ];
 
   const serviceModules: ModuleMeta[] = [
@@ -566,34 +573,38 @@ export const AppShell: React.FC<AppShellProps> = ({
       icon: Wifi,
       group: 'SERVICES',
     },
-    {
-      id: 'GPS_CENTER',
-      swLabel: 'GPS & Ramani',
-      enLabel: 'GPS & Live Map',
-      shortSw: 'GPS',
-      shortEn: 'GPS',
-      icon: Navigation,
-      group: 'SERVICES',
-    },
-    {
-      id: 'MESSAGING_CENTER',
-      swLabel: 'Ujumbe & Risiti',
-      enLabel: 'Messages & Outbox',
-      shortSw: 'Ujumbe',
-      shortEn: 'Messages',
-      icon: Mail,
-      group: 'SERVICES',
-      badge: outboxPendingCount > 0 ? outboxPendingCount : undefined,
-    },
-    {
-      id: 'SPIN_COMMUNITY',
-      swLabel: 'Bahati Nasibu',
-      enLabel: 'Spin & Chat',
-      shortSw: 'Spin',
-      shortEn: 'Spin',
-      icon: Trophy,
-      group: 'SERVICES',
-    },
+    ...(!isWifiOnly
+      ? [
+          {
+            id: 'GPS_CENTER' as AppModule,
+            swLabel: 'GPS & Ramani',
+            enLabel: 'GPS & Live Map',
+            shortSw: 'GPS',
+            shortEn: 'GPS',
+            icon: Navigation,
+            group: 'SERVICES' as const,
+          },
+          {
+            id: 'MESSAGING_CENTER' as AppModule,
+            swLabel: 'Ujumbe & Risiti',
+            enLabel: 'Messages & Outbox',
+            shortSw: 'Ujumbe',
+            shortEn: 'Messages',
+            icon: Mail,
+            group: 'SERVICES' as const,
+            badge: outboxPendingCount > 0 ? outboxPendingCount : undefined,
+          },
+          {
+            id: 'SPIN_COMMUNITY' as AppModule,
+            swLabel: 'Bahati Nasibu',
+            enLabel: 'Spin & Chat',
+            shortSw: 'Spin',
+            shortEn: 'Spin',
+            icon: Trophy,
+            group: 'SERVICES' as const,
+          },
+        ]
+      : []),
   ];
 
   const allModules = [...coreModules, ...serviceModules];

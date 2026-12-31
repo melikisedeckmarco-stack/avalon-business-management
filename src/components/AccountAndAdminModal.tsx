@@ -350,7 +350,9 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   const [stAvatarUrl, setStAvatarUrl] = useState('');
   const [stTitle, setStTitle] = useState('');
   const [stRole, setStRole] = useState<UserRole>('CASHIER');
-  const [stModule, setStModule] = useState<'MONEY_SERVICES' | 'BUSINESS' | 'BOTH'>('MONEY_SERVICES');
+  const [stModule, setStModule] = useState<
+    'MONEY_SERVICES' | 'BUSINESS' | 'BOTH' | 'HOTSPOT_WIFI'
+  >('MONEY_SERVICES');
   const [stBusinessId, setStBusinessId] = useState('');
   const [stMoneyBranchId, setStMoneyBranchId] = useState('');
   const [stBizBranchId, setStBizBranchId] = useState('');
@@ -1217,9 +1219,13 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
       const resolvedMoneyBranchId =
         stModule === 'BUSINESS' ? null : stMoneyBranchId || null;
       const resolvedBizBranchId =
-        stModule === 'MONEY_SERVICES' ? null : stBizBranchId || null;
+        stModule === 'MONEY_SERVICES' || stModule === 'HOTSPOT_WIFI'
+          ? null
+          : stBizBranchId || null;
       const resolvedBusinessId =
-        stModule === 'MONEY_SERVICES' ? null : stBusinessId || null;
+        stModule === 'MONEY_SERVICES' || stModule === 'HOTSPOT_WIFI'
+          ? null
+          : stBusinessId || null;
 
       const payload = {
         name: stName.trim(),
@@ -1580,7 +1586,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
   };
 
   const branchOptions =
-    stModule === 'MONEY_SERVICES'
+    stModule === 'MONEY_SERVICES' || stModule === 'HOTSPOT_WIFI'
       ? moneyBranches.map((b) => ({ id: b.id, label: `Money · ${b.name} (${b.code})` }))
       : stModule === 'BUSINESS'
       ? businessBranches
@@ -1592,7 +1598,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
         ];
 
   const branchTerminals = terminals.filter((trm) => {
-    if (stModule === 'MONEY_SERVICES') return false;
+    if (stModule === 'MONEY_SERVICES' || stModule === 'HOTSPOT_WIFI') return false;
     return stBizBranchId
       ? trm.branchId === stBizBranchId
       : (!stBusinessId || trm.businessId === stBusinessId);
@@ -2789,7 +2795,11 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                       value={stModule}
                       disabled={editingStaff?.role === 'OWNER'}
                       onChange={(e) => {
-                        const mod = e.target.value as 'MONEY_SERVICES' | 'BUSINESS' | 'BOTH';
+                        const mod = e.target.value as
+                          | 'MONEY_SERVICES'
+                          | 'BUSINESS'
+                          | 'BOTH'
+                          | 'HOTSPOT_WIFI';
                         setStModule(mod);
                         if (mod === 'BUSINESS') {
                           const bizId = stBusinessId || businesses[0]?.id || '';
@@ -2800,6 +2810,8 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                           setStBizBranchId(firstBizStore?.id || '');
                         } else if (mod === 'MONEY_SERVICES') {
                           setStMoneyBranchId(moneyBranches[0]?.id || '');
+                        } else if (mod === 'HOTSPOT_WIFI') {
+                          setStMoneyBranchId('');
                         } else {
                           setStMoneyBranchId(moneyBranches[0]?.id || '');
                           const bizId = stBusinessId || businesses[0]?.id || '';
@@ -2814,28 +2826,37 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     >
                       <option value="MONEY_SERVICES">{t('Huduma za Kifedha Pekee', 'Money Services Only')}</option>
                       <option value="BUSINESS">{t('Biashara & POS Pekee', 'Business & POS Only')}</option>
-                      <option value="BOTH">{t('Moduli Zote (Wakala + POS)', 'Both Modules (Wakala + POS)')}</option>
+                      <option value="HOTSPOT_WIFI">{t('Wi-Fi & Hotspot Pekee (Bila POS / Wakala)', 'Wi-Fi & Hotspot Only (No POS / Money)')}</option>
+                      <option value="BOTH">{t('Moduli Zote (Wakala + POS + Wi-Fi)', 'All Modules (Wakala + POS + Wi-Fi)')}</option>
                     </select>
 
-                    {/* Money Services Branch Selection */}
+                    {/* Money Services / Wi-Fi Branch Selection */}
                     {stModule !== 'BUSINESS' && (
                       <select
-                        aria-label={t('Tawi la Money Services', 'Money Services Branch')}
+                        aria-label={
+                          stModule === 'HOTSPOT_WIFI'
+                            ? t('Eneo / Tawi la Wi-Fi', 'Wi-Fi Branch Scope')
+                            : t('Tawi la Money Services', 'Money Services Branch')
+                        }
                         value={stMoneyBranchId}
                         onChange={(e) => setStMoneyBranchId(e.target.value)}
                         className="h-10 px-3 rounded-xl border border-slate-200 bg-white font-medium"
                       >
-                        <option value="">{t('Chagua Tawi la Money Services *', 'Select Money Services Branch *')}</option>
+                        <option value="">
+                          {stModule === 'HOTSPOT_WIFI'
+                            ? t('Routers & Matawi Yote ya Wi-Fi (Hiari)', 'All Wi-Fi Routers & Branches (Optional)')
+                            : t('Chagua Tawi la Money Services *', 'Select Money Services Branch *')}
+                        </option>
                         {moneyBranches.map((b) => (
                           <option key={b.id} value={b.id}>
-                            Money · {b.name} ({b.code})
+                            {stModule === 'HOTSPOT_WIFI' ? 'Wi-Fi' : 'Money'} · {b.name} ({b.code})
                           </option>
                         ))}
                       </select>
                     )}
 
                     {/* Business Selection */}
-                    {stModule !== 'MONEY_SERVICES' && (
+                    {stModule !== 'MONEY_SERVICES' && stModule !== 'HOTSPOT_WIFI' && (
                       <select
                         aria-label={t('Kampuni ya Biashara', 'Business')}
                         value={stBusinessId}
@@ -2859,7 +2880,7 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     )}
 
                     {/* Business POS Store Branch Selection */}
-                    {stModule !== 'MONEY_SERVICES' && (
+                    {stModule !== 'MONEY_SERVICES' && stModule !== 'HOTSPOT_WIFI' && (
                       <select
                         aria-label={t('Tawi la Duka la POS', 'POS Store Branch')}
                         value={stBizBranchId}
@@ -3313,6 +3334,25 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                             )}
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10px]">
+                            <span
+                              className={`px-2 py-0.5 rounded border font-semibold ${
+                                emp.moduleAccess === 'HOTSPOT_WIFI'
+                                  ? 'bg-sky-50 border-sky-200 text-sky-800'
+                                  : emp.moduleAccess === 'BUSINESS'
+                                  ? 'bg-amber-50 border-amber-200 text-amber-800'
+                                  : emp.moduleAccess === 'BOTH'
+                                  ? 'bg-indigo-50 border-indigo-200 text-indigo-800'
+                                  : 'bg-slate-100 border-slate-200 text-slate-700'
+                              }`}
+                            >
+                              {emp.moduleAccess === 'HOTSPOT_WIFI'
+                                ? t('Wi-Fi & Hotspot Pekee', 'Wi-Fi Only')
+                                : emp.moduleAccess === 'BUSINESS'
+                                ? t('Biashara & POS Pekee', 'POS Only')
+                                : emp.moduleAccess === 'BOTH'
+                                ? t('Moduli Zote', 'All Modules')
+                                : t('Wakala wa Fedha', 'Money Services')}
+                            </span>
                             {emp.idNumber ? (
                               <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono font-semibold">
                                 {emp.idType || 'NIDA'}: {emp.idNumber}

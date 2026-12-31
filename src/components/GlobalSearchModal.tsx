@@ -115,16 +115,19 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     };
   }, [isOpen]);
 
+  const isWifiOnly = user.role !== 'OWNER' && user.moduleAccess === 'HOTSPOT_WIFI';
   const hasMoneyAccess =
-    user.moduleAccess !== 'BUSINESS' && user.role !== 'BUSINESS_MANAGER';
+    !isWifiOnly && user.moduleAccess !== 'BUSINESS' && user.role !== 'BUSINESS_MANAGER';
   const hasBizAccess =
-    user.moduleAccess === 'BOTH' ||
-    user.moduleAccess === 'BUSINESS' ||
-    user.role === 'OWNER' ||
-    user.role === 'BUSINESS_MANAGER';
+    !isWifiOnly &&
+    (user.moduleAccess === 'BOTH' ||
+      user.moduleAccess === 'BUSINESS' ||
+      user.role === 'OWNER' ||
+      user.role === 'BUSINESS_MANAGER');
   const canSeeConsolidated =
-    user.role === 'OWNER' ||
-    (user.role === 'AUDITOR' && user.moduleAccess === 'BOTH');
+    !isWifiOnly &&
+    (user.role === 'OWNER' ||
+      (user.role === 'AUDITOR' && user.moduleAccess === 'BOTH'));
 
   const pageShortcuts = useMemo<SearchResultItem[]>(() => {
     const items: SearchResultItem[] = [];
@@ -375,17 +378,21 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     }
 
     items.push(
-      {
-        id: 'page-orders',
-        category: 'PAGES',
-        title: t('Oda za Wateja Mtandaoni', 'Online Customer Orders'),
-        subtitle: t('Kubali, tuma & fuatilia oda zinazoingia', 'Review, confirm & dispatch online storefront orders'),
-        icon: ShoppingBag,
-        onSelect: () => {
-          onSelectModule('CUSTOMER_ORDERS');
-          onClose();
-        },
-      },
+      ...(!isWifiOnly
+        ? [
+            {
+              id: 'page-orders',
+              category: 'PAGES' as const,
+              title: t('Oda za Wateja Mtandaoni', 'Online Customer Orders'),
+              subtitle: t('Kubali, tuma & fuatilia oda zinazoingia', 'Review, confirm & dispatch online storefront orders'),
+              icon: ShoppingBag,
+              onSelect: () => {
+                onSelectModule('CUSTOMER_ORDERS');
+                onClose();
+              },
+            },
+          ]
+        : []),
       {
         id: 'page-hotspot',
         category: 'PAGES',
@@ -397,39 +404,43 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
           onClose();
         },
       },
-      {
-        id: 'page-gps',
-        category: 'PAGES',
-        title: t('GPS & Ramani ya Vifaa (GIS)', 'GPS & Live Map Center'),
-        subtitle: t('Fuatilia mahali simu za wafanyakazi na matawi yalipo', 'Track device locations, routers & geofences'),
-        icon: Navigation,
-        onSelect: () => {
-          onSelectModule('GPS_CENTER');
-          onClose();
-        },
-      },
-      {
-        id: 'page-messaging',
-        category: 'PAGES',
-        title: t('Ujumbe, Risiti & Outbox', 'Messaging, SMS & Outbox'),
-        subtitle: t('Tuma risiti za WhatsApp, SMS (0613601119) & Email', 'WhatsApp, SMS & Email outbox'),
-        icon: Mail,
-        onSelect: () => {
-          onSelectModule('MESSAGING_CENTER');
-          onClose();
-        },
-      },
-      {
-        id: 'page-spin',
-        category: 'PAGES',
-        title: t('Bahati Nasibu (Spin & Ukumbi)', 'Spin Lottery & Community'),
-        subtitle: t('Michezo ya gurudumu la ushindi & ukumbi wa wateja', 'Manage 5-player spin rounds & community chat'),
-        icon: Trophy,
-        onSelect: () => {
-          onSelectModule('SPIN_COMMUNITY');
-          onClose();
-        },
-      },
+      ...(!isWifiOnly
+        ? [
+            {
+              id: 'page-gps',
+              category: 'PAGES' as const,
+              title: t('GPS & Ramani ya Vifaa (GIS)', 'GPS & Live Map Center'),
+              subtitle: t('Fuatilia mahali simu za wafanyakazi na matawi yalipo', 'Track device locations, routers & geofences'),
+              icon: Navigation,
+              onSelect: () => {
+                onSelectModule('GPS_CENTER');
+                onClose();
+              },
+            },
+            {
+              id: 'page-messaging',
+              category: 'PAGES' as const,
+              title: t('Ujumbe, Risiti & Outbox', 'Messaging, SMS & Outbox'),
+              subtitle: t('Tuma risiti za WhatsApp, SMS (0613601119) & Email', 'WhatsApp, SMS & Email outbox'),
+              icon: Mail,
+              onSelect: () => {
+                onSelectModule('MESSAGING_CENTER');
+                onClose();
+              },
+            },
+            {
+              id: 'page-spin',
+              category: 'PAGES' as const,
+              title: t('Bahati Nasibu (Spin & Ukumbi)', 'Spin Lottery & Community'),
+              subtitle: t('Michezo ya gurudumu la ushindi & ukumbi wa wateja', 'Manage 5-player spin rounds & community chat'),
+              icon: Trophy,
+              onSelect: () => {
+                onSelectModule('SPIN_COMMUNITY');
+                onClose();
+              },
+            },
+          ]
+        : []),
       {
         id: 'page-security-biometrics',
         category: 'PAGES',
