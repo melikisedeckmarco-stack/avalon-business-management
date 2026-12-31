@@ -18,10 +18,12 @@ import type {
   Branch,
   BranchCalculatedBalances,
   ProviderId,
+  ReconciliationRecord,
   Transaction,
   TransactionType,
   UserAccount,
 } from '../types';
+import { EveningClosingCheckBox } from './EveningClosingCheckBox';
 import {
   BANK_AGENCY_PROVIDERS,
   formatTimeShort,
@@ -43,6 +45,13 @@ interface DashboardViewProps {
   selectedBranchId: string;
   onSelectBranch: (id: string) => void;
   transactions: Transaction[];
+  reconciliations?: ReconciliationRecord[];
+  onSubmitReconciliation?: (payload: {
+    branchId: string;
+    actualCashTzs: number;
+    actualChannels: Record<ProviderId, number>;
+    explanation: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   onNavigate: (route: AppRoute) => void;
   onQuickStartTx: (type: TransactionType) => void;
   onSendDirectMessage?: (payload: DirectMessagePayload) => Promise<DirectMessageResult>;
@@ -55,6 +64,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   selectedBranchId,
   onSelectBranch,
   transactions,
+  reconciliations = [],
+  onSubmitReconciliation,
   onNavigate,
   onQuickStartTx,
   onSendDirectMessage,
@@ -334,22 +345,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </section>
 
+      {/* Daily Shift Closing Check Box (Saa 2:00 - 4:00 Usiku / 20:00 - 22:00) */}
+      <EveningClosingCheckBox
+        user={user}
+        branches={branches}
+        balancesByBranch={balancesByBranch}
+        selectedBranchId={selectedBranchId}
+        transactions={transactions}
+        reconciliations={reconciliations}
+        onSubmitReconciliation={onSubmitReconciliation}
+      />
+
       {/* Cashier Quick-Action Bar */}
       {user.role === 'CASHIER' && (
         <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5">
           <div className="flex items-center justify-between mb-3">
             <h2 className="font-display text-base font-bold text-royal-950">
-              Quick Teller Entry
+              {t('Kuingiza Muamala Haraka', 'Quick Teller Entry')}
             </h2>
             <span className="text-xs text-slate-500">
-              Tap transaction type to start
+              {t('Gusa aina ya muamala kuanza', 'Tap transaction type to start')}
             </span>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5">
             {(
               [
                 'CASH_IN',
                 'CASH_OUT',
+                'LIPA_CASHOUT',
                 'MONEY_TRANSFER',
                 'BANK_DEPOSIT',
                 'BANK_WITHDRAWAL',
@@ -360,7 +383,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 key={txType}
                 type="button"
                 onClick={() => onQuickStartTx(txType)}
-                className="min-h-[48px] px-3 py-2.5 rounded-xl border border-slate-200 hover:border-royal-700 hover:bg-blue-50/60 text-left transition-colors cursor-pointer"
+                className={`min-h-[48px] px-3 py-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                  txType === 'LIPA_CASHOUT'
+                    ? 'border-amber-300 bg-amber-50/70 hover:bg-amber-100/70'
+                    : 'border-slate-200 hover:border-royal-700 hover:bg-blue-50/60'
+                }`}
               >
                 <div className="text-xs font-semibold text-royal-950">
                   {getTxTypeLabel(txType, lang)}
@@ -368,6 +395,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <div className="text-[11px] text-slate-500 mt-0.5">
                   {txType === 'FLOAT_TRANSFER'
                     ? 'Mobile ↔ Bank'
+                    : txType === 'LIPA_CASHOUT'
+                    ? 'Maokoto / 5%'
                     : txType.startsWith('BANK')
                     ? 'CRDB / NMB'
                     : 'Mobile Money'}
@@ -772,9 +801,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         >
                           {formatTzs(tx.amountTzs)}
                         </div>
-                        <div className="font-mono text-[11px] text-slate-500 tabular-nums">
-                          Est: {formatTzs(tx.estimatedCommissionTzs)}
-                        </div>
+                        {tx.type === 'LIPA_CASHOUT' && tx.payoutCashTzs !== undefined ? (
+                          <div className="font-mono text-[11px] text-emerald-700 font-semibold tabular-nums">
+                            {t('Cash', 'Paid')}: {formatTzs(tx.payoutCashTzs, true)} · +{formatTzs(tx.confirmedProfitTzs ?? tx.estimatedCommissionTzs)}
+                          </div>
+                        ) : (
+                          <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                            Est: {formatTzs(tx.estimatedCommissionTzs)}
+                          </div>
+                        )}
                       </div>
                     </div>
                   );

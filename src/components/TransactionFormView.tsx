@@ -79,6 +79,7 @@ interface TransactionFormViewProps {
     provider: ProviderId;
     destinationProvider?: ProviderId;
     amountTzs: number;
+    payoutCashTzs?: number;
     estimatedCommissionTzs: number;
     status: 'CONFIRMED' | 'PENDING' | 'FAILED';
     reference: string;
@@ -176,6 +177,7 @@ const QUICK_AMOUNTS = [50_000, 100_000, 250_000, 500_000, 1_000_000];
 const RECORDABLE_TYPES: TransactionType[] = [
   'CASH_IN',
   'CASH_OUT',
+  'LIPA_CASHOUT',
   'MONEY_TRANSFER',
   'BANK_DEPOSIT',
   'BANK_WITHDRAWAL',
@@ -214,6 +216,8 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
     isOffline ? 'PENDING' : 'CONFIRMED'
   );
   const [amountInput, setAmountInput] = useState<string>('');
+  const [lipaFeePercent, setLipaFeePercent] = useState<number>(5);
+  const [payoutCashInput, setPayoutCashInput] = useState<string>('');
   const [commissionOverride, setCommissionOverride] = useState<string>('');
   const [reference, setReference] = useState<string>('');
   const [customerIdentifier, setCustomerIdentifier] = useState<string>('');
@@ -621,6 +625,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   );
   const branchBal = selectedBranch ? balancesByBranch[selectedBranch.id] : undefined;
   const isFloatTransfer = txType === 'FLOAT_TRANSFER';
+  const isLipaCashout = txType === 'LIPA_CASHOUT';
 
   const providerCashStats = useMemo(() => {
     const stats: Record<
@@ -642,7 +647,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       if (seen.has(tx.id) || seen.has(tx.idempotencyKey)) continue;
       seen.add(tx.id);
       seen.add(tx.idempotencyKey);
-      const impact = getCashImpact(tx.type, tx.amountTzs, tx.reversedOriginalType);
+      const impact = getCashImpact(tx.type, tx.amountTzs, tx.reversedOriginalType, tx.payoutCashTzs);
       const bucket = stats[tx.provider];
       if (!bucket) continue;
       bucket.txCount += 1;
@@ -686,14 +691,23 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
     : status;
 
   const parsedAmount = Math.max(0, Number(amountInput.replace(/,/g, '')) || 0);
-  const suggestedCommission = estimateCommissionTzs(
-    txType,
-    provider,
-    parsedAmount
-  );
+  const defaultLipaFee =
+    parsedAmount > 0 ? Math.max(0, Math.round((parsedAmount * lipaFeePercent) / 100)) : 0;
+  const resolvedLipaPayoutCash = isLipaCashout
+    ? payoutCashInput.trim() !== ''
+      ? Math.max(0, Math.min(parsedAmount, Math.round(Number(payoutCashInput) || 0)))
+      : commissionOverride.trim() !== ''
+      ? Math.max(0, parsedAmount - Math.min(parsedAmount, Math.round(Number(commissionOverride) || 0)))
+      : Math.max(0, parsedAmount - defaultLipaFee)
+    : undefined;
+  const suggestedCommission = isLipaCashout
+    ? defaultLipaFee
+    : estimateCommissionTzs(txType, provider, parsedAmount);
   const finalEstimatedCommission =
     isFloatTransfer
       ? 0
+      : isLipaCashout && resolvedLipaPayoutCash !== undefined
+      ? Math.max(0, parsedAmount - resolvedLipaPayoutCash)
       : commissionOverride.trim() !== ''
       ? Math.max(0, Number(commissionOverride) || 0)
       : suggestedCommission;
@@ -704,7 +718,9 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
     branchBal?.providers[destinationProvider]?.currentBalanceTzs ?? 0;
 
   const altersBalances = effectiveStatus === 'CONFIRMED';
-  const cashDelta = altersBalances ? getCashImpact(txType, parsedAmount) : 0;
+  const cashDelta = altersBalances
+    ? getCashImpact(txType, parsedAmount, undefined, resolvedLipaPayoutCash)
+    : 0;
   const sourceDelta = altersBalances ? getFloatImpact(txType, parsedAmount) : 0;
   const destDelta = altersBalances && isFloatTransfer ? parsedAmount : 0;
 
@@ -725,6 +741,11 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
         return t(
           'Unampa mteja Fedha Taslimu (Cash -), na Float ya mtandao/benki inaongezeka (+).',
           'You pay out Physical Cash (-), and network/bank float goes up (+).'
+        );
+      case 'LIPA_CASHOUT':
+        return t(
+          'Mteja analipa kwa Lipa Namba (+Gross), unampa Cash iliyokatwa ada (-Net), na makato ni Faida yako papo hapo!',
+          'Customer pays your Lipa Namba (+Gross), you hand out Net Cash (-), and the fee is instant profit!'
         );
       case 'MONEY_TRANSFER':
         return t(
@@ -849,6 +870,16 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       return;
     }
 
+    if (isLipaCashout && (!resolvedLipaPayoutCash || resolvedLipaPayoutCash <= 0)) {
+      setFormError(
+        t(
+          'Kiasi cha Cash unachompa mteja kwa Lipa Namba Cash-Out lazima kiwe kikubwa kuliko TZS 0.',
+          'Cash payout to customer for Lipa Namba Cash-Out must be greater than TZS 0.'
+        )
+      );
+      return;
+    }
+
     setIsSubmitting(true);
     const res = await onRecordTransaction({
       branchId,
@@ -856,6 +887,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       provider,
       destinationProvider: isFloatTransfer ? destinationProvider : undefined,
       amountTzs: parsedAmount,
+      payoutCashTzs: isLipaCashout ? resolvedLipaPayoutCash : undefined,
       estimatedCommissionTzs: finalEstimatedCommission,
       status: effectiveStatus,
       reference: reference.trim().toUpperCase(),
@@ -880,6 +912,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       setReceiptSendState({ busy: null, notice: null });
       setSuccessTx(res.tx);
       setAmountInput('');
+      setPayoutCashInput('');
       setReference('');
       setCustomerIdentifier('');
       setNotes('');
@@ -1882,7 +1915,9 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
               htmlFor="tx-amount"
               className="block text-xs font-semibold text-slate-700 mb-1.5"
             >
-              Amount (TZS)
+              {isLipaCashout
+                ? t('Kiasi Alicholipa Kwenye Lipa Namba (Gross TZS)', 'Amount Paid to Lipa Namba (Gross TZS)')
+                : 'Amount (TZS)'}
             </label>
             <input
               id="tx-amount"
@@ -1891,16 +1926,28 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
               step="100"
               inputMode="numeric"
               value={amountInput}
-              onChange={(e) => setAmountInput(e.target.value)}
+              onChange={(e) => {
+                setAmountInput(e.target.value);
+                if (isLipaCashout) {
+                  setPayoutCashInput('');
+                  setCommissionOverride('');
+                }
+              }}
               className="w-full h-12 px-4 rounded-xl border border-slate-300 bg-white font-mono text-lg font-bold text-royal-950 tabular-nums focus:outline-none focus:ring-2 focus:ring-royal-700"
-              placeholder="e.g. 250000"
+              placeholder={isLipaCashout ? 'e.g. 10000' : 'e.g. 250000'}
             />
             <div className="mt-2 flex flex-wrap gap-1.5">
-              {QUICK_AMOUNTS.map((amt) => (
+              {(isLipaCashout ? [10_000, 20_000, 50_000, 100_000, 200_000] : QUICK_AMOUNTS).map((amt) => (
                 <button
                   key={amt}
                   type="button"
-                  onClick={() => setAmountInput(String(amt))}
+                  onClick={() => {
+                    setAmountInput(String(amt));
+                    if (isLipaCashout) {
+                      setPayoutCashInput('');
+                      setCommissionOverride('');
+                    }
+                  }}
                   className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-amber-100 text-slate-800 font-mono text-xs font-semibold transition-colors cursor-pointer inline-flex items-center"
                 >
                   {formatTzs(amt, true)}
@@ -1908,6 +1955,110 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
               ))}
             </div>
           </div>
+
+          {isLipaCashout && (
+            <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/70 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-xs sm:text-sm font-bold text-royal-950">
+                    {t('Hesabu ya Lipa Namba Cash-Out (Maokoto Papo Hapo)', 'Lipa Namba Cash-Out Split (Instant Profit)')}
+                  </h3>
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    {t(
+                      'Mfano: Mteja akituma 10,000 kwa Lipa Namba (5% makato), anapewa Cash 9,500 na Faida ya TZS 500 inarekodiwa moja kwa moja.',
+                      'Example: Customer sends 10,000 to Lipa Namba (5% fee), gets 9,500 Cash, and 500 TZS instant profit is recorded.'
+                    )}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1">
+                  {[3, 5, 7, 10].map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      onClick={() => {
+                        setLipaFeePercent(pct);
+                        setPayoutCashInput('');
+                        setCommissionOverride('');
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer border ${
+                        lipaFeePercent === pct && payoutCashInput === '' && commissionOverride === ''
+                          ? 'bg-royal-900 text-white border-royal-900'
+                          : 'bg-white text-slate-700 border-amber-300 hover:bg-amber-100'
+                      }`}
+                    >
+                      {pct}%
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    {t('Cash Unayompa Mteja Mkononi (Net TZS)', 'Net Cash Handed to Customer (TZS)')}
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max={parsedAmount || undefined}
+                    inputMode="numeric"
+                    value={payoutCashInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPayoutCashInput(val);
+                      const num = Math.max(0, Math.min(parsedAmount, Math.round(Number(val) || 0)));
+                      if (val.trim() !== '' && parsedAmount > 0) {
+                        setCommissionOverride(String(Math.max(0, parsedAmount - num)));
+                      } else {
+                        setCommissionOverride('');
+                      }
+                    }}
+                    placeholder={String(resolvedLipaPayoutCash ?? 0)}
+                    className="w-full h-10 px-3 rounded-xl border border-amber-300 bg-white font-mono text-sm font-bold text-royal-950 tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-emerald-900 mb-1">
+                    {t('Makato / Faida Yetu (Maokoto TZS)', 'Our Fee / Instant Profit (TZS)')}
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max={parsedAmount || undefined}
+                    inputMode="numeric"
+                    value={commissionOverride}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCommissionOverride(val);
+                      const feeNum = Math.max(0, Math.min(parsedAmount, Math.round(Number(val) || 0)));
+                      if (val.trim() !== '' && parsedAmount > 0) {
+                        setPayoutCashInput(String(Math.max(0, parsedAmount - feeNum)));
+                      } else {
+                        setPayoutCashInput('');
+                      }
+                    }}
+                    placeholder={String(finalEstimatedCommission)}
+                    className="w-full h-10 px-3 rounded-xl border border-emerald-300 bg-white font-mono text-sm font-bold text-emerald-800 tabular-nums"
+                  />
+                </div>
+              </div>
+
+              {parsedAmount > 0 && (
+                <div className="rounded-xl bg-white border border-amber-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                  <span className="text-slate-700">
+                    Lipa In: <strong>+{formatTzs(parsedAmount)}</strong>
+                  </span>
+                  <span className="text-red-700">
+                    Cash Out: <strong>-{formatTzs(resolvedLipaPayoutCash ?? 0)}</strong>
+                  </span>
+                  <span className="text-emerald-700 font-bold">
+                    {t('Faida Halisi', 'Instant Profit')}: +{formatTzs(finalEstimatedCommission)}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* 6. Reference & Estimated Commission */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

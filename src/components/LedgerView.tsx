@@ -691,9 +691,16 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                     >
                       {formatTzs(tx.amountTzs)}
                     </div>
-                    <div className="font-mono text-[11px] text-slate-500 tabular-nums">
-                      {t('Kad', 'Est')}: {formatTzs(tx.estimatedCommissionTzs)}
-                    </div>
+                    {tx.type === 'LIPA_CASHOUT' && tx.payoutCashTzs !== undefined ? (
+                      <div className="font-mono text-[11px] text-emerald-700 font-semibold tabular-nums">
+                        {t('Cash', 'Paid')}: {formatTzs(tx.payoutCashTzs, true)} ·{' '}
+                        {t('Faida', 'Profit')}: +{formatTzs(tx.confirmedProfitTzs ?? tx.estimatedCommissionTzs)}
+                      </div>
+                    ) : (
+                      <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                        {t('Kad', 'Est')}: {formatTzs(tx.estimatedCommissionTzs)}
+                      </div>
+                    )}
                   </div>
                 </div>
 

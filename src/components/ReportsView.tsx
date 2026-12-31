@@ -30,6 +30,7 @@ import {
   saveUiSubState,
 } from '../utils/storage';
 import { CashDenominationCalculator } from './CashDenominationCalculator';
+import { EveningClosingCheckBox } from './EveningClosingCheckBox';
 
 type ReportPeriod = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'ALL';
 type ReportTab = 'RECONCILIATION' | 'MOVEMENTS' | 'COMMISSIONS' | 'BRANCHES';
@@ -129,7 +130,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [commFeedback, setCommFeedback] = useState<string | null>(null);
 
   const isOwnerOrAuditor = user.role === 'OWNER' || user.role === 'AUDITOR';
-  const canEditRecon = user.role === 'OWNER' || user.role === 'MANAGER';
+  const canEditRecon =
+    user.role === 'OWNER' || user.role === 'MANAGER' || user.role === 'CASHIER';
 
   const scopedBranches = isOwnerOrAuditor
     ? selectedBranchId === 'ALL'
@@ -604,6 +606,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       {/* TAB 1: RECONCILIATION */}
       {activeTab === 'RECONCILIATION' && (
         <div className="space-y-6">
+          <EveningClosingCheckBox
+            user={user}
+            branches={branches}
+            balancesByBranch={balancesByBranch}
+            selectedBranchId={selectedBranchId}
+            transactions={transactions}
+            reconciliations={reconciliations}
+            onSubmitReconciliation={onSubmitReconciliation}
+            defaultExpanded={true}
+          />
+
           {!reconBranch ? (
             <div className="bg-white border border-slate-200 rounded-2xl p-6 text-center text-sm text-slate-600">
               {t(

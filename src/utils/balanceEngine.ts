@@ -87,7 +87,8 @@ export function computeBranchBalances(
     const cashDelta = getCashImpact(
       tx.type,
       tx.amountTzs,
-      tx.reversedOriginalType
+      tx.reversedOriginalType,
+      tx.payoutCashTzs
     );
     confirmedCashDeltaTzs += cashDelta;
 
@@ -175,7 +176,8 @@ export function buildBalanceAuditTrail(
     const cashDelta = getCashImpact(
       tx.type,
       tx.amountTzs,
-      tx.reversedOriginalType
+      tx.reversedOriginalType,
+      tx.payoutCashTzs
     );
     const sourceType =
       tx.type === 'REVERSAL' ? 'REVERSAL' : 'CONFIRMED_TX';

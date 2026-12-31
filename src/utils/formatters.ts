@@ -44,6 +44,7 @@ export function formatDateTime(iso: string): string {
 export const TRANSACTION_TYPE_LABELS: Record<TransactionType, string> = {
   CASH_IN: 'Cash In',
   CASH_OUT: 'Cash Out',
+  LIPA_CASHOUT: 'Lipa Namba Cash-Out',
   MONEY_TRANSFER: 'Customer Transfer',
   BANK_DEPOSIT: 'Bank Deposit',
   BANK_WITHDRAWAL: 'Bank Withdrawal',
@@ -118,6 +119,10 @@ export function estimateCommissionTzs(
     }
     return Math.min(15_000, Math.max(1_000, Math.round(amountTzs * 0.005)));
   }
+  if (type === 'LIPA_CASHOUT') {
+    // Typical 5% Wakala fee on Lipa Namba cash-outs (e.g., 500 TZS on 10,000 TZS)
+    return Math.max(200, Math.round(amountTzs * 0.05));
+  }
   if (type === 'CASH_OUT') {
     return Math.min(18_000, Math.max(500, Math.round(amountTzs * 0.0075)));
   }
@@ -136,10 +141,11 @@ export function containsSensitiveSecretPattern(input: string): boolean {
 export function getCashImpact(
   type: TransactionType,
   amount: number,
-  reversedOriginalType?: TransactionType
+  reversedOriginalType?: TransactionType,
+  payoutCashTzs?: number
 ): number {
   if (type === 'REVERSAL' && reversedOriginalType) {
-    return -getCashImpact(reversedOriginalType, amount);
+    return -getCashImpact(reversedOriginalType, amount, undefined, payoutCashTzs);
   }
   switch (type) {
     case 'CASH_IN':
@@ -149,6 +155,12 @@ export function getCashImpact(
     case 'CASH_OUT':
     case 'BANK_WITHDRAWAL':
       return -amount;
+    case 'LIPA_CASHOUT':
+      return -(
+        typeof payoutCashTzs === 'number' && Number.isFinite(payoutCashTzs) && payoutCashTzs > 0
+          ? payoutCashTzs
+          : amount
+      );
     case 'FLOAT_TRANSFER':
     case 'REVERSAL':
       return 0;
@@ -170,6 +182,7 @@ export function getFloatImpact(
     case 'FLOAT_TRANSFER':
       return -amount;
     case 'CASH_OUT':
+    case 'LIPA_CASHOUT':
     case 'BANK_WITHDRAWAL':
       return amount;
     case 'REVERSAL':

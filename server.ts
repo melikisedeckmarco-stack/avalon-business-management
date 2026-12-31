@@ -281,6 +281,7 @@ function isValidProviderId(val: unknown): val is ProviderId {
 const RECORDABLE_TX_TYPES: TransactionType[] = [
   'CASH_IN',
   'CASH_OUT',
+  'LIPA_CASHOUT',
   'MONEY_TRANSFER',
   'BANK_DEPOSIT',
   'BANK_WITHDRAWAL',
@@ -347,7 +348,9 @@ function filterStateForUser(
     floatAdjustments: fullState.floatAdjustments.filter(
       (a) => a.branchId === user.branchId
     ),
-    reconciliations: [],
+    reconciliations: fullState.reconciliations.filter(
+      (r) => r.branchId === user.branchId
+    ),
     auditLogs: [],
   };
 }
@@ -2988,6 +2991,7 @@ async function startServer() {
       provider?: ProviderId;
       destinationProvider?: ProviderId;
       amountTzs?: number;
+      payoutCashTzs?: number;
       estimatedCommissionTzs?: number;
       status?: 'CONFIRMED' | 'PENDING' | 'FAILED';
       reference?: string;
@@ -3082,8 +3086,27 @@ async function startServer() {
       }
     }
 
+    let resolvedPayoutCashTzs: number | undefined;
+    if (type === 'LIPA_CASHOUT') {
+      const candidatePayout =
+        body.payoutCashTzs !== undefined
+          ? Math.round(Number(body.payoutCashTzs))
+          : Math.max(1, amountTzs - Math.round(rawEstComm));
+      if (!Number.isFinite(candidatePayout) || candidatePayout <= 0 || candidatePayout > amountTzs) {
+        res.status(400).json({
+          error: 'Cash payout for Lipa Namba Cash-Out must be greater than 0 and cannot exceed gross amount paid.',
+        });
+        return;
+      }
+      resolvedPayoutCashTzs = candidatePayout;
+    }
+
     const estimatedCommissionTzs =
-      type === 'FLOAT_TRANSFER' ? 0 : Math.round(rawEstComm);
+      type === 'FLOAT_TRANSFER'
+        ? 0
+        : type === 'LIPA_CASHOUT' && resolvedPayoutCashTzs !== undefined
+        ? Math.max(0, amountTzs - resolvedPayoutCashTzs)
+        : Math.round(rawEstComm);
 
     const canonicalIdempotencyKey = makeIdempotencyKey(
       enforcedBranchId,
@@ -3136,7 +3159,7 @@ async function startServer() {
             state.transactions,
             state.floatAdjustments
           );
-          const cashDelta = getCashImpact(type, amountTzs);
+          const cashDelta = getCashImpact(type, amountTzs, undefined, resolvedPayoutCashTzs);
           if (bal.currentCashTzs + cashDelta < 0) {
             throw {
               status: 400,
@@ -3179,8 +3202,12 @@ async function startServer() {
           destinationProvider:
             type === 'FLOAT_TRANSFER' ? body.destinationProvider : undefined,
           amountTzs,
+          payoutCashTzs: type === 'LIPA_CASHOUT' ? resolvedPayoutCashTzs : undefined,
           estimatedCommissionTzs,
-          confirmedProfitTzs: null,
+          confirmedProfitTzs:
+            status === 'CONFIRMED' && type === 'LIPA_CASHOUT'
+              ? estimatedCommissionTzs
+              : null,
           status,
           customerIdentifier:
             (typeof body.customerIdentifier === 'string'
@@ -3365,8 +3392,18 @@ async function startServer() {
           });
           continue;
         }
+        const syncPayoutCash =
+          item.type === 'LIPA_CASHOUT'
+            ? item.payoutCashTzs !== undefined && Number.isFinite(Number(item.payoutCashTzs)) && Number(item.payoutCashTzs) > 0
+              ? Math.min(roundedAmount, Math.round(Number(item.payoutCashTzs)))
+              : Math.max(1, roundedAmount - Math.round(rawComm))
+            : undefined;
         const syncCommission =
-          item.type === 'FLOAT_TRANSFER' ? 0 : Math.round(rawComm);
+          item.type === 'FLOAT_TRANSFER'
+            ? 0
+            : item.type === 'LIPA_CASHOUT' && syncPayoutCash !== undefined
+            ? Math.max(0, roundedAmount - syncPayoutCash)
+            : Math.round(rawComm);
 
         const canonicalKey = makeIdempotencyKey(
           targetBranchId,
@@ -3447,7 +3484,7 @@ async function startServer() {
             state.transactions,
             state.floatAdjustments
           );
-          const cashDelta = getCashImpact(item.type, roundedAmount);
+          const cashDelta = getCashImpact(item.type, roundedAmount, undefined, syncPayoutCash);
           if (bal.currentCashTzs + cashDelta < 0) {
             results.push({
               id: itemId,
@@ -3515,8 +3552,12 @@ async function startServer() {
           destinationProvider:
             item.type === 'FLOAT_TRANSFER' ? item.destinationProvider : undefined,
           amountTzs: roundedAmount,
+          payoutCashTzs: item.type === 'LIPA_CASHOUT' ? syncPayoutCash : undefined,
           estimatedCommissionTzs: syncCommission,
-          confirmedProfitTzs: null,
+          confirmedProfitTzs:
+            targetStatus === 'CONFIRMED' && item.type === 'LIPA_CASHOUT'
+              ? syncCommission
+              : null,
           status: targetStatus,
           customerIdentifier:
             (typeof item.customerIdentifier === 'string'
@@ -3625,7 +3666,7 @@ async function startServer() {
               state.transactions,
               state.floatAdjustments
             );
-            if (bal.currentCashTzs + getCashImpact(tx.type, tx.amountTzs) < 0) {
+            if (bal.currentCashTzs + getCashImpact(tx.type, tx.amountTzs, undefined, tx.payoutCashTzs) < 0) {
               throw {
                 status: 400,
                 message: `Cannot confirm ${tx.reference}: insufficient physical cash.`,
@@ -3648,6 +3689,10 @@ async function startServer() {
               ? {
                   ...item,
                   status: nextStatus,
+                  confirmedProfitTzs:
+                    nextStatus === 'CONFIRMED' && item.type === 'LIPA_CASHOUT'
+                      ? item.estimatedCommissionTzs
+                      : item.confirmedProfitTzs,
                   confirmedAt: nextStatus === 'CONFIRMED' ? now : undefined,
                   confirmedBy: nextStatus === 'CONFIRMED' ? user.name : undefined,
                 }
@@ -3842,6 +3887,7 @@ async function startServer() {
             reversesReference: tx.reference,
             reversalReason: reason,
             amountTzs: tx.amountTzs,
+            payoutCashTzs: tx.payoutCashTzs,
             estimatedCommissionTzs: 0,
             confirmedProfitTzs: null,
             status: 'CONFIRMED',
@@ -3859,7 +3905,7 @@ async function startServer() {
             state.transactions,
             state.floatAdjustments
           );
-          const revCashDelta = getCashImpact('REVERSAL', rev.amountTzs, tx.type);
+          const revCashDelta = getCashImpact('REVERSAL', rev.amountTzs, tx.type, tx.payoutCashTzs);
           if (bal.currentCashTzs + revCashDelta < 0) {
             throw {
               status: 400,
@@ -4198,14 +4244,17 @@ async function startServer() {
   // Save full multi-channel reconciliation record (requires explanation if difference != 0)
   app.post('/api/reconciliations', requireAuth, (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    if (!hasMoneyModuleAccess(user) || (user.role !== 'OWNER' && user.role !== 'MANAGER')) {
+    if (
+      !hasMoneyModuleAccess(user) ||
+      (user.role !== 'OWNER' && user.role !== 'MANAGER' && user.role !== 'CASHIER')
+    ) {
       withDbTransaction(() => {
         const state = getMoneyState();
         logPermissionDenied(state, user, user.branchId || 'ALL', 'Attempted reconciliation submission');
         saveMoneyState(state);
       });
       res.status(403).json({
-        error: 'Only Owner or Branch Manager can submit reconciliations.',
+        error: 'Only Owner, Branch Manager, or Cashier attendant can submit daily closing reconciliations.',
       });
       return;
     }
@@ -4219,7 +4268,7 @@ async function startServer() {
 
     const branchId =
       user.role === 'OWNER' ? body.branchId || '' : user.branchId || '';
-    if (user.role === 'MANAGER' && body.branchId && body.branchId !== user.branchId) {
+    if (user.role !== 'OWNER' && body.branchId && body.branchId !== user.branchId) {
       withDbTransaction(() => {
         const state = getMoneyState();
         logPermissionDenied(state, user, body.branchId!, `Cross-branch reconciliation attempt on ${body.branchId}`);

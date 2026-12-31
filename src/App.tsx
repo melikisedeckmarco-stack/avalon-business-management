@@ -1860,6 +1860,7 @@ export default function App() {
     provider: ProviderId;
     destinationProvider?: ProviderId;
     amountTzs: number;
+    payoutCashTzs?: number;
     estimatedCommissionTzs: number;
     status: 'CONFIRMED' | 'PENDING' | 'FAILED';
     reference: string;
@@ -1913,6 +1914,7 @@ export default function App() {
         provider: payload.provider,
         destinationProvider: payload.destinationProvider,
         amountTzs: payload.amountTzs,
+        payoutCashTzs: payload.type === 'LIPA_CASHOUT' ? payload.payoutCashTzs : undefined,
         estimatedCommissionTzs:
           payload.type === 'FLOAT_TRANSFER' ? 0 : payload.estimatedCommissionTzs,
         confirmedProfitTzs: null,
@@ -3152,6 +3154,8 @@ export default function App() {
               selectedBranchId={selectedBranchId}
               onSelectBranch={setSelectedBranchId}
               transactions={combinedTransactions}
+              reconciliations={serverState.reconciliations}
+              onSubmitReconciliation={handleSubmitReconciliation}
               onNavigate={handleNavigateMoney}
               onQuickStartTx={(txType) => {
                 setQuickTxType(txType);

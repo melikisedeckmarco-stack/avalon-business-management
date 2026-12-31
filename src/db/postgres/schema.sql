@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS money_transactions (
   branch_id TEXT NOT NULL REFERENCES money_branches(id),
   user_id TEXT NOT NULL REFERENCES app_users(id),
   device_id TEXT NOT NULL,
-  type TEXT NOT NULL CHECK (type IN ('CASH_IN', 'CASH_OUT', 'MONEY_TRANSFER', 'BANK_DEPOSIT', 'BANK_WITHDRAWAL', 'FLOAT_TRANSFER', 'REVERSAL')),
+  type TEXT NOT NULL CHECK (type IN ('CASH_IN', 'CASH_OUT', 'LIPA_CASHOUT', 'MONEY_TRANSFER', 'BANK_DEPOSIT', 'BANK_WITHDRAWAL', 'FLOAT_TRANSFER', 'REVERSAL')),
   provider TEXT NOT NULL,
   destination_provider TEXT,
   amount_tzs BIGINT NOT NULL CHECK (amount_tzs > 0),

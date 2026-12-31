@@ -28,6 +28,7 @@ export type ProviderId =
 export type TransactionType =
   | 'CASH_IN'
   | 'CASH_OUT'
+  | 'LIPA_CASHOUT'
   | 'MONEY_TRANSFER'
   | 'BANK_DEPOSIT'
   | 'BANK_WITHDRAWAL'
@@ -147,6 +148,7 @@ export interface Transaction {
   reversedBy?: string;
   reversedAt?: string;
   amountTzs: number;
+  payoutCashTzs?: number;
   estimatedCommissionTzs: number;
   confirmedProfitTzs: number | null;
   status: TransactionStatus;

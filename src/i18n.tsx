@@ -79,6 +79,8 @@ export function getTxTypeLabel(type: TransactionType, lang: AppLang): string {
         return 'Cash In (Deposit)';
       case 'CASH_OUT':
         return 'Cash Out (Withdraw)';
+      case 'LIPA_CASHOUT':
+        return 'Lipa Namba Cash-Out';
       case 'MONEY_TRANSFER':
         return 'Customer Transfer';
       case 'BANK_DEPOSIT':
@@ -96,6 +98,8 @@ export function getTxTypeLabel(type: TransactionType, lang: AppLang): string {
       return 'Weka Pesa (Cash In)';
     case 'CASH_OUT':
       return 'Toa Pesa (Cash Out)';
+    case 'LIPA_CASHOUT':
+      return 'Toa Kwa Lipa Namba';
     case 'MONEY_TRANSFER':
       return 'Tuma Pesa (Transfer)';
     case 'BANK_DEPOSIT':
