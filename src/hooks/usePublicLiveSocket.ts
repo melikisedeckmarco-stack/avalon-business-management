@@ -68,6 +68,9 @@ export function usePublicLiveSocket(
 
     const connect = () => {
       if (!active) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
       try {
         const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const url = `${proto}//${window.location.host}/api/public/live/ws`;
@@ -94,6 +97,10 @@ export function usePublicLiveSocket(
         ws.onclose = () => {
           if (!active) return;
           setConnected(false);
+          // Do not retry while app is minimized/hidden in background
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+            return;
+          }
           retryTimer = window.setTimeout(() => {
             retryDelayMs = Math.min(12_000, Math.round(retryDelayMs * 1.6));
             connect();
@@ -112,10 +119,32 @@ export function usePublicLiveSocket(
       }
     };
 
+    const onVisibilityChange = () => {
+      if (typeof document === 'undefined') return;
+      if (document.visibilityState === 'visible') {
+        if (!ws || ws.readyState === WebSocket.CLOSED) {
+          connect();
+        }
+      } else {
+        // Close background socket when user locks screen or switches apps to save mobile data
+        if (retryTimer !== null) {
+          window.clearTimeout(retryTimer);
+          retryTimer = null;
+        }
+        try {
+          ws?.close();
+        } catch {
+          // Ignore
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
     connect();
 
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       try {
         ws?.close();
