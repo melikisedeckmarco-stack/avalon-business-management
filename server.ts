@@ -52,6 +52,7 @@ import {
   withDbTransaction,
   type StoredUserWithMfa,
 } from './src/db/sqliteStore.ts';
+import { resolveProductMediaDir } from './src/server/productMedia.ts';
 import { verifyFirebaseIdToken } from './src/server/firebaseTokenVerifier.ts';
 import {
   buildClearSessionCookieHeader,
@@ -531,6 +532,16 @@ async function startServer() {
   app.use('/api/auth/cloud-restore', express.json({ limit: '15mb' }));
   app.use(express.json({ limit: '4mb' }));
   app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+  app.use(
+    '/product-media',
+    express.static(resolveProductMediaDir(), {
+      maxAge: '30d',
+      immutable: true,
+    })
+  );
+  app.use('/product-media', (_req, res) => {
+    res.status(404).type('text/plain').send('Product media not found.');
+  });
 
   app.get('/api/health', (_req, res) => {
     try {

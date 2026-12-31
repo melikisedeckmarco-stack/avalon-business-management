@@ -3335,6 +3335,7 @@ export default function App() {
                   error: res.error,
                 };
               }}
+              authFetch={authFetch}
             />
           )}
 

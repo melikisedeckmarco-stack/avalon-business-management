@@ -18,6 +18,8 @@ import {
   Search,
   Calculator,
   Check,
+  Package,
+  ZoomIn,
 } from 'lucide-react';
 import { formatTzs } from '../utils/formatters';
 import {
@@ -224,6 +226,8 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
   const [pickerProduct, setPickerProduct] = useState<ProductItem | null>(null);
   const [pickerVariantId, setPickerVariantId] = useState<string | null>(null);
   const [pickerModifiers, setPickerModifiers] = useState<string[]>([]);
+  const [zoomProduct, setZoomProduct] = useState<ProductItem | null>(null);
+  const [brokenImageIds, setBrokenImageIds] = useState<Record<string, boolean>>({});
 
   // Dose & Quick Quantity Calculator Modal (matching PosTerminalView)
   const [doseModal, setDoseModal] = useState<{
@@ -1009,6 +1013,35 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                               </span>
                             )}
                             <div>
+                              {prod.imageUrl && !brokenImageIds[prod.id] ? (
+                                <div className="relative h-28 w-full rounded-xl bg-slate-100 border border-slate-100 overflow-hidden mb-2">
+                                  <img
+                                    src={prod.imageUrl}
+                                    alt={prod.name}
+                                    loading="lazy"
+                                    referrerPolicy="no-referrer"
+                                    onError={() =>
+                                      setBrokenImageIds((prev) => ({ ...prev, [prod.id]: true }))
+                                    }
+                                    className="w-full h-full object-cover"
+                                  />
+                                  <button
+                                    type="button"
+                                    aria-label={t(`Kuza picha ya ${prod.name}`, `Zoom ${prod.name}`)}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setZoomProduct(prod);
+                                    }}
+                                    className="absolute bottom-1.5 right-1.5 w-7 h-7 rounded-lg bg-slate-950/65 hover:bg-slate-950/85 text-white flex items-center justify-center cursor-pointer transition-colors"
+                                  >
+                                    <ZoomIn className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="h-14 w-full rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-center mb-2">
+                                  <Package className="w-6 h-6 text-slate-300" />
+                                </div>
+                              )}
                               <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-slate-500">
                                 <span className="truncate">{prod.sku || 'BIDHAA'}</span>
                                 {inCartQty > 0 ? (
@@ -1973,6 +2006,69 @@ export const PublicStorefrontModal: React.FC<PublicStorefrontModalProps> = ({
                 className="min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer"
               >
                 {doseModal.lineKey ? 'Sasisha Kikapu' : 'Weka Kikosini'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Product Photo Zoom Modal */}
+      {zoomProduct && (
+        <div
+          className="fixed inset-0 z-[70] bg-slate-950/75 flex items-center justify-center p-4"
+          onClick={() => setZoomProduct(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-4 space-y-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="font-display font-bold text-base text-[#071942] truncate">
+                  {zoomProduct.name}
+                </h3>
+                {zoomProduct.sku && (
+                  <p className="text-[11px] font-mono text-slate-500">{zoomProduct.sku}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setZoomProduct(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="rounded-xl bg-slate-50 border border-slate-100 overflow-hidden flex items-center justify-center max-h-[55vh]">
+              <img
+                src={zoomProduct.imageUrl}
+                alt={zoomProduct.name}
+                referrerPolicy="no-referrer"
+                className="max-h-[52vh] w-auto object-contain"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-3 pt-1">
+              <div className="font-mono font-extrabold text-base text-[#071942] tabular-nums">
+                {formatTzs(
+                  resolveEffectiveProductPrices(
+                    zoomProduct,
+                    selectedBranchId || undefined
+                  ).sellingPriceTzs
+                )}
+                <span className="text-[11px] font-sans font-normal text-slate-500 ml-1">
+                  / {zoomProduct.unitOfMeasure}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = zoomProduct;
+                  setZoomProduct(null);
+                  handleProductClick(target);
+                }}
+                className="min-h-[40px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071942] text-xs font-extrabold cursor-pointer"
+              >
+                {t('Weka Kikosini', 'Add to Cart')}
               </button>
             </div>
           </div>

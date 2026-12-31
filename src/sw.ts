@@ -117,7 +117,9 @@ registerRoute(
   ({ url, request }) =>
     request.destination === 'image' &&
     url.origin === sw.location.origin &&
-    (url.pathname.startsWith('/promo-media/') || url.pathname.startsWith('/assets/')),
+    (url.pathname.startsWith('/promo-media/') ||
+      url.pathname.startsWith('/product-media/') ||
+      url.pathname.startsWith('/assets/')),
   new CacheFirst({
     cacheName: 'avalon-images-cache',
     plugins: [

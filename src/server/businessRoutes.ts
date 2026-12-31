@@ -49,6 +49,12 @@ import {
 } from '../db/sqliteStore.ts';
 import { revokeAllUserSessions } from './authSecurity.ts';
 import { dispatchOutboxItem } from './hotspotAndMessagingRoutes.ts';
+import {
+  fetchRemoteProductPhotoAsDataUrl,
+  sanitizeProductImageUrl,
+  saveProductPhotoDataUrl,
+  searchOnlineProductPhotos,
+} from './productMedia.ts';
 import type { BusinessPermissionSet, UserAccount, UserRole } from '../types.ts';
 import {
   containsSensitiveSecretPattern,
@@ -1962,7 +1968,7 @@ export function registerBusinessRoutes(
           name,
           sku,
           barcode: (asStr(body.barcode) || sku).trim(),
-          imageUrl: asStr(body.imageUrl).trim(),
+          imageUrl: sanitizeProductImageUrl(body.imageUrl, name),
           purchaseCostTzs,
           sellingPriceTzs,
           wholesalePriceTzs,
@@ -2033,6 +2039,79 @@ export function registerBusinessRoutes(
     }
   });
 
+  // Upload compressed product photo (< 350 KB) into persistent /product-media storage
+  app.post('/api/business/products/upload-photo', requireAuth, (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageProducts')) {
+      res.status(403).json({ error: 'Permission denied: cannot manage product photos.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      dataUrl?: unknown;
+      productName?: unknown;
+    };
+    try {
+      const saved = saveProductPhotoDataUrl(
+        asStr(body.dataUrl),
+        asStr(body.productName)
+      );
+      res.status(201).json(saved);
+    } catch (err: unknown) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Imeshindikana kuhifadhi picha ya bidhaa.',
+      });
+    }
+  });
+
+  // Suggest lightweight online thumbnails for a product name
+  app.post('/api/business/products/suggest-photos', requireAuth, async (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageProducts')) {
+      res.status(403).json({ error: 'Permission denied: cannot search product photos.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      query?: unknown;
+      industry?: unknown;
+    };
+    const query = asStr(body.query).trim();
+    if (query.length < 2) {
+      res.status(400).json({ error: 'Andika jina la bidhaa angalau herufi 2.' });
+      return;
+    }
+    try {
+      const result = await searchOnlineProductPhotos({
+        query,
+        industry: asStr(body.industry).trim() || undefined,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Imeshindikana kutafuta picha mtandaoni.',
+      });
+    }
+  });
+
+  // Safely fetch a selected online thumbnail so client can compress & store locally
+  app.post('/api/business/products/import-photo', requireAuth, async (req: AuthedBizRequest, res) => {
+    const user = req.authUser!;
+    if (!hasBizPerm(user, 'canManageProducts')) {
+      res.status(403).json({ error: 'Permission denied: cannot import product photos.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      url?: unknown;
+    };
+    try {
+      const fetched = await fetchRemoteProductPhotoAsDataUrl(asStr(body.url));
+      res.json(fetched);
+    } catch (err: unknown) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Imeshindikana kuleta picha hiyo.',
+      });
+    }
+  });
+
   app.patch('/api/business/products/:id', requireAuth, (req: AuthedBizRequest, res) => {
     const user = req.authUser!;
     if (!hasBizPerm(user, 'canManageProducts')) {
@@ -2079,6 +2158,9 @@ export function registerBusinessRoutes(
         if (typeof body.categoryId === 'string') prod.categoryId = body.categoryId;
         if (typeof body.subcategory === 'string') prod.subcategory = body.subcategory.trim();
         if (typeof body.barcode === 'string') prod.barcode = body.barcode.trim();
+        if (body.imageUrl !== undefined) {
+          prod.imageUrl = sanitizeProductImageUrl(body.imageUrl, prod.name);
+        }
         const prevCost = prod.purchaseCostTzs;
         const prevSell = prod.sellingPriceTzs;
         const prevWholesale = prod.wholesalePriceTzs;

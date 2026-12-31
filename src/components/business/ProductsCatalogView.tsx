@@ -2,14 +2,18 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  Camera,
   Check,
   CheckSquare,
   Download,
   Edit3,
   FileSpreadsheet,
   FolderPlus,
+  Globe,
   HelpCircle,
+  Image as ImageIcon,
   Layers,
+  Link2,
   Lock,
   MapPin,
   PackagePlus,
@@ -35,6 +39,7 @@ import type {
 import { useLanguage } from '../../i18n';
 import type { UserAccount } from '../../types.ts';
 import { formatTzs } from '../../utils/formatters.ts';
+import { compressProductImageSource } from '../../utils/imageCompression.ts';
 import { exportGenericCsv } from '../../utils/storage.ts';
 import { resolveEffectiveProductPrices } from '../../utils/pricing.ts';
 import { SuccessNoticeBanner } from '../SuccessNoticeBanner';
@@ -104,6 +109,7 @@ interface ProductsCatalogViewProps {
     businessName?: string;
     error?: string;
   }>;
+  authFetch?: (url: string, init?: RequestInit) => Promise<Response>;
 }
 
 type CatalogSector = 'PHARMACY' | 'HARDWARE' | 'ELECTRICAL' | 'STATIONERY' | 'SALON' | 'GROCERY';
@@ -154,6 +160,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   onImportCsvProducts,
   onSaveBranchPrice,
   onAiAutoCatalog,
+  authFetch,
 }) => {
   const { t } = useLanguage();
   const canManage =
@@ -210,6 +217,15 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
   const [pStockEditReason, setPStockEditReason] = useState('');
   const [pVariants, setPVariants] = useState<ProductVariant[]>([]);
   const [pModifiers, setPModifiers] = useState<ProductModifier[]>([]);
+  const [pImageUrl, setPImageUrl] = useState('');
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [photoSearching, setPhotoSearching] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [photoSizeLabel, setPhotoSizeLabel] = useState<string | null>(null);
+  const [photoCandidates, setPhotoCandidates] = useState<
+    Array<{ thumbUrl: string; title: string; source: string }>
+  >([]);
+  const [showPhotoUrlInput, setShowPhotoUrlInput] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   // Bulk Edit modal
@@ -571,6 +587,11 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     setPOpeningQty('0');
     setPVariants([]);
     setPModifiers([]);
+    setPImageUrl('');
+    setPhotoError(null);
+    setPhotoSizeLabel(null);
+    setPhotoCandidates([]);
+    setShowPhotoUrlInput(false);
     setShowProductModal(true);
   };
 
@@ -597,6 +618,11 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     setPSupplierId(prod.preferredSupplierId || '');
     setPVariants(prod.variants);
     setPModifiers(prod.modifiers);
+    setPImageUrl(prod.imageUrl || '');
+    setPhotoError(null);
+    setPhotoSizeLabel(null);
+    setPhotoCandidates([]);
+    setShowPhotoUrlInput(false);
     const initBranchId = selectedBranchId !== 'ALL' ? selectedBranchId : branches[0]?.id || '';
     setPStockBranchId(initBranchId);
     const curTotalQty = state.inventory
@@ -605,6 +631,125 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     setPCurrentStockQty(String(Number(curTotalQty.toFixed(4))));
     setPStockEditReason('');
     setShowProductModal(true);
+  };
+
+  const uploadCompressedDataUrl = async (dataUrl: string, byteLength: number) => {
+    if (!authFetch) {
+      setPImageUrl(dataUrl);
+      setPhotoSizeLabel(`${Math.max(1, Math.round(byteLength / 1024))} KB`);
+      return;
+    }
+    const resp = await authFetch('/api/business/products/upload-photo', {
+      method: 'POST',
+      body: JSON.stringify({
+        dataUrl,
+        productName: pName.trim() || pSku.trim() || 'product',
+      }),
+    });
+    const json = (await resp.json().catch(() => ({}))) as {
+      imageUrl?: string;
+      byteLength?: number;
+      error?: string;
+    };
+    if (!resp.ok || !json.imageUrl) {
+      throw new Error(json.error || t('Imeshindikana kupakia picha.', 'Could not upload photo.'));
+    }
+    setPImageUrl(json.imageUrl);
+    const finalKb = Math.max(1, Math.round((json.byteLength || byteLength) / 1024));
+    setPhotoSizeLabel(`${finalKb} KB`);
+  };
+
+  const handleProductPhotoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPhotoError(null);
+    setPhotoUploading(true);
+    try {
+      const compressed = await compressProductImageSource(file, {
+        maxDimension: 640,
+        targetMaxBytes: 95 * 1024,
+      });
+      await uploadCompressedDataUrl(compressed.dataUrl, compressed.byteLength);
+    } catch (err) {
+      setPhotoError(
+        err instanceof Error ? err.message : t('Imeshindikana kuandaa picha.', 'Could not process image.')
+      );
+    } finally {
+      setPhotoUploading(false);
+    }
+  };
+
+  const handleSuggestOnlinePhotos = async () => {
+    const q = pName.trim();
+    if (q.length < 2) {
+      setPhotoError(
+        t('Andika kwanza jina la bidhaa ndipo utafute picha.', 'Enter the product name first to search photos.')
+      );
+      return;
+    }
+    if (!authFetch) {
+      setPhotoError(t('Mtandao wa seva unahitajika kutafuta picha mtandaoni.', 'Online connection required.'));
+      return;
+    }
+    setPhotoError(null);
+    setPhotoSearching(true);
+    try {
+      const resp = await authFetch('/api/business/products/suggest-photos', {
+        method: 'POST',
+        body: JSON.stringify({ query: q, industry: business.industry }),
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        candidates?: Array<{ thumbUrl: string; title: string; source: string }>;
+        error?: string;
+      };
+      if (!resp.ok) {
+        throw new Error(json.error || t('Imeshindikana kutafuta picha.', 'Photo search failed.'));
+      }
+      const list = Array.isArray(json.candidates) ? json.candidates : [];
+      setPhotoCandidates(list);
+      if (list.length === 0) {
+        setPhotoError(
+          t(
+            'Hatukupata picha ya moja kwa moja kwa jina hilo — tafadhali piga picha kwa kamera au chagua kutoka simu.',
+            'No matching online image found — please capture with camera or upload a photo.'
+          )
+        );
+      }
+    } catch (err) {
+      setPhotoError(err instanceof Error ? err.message : t('Imeshindikana kutafuta picha.', 'Photo search failed.'));
+    } finally {
+      setPhotoSearching(false);
+    }
+  };
+
+  const handlePickSuggestedPhoto = async (thumbUrl: string) => {
+    if (!authFetch) return;
+    setPhotoError(null);
+    setPhotoUploading(true);
+    try {
+      const fetchResp = await authFetch('/api/business/products/import-photo', {
+        method: 'POST',
+        body: JSON.stringify({ url: thumbUrl }),
+      });
+      const fetched = (await fetchResp.json().catch(() => ({}))) as {
+        dataUrl?: string;
+        error?: string;
+      };
+      if (!fetchResp.ok || !fetched.dataUrl) {
+        throw new Error(fetched.error || t('Imeshindikana kuleta picha hiyo.', 'Could not import selected photo.'));
+      }
+      const compressed = await compressProductImageSource(fetched.dataUrl, {
+        maxDimension: 640,
+        targetMaxBytes: 95 * 1024,
+      });
+      await uploadCompressedDataUrl(compressed.dataUrl, compressed.byteLength);
+      setPhotoCandidates([]);
+    } catch (err) {
+      setPhotoError(err instanceof Error ? err.message : t('Imeshindikana kuleta picha.', 'Could not import photo.'));
+    } finally {
+      setPhotoUploading(false);
+    }
   };
 
   const handleStockBranchChange = (branchId: string) => {
@@ -639,6 +784,7 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
       name: pName.trim(),
       sku: pSku.trim(),
       barcode: pBarcode.trim() || pSku.trim(),
+      imageUrl: pImageUrl.trim(),
       categoryId: pCatId,
       subcategory: pSubcat.trim(),
       purchaseCostTzs: safeCost,
@@ -1370,15 +1516,51 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                         </td>
                       )}
                       <td className="py-3 px-4">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-semibold text-royal-950">{p.name}</span>
-                          {p.archived && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 shadow-2xs">
-                              Imehifadhiwa
-                            </span>
+                        <div className="flex items-start gap-2.5">
+                          {canManage ? (
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(p)}
+                              title={t('Weka / badili picha ya bidhaa', 'Add / change product photo')}
+                              className="w-10 h-10 rounded-xl border border-slate-200 bg-slate-50 hover:border-royal-700 overflow-hidden flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                            >
+                              {p.imageUrl ? (
+                                <img
+                                  src={p.imageUrl}
+                                  alt={p.name}
+                                  loading="lazy"
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <Camera className="w-4 h-4 text-slate-400" />
+                              )}
+                            </button>
+                          ) : (
+                            <div className="w-10 h-10 rounded-xl border border-slate-200 bg-slate-50 overflow-hidden flex items-center justify-center shrink-0">
+                              {p.imageUrl ? (
+                                <img
+                                  src={p.imageUrl}
+                                  alt={p.name}
+                                  loading="lazy"
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <ImageIcon className="w-4 h-4 text-slate-300" />
+                              )}
+                            </div>
                           )}
-                        </div>
-                        <div className="text-[11px] font-mono text-slate-500 flex items-center gap-1.5 flex-wrap">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-semibold text-royal-950">{p.name}</span>
+                              {p.archived && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 shadow-2xs">
+                                  Imehifadhiwa
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-500 flex items-center gap-1.5 flex-wrap">
                           {isInlineEditing && inlineScope === 'DEFAULT' ? (
                             <>
                               <span>{p.sku} ·</span>
@@ -1404,6 +1586,8 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                               )}
                             </>
                           )}
+                        </div>
+                          </div>
                         </div>
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-700">
@@ -1787,6 +1971,161 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
                   onChange={(e) => setPName(e.target.value)}
                   className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm"
                 />
+              </div>
+
+              {/* Product Photo Picker (Camera / Gallery / Lightweight Online Search) */}
+              <div className="sm:col-span-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                  <div className="w-20 h-20 rounded-xl border border-slate-200 bg-white overflow-hidden flex items-center justify-center shrink-0">
+                    {pImageUrl ? (
+                      <img
+                        src={pImageUrl}
+                        alt={pName || 'Product preview'}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <ImageIcon className="w-7 h-7 text-slate-300" />
+                    )}
+                  </div>
+                  <div className="flex-1 space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div>
+                        <div className="text-xs font-bold text-royal-950">
+                          {t('Picha ya Bidhaa (Inapunguzwa Uzito Kiotomatiki)', 'Product Photo (Auto-Compressed < 95 KB)')}
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          {photoSizeLabel
+                            ? t(`Picha iko tayari · Ukubwa mwepesi: ${photoSizeLabel}`, `Ready · Lightweight size: ${photoSizeLabel}`)
+                            : t(
+                                'Wateja wataiona kwenye duka la mtandaoni. Hata picha kubwa za simu hubanwa kuwa nyepesi.',
+                                'Shown to customers in the storefront. Large phone photos are automatically compressed.'
+                              )}
+                        </p>
+                      </div>
+                      {pImageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPImageUrl('');
+                            setPhotoSizeLabel(null);
+                          }}
+                          className="text-[11px] font-semibold text-red-600 hover:text-red-700 cursor-pointer"
+                        >
+                          {t('Ondoa Picha', 'Remove')}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      <label className="min-h-[36px] px-3 rounded-xl bg-[#071942] hover:bg-[#102a63] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                        <Camera className="w-3.5 h-3.5 text-amber-300" />
+                        <span>{photoUploading ? t('Inapakia...', 'Uploading...') : t('Piga Picha', 'Camera')}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          disabled={photoUploading}
+                          onChange={(e) => void handleProductPhotoFile(e)}
+                          className="sr-only"
+                        />
+                      </label>
+
+                      <label className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-royal-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                        <Upload className="w-3.5 h-3.5 text-royal-800" />
+                        <span>{t('Chagua Picha', 'Gallery')}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          disabled={photoUploading}
+                          onChange={(e) => void handleProductPhotoFile(e)}
+                          className="sr-only"
+                        />
+                      </label>
+
+                      <button
+                        type="button"
+                        disabled={photoSearching || photoUploading}
+                        onClick={() => void handleSuggestOnlinePhotos()}
+                        className="min-h-[36px] px-3 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Globe className="w-3.5 h-3.5 text-amber-700" />
+                        <span>
+                          {photoSearching
+                            ? t('Inatafuta...', 'Searching...')
+                            : t('Tafuta Mtandaoni', 'Find Online')}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowPhotoUrlInput((v) => !v)}
+                        className="min-h-[36px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        <span>URL</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {showPhotoUrlInput && (
+                  <input
+                    type="url"
+                    value={pImageUrl}
+                    onChange={(e) => {
+                      setPImageUrl(e.target.value);
+                      setPhotoSizeLabel(null);
+                    }}
+                    placeholder="https://..."
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono"
+                  />
+                )}
+
+                {photoError && (
+                  <div className="text-[11px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">
+                    {photoError}
+                  </div>
+                )}
+
+                {photoCandidates.length > 0 && (
+                  <div className="space-y-1.5 pt-1 border-t border-slate-200">
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                      <span>
+                        {t('Chagua picha moja hapa chini (itabebwa ikiwa nyepesi):', 'Pick a photo below (auto-compressed & saved locally):')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setPhotoCandidates([])}
+                        className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        {t('Funga', 'Close')}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
+                      {photoCandidates.map((cand) => (
+                        <button
+                          key={cand.thumbUrl}
+                          type="button"
+                          disabled={photoUploading}
+                          onClick={() => void handlePickSuggestedPhoto(cand.thumbUrl)}
+                          title={`${cand.title} (${cand.source})`}
+                          className="group relative aspect-square rounded-xl border border-slate-200 bg-white hover:border-[#071942] overflow-hidden cursor-pointer disabled:opacity-50"
+                        >
+                          <img
+                            src={cand.thumbUrl}
+                            alt={cand.title}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute inset-x-0 bottom-0 bg-slate-950/65 text-white text-[9px] px-1 py-0.5 truncate opacity-0 group-hover:opacity-100 transition-opacity">
+                            {cand.source}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div>

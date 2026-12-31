@@ -1780,6 +1780,20 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                       </span>
                     )}
                     <div>
+                      {prod.imageUrl && (
+                        <div className="h-24 w-full rounded-xl bg-slate-100 border border-slate-100 overflow-hidden mb-2">
+                          <img
+                            src={prod.imageUrl}
+                            alt={prod.name}
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              (e.currentTarget.parentElement as HTMLElement | null)?.classList.add('hidden');
+                            }}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                      )}
                       <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-slate-500">
                         <span className="truncate">{prod.sku}</span>
                         {inCartQty > 0 ? (
