@@ -24,6 +24,7 @@ import type {
   UserAccount,
 } from '../types';
 import { EveningClosingCheckBox } from './EveningClosingCheckBox';
+import { SeasonalHolidayBanner } from './SeasonalHolidayBanner';
 import {
   BANK_AGENCY_PROVIDERS,
   formatTimeShort,
@@ -179,6 +180,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="space-y-6">
+      <SeasonalHolidayBanner compact showScheduleDrawer />
       {/* Executive Royal Gold Summary Banner */}
       <section className="rounded-3xl bg-gradient-to-br from-[#06183e] via-[#092257] to-[#040e26] border border-amber-400/35 text-white p-6 sm:p-8 shadow-xl relative overflow-hidden">
         {/* Subtle Gold Shimmer Top Line */}

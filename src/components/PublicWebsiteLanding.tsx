@@ -39,6 +39,7 @@ import { AvalonOfficialSeal } from './AvalonOfficialSeal';
 import { PublicSearchModal } from './PublicSearchModal';
 import { AvalonBusinessPlaybookModal } from './AvalonBusinessPlaybookModal';
 import { PublicJobApplicationModal } from './PublicJobApplicationModal';
+import { SeasonalHolidayBanner } from './SeasonalHolidayBanner';
 import {
   PublicAvalonPayPreviewModal,
   type AvalonPayPublicModalTab,
@@ -285,6 +286,9 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
           </div>
         </div>
       </nav>
+
+      {/* Auto-scheduled Tanzania National & Religious Holiday Banner */}
+      <SeasonalHolidayBanner />
 
       {/* Hero Section */}
       <section

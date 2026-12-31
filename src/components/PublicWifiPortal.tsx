@@ -20,6 +20,7 @@ import avalonEagleLogo from '../assets/avalon-eagle.png';
 import { useLanguage } from '../i18n';
 import { formatTzs } from '../utils/formatters';
 import { AvalonAnthemControl } from './AvalonAnthemControl';
+import { SeasonalHolidayBanner } from './SeasonalHolidayBanner';
 
 interface PublicPlan {
   id: string;
@@ -417,6 +418,7 @@ export const PublicWifiPortal: React.FC<PublicWifiPortalProps> = ({ onBackHome }
 
       <main className="flex-1 px-4 py-6 sm:py-8">
         <div className="max-w-3xl mx-auto space-y-5">
+          <SeasonalHolidayBanner compact />
           {/* Customer Mode Switcher */}
           <div className="grid grid-cols-2 gap-2 bg-white p-1.5 rounded-2xl border border-slate-200 shadow-xs">
             <button
