@@ -1,17 +1,14 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BellRing, RefreshCw, X } from 'lucide-react';
 import { lazyWithRetry, preloadComponent } from './utils/lazyWithRetry';
-import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
+import type { User as FirebaseUser } from 'firebase/auth';
 import { AppShell } from './components/AppShell';
 import { GpsLocationPromptBar } from './components/GpsLocationPromptBar';
 import { playNewOrderChime, useDevicePresence } from './hooks/useDevicePresence';
 import { usePublicLiveSocket } from './hooks/usePublicLiveSocket';
-import { auth, signInWithGoogle, signOutFirebase } from './firebase';
-import {
-  loadCloudVaultFromFirestore,
-  syncCloudVaultToFirestore,
-  type CloudVaultExportPayload,
-  type RemoteWorkspaceIndex,
+import type {
+  CloudVaultExportPayload,
+  RemoteWorkspaceIndex,
 } from './services/cloudVault';
 import { PWAOfflineBanner } from './components/PWAControls';
 import type { SmsImageScanResponse } from './components/TransactionFormView';
@@ -628,26 +625,36 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, [handleGoBack, navHistory.length]);
 
-  // Proactively prefetch core business and POS modules in the background so mobile navigation is instantaneous
+  // Proactively prefetch core business views in the background only for business-enabled users when not on Save-Data
   useEffect(() => {
-    if (!user) return;
+    if (!user || isOffline) return;
+    const navConn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    if (navConn?.saveData) return;
+    const canBiz =
+      user.moduleAccess === 'BOTH' ||
+      user.moduleAccess === 'BUSINESS' ||
+      user.role === 'OWNER' ||
+      user.role === 'BUSINESS_MANAGER';
+    if (!canBiz) return;
     const idleTimer = window.setTimeout(() => {
       prefetchProductsCatalog();
       prefetchPosTerminal();
       prefetchBusinessDashboard();
-      prefetchCustomerOrders();
-      prefetchInventory();
-    }, 600);
+    }, 1400);
     return () => window.clearTimeout(idleTimer);
-  }, [user]);
+  }, [user, isOffline]);
 
-  // If currently in Business Management module, prefetch Products and POS immediately
+  // If actively navigating Business Management, ensure Products & POS are warm
   useEffect(() => {
-    if (activeModule === 'BUSINESS_MANAGEMENT') {
+    if (activeModule === 'BUSINESS_MANAGEMENT' && !isOffline) {
       prefetchProductsCatalog();
       prefetchPosTerminal();
+    } else if (activeModule === 'CUSTOMER_ORDERS' && !isOffline) {
+      prefetchCustomerOrders();
+    } else if (activeBizRoute === 'INVENTORY' && !isOffline) {
+      prefetchInventory();
     }
-  }, [activeModule]);
+  }, [activeModule, activeBizRoute, isOffline]);
 
   // Persist offline queues safely on device
   useEffect(() => {
@@ -762,29 +769,46 @@ export default function App() {
     setNavHistory([]);
   }, []);
 
-  // Track Firebase Auth readiness & status for permanent Cloud Vault sync
+  // Lazily track Firebase Auth readiness & status for permanent Cloud Vault sync (Owner only, after idle)
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (fbUser) => {
-      setFirebaseUser(fbUser);
-      setFirebaseAuthReady(true);
-      remoteCloudIndexRef.current = null;
-      if (!fbUser) {
-        setCloudSyncStatus({
-          status: 'DISCONNECTED',
-          email: null,
-          lastSyncedAt: null,
+    if (!user || user.role !== 'OWNER' || isOffline) return;
+    let disposed = false;
+    let unsub: (() => void) | null = null;
+    const idleTimer = window.setTimeout(() => {
+      void import('./firebase')
+        .then(({ watchFirebaseAuthState }) => {
+          if (disposed) return;
+          unsub = watchFirebaseAuthState((fbUser) => {
+            if (disposed) return;
+            setFirebaseUser(fbUser);
+            setFirebaseAuthReady(true);
+            remoteCloudIndexRef.current = null;
+            if (!fbUser) {
+              setCloudSyncStatus({
+                status: 'DISCONNECTED',
+                email: null,
+                lastSyncedAt: null,
+              });
+            } else {
+              setCloudSyncStatus((prev) => ({
+                ...prev,
+                status: prev.status === 'DISCONNECTED' ? 'SYNCED' : prev.status,
+                email: fbUser.email || prev.email,
+                error: undefined,
+              }));
+            }
+          });
+        })
+        .catch(() => {
+          // Ignore optional Firebase preload failure
         });
-      } else {
-        setCloudSyncStatus((prev) => ({
-          ...prev,
-          status: prev.status === 'DISCONNECTED' ? 'SYNCED' : prev.status,
-          email: fbUser.email || prev.email,
-          error: undefined,
-        }));
-      }
-    });
-    return () => unsub();
-  }, []);
+    }, 1500);
+    return () => {
+      disposed = true;
+      window.clearTimeout(idleTimer);
+      unsub?.();
+    };
+  }, [user, isOffline]);
 
   const syncToCloudVault = useCallback(
     async (fbOverride?: FirebaseUser): Promise<{ ok: boolean; error?: string }> => {
@@ -803,7 +827,11 @@ export default function App() {
         error: undefined,
       }));
       try {
-        const exportRes = await authFetch('/api/admin/cloud-vault/export');
+        const [exportRes, { loadCloudVaultFromFirestore, syncCloudVaultToFirestore }] =
+          await Promise.all([
+            authFetch('/api/admin/cloud-vault/export'),
+            import('./services/cloudVault'),
+          ]);
         if (!exportRes.ok) {
           throw new Error('Imeshindikana kupata nakala ya data kutoka server.');
         }
@@ -848,8 +876,10 @@ export default function App() {
     error?: string;
   }> => {
     try {
+      const { signInWithGoogle } = await import('./firebase');
       const fbUser = await signInWithGoogle();
       setFirebaseUser(fbUser);
+      setFirebaseAuthReady(true);
       remoteCloudIndexRef.current = null;
       return await syncToCloudVault(fbUser);
     } catch (err) {
@@ -859,6 +889,7 @@ export default function App() {
   }, [syncToCloudVault]);
 
   const handleDisconnectGoogleCloud = useCallback(async () => {
+    const { signOutFirebase } = await import('./firebase');
     await signOutFirebase();
     remoteCloudIndexRef.current = null;
     setFirebaseUser(null);
@@ -1479,56 +1510,57 @@ export default function App() {
     };
   }, [applyAuthenticatedUser, clearSessionState]);
 
-  // Persist non-secret offline continuity snapshot so installed PWA works when opened completely offline
+  // Debounced offline continuity snapshot & recovery pack so heavy JSON serialization never blocks touch UI
   useEffect(() => {
     if (!user || isHydratingAuth) return;
-    const existing = loadOfflineSnapshot();
-    const sameUserExisting = existing && existing.user.id === user.id ? existing : null;
-    saveOfflineSnapshot({
-      user,
-      demoModeAllowed,
-      serverState:
-        hasMoneyAccess && moneyStateReadyRef.current
-          ? serverState
-          : sameUserExisting?.serverState,
-      businessState:
-        hasBizAccess && bizStateReadyRef.current
-          ? businessState
-          : sameUserExisting?.businessState,
-      savedAt: new Date().toISOString(),
-    });
-
-    // Auto-save disaster recovery pack for the Owner so that if Render free tier spins down
-    // or database resets, the Owner can 1-click restore all branches, true floats, and staff.
-    if (user.role === 'OWNER') {
-      const realBranches = (serverState?.branches || []).filter(
-        (b) =>
-          !b.id.startsWith('br-kariakoo') &&
-          !b.id.startsWith('br-arusha') &&
-          !b.id.startsWith('br-mwanza') &&
-          !b.id.startsWith('br-dodoma')
-      );
-      const branchesToSave = demoModeAllowed
-        ? serverState?.branches || []
-        : realBranches;
-      const customStaff = (staffAccounts || []).filter(
-        (s) =>
-          s.id !== 'usr-owner-01' &&
-          !s.id.startsWith('usr-mngr-') &&
-          !s.id.startsWith('usr-auditor') &&
-          !s.id.startsWith('usr-teller-')
-      );
-      const staffToSave = demoModeAllowed ? staffAccounts || [] : customStaff;
-
-      saveCompanyRecoveryPack({
-        owner: user,
-        staffAccounts: staffToSave,
-        branches: branchesToSave,
-        businesses: businessState?.businesses || [],
-        products: businessState?.products || [],
+    const timer = window.setTimeout(() => {
+      const existing = loadOfflineSnapshot();
+      const sameUserExisting = existing && existing.user.id === user.id ? existing : null;
+      saveOfflineSnapshot({
+        user,
+        demoModeAllowed,
+        serverState:
+          hasMoneyAccess && moneyStateReadyRef.current
+            ? serverState
+            : sameUserExisting?.serverState,
+        businessState:
+          hasBizAccess && bizStateReadyRef.current
+            ? businessState
+            : sameUserExisting?.businessState,
         savedAt: new Date().toISOString(),
       });
-    }
+
+      if (user.role === 'OWNER') {
+        const realBranches = (serverState?.branches || []).filter(
+          (b) =>
+            !b.id.startsWith('br-kariakoo') &&
+            !b.id.startsWith('br-arusha') &&
+            !b.id.startsWith('br-mwanza') &&
+            !b.id.startsWith('br-dodoma')
+        );
+        const branchesToSave = demoModeAllowed
+          ? serverState?.branches || []
+          : realBranches;
+        const customStaff = (staffAccounts || []).filter(
+          (s) =>
+            s.id !== 'usr-owner-01' &&
+            !s.id.startsWith('usr-mngr-') &&
+            !s.id.startsWith('usr-auditor') &&
+            !s.id.startsWith('usr-teller-')
+        );
+        const staffToSave = demoModeAllowed ? staffAccounts || [] : customStaff;
+
+        saveCompanyRecoveryPack({
+          owner: user,
+          staffAccounts: staffToSave,
+          branches: branchesToSave,
+          businesses: businessState?.businesses || [],
+          products: businessState?.products || [],
+          savedAt: new Date().toISOString(),
+        });
+      }
+    }, 750);
+    return () => window.clearTimeout(timer);
   }, [
     user,
     isHydratingAuth,

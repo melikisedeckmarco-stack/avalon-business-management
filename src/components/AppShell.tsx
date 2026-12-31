@@ -1148,7 +1148,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         }`}
       >
         {/* Clean Two-Row Sticky Top Bar: Pinned Logout + Left/Right Scrollable Quick Bar */}
-        <header className="sticky top-0 z-20 pt-safe bg-white/95 backdrop-blur-md border-b border-amber-200/60 shadow-xs no-print">
+        <header className="sticky top-0 z-20 pt-safe bg-white border-b border-amber-200/60 shadow-xs no-print">
           {/* Row 1: Primary Bar — Menu, Back, Title + Search + Always-Visible Logout */}
           <div className="h-[52px] lg:h-14 px-2.5 sm:px-4 lg:px-6 flex items-center justify-between gap-2 min-w-0">
             <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden">
@@ -1485,7 +1485,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Fixed Mobile Bottom Tab Bar — Always present across ALL modules */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-gradient-to-t from-[#040e24] via-[#06183e] to-[#071942] backdrop-blur-md border-t border-amber-400/25 shadow-2xl pb-safe no-print"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-gradient-to-t from-[#040e24] via-[#06183e] to-[#071942] border-t border-amber-400/25 shadow-2xl pb-safe no-print"
       >
         <div
           className={`grid h-14 items-stretch ${

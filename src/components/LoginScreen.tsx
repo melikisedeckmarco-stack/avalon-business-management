@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
+import type { User as FirebaseUser } from 'firebase/auth';
 import {
   ArrowRight,
   Building2,
@@ -22,9 +22,7 @@ import {
 } from 'lucide-react';
 import { BUSINESS_DEMO_USERS } from '../data/businessDemoData.ts';
 import { DEMO_USERS } from '../data/demoData';
-import { auth, signInWithGoogle, signOutFirebase } from '../firebase';
 import { LanguageToggle, useLanguage } from '../i18n';
-import { loadCloudVaultFromFirestore } from '../services/cloudVault';
 import { signInWithFingerprintPasskey } from '../utils/webauthnClient';
 import type { UserAccount } from '../types';
 import { BrandMark } from './BrandMark';
@@ -163,10 +161,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
   useEffect(() => {
     if (isOffline) return;
-    const unsub = onAuthStateChanged(auth, (fbUser) => {
-      setFirebaseUser(fbUser);
-    });
-    return () => unsub();
+    let disposed = false;
+    let unsub: (() => void) | null = null;
+    const idleTimer = window.setTimeout(() => {
+      void import('../firebase')
+        .then(({ watchFirebaseAuthState }) => {
+          if (disposed) return;
+          unsub = watchFirebaseAuthState((fbUser) => {
+            if (!disposed) setFirebaseUser(fbUser);
+          });
+        })
+        .catch(() => {
+          // Ignore optional Firebase preload errors
+        });
+    }, 900);
+    return () => {
+      disposed = true;
+      window.clearTimeout(idleTimer);
+      unsub?.();
+    };
   }, [isOffline]);
 
   useEffect(() => {
@@ -228,6 +241,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     let active = true;
     const autoRestoreFromCloud = async () => {
       try {
+        const { loadCloudVaultFromFirestore } = await import('../services/cloudVault');
         const { snapshot } = await loadCloudVaultFromFirestore(firebaseUser);
         if (!active || !snapshot || snapshot.users.length === 0) return;
         const idToken = await firebaseUser.getIdToken();
@@ -579,6 +593,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setCloudNotice(null);
     setIsGoogleAuthBusy(true);
     try {
+      const { signInWithGoogle } = await import('../firebase');
       const fbUser = firebaseUser ?? (await signInWithGoogle());
       setFirebaseUser(fbUser);
       const idToken = await fbUser.getIdToken();
@@ -611,6 +626,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       });
 
       if (res.ok && data.needsSnapshot) {
+        const { loadCloudVaultFromFirestore } = await import('../services/cloudVault');
         const { snapshot } = await loadCloudVaultFromFirestore(fbUser).catch(() => ({
           snapshot: null,
         }));
@@ -1215,7 +1231,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            void signOutFirebase();
+                            void import('../firebase').then(({ signOutFirebase }) => signOutFirebase());
                             setFirebaseUser(null);
                             setCloudNotice(null);
                           }}

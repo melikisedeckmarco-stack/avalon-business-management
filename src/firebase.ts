@@ -2,6 +2,7 @@ import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  onAuthStateChanged,
   signInWithPopup,
   signOut,
   type User as FirebaseUser,
@@ -97,3 +98,10 @@ export async function signInWithGoogle(): Promise<FirebaseUser> {
 export async function signOutFirebase(): Promise<void> {
   await signOut(auth);
 }
+
+export function watchFirebaseAuthState(
+  callback: (user: FirebaseUser | null) => void
+): () => void {
+  return onAuthStateChanged(auth, callback);
+}
+
