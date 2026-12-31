@@ -101,6 +101,8 @@ interface CustomerWalletProfile {
   fullName: string;
   phone: string;
   nidaNumber: string;
+  passportPhotoUrl?: string;
+  nidaPhotoUrl?: string;
   balanceTzs: number;
   status: 'TRIAL' | 'ACTIVE' | 'FROZEN';
   createdAt: string;
@@ -134,6 +136,9 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [nidaNumber, setNidaNumber] = useState('');
+  const [signupPassportPhotoUrl, setSignupPassportPhotoUrl] = useState('');
+  const [signupNidaPhotoUrl, setSignupNidaPhotoUrl] = useState('');
+  const [uploadingSignupPhoto, setUploadingSignupPhoto] = useState<'PASSPORT' | 'NIDA' | null>(null);
   const [pin, setPin] = useState('');
   const [acceptedTrialTerms, setAcceptedTrialTerms] = useState(true);
   const [submittingAccount, setSubmittingAccount] = useState(false);
@@ -162,8 +167,11 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
   const [showBalance, setShowBalance] = useState(true);
   const [copiedField, setCopiedField] = useState<'acc' | 'phone' | null>(null);
 
-  // Profile NIDA editor
+  // Profile NIDA & KYC Photo editor
   const [nidaEditValue, setNidaEditValue] = useState('');
+  const [profilePassportPhotoUrl, setProfilePassportPhotoUrl] = useState('');
+  const [profileNidaPhotoUrl, setProfileNidaPhotoUrl] = useState('');
+  const [uploadingProfilePhoto, setUploadingProfilePhoto] = useState<'PASSPORT' | 'NIDA' | null>(null);
   const [savingNida, setSavingNida] = useState(false);
 
   // Change PIN form
@@ -284,6 +292,8 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
         if (data.account) {
           setWalletProfile(data.account);
           setNidaEditValue(data.account.nidaNumber || '');
+          setProfilePassportPhotoUrl(data.account.passportPhotoUrl || '');
+          setProfileNidaPhotoUrl(data.account.nidaPhotoUrl || '');
           void loadCustomerTxs(tokenToUse);
         }
       } catch {
@@ -370,6 +380,33 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
     }
   };
 
+  const handlePickSignupPhoto = async (
+    kind: 'PASSPORT' | 'NIDA',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setActionNotice(null);
+    setUploadingSignupPhoto(kind);
+    try {
+      const dataUrl = await compressAgentUpgradePhoto(
+        file,
+        kind === 'PASSPORT' ? 480 : 880,
+        kind === 'PASSPORT' ? 220_000 : 320_000
+      );
+      if (kind === 'PASSPORT') setSignupPassportPhotoUrl(dataUrl);
+      else setSignupNidaPhotoUrl(dataUrl);
+    } catch (err) {
+      setActionNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : t('Imeshindwa kupakia picha.', 'Upload failed.'),
+      });
+    } finally {
+      setUploadingSignupPhoto(null);
+    }
+  };
+
   const handleOpenAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     setActionNotice(null);
@@ -382,6 +419,8 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
           fullName: fullName.trim(),
           phone: phone.trim(),
           nidaNumber: nidaNumber.trim(),
+          passportPhotoUrl: signupPassportPhotoUrl,
+          nidaPhotoUrl: signupNidaPhotoUrl,
           pin: pin.trim(),
           acceptedTrialTerms,
         }),
@@ -411,6 +450,8 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
       setFullName('');
       setPhone('');
       setNidaNumber('');
+      setSignupPassportPhotoUrl('');
+      setSignupNidaPhotoUrl('');
       setPin('');
       setLiveStatus((prev) =>
         prev ? { ...prev, accountCount: prev.accountCount + 1 } : prev
@@ -453,6 +494,8 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
       persistCustomerToken(data.token);
       setWalletProfile(data.account);
       setNidaEditValue(data.account.nidaNumber || '');
+      setProfilePassportPhotoUrl(data.account.passportPhotoUrl || '');
+      setProfileNidaPhotoUrl(data.account.nidaPhotoUrl || '');
       setLoginPin('');
       setActionNotice({
         type: 'ok',
@@ -636,6 +679,33 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
     }
   };
 
+  const handlePickProfilePhoto = async (
+    kind: 'PASSPORT' | 'NIDA',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setActionNotice(null);
+    setUploadingProfilePhoto(kind);
+    try {
+      const dataUrl = await compressAgentUpgradePhoto(
+        file,
+        kind === 'PASSPORT' ? 480 : 880,
+        kind === 'PASSPORT' ? 220_000 : 320_000
+      );
+      if (kind === 'PASSPORT') setProfilePassportPhotoUrl(dataUrl);
+      else setProfileNidaPhotoUrl(dataUrl);
+    } catch (err) {
+      setActionNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : t('Imeshindwa kupakia picha.', 'Upload failed.'),
+      });
+    } finally {
+      setUploadingProfilePhoto(null);
+    }
+  };
+
   const handleSaveNida = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!customerToken) return;
@@ -648,7 +718,11 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
           'Content-Type': 'application/json',
           Authorization: `Bearer ${customerToken}`,
         },
-        body: JSON.stringify({ nidaNumber: nidaEditValue.trim() }),
+        body: JSON.stringify({
+          nidaNumber: nidaEditValue.trim(),
+          passportPhotoUrl: profilePassportPhotoUrl,
+          nidaPhotoUrl: profileNidaPhotoUrl,
+        }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         account?: CustomerWalletProfile;
@@ -657,14 +731,16 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
       if (!res.ok || !data.account) {
         setActionNotice({
           type: 'err',
-          text: data.error || t('Imeshindwa kuhifadhi NIDA.', 'Failed to update NIDA.'),
+          text: data.error || t('Imeshindwa kuhifadhi taarifa za NIDA.', 'Failed to update KYC.'),
         });
         return;
       }
       setWalletProfile(data.account);
+      setProfilePassportPhotoUrl(data.account.passportPhotoUrl || '');
+      setProfileNidaPhotoUrl(data.account.nidaPhotoUrl || '');
       setActionNotice({
         type: 'ok',
-        text: t('Namba ya NIDA imesasishwa kikamilifu.', 'NIDA number saved.'),
+        text: t('Taarifa za NIDA na picha zimehifadhiwa kikamilifu.', 'NIDA & KYC photos saved.'),
       });
     } catch {
       setActionNotice({ type: 'err', text: t('Hitilafu ya mtandao.', 'Network error.') });
@@ -905,19 +981,28 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
                   {/* Digital Wallet Card */}
                   <div className="rounded-2xl bg-gradient-to-br from-[#071942] via-[#0d2b6b] to-[#051330] text-white p-5 border border-amber-400/40 shadow-lg space-y-4">
                     <div className="flex items-start justify-between gap-3">
-                      <div className="space-y-0.5 min-w-0">
-                        <div className="font-mono text-[10px] tracking-widest text-amber-300 uppercase">
-                          {t('Kadi ya Akaunti · Avalon Pay', 'Avalon Pay Wallet Card')}
-                        </div>
-                        <div className="font-display font-bold text-base truncate">
-                          {walletProfile.fullName}
-                        </div>
-                        <div className="text-[11px] text-blue-100/85">
-                          {walletProfile.status === 'ACTIVE'
-                            ? t('Hali: Hai (ACTIVE)', 'Status: ACTIVE')
-                            : walletProfile.status === 'FROZEN'
-                              ? t('Hali: Imefungwa (FROZEN)', 'Status: FROZEN')
-                              : t('Hali: Majaribio (TRIAL)', 'Status: TRIAL')}
+                      <div className="flex items-center gap-3 min-w-0">
+                        {walletProfile.passportPhotoUrl ? (
+                          <img
+                            src={walletProfile.passportPhotoUrl}
+                            alt={walletProfile.fullName}
+                            className="w-12 h-12 rounded-xl object-cover border-2 border-amber-300/70 shrink-0 bg-white/10"
+                          />
+                        ) : null}
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="font-mono text-[10px] tracking-widest text-amber-300 uppercase">
+                            {t('Kadi ya Akaunti · Avalon Pay', 'Avalon Pay Wallet Card')}
+                          </div>
+                          <div className="font-display font-bold text-base truncate">
+                            {walletProfile.fullName}
+                          </div>
+                          <div className="text-[11px] text-blue-100/85">
+                            {walletProfile.status === 'ACTIVE'
+                              ? t('Hali: Hai (ACTIVE)', 'Status: ACTIVE')
+                              : walletProfile.status === 'FROZEN'
+                                ? t('Hali: Imefungwa (FROZEN)', 'Status: FROZEN')
+                                : t('Hali: Majaribio (TRIAL)', 'Status: TRIAL')}
+                          </div>
                         </div>
                       </div>
                       <button
@@ -1027,6 +1112,8 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
                           setUpgradeOwnerName(walletProfile.fullName);
                           setUpgradeBusinessName('');
                           setUpgradeNida(walletProfile.nidaNumber || '');
+                          setUpgradePhotoUrl((prev) => prev || walletProfile.passportPhotoUrl || '');
+                          setUpgradeIdPhotoUrl((prev) => prev || walletProfile.nidaPhotoUrl || '');
                           setShowUpgradeModal((v) => !v);
                         }}
                         className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold shadow-md cursor-pointer shrink-0 inline-flex items-center gap-1.5"
@@ -1674,13 +1761,16 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
                     </button>
                   </div>
 
-                  {/* Profile NIDA Update */}
+                  {/* Profile NIDA & KYC Photo Update */}
                   <form
                     onSubmit={handleSaveNida}
-                    className="bg-white rounded-xl border border-slate-200 p-4 space-y-2.5"
+                    className="bg-white rounded-xl border border-slate-200 p-4 space-y-3"
                   >
                     <div className="font-bold text-[#071942]">
-                      {t('Taarifa za Utambulisho (NIDA)', 'Identity Details (NIDA)')}
+                      {t(
+                        'Taarifa za Utambulisho (NIDA & Picha za KYC)',
+                        'Identity & KYC Photos (NIDA + Passport Size)'
+                      )}
                     </div>
                     <div className="flex flex-col sm:flex-row gap-2">
                       <input
@@ -1691,13 +1781,101 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
                       />
                       <button
                         type="submit"
-                        disabled={savingNida}
+                        disabled={savingNida || uploadingProfilePhoto !== null}
                         className="px-4 py-2 rounded-lg bg-[#071942] hover:bg-[#0d2763] text-amber-300 font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
                       >
                         {savingNida
                           ? t('Inahifadhi...', 'Saving...')
-                          : t('Hifadhi NIDA', 'Save NIDA')}
+                          : t('Hifadhi Taarifa & Picha', 'Save NIDA & Photos')}
                       </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-3 flex items-center justify-between gap-2.5">
+                        <label className="flex items-center gap-2.5 cursor-pointer min-w-0 flex-1">
+                          {profilePassportPhotoUrl ? (
+                            <img
+                              src={profilePassportPhotoUrl}
+                              alt="Passport Size"
+                              className="w-11 h-11 rounded-lg object-cover border border-slate-300 shrink-0 bg-white"
+                            />
+                          ) : (
+                            <div className="w-11 h-11 rounded-lg bg-white border border-slate-200 flex items-center justify-center shrink-0">
+                              <Camera className="w-4 h-4 text-[#071942]" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-bold text-slate-800 truncate">
+                              {t('Picha ya Passport Size', 'Passport Size Photo')}
+                            </div>
+                            <div className="text-[10px] text-slate-500 truncate">
+                              {uploadingProfilePhoto === 'PASSPORT'
+                                ? t('Inapakia...', 'Uploading...')
+                                : profilePassportPhotoUrl
+                                  ? t('Imepakiwa · Bofya kubadili', 'Uploaded · Click to replace')
+                                  : t('Bofya kupakia picha ya uso', 'Click to upload face photo')}
+                            </div>
+                          </div>
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp"
+                            onChange={(e) => void handlePickProfilePhoto('PASSPORT', e)}
+                            className="hidden"
+                          />
+                        </label>
+                        {profilePassportPhotoUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setProfilePassportPhotoUrl('')}
+                            aria-label={t('Ondoa picha ya Passport', 'Remove passport photo')}
+                            className="p-1.5 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-3 flex items-center justify-between gap-2.5">
+                        <label className="flex items-center gap-2.5 cursor-pointer min-w-0 flex-1">
+                          {profileNidaPhotoUrl ? (
+                            <img
+                              src={profileNidaPhotoUrl}
+                              alt="Kitambulisho cha NIDA"
+                              className="w-14 h-11 rounded-lg object-cover border border-slate-300 shrink-0 bg-white"
+                            />
+                          ) : (
+                            <div className="w-14 h-11 rounded-lg bg-white border border-slate-200 flex items-center justify-center shrink-0">
+                              <FileBadge2 className="w-4 h-4 text-amber-600" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-bold text-slate-800 truncate">
+                              {t('Picha ya Kitambulisho cha NIDA', 'NIDA ID Card Photo')}
+                            </div>
+                            <div className="text-[10px] text-slate-500 truncate">
+                              {uploadingProfilePhoto === 'NIDA'
+                                ? t('Inapakia...', 'Uploading...')
+                                : profileNidaPhotoUrl
+                                  ? t('Imepakiwa · Bofya kubadili', 'Uploaded · Click to replace')
+                                  : t('Bofya kupakia picha ya NIDA', 'Click to upload NIDA ID')}
+                            </div>
+                          </div>
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp"
+                            onChange={(e) => void handlePickProfilePhoto('NIDA', e)}
+                            className="hidden"
+                          />
+                        </label>
+                        {profileNidaPhotoUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setProfileNidaPhotoUrl('')}
+                            aria-label={t('Ondoa picha ya NIDA', 'Remove NIDA photo')}
+                            className="p-1.5 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </form>
 
@@ -1966,6 +2144,103 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900"
                       />
                     </div>
+                    <div className="sm:col-span-2 space-y-1.5">
+                      <div className="text-[11px] font-semibold text-slate-700">
+                        {t(
+                          'Picha ya Passport Size & Kitambulisho cha NIDA (Hiari / KYC)',
+                          'Passport Size Photo & NIDA ID Card Photo (Optional / KYC)'
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-2.5 flex items-center justify-between gap-2 hover:border-[#071942] transition-colors">
+                          <label className="flex items-center gap-2.5 cursor-pointer min-w-0 flex-1">
+                            {signupPassportPhotoUrl ? (
+                              <img
+                                src={signupPassportPhotoUrl}
+                                alt="Passport Size"
+                                className="w-11 h-11 rounded-lg object-cover border border-slate-300 shrink-0 bg-white"
+                              />
+                            ) : (
+                              <div className="w-11 h-11 rounded-lg bg-white border border-slate-200 flex items-center justify-center shrink-0">
+                                <Camera className="w-4 h-4 text-[#071942]" />
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-bold text-slate-800 truncate">
+                                {t('Picha ya Passport Size', 'Passport Size Photo')}
+                              </div>
+                              <div className="text-[10px] text-slate-500 truncate">
+                                {uploadingSignupPhoto === 'PASSPORT'
+                                  ? t('Inapakia picha...', 'Uploading photo...')
+                                  : signupPassportPhotoUrl
+                                    ? t('Imepakiwa (Tayari)', 'Uploaded (Ready)')
+                                    : t('Pakia picha yako ya uso', 'Upload your face photo')}
+                              </div>
+                            </div>
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              onChange={(e) => void handlePickSignupPhoto('PASSPORT', e)}
+                              className="hidden"
+                            />
+                          </label>
+                          {signupPassportPhotoUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setSignupPassportPhotoUrl('')}
+                              aria-label={t('Ondoa picha', 'Remove photo')}
+                              className="p-1 rounded-md hover:bg-rose-50 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-2.5 flex items-center justify-between gap-2 hover:border-[#071942] transition-colors">
+                          <label className="flex items-center gap-2.5 cursor-pointer min-w-0 flex-1">
+                            {signupNidaPhotoUrl ? (
+                              <img
+                                src={signupNidaPhotoUrl}
+                                alt="Kitambulisho cha NIDA"
+                                className="w-14 h-11 rounded-lg object-cover border border-slate-300 shrink-0 bg-white"
+                              />
+                            ) : (
+                              <div className="w-14 h-11 rounded-lg bg-white border border-slate-200 flex items-center justify-center shrink-0">
+                                <FileBadge2 className="w-4 h-4 text-amber-600" />
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-bold text-slate-800 truncate">
+                                {t('Picha ya Kitambulisho cha NIDA', 'NIDA ID Card Photo')}
+                              </div>
+                              <div className="text-[10px] text-slate-500 truncate">
+                                {uploadingSignupPhoto === 'NIDA'
+                                  ? t('Inapakia picha...', 'Uploading photo...')
+                                  : signupNidaPhotoUrl
+                                    ? t('Imepakiwa (Tayari)', 'Uploaded (Ready)')
+                                    : t('Pakia picha ya NIDA yako', 'Upload your NIDA ID photo')}
+                              </div>
+                            </div>
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              onChange={(e) => void handlePickSignupPhoto('NIDA', e)}
+                              className="hidden"
+                            />
+                          </label>
+                          {signupNidaPhotoUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setSignupNidaPhotoUrl('')}
+                              aria-label={t('Ondoa picha', 'Remove photo')}
+                              className="p-1 rounded-md hover:bg-rose-50 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
                     <div className="sm:col-span-2">
                       <label className="text-[11px] font-semibold text-slate-700 block mb-1">
                         {t('PIN ya Siri (Tarakimu 4–6) *', 'Secret PIN (4–6 digits) *')}
@@ -2005,7 +2280,7 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
                   </label>
                   <button
                     type="submit"
-                    disabled={submittingAccount}
+                    disabled={submittingAccount || uploadingSignupPhoto !== null}
                     className="w-full py-3 rounded-xl bg-[#071942] hover:bg-[#0d2763] disabled:opacity-60 text-amber-300 font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
                     {submittingAccount ? (

@@ -214,6 +214,16 @@ export function registerAvalonPayRoutes(
     const pin = String(body.pin || '').trim();
     const acceptedTrialTerms = Boolean(body.acceptedTrialTerms);
 
+    let passportPhotoUrl = '';
+    let nidaPhotoUrl = '';
+    try {
+      passportPhotoUrl = sanitizeOptionalAgentPhoto(body.passportPhotoUrl, 'picha ya Passport Size');
+      nidaPhotoUrl = sanitizeOptionalAgentPhoto(body.nidaPhotoUrl, 'picha ya Kitambulisho cha NIDA');
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Picha hazikukubalika.' });
+      return;
+    }
+
     if (fullName.length < 3) {
       res.status(400).json({ error: 'Tafadhali jaza jina lako kamili (angalau herufi 3).' });
       return;
@@ -247,6 +257,8 @@ export function registerAvalonPayRoutes(
       fullName,
       phone,
       nidaNumber,
+      passportPhotoUrl,
+      nidaPhotoUrl,
       pin,
       status: settings.isRegistered ? 'ACTIVE' : 'TRIAL',
     });
@@ -255,7 +267,12 @@ export function registerAvalonPayRoutes(
       actor: 'PUBLIC_SELF_SIGNUP',
       action: 'ACCOUNT_CREATED',
       summary: `Akaunti ${account.accountNo} (${account.status}) imefunguliwa na ${account.fullName}`,
-      details: { accountNo: account.accountNo, status: account.status },
+      details: {
+        accountNo: account.accountNo,
+        status: account.status,
+        hasPassportPhoto: Boolean(passportPhotoUrl),
+        hasNidaPhoto: Boolean(nidaPhotoUrl),
+      },
     });
 
     res.status(201).json({
@@ -265,6 +282,8 @@ export function registerAvalonPayRoutes(
         accountNo: account.accountNo,
         fullName: account.fullName,
         status: account.status,
+        hasPassportPhoto: Boolean(account.passportPhotoUrl),
+        hasNidaPhoto: Boolean(account.nidaPhotoUrl),
         createdAt: account.createdAt,
       },
       message: settings.isRegistered
@@ -328,6 +347,8 @@ export function registerAvalonPayRoutes(
         fullName: result.account.fullName,
         phone: result.account.phone,
         nidaNumber: result.account.nidaNumber,
+        passportPhotoUrl: result.account.passportPhotoUrl,
+        nidaPhotoUrl: result.account.nidaPhotoUrl,
         balanceTzs: result.account.balanceTzs,
         status: result.account.status,
         createdAt: result.account.createdAt,
@@ -367,6 +388,8 @@ export function registerAvalonPayRoutes(
         fullName: session.account.fullName,
         phone: session.account.phone,
         nidaNumber: session.account.nidaNumber,
+        passportPhotoUrl: session.account.passportPhotoUrl,
+        nidaPhotoUrl: session.account.nidaPhotoUrl,
         balanceTzs: session.account.balanceTzs,
         status: session.account.status,
         createdAt: session.account.createdAt,
@@ -381,7 +404,7 @@ export function registerAvalonPayRoutes(
     });
   });
 
-  // 2d. Customer Update NIDA Profile (Phone, Account No, Balance, Status remain read-only)
+  // 2d. Customer Update NIDA & KYC Photos Profile (Phone, Account No, Balance, Status remain read-only)
   app.patch('/api/public/avalon-pay/me', (req, res) => {
     const token = readCustomerToken(req);
     const session = getAvalonPaySessionAccount(token);
@@ -394,12 +417,34 @@ export function registerAvalonPayRoutes(
       return;
     }
     const body = (req.body || {}) as Record<string, unknown>;
-    const nidaNumber = String(body.nidaNumber || '').trim().slice(0, 40);
+    const nidaNumber = String(
+      body.nidaNumber !== undefined ? body.nidaNumber : session.account.nidaNumber
+    )
+      .trim()
+      .slice(0, 40);
     if (!/^[0-9A-Za-z-]{0,40}$/.test(nidaNumber)) {
       res.status(400).json({ error: 'Namba ya NIDA ina herufi zisizoruhusiwa.' });
       return;
     }
-    const updated = updateAvalonPayAccountNida(session.account.id, nidaNumber);
+
+    let passportPhotoUrl: string | undefined;
+    let nidaPhotoUrl: string | undefined;
+    try {
+      if (body.passportPhotoUrl !== undefined) {
+        passportPhotoUrl = sanitizeOptionalAgentPhoto(body.passportPhotoUrl, 'picha ya Passport Size');
+      }
+      if (body.nidaPhotoUrl !== undefined) {
+        nidaPhotoUrl = sanitizeOptionalAgentPhoto(body.nidaPhotoUrl, 'picha ya Kitambulisho cha NIDA');
+      }
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Picha hazikukubalika.' });
+      return;
+    }
+
+    const updated = updateAvalonPayAccountNida(session.account.id, nidaNumber, {
+      passportPhotoUrl,
+      nidaPhotoUrl,
+    });
     if (!updated) {
       res.status(404).json({ error: 'Akaunti haijapatikana.' });
       return;
@@ -407,8 +452,12 @@ export function registerAvalonPayRoutes(
     appendAvalonPayAudit({
       actor: updated.accountNo,
       action: 'CUSTOMER_NIDA_UPDATED',
-      summary: `Mteja ${updated.accountNo} amesasisha namba ya NIDA`,
-      details: { accountNo: updated.accountNo },
+      summary: `Mteja ${updated.accountNo} amesasisha taarifa za NIDA / KYC`,
+      details: {
+        accountNo: updated.accountNo,
+        hasPassportPhoto: Boolean(updated.passportPhotoUrl),
+        hasNidaPhoto: Boolean(updated.nidaPhotoUrl),
+      },
     });
     res.json({
       ok: true,
@@ -417,6 +466,8 @@ export function registerAvalonPayRoutes(
         fullName: updated.fullName,
         phone: updated.phone,
         nidaNumber: updated.nidaNumber,
+        passportPhotoUrl: updated.passportPhotoUrl,
+        nidaPhotoUrl: updated.nidaPhotoUrl,
         balanceTzs: updated.balanceTzs,
         status: updated.status,
         createdAt: updated.createdAt,

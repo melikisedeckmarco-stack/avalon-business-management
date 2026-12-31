@@ -21,6 +21,7 @@ import {
   UserPlus,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import { useLanguage } from '../i18n.tsx';
 import { formatTzs } from '../utils/formatters.ts';
@@ -351,6 +352,8 @@ interface OwnerAvalonPayAccount {
   fullName: string;
   phone: string;
   nidaNumber: string;
+  passportPhotoUrl?: string;
+  nidaPhotoUrl?: string;
   balanceTzs: number;
   status: 'TRIAL' | 'ACTIVE' | 'FROZEN';
   createdAt: string;
@@ -399,6 +402,7 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
   const [trustAccInput, setTrustAccInput] = useState('');
   const [confirmLegalInput, setConfirmLegalInput] = useState(false);
   const [activationBusy, setActivationBusy] = useState(false);
+  const [previewKycAccount, setPreviewKycAccount] = useState<OwnerAvalonPayAccount | null>(null);
 
   const loadOwnerRegistry = useCallback(async () => {
     if (!authFetch) return;
@@ -1864,7 +1868,30 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
                             <div className="font-mono text-[11px] text-slate-500">{acc.phone}</div>
                           </td>
                           <td className="py-3 px-4 font-mono text-[11px] text-slate-600">
-                            {acc.nidaNumber || '-'}
+                            <div>{acc.nidaNumber || '-'}</div>
+                            {(acc.passportPhotoUrl || acc.nidaPhotoUrl) && (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewKycAccount(acc)}
+                                className="mt-1 inline-flex items-center gap-1.5 text-[10px] font-sans font-semibold text-[#071942] bg-slate-100 hover:bg-amber-50 border border-slate-200 hover:border-amber-300 rounded-md px-1.5 py-0.5 cursor-pointer"
+                              >
+                                {acc.passportPhotoUrl && (
+                                  <img
+                                    src={acc.passportPhotoUrl}
+                                    alt="Passport"
+                                    className="w-4 h-4 rounded object-cover"
+                                  />
+                                )}
+                                {acc.nidaPhotoUrl && (
+                                  <img
+                                    src={acc.nidaPhotoUrl}
+                                    alt="NIDA"
+                                    className="w-5 h-4 rounded object-cover"
+                                  />
+                                )}
+                                <span>{t('Angalia Picha', 'View KYC')}</span>
+                              </button>
+                            )}
                           </td>
                           <td className="py-3 px-4 font-semibold text-[11px]">
                             <span
@@ -3543,6 +3570,76 @@ export const AvalonPayBlueprintView: React.FC<AvalonPayBlueprintViewProps> = ({
                       'Append-only hash-chained ledger prevents tampering and atomic locks eliminate double payouts.'
                     )}
                   </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {previewKycAccount && (
+        <div
+          className="fixed inset-0 z-[140] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPreviewKycAccount(null)}
+        >
+          <div
+            className="w-full max-w-xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#071942] text-white px-5 py-3.5 flex items-center justify-between gap-3">
+              <div>
+                <div className="font-mono text-[10px] text-amber-300 uppercase tracking-wider">
+                  {previewKycAccount.accountNo} · KYC
+                </div>
+                <div className="font-display font-bold text-sm">
+                  {previewKycAccount.fullName} ({previewKycAccount.phone})
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewKycAccount(null)}
+                aria-label={t('Funga', 'Close')}
+                className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 bg-slate-50 text-xs">
+              <div className="font-mono text-slate-700 bg-white border border-slate-200 rounded-lg px-3 py-2">
+                NIDA: <span className="font-bold text-slate-900">{previewKycAccount.nidaNumber || '-'}</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-2">
+                  <div className="font-bold text-[#071942]">
+                    {t('Picha ya Passport Size', 'Passport Size Photo')}
+                  </div>
+                  {previewKycAccount.passportPhotoUrl ? (
+                    <img
+                      src={previewKycAccount.passportPhotoUrl}
+                      alt="Passport Size"
+                      className="w-full h-48 object-contain rounded-lg bg-slate-100 border border-slate-200"
+                    />
+                  ) : (
+                    <div className="h-48 rounded-lg bg-slate-100 border border-dashed border-slate-300 flex items-center justify-center text-slate-400">
+                      {t('Haijapakiwa', 'Not uploaded')}
+                    </div>
+                  )}
+                </div>
+                <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-2">
+                  <div className="font-bold text-[#071942]">
+                    {t('Picha ya Kitambulisho cha NIDA', 'NIDA ID Card Photo')}
+                  </div>
+                  {previewKycAccount.nidaPhotoUrl ? (
+                    <img
+                      src={previewKycAccount.nidaPhotoUrl}
+                      alt="Kitambulisho cha NIDA"
+                      className="w-full h-48 object-contain rounded-lg bg-slate-100 border border-slate-200"
+                    />
+                  ) : (
+                    <div className="h-48 rounded-lg bg-slate-100 border border-dashed border-slate-300 flex items-center justify-center text-slate-400">
+                      {t('Haijapakiwa', 'Not uploaded')}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

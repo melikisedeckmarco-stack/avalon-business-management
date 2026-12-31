@@ -3165,6 +3165,36 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied048 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('048_avalon_pay_account_kyc_photos');
+  if (!applied048) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      const accountCols = db
+        .prepare(`PRAGMA table_info(avalon_pay_accounts)`)
+        .all() as Array<{ name: string }>;
+      if (!accountCols.some((c) => c.name === 'passport_photo_url')) {
+        db.exec(
+          `ALTER TABLE avalon_pay_accounts ADD COLUMN passport_photo_url TEXT NOT NULL DEFAULT '';`
+        );
+      }
+      if (!accountCols.some((c) => c.name === 'nida_photo_url')) {
+        db.exec(
+          `ALTER TABLE avalon_pay_accounts ADD COLUMN nida_photo_url TEXT NOT NULL DEFAULT '';`
+        );
+      }
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('048_avalon_pay_account_kyc_photos', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -15883,6 +15913,8 @@ export interface AvalonPayPublicAccountRecord {
   fullName: string;
   phone: string;
   nidaNumber: string;
+  passportPhotoUrl: string;
+  nidaPhotoUrl: string;
   balanceTzs: number;
   status: 'TRIAL' | 'ACTIVE' | 'FROZEN';
   createdAt: string;
@@ -15980,22 +16012,11 @@ export function listAvalonPayAccounts(): AvalonPayPublicAccountRecord[] {
   const db = ensureDb();
   const rows = db
     .prepare(
-      `SELECT id, account_no, full_name, phone, nida_number, balance_tzs, status, created_at, updated_at
+      `SELECT id, account_no, full_name, phone, nida_number, passport_photo_url, nida_photo_url, balance_tzs, status, created_at, updated_at
        FROM avalon_pay_accounts ORDER BY created_at DESC LIMIT 200`
     )
     .all() as Array<Record<string, unknown>>;
-  return rows.map((r) => ({
-    id: String(r.id),
-    accountNo: String(r.account_no),
-    fullName: String(r.full_name),
-    phone: String(r.phone),
-    nidaNumber: String(r.nida_number || ''),
-    balanceTzs: Number(r.balance_tzs || 0),
-    status:
-      r.status === 'ACTIVE' || r.status === 'FROZEN' ? r.status : 'TRIAL',
-    createdAt: String(r.created_at),
-    updatedAt: String(r.updated_at),
-  }));
+  return rows.map((r) => mapAvalonPayPublicRow(r));
 }
 
 export function findAvalonPayAccountByPhone(
@@ -16004,29 +16025,20 @@ export function findAvalonPayAccountByPhone(
   const db = ensureDb();
   const r = db
     .prepare(
-      `SELECT id, account_no, full_name, phone, nida_number, balance_tzs, status, created_at, updated_at
+      `SELECT id, account_no, full_name, phone, nida_number, passport_photo_url, nida_photo_url, balance_tzs, status, created_at, updated_at
        FROM avalon_pay_accounts WHERE phone = ? LIMIT 1`
     )
     .get(normalizedPhone) as Record<string, unknown> | undefined;
   if (!r) return null;
-  return {
-    id: String(r.id),
-    accountNo: String(r.account_no),
-    fullName: String(r.full_name),
-    phone: String(r.phone),
-    nidaNumber: String(r.nida_number || ''),
-    balanceTzs: Number(r.balance_tzs || 0),
-    status:
-      r.status === 'ACTIVE' || r.status === 'FROZEN' ? r.status : 'TRIAL',
-    createdAt: String(r.created_at),
-    updatedAt: String(r.updated_at),
-  };
+  return mapAvalonPayPublicRow(r);
 }
 
 export function createAvalonPayAccount(input: {
   fullName: string;
   phone: string;
   nidaNumber: string;
+  passportPhotoUrl?: string;
+  nidaPhotoUrl?: string;
   pin: string;
   status?: 'TRIAL' | 'ACTIVE';
 }): AvalonPayPublicAccountRecord {
@@ -16039,16 +16051,20 @@ export function createAvalonPayAccount(input: {
   const pinSalt = crypto.randomBytes(16).toString('hex');
   const pinHash = crypto.scryptSync(input.pin, pinSalt, 32).toString('hex');
   const accountStatus = input.status || 'TRIAL';
+  const passportPhotoUrl = String(input.passportPhotoUrl || '').trim();
+  const nidaPhotoUrl = String(input.nidaPhotoUrl || '').trim();
   db.prepare(
     `INSERT INTO avalon_pay_accounts (
-       id, account_no, full_name, phone, nida_number, pin_salt, pin_hash, balance_tzs, status, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
+       id, account_no, full_name, phone, nida_number, passport_photo_url, nida_photo_url, pin_salt, pin_hash, balance_tzs, status, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
   ).run(
     id,
     accountNo,
     input.fullName,
     input.phone,
     input.nidaNumber,
+    passportPhotoUrl,
+    nidaPhotoUrl,
     pinSalt,
     pinHash,
     accountStatus,
@@ -16061,6 +16077,8 @@ export function createAvalonPayAccount(input: {
     fullName: input.fullName,
     phone: input.phone,
     nidaNumber: input.nidaNumber,
+    passportPhotoUrl,
+    nidaPhotoUrl,
     balanceTzs: 0,
     status: accountStatus,
     createdAt: nowIso,
@@ -16074,23 +16092,12 @@ export function findAvalonPayAccountById(
   const db = ensureDb();
   const r = db
     .prepare(
-      `SELECT id, account_no, full_name, phone, nida_number, balance_tzs, status, created_at, updated_at
+      `SELECT id, account_no, full_name, phone, nida_number, passport_photo_url, nida_photo_url, balance_tzs, status, created_at, updated_at
        FROM avalon_pay_accounts WHERE id = ? LIMIT 1`
     )
     .get(id) as Record<string, unknown> | undefined;
   if (!r) return null;
-  return {
-    id: String(r.id),
-    accountNo: String(r.account_no),
-    fullName: String(r.full_name),
-    phone: String(r.phone),
-    nidaNumber: String(r.nida_number || ''),
-    balanceTzs: Number(r.balance_tzs || 0),
-    status:
-      r.status === 'ACTIVE' || r.status === 'FROZEN' ? r.status : 'TRIAL',
-    createdAt: String(r.created_at),
-    updatedAt: String(r.updated_at),
-  };
+  return mapAvalonPayPublicRow(r);
 }
 
 export function updateAvalonPayAccountStatus(
@@ -16115,6 +16122,8 @@ function mapAvalonPayPublicRow(
     fullName: String(r.full_name),
     phone: String(r.phone),
     nidaNumber: String(r.nida_number || ''),
+    passportPhotoUrl: String(r.passport_photo_url || ''),
+    nidaPhotoUrl: String(r.nida_photo_url || ''),
     balanceTzs: Number(r.balance_tzs || 0),
     status:
       r.status === 'ACTIVE' || r.status === 'FROZEN' ? r.status : 'TRIAL',
@@ -16143,7 +16152,7 @@ function findAvalonPayAuthRowByIdentifier(
   if (trimmed.toUpperCase().startsWith('AV-W-')) {
     return db
       .prepare(
-        `SELECT id, account_no, full_name, phone, nida_number, pin_salt, pin_hash, balance_tzs, status, created_at, updated_at
+        `SELECT id, account_no, full_name, phone, nida_number, passport_photo_url, nida_photo_url, pin_salt, pin_hash, balance_tzs, status, created_at, updated_at
          FROM avalon_pay_accounts WHERE UPPER(account_no) = UPPER(?) LIMIT 1`
       )
       .get(trimmed) as Record<string, unknown> | undefined;
@@ -16151,7 +16160,7 @@ function findAvalonPayAuthRowByIdentifier(
   const normalizedPhone = trimmed.replace(/[^\d+]/g, '');
   const exact = db
     .prepare(
-      `SELECT id, account_no, full_name, phone, nida_number, pin_salt, pin_hash, balance_tzs, status, created_at, updated_at
+      `SELECT id, account_no, full_name, phone, nida_number, passport_photo_url, nida_photo_url, pin_salt, pin_hash, balance_tzs, status, created_at, updated_at
        FROM avalon_pay_accounts WHERE phone = ? LIMIT 1`
     )
     .get(normalizedPhone) as Record<string, unknown> | undefined;
@@ -16162,7 +16171,7 @@ function findAvalonPayAuthRowByIdentifier(
     const tail = digits.slice(-9);
     return db
       .prepare(
-        `SELECT id, account_no, full_name, phone, nida_number, pin_salt, pin_hash, balance_tzs, status, created_at, updated_at
+        `SELECT id, account_no, full_name, phone, nida_number, passport_photo_url, nida_photo_url, pin_salt, pin_hash, balance_tzs, status, created_at, updated_at
          FROM avalon_pay_accounts WHERE REPLACE(REPLACE(phone, '+', ''), ' ', '') LIKE ? LIMIT 1`
       )
       .get(`%${tail}`) as Record<string, unknown> | undefined;
@@ -16264,7 +16273,7 @@ export function getAvalonPaySessionAccount(rawToken: string): {
   const nowIso = new Date().toISOString();
   const row = db
     .prepare(
-      `SELECT a.id, a.account_no, a.full_name, a.phone, a.nida_number, a.balance_tzs, a.status,
+      `SELECT a.id, a.account_no, a.full_name, a.phone, a.nida_number, a.passport_photo_url, a.nida_photo_url, a.balance_tzs, a.status,
               a.created_at, a.updated_at, s.expires_at, g.last_login_at
        FROM avalon_pay_sessions s
        INNER JOIN avalon_pay_accounts a ON a.id = s.account_id
@@ -16305,15 +16314,28 @@ export function deleteAllAvalonPaySessionsForAccount(
 
 export function updateAvalonPayAccountNida(
   accountId: string,
-  nidaNumber: string
+  nidaNumber: string,
+  photos?: { passportPhotoUrl?: string; nidaPhotoUrl?: string }
 ): AvalonPayPublicAccountRecord | null {
   const db = ensureDb();
+  const existing = findAvalonPayAccountById(accountId);
+  if (!existing) return null;
   const nowIso = new Date().toISOString();
+  const nextPassportPhotoUrl =
+    photos?.passportPhotoUrl !== undefined
+      ? String(photos.passportPhotoUrl || '').trim()
+      : existing.passportPhotoUrl;
+  const nextNidaPhotoUrl =
+    photos?.nidaPhotoUrl !== undefined
+      ? String(photos.nidaPhotoUrl || '').trim()
+      : existing.nidaPhotoUrl;
   const res = db
     .prepare(
-      `UPDATE avalon_pay_accounts SET nida_number = ?, updated_at = ? WHERE id = ?`
+      `UPDATE avalon_pay_accounts
+       SET nida_number = ?, passport_photo_url = ?, nida_photo_url = ?, updated_at = ?
+       WHERE id = ?`
     )
-    .run(nidaNumber, nowIso, accountId);
+    .run(nidaNumber, nextPassportPhotoUrl, nextNidaPhotoUrl, nowIso, accountId);
   if (Number(res.changes || 0) === 0) return null;
   return findAvalonPayAccountById(accountId);
 }
@@ -18238,15 +18260,20 @@ export function upgradeCustomerToAvalonAgent(input: {
       return { ok: false, code: 'ALREADY_AGENT' };
     }
 
+    const resolvedPassportPhoto = (input.photoUrl || String(custRow.passport_photo_url || '')).trim();
+    const resolvedIdPhoto = (input.idPhotoUrl || String(custRow.nida_photo_url || '')).trim();
+
     // Update customer KYC metadata
     db.prepare(
       `UPDATE avalon_pay_accounts
-       SET id_type = ?, id_number = ?, nida_number = ?, address = ?, region = ?, dob = ?, updated_at = ?
+       SET id_type = ?, id_number = ?, nida_number = ?, passport_photo_url = ?, nida_photo_url = ?, address = ?, region = ?, dob = ?, updated_at = ?
        WHERE id = ?`
     ).run(
       idTypeClean,
       idNumClean,
       nidaClean,
+      resolvedPassportPhoto,
+      resolvedIdPhoto,
       (input.address || String(custRow.address || '')).trim(),
       input.region.trim() || String(custRow.region || 'Dar es Salaam'),
       (input.dob || String(custRow.dob || '')).trim(),
@@ -18286,8 +18313,8 @@ export function upgradeCustomerToAvalonAgent(input: {
       input.districtArea.trim(),
       input.guarantorName.trim(),
       input.guarantorPhone.trim(),
-      input.photoUrl || '',
-      input.idPhotoUrl || '',
+      resolvedPassportPhoto,
+      resolvedIdPhoto,
       pinSalt,
       pinHash,
       initialFloat,
