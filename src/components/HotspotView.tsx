@@ -4,6 +4,7 @@ import {
   Check,
   Clock,
   Copy,
+  FileDown,
   KeyRound,
   Lock,
   Pencil,
@@ -37,6 +38,11 @@ import type {
 } from '../hotspotAndMessagingTypes.ts';
 import type { Branch, UserAccount } from '../types.ts';
 import { formatDateTime, formatTzs } from '../utils/formatters.ts';
+import {
+  HOTSPOT_BUDGET_SCENARIOS,
+  HOTSPOT_SITE_KIT_ITEMS,
+  downloadHotspotSiteKitPdf,
+} from '../utils/hotspotSiteKitPdf.ts';
 import { sendDirectMessage } from '../utils/messagingClient.ts';
 import { generateHotspotVoucherReceiptMedia } from '../utils/receiptMedia.ts';
 import { loadUiSubState, saveUiSubState } from '../utils/storage.ts';
@@ -126,12 +132,14 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
   isOffline,
   onOutboxUpdated,
 }) => {
-  const { t } = useLanguage();
+  const { lang, t } = useLanguage();
   const hotspotUiKey = `hotspot_ui:${user.id}`;
   const [subTab, setSubTab] = useState<'SESSIONS' | 'APPLIED' | 'SETUP'>(() => {
     const saved = loadUiSubState<{ subTab?: string }>(hotspotUiKey, {});
     return saved.subTab === 'APPLIED' || saved.subTab === 'SETUP' ? saved.subTab : 'SESSIONS';
   });
+  const [kitSiteCount, setKitSiteCount] = useState<number>(1);
+  const [kitIncludeUps, setKitIncludeUps] = useState<boolean>(true);
   const [routers, setRouters] = useState<HotspotRouter[]>([]);
   const [plans, setPlans] = useState<HotspotPlan[]>([]);
   const [sessions, setSessions] = useState<HotspotSession[]>([]);
@@ -1046,6 +1054,21 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
           >
             {copiedKey === 'portal-url' ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5 text-amber-700" />}
             <span>{copiedKey === 'portal-url' ? t('Link Imenakiliwa!', 'Link Copied!') : t('Link ya Wateja (/wifi)', 'Customer Wi-Fi Link')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              downloadHotspotSiteKitPdf({
+                siteCount: kitSiteCount,
+                lang,
+                includeUps: kitIncludeUps,
+              })
+            }
+            className="min-h-[40px] px-3 rounded-xl border border-royal-300 bg-royal-50 hover:bg-royal-100 text-xs font-bold text-royal-950 inline-flex items-center gap-1.5 cursor-pointer"
+            title={t('Pakua PDF ya mahitaji ya vifaa & bajeti ya site', 'Download Site Kit & Budget PDF')}
+          >
+            <FileDown className="w-3.5 h-3.5 text-royal-800" />
+            <span>{t('Vifaa & Bajeti (PDF)', 'Site Kit PDF')}</span>
           </button>
           <button
             type="button"
@@ -2609,6 +2632,162 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
               </div>
             </section>
           )}
+
+          {/* Site Hardware Checklist & Cost Estimate PDF Section */}
+          <section className="lg:col-span-2 bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+              <div className="flex items-start gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-royal-900 text-amber-300 flex items-center justify-center shrink-0">
+                  <FileDown className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="font-bold text-royal-950 text-sm sm:text-base">
+                    {t(
+                      'Mahitaji ya Kufunga Site ya Wi-Fi & Makadirio ya Gharama (PDF)',
+                      'Wi-Fi Site Hardware Checklist & Cost Estimate (PDF)'
+                    )}
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    {t(
+                      'Orodha kamili ya vifaa vya kununua dukani kwa kila site pamoja na makadirio ya gharama na mpango wa laini ya 100k.',
+                      'Complete hardware shopping list per site with realistic TZS cost estimates and 100k SIM router setup.'
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
+                  <label className="text-[11px] font-bold text-slate-600">
+                    {t('Idadi ya Site:', 'Sites:')}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={kitSiteCount}
+                    onChange={(e) =>
+                      setKitSiteCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))
+                    }
+                    className="w-12 h-7 px-1.5 text-center rounded-lg border border-slate-300 text-xs font-mono font-bold text-royal-950 bg-white"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setKitIncludeUps((v) => !v)}
+                  className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold cursor-pointer ${
+                    kitIncludeUps
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                      : 'border-slate-200 bg-slate-50 text-slate-600'
+                  }`}
+                >
+                  {kitIncludeUps
+                    ? t('✓ Pamoja na Mini UPS', '✓ With Mini UPS')
+                    : t('Bila Mini UPS', 'Without Mini UPS')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadHotspotSiteKitPdf({
+                      siteCount: kitSiteCount,
+                      lang,
+                      includeUps: kitIncludeUps,
+                    })
+                  }
+                  className="min-h-[40px] px-4 rounded-xl bg-royal-900 hover:bg-royal-800 text-amber-300 text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm cursor-pointer"
+                >
+                  <FileDown className="w-4 h-4" />
+                  <span>
+                    {t(
+                      `Pakua PDF (${kitSiteCount} Site)`,
+                      `Download PDF (${kitSiteCount} Site${kitSiteCount > 1 ? 's' : ''})`
+                    )}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 rounded-xl">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                  <tr>
+                    <th className="px-3 py-2.5 font-bold">#</th>
+                    <th className="px-3 py-2.5 font-bold">
+                      {t('Kifaa & Kazi Yake', 'Equipment & Purpose')}
+                    </th>
+                    <th className="px-3 py-2.5 font-bold text-right whitespace-nowrap">
+                      {t(
+                        `Makadirio (${kitSiteCount} Site)`,
+                        `Est. Cost (${kitSiteCount} Site${kitSiteCount > 1 ? 's' : ''})`
+                      )}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {(kitIncludeUps
+                    ? HOTSPOT_SITE_KIT_ITEMS
+                    : HOTSPOT_SITE_KIT_ITEMS.filter((i) => i.required)
+                  ).map((item) => {
+                    const minTotal = item.minTzs * kitSiteCount;
+                    const maxTotal = item.maxTzs * kitSiteCount;
+                    return (
+                      <tr key={item.code} className="hover:bg-slate-50/70">
+                        <td className="px-3 py-2.5 font-mono font-bold text-royal-900 align-top">
+                          {item.code}
+                        </td>
+                        <td className="px-3 py-2.5 align-top">
+                          <div className="font-bold text-royal-950">
+                            {lang === 'sw' ? item.nameSw : item.nameEn}
+                          </div>
+                          <div className="text-slate-600 mt-0.5">
+                            {lang === 'sw' ? item.roleSw : item.roleEn}
+                          </div>
+                          <div className="text-[11px] text-amber-800 mt-0.5">
+                            {lang === 'sw' ? item.noteSw : item.noteEn}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono font-bold text-emerald-700 whitespace-nowrap align-top">
+                          {minTotal === maxTotal
+                            ? formatTzs(minTotal)
+                            : `${formatTzs(minTotal)} - ${Math.round(maxTotal).toLocaleString('en-US')}`}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {HOTSPOT_BUDGET_SCENARIOS.map((sc) => {
+                const scMin = (sc.minTotalTzs + (kitIncludeUps ? 65_000 : 0)) * kitSiteCount;
+                const scMax = (sc.maxTotalTzs + (kitIncludeUps ? 95_000 : 0)) * kitSiteCount;
+                return (
+                  <div
+                    key={sc.titleEn}
+                    className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5 flex flex-col justify-between gap-2"
+                  >
+                    <div>
+                      <div className="text-xs font-extrabold text-royal-950">
+                        {lang === 'sw' ? sc.titleSw : sc.titleEn}
+                      </div>
+                      <p className="text-[11px] text-slate-600 mt-1">
+                        {lang === 'sw' ? sc.descSw : sc.descEn}
+                      </p>
+                    </div>
+                    <div className="pt-2 border-t border-amber-200/80 flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-amber-900">
+                        {t('Makadirio ya Jumla:', 'Est. Total:')}
+                      </span>
+                      <span className="font-mono font-extrabold text-xs text-emerald-800">
+                        {formatTzs(scMin)} - {Math.round(scMax).toLocaleString('en-US')}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
         </div>
       )}
 
