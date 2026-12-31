@@ -299,15 +299,15 @@ export const PublicWebsiteLanding: React.FC<PublicWebsiteLandingProps> = ({
 
             <h1 className="font-display text-3xl sm:text-5xl font-extrabold leading-[1.12] tracking-tight text-balance">
               {t(
-                'Mfumo Mmoja wa Uwakala & Biashara',
-                'One Platform for Agency Banking & Business'
+                'Maduka ya Kisasa, Huduma za Kifedha & Kidigitali',
+                'Modern Stores, Financial & Digital Services'
               )}
             </h1>
 
             <p className="text-slate-200 text-sm sm:text-base leading-relaxed max-w-xl">
               {t(
-                'Dhibiti miamala ya simu na benki pamoja na mauzo ya duka la dawa, hardware, saluni, stationery, risiti za WhatsApp/SMS na Hotspot Wi-Fi.',
-                'Manage mobile money and bank agency transactions alongside pharmacy, hardware, salon, stationery sales, WhatsApp/SMS receipts, and Hotspot Wi-Fi.'
+                'Agiza bidhaa mtandaoni au simamia mauzo, miamala na Wi-Fi kwa urahisi.',
+                'Order products online or manage sales, cash floats, and Wi-Fi effortlessly.'
               )}
             </p>
 
