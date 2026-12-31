@@ -60,9 +60,25 @@ export function attemptChunkAutoReload(): boolean {
   }
 
   void clearSwCachesOnly().finally(() => {
-    window.location.reload();
+    try {
+      window.location.reload();
+    } catch {
+      window.location.href = window.location.href;
+    }
   });
   return true;
+}
+
+export function preloadComponent(importer: () => Promise<unknown>): void {
+  try {
+    if (typeof window !== 'undefined') {
+      void importer().catch(() => {
+        // Silently catch background prefetch errors (e.g. offline)
+      });
+    }
+  } catch {
+    // Ignore prefetch triggers
+  }
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -87,11 +103,14 @@ export function lazyWithRetry<T extends ComponentType<any>>(
         return retryMod;
       } catch (retryErr) {
         if (isChunkLoadError(retryErr) && attemptChunkAutoReload()) {
-          // Hold suspense cleanly while the page reloads fresh HTML + asset hashes
-          return await new Promise<{ default: T }>(() => {});
+          // Wait max 3.5s for page reload; if reload is prevented or delayed, throw so UI retry button displays
+          return await new Promise<{ default: T }>((_, reject) => {
+            window.setTimeout(() => reject(retryErr), 3500);
+          });
         }
         throw retryErr;
       }
     }
   });
 }
+

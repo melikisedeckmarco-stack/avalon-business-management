@@ -713,6 +713,59 @@ export const AppShell: React.FC<AppShellProps> = ({
       ? allowedBizNav.find((n) => n.id === activeBizRoute)?.mobileLabel || 'AVALON'
       : headerPageTitle;
 
+  // Prefetch helpers to warm dynamic module chunks before the user finishes tapping
+  const prefetchBizRoute = (route: BusinessRoute) => {
+    try {
+      switch (route) {
+        case 'PRODUCTS':
+          void import('./business/ProductsCatalogView');
+          break;
+        case 'POS':
+          void import('./business/PosTerminalView');
+          break;
+        case 'BIZ_DASHBOARD':
+          void import('./business/BusinessDashboardView');
+          break;
+        case 'INVENTORY':
+          void import('./business/InventoryControlView');
+          break;
+        case 'PURCHASES':
+          void import('./business/PurchasesAndSuppliersView');
+          break;
+        case 'CUSTOMERS':
+          void import('./business/CustomersAndLoyaltyView');
+          break;
+        case 'STAFF_SHIFTS':
+          void import('./business/StaffAndShiftsView');
+          break;
+        case 'BIZ_REPORTS':
+          void import('./business/BusinessReportsView');
+          break;
+        case 'BIZ_SETTINGS':
+          void import('./business/BusinessSettingsView');
+          break;
+        default:
+          break;
+      }
+    } catch {
+      // Ignore background prefetch errors
+    }
+  };
+
+  const prefetchModule = (mod: AppModule) => {
+    try {
+      switch (mod) {
+        case 'CUSTOMER_ORDERS':
+          void import('./CustomerOrdersAdminView');
+          break;
+        default:
+          break;
+      }
+    } catch {
+      // Ignore background prefetch errors
+    }
+  };
+
   // Build always-visible 4 primary tabs + "Menyu" tab for Android & iPhone thumb navigation
   type BottomTab = {
     key: string;
@@ -720,6 +773,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     icon: React.ComponentType<{ className?: string }>;
     active: boolean;
     onClick: () => void;
+    onPrefetch?: () => void;
     badge?: number;
   };
 
@@ -740,6 +794,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         icon: item.icon,
         active: activeBizRoute === item.id,
         onClick: () => onNavigateBiz(item.id),
+        onPrefetch: () => prefetchBizRoute(item.id),
       }));
       bizCore.push({
         key: 'mod-orders',
@@ -747,6 +802,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         icon: ShoppingBag,
         active: false,
         onClick: () => onSelectModule('CUSTOMER_ORDERS'),
+        onPrefetch: () => prefetchModule('CUSTOMER_ORDERS'),
         badge: pendingCustomerOrdersCount > 0 ? pendingCustomerOrdersCount : undefined,
       });
       return bizCore;
@@ -769,6 +825,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         icon: meta.icon,
         active: activeModule === modId,
         onClick: () => onSelectModule(modId),
+        onPrefetch: () => prefetchModule(modId),
         badge: meta.badge,
       };
     });
@@ -879,6 +936,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                       key={item.id}
                       type="button"
                       onClick={() => onNavigateBiz(item.id)}
+                      onMouseEnter={() => prefetchBizRoute(item.id)}
+                      onTouchStart={() => prefetchBizRoute(item.id)}
                       className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                         active
                           ? 'bg-amber-400/20 text-amber-300 font-bold border-l-2 border-amber-400 shadow-xs'
@@ -1446,6 +1505,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                 key={tab.key}
                 type="button"
                 onClick={tab.onClick}
+                onMouseEnter={tab.onPrefetch}
+                onTouchStart={tab.onPrefetch}
+                onPointerDown={tab.onPrefetch}
                 className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 px-1 transition-colors cursor-pointer ${
                   tab.active
                     ? 'text-amber-400 font-bold'
@@ -1671,6 +1733,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                           key={item.id}
                           type="button"
                           onClick={() => handleNavigateBizClose(item.id)}
+                          onMouseEnter={() => prefetchBizRoute(item.id)}
+                          onTouchStart={() => prefetchBizRoute(item.id)}
                           className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors ${
                             active
                               ? 'bg-amber-100 border-amber-400 text-royal-950 font-bold'

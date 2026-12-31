@@ -1,6 +1,6 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BellRing, X } from 'lucide-react';
-import { lazyWithRetry } from './utils/lazyWithRetry';
+import { BellRing, RefreshCw, X } from 'lucide-react';
+import { lazyWithRetry, preloadComponent } from './utils/lazyWithRetry';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { AppShell } from './components/AppShell';
 import { GpsLocationPromptBar } from './components/GpsLocationPromptBar';
@@ -136,13 +136,31 @@ const BranchAssetsModal = lazyWithRetry(() =>
   import('./components/business/BranchAssetsModal').then((m) => ({ default: m.BranchAssetsModal }))
 );
 
+// Background prefetch helpers for instant zero-delay route switching
+const prefetchProductsCatalog = () => preloadComponent(() => import('./components/business/ProductsCatalogView'));
+const prefetchPosTerminal = () => preloadComponent(() => import('./components/business/PosTerminalView'));
+const prefetchBusinessDashboard = () => preloadComponent(() => import('./components/business/BusinessDashboardView'));
+const prefetchInventory = () => preloadComponent(() => import('./components/business/InventoryControlView'));
+const prefetchCustomerOrders = () => preloadComponent(() => import('./components/CustomerOrdersAdminView'));
+
 function LazyViewFallback({ fullScreen = false }: { fullScreen?: boolean }) {
+  const [loadStage, setLoadStage] = useState<'NORMAL' | 'SLOW' | 'TIMEOUT'>('NORMAL');
+
+  useEffect(() => {
+    const slowTimer = window.setTimeout(() => setLoadStage('SLOW'), 2500);
+    const timeoutTimer = window.setTimeout(() => setLoadStage('TIMEOUT'), 5500);
+    return () => {
+      window.clearTimeout(slowTimer);
+      window.clearTimeout(timeoutTimer);
+    };
+  }, []);
+
   return (
     <div
       className={
         fullScreen
-          ? 'min-h-screen bg-royal-950 text-white flex flex-col items-center justify-center p-6 text-center gap-3'
-          : 'min-h-[40vh] flex flex-col items-center justify-center p-6 text-center gap-3 text-slate-600'
+          ? 'min-h-screen bg-royal-950 text-white flex flex-col items-center justify-center p-6 text-center gap-3.5'
+          : 'min-h-[40vh] flex flex-col items-center justify-center p-6 text-center gap-3.5 text-slate-600'
       }
     >
       <div
@@ -152,9 +170,29 @@ function LazyViewFallback({ fullScreen = false }: { fullScreen?: boolean }) {
             : 'w-8 h-8 rounded-full border-2 border-royal-700 border-t-transparent animate-spin'
         }
       />
-      <p className={fullScreen ? 'text-xs text-blue-200' : 'text-xs text-slate-500'}>
-        Inapakia ukurasa...
-      </p>
+      <div className="flex flex-col items-center gap-1.5 max-w-xs">
+        <p className={fullScreen ? 'text-xs text-blue-200' : 'text-xs text-slate-500 font-medium'}>
+          {loadStage === 'NORMAL' && 'Inapakia ukurasa...'}
+          {loadStage === 'SLOW' && 'Inakamilisha kupakia... mtandao uko taratibu kidogo.'}
+          {loadStage === 'TIMEOUT' && 'Upakiaji umechukua muda mrefu kidogo kwa sababu ya mtandao.'}
+        </p>
+        {loadStage === 'TIMEOUT' && (
+          <button
+            type="button"
+            onClick={() => {
+              try {
+                window.location.reload();
+              } catch {
+                window.location.href = window.location.href;
+              }
+            }}
+            className="mt-2 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-slate-950 font-bold text-xs shadow-md transition-all active:scale-95 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Pakia Upya / Jaribu Tena
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -589,6 +627,27 @@ export default function App() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, [handleGoBack, navHistory.length]);
+
+  // Proactively prefetch core business and POS modules in the background so mobile navigation is instantaneous
+  useEffect(() => {
+    if (!user) return;
+    const idleTimer = window.setTimeout(() => {
+      prefetchProductsCatalog();
+      prefetchPosTerminal();
+      prefetchBusinessDashboard();
+      prefetchCustomerOrders();
+      prefetchInventory();
+    }, 600);
+    return () => window.clearTimeout(idleTimer);
+  }, [user]);
+
+  // If currently in Business Management module, prefetch Products and POS immediately
+  useEffect(() => {
+    if (activeModule === 'BUSINESS_MANAGEMENT') {
+      prefetchProductsCatalog();
+      prefetchPosTerminal();
+    }
+  }, [activeModule]);
 
   // Persist offline queues safely on device
   useEffect(() => {
