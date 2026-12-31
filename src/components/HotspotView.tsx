@@ -185,10 +185,13 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
 
   // Plan editor
   const [editingPlanId, setEditingPlanId] = useState<string | null>(null);
+  const [planEditModalOpen, setPlanEditModalOpen] = useState(false);
   const [planName, setPlanName] = useState('');
   const [planMinutes, setPlanMinutes] = useState('120');
   const [planPrice, setPlanPrice] = useState('500');
   const [planSpeedMbps, setPlanSpeedMbps] = useState('3');
+  const [planDataCapMb, setPlanDataCapMb] = useState('0');
+  const [planActive, setPlanActive] = useState(true);
   const [savingPlan, setSavingPlan] = useState(false);
 
   // Router editor
@@ -744,15 +747,21 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
     setPlanMinutes(String(p.durationMinutes));
     setPlanPrice(String(p.priceTzs));
     setPlanSpeedMbps(String(p.speedLimitMbps));
+    setPlanDataCapMb(String(p.dataCapMb || 0));
+    setPlanActive(p.active);
+    setPlanEditModalOpen(true);
     setFeedback(null);
   };
 
   const handleCancelEditPlan = () => {
     setEditingPlanId(null);
+    setPlanEditModalOpen(false);
     setPlanName('');
     setPlanMinutes('120');
     setPlanPrice('500');
     setPlanSpeedMbps('3');
+    setPlanDataCapMb('0');
+    setPlanActive(true);
   };
 
   const handleSavePlan = async (e: React.FormEvent) => {
@@ -769,7 +778,8 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
           durationMinutes: Number(planMinutes),
           priceTzs: Number(planPrice),
           speedLimitMbps: Number(planSpeedMbps),
-          active: true,
+          dataCapMb: Math.max(0, Number(planDataCapMb) || 0),
+          active: editingPlanId ? planActive : true,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -780,9 +790,51 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
         setFeedback({ type: 'err', msg: data.error || t('Imeshindwa kuhifadhi kifurushi.', 'Could not save plan.') });
         return;
       }
-      setPlans((prev) => [...prev.filter((p) => p.id !== data.plan!.id), data.plan!]);
+      setPlans((prev) => {
+        const exists = prev.some((p) => p.id === data.plan!.id);
+        return exists
+          ? prev.map((p) => (p.id === data.plan!.id ? data.plan! : p))
+          : [...prev, data.plan!];
+      });
       handleCancelEditPlan();
       setFeedback({ type: 'ok', msg: t(`Kifurushi "${data.plan.name}" kimehifadhiwa.`, `Plan "${data.plan.name}" saved.`) });
+    } finally {
+      setSavingPlan(false);
+    }
+  };
+
+  const handleTogglePlanActive = async (p: HotspotPlan) => {
+    if (!canConfigure || isOffline) return;
+    setSavingPlan(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/hotspot/plans', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: p.id,
+          name: p.name,
+          durationMinutes: p.durationMinutes,
+          priceTzs: p.priceTzs,
+          speedLimitMbps: p.speedLimitMbps,
+          dataCapMb: p.dataCapMb || 0,
+          active: !p.active,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        plan?: HotspotPlan;
+        error?: string;
+      };
+      if (!res.ok || !data.plan) {
+        setFeedback({ type: 'err', msg: data.error || t('Imeshindwa kubadili hali ya kifurushi.', 'Could not update plan status.') });
+        return;
+      }
+      setPlans((prev) => prev.map((item) => (item.id === data.plan!.id ? data.plan! : item)));
+      setFeedback({
+        type: 'ok',
+        msg: data.plan.active
+          ? t(`Kifurushi "${data.plan.name}" kimewashwa.`, `Plan "${data.plan.name}" enabled.`)
+          : t(`Kifurushi "${data.plan.name}" kimezimwa kwa muda.`, `Plan "${data.plan.name}" paused.`),
+      });
     } finally {
       setSavingPlan(false);
     }
@@ -1593,37 +1645,63 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  {t('Chagua Kifurushi *', 'Select Plan *')}
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    {t('Chagua Kifurushi *', 'Select Plan *')}
+                  </label>
+                  {canConfigure && (
+                    <button
+                      type="button"
+                      onClick={() => setSubTab('SETUP')}
+                      className="text-[11px] font-bold text-royal-800 hover:text-royal-950 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Pencil className="w-3 h-3" />
+                      <span>{t('Simamia Vifurushi', 'Manage Plans')}</span>
+                    </button>
+                  )}
+                </div>
                 <div className="grid grid-cols-1 gap-2">
                   {plans
                     .filter((p) => p.active)
                     .map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => setSelectedPlanId(p.id)}
-                        className={`min-h-[46px] px-3.5 py-2 rounded-xl border text-left flex items-center justify-between cursor-pointer transition-colors ${
-                          selectedPlanId === p.id
-                            ? 'bg-royal-900 border-royal-900 text-white'
-                            : 'bg-white border-slate-200 text-royal-950 hover:border-royal-600'
-                        }`}
-                      >
-                        <div>
-                          <div className="text-xs font-bold">{p.name}</div>
-                          <div
-                            className={`text-[11px] ${
-                              selectedPlanId === p.id ? 'text-blue-200' : 'text-slate-500'
-                            }`}
-                          >
-                            {t(`Dakika ${p.durationMinutes} · Hadi ${p.speedLimitMbps} Mbps`, `${p.durationMinutes} min · Up to ${p.speedLimitMbps} Mbps`)}
+                      <div key={p.id} className="flex items-stretch gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPlanId(p.id)}
+                          className={`flex-1 min-h-[46px] px-3.5 py-2 rounded-xl border text-left flex items-center justify-between cursor-pointer transition-colors ${
+                            selectedPlanId === p.id
+                              ? 'bg-royal-900 border-royal-900 text-white'
+                              : 'bg-white border-slate-200 text-royal-950 hover:border-royal-600'
+                          }`}
+                        >
+                          <div className="min-w-0 pr-2">
+                            <div className="text-xs font-bold truncate">{p.name}</div>
+                            <div
+                              className={`text-[11px] ${
+                                selectedPlanId === p.id ? 'text-blue-200' : 'text-slate-500'
+                              }`}
+                            >
+                              {t(
+                                `Dakika ${p.durationMinutes} · ${p.speedLimitMbps} Mbps${p.dataCapMb > 0 ? ` · ${p.dataCapMb} MB` : ''}`,
+                                `${p.durationMinutes} min · ${p.speedLimitMbps} Mbps${p.dataCapMb > 0 ? ` · ${p.dataCapMb} MB` : ''}`
+                              )}
+                            </div>
                           </div>
-                        </div>
-                        <span className="font-mono text-xs font-bold tabular-nums">
-                          {formatTzs(p.priceTzs)}
-                        </span>
-                      </button>
+                          <span className="font-mono text-xs font-bold tabular-nums shrink-0">
+                            {formatTzs(p.priceTzs)}
+                          </span>
+                        </button>
+                        {canConfigure && !isOffline && (
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditPlan(p)}
+                            title={t(`Hariri ${p.name}`, `Edit ${p.name}`)}
+                            className="w-10 shrink-0 rounded-xl border border-slate-200 bg-white hover:bg-amber-50 hover:border-amber-300 text-slate-500 hover:text-royal-950 inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     ))}
                 </div>
               </div>
@@ -2117,23 +2195,49 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                       />
                     )}
                     <div className="min-w-0">
-                      <div className="font-bold text-royal-950 truncate">{p.name}</div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className={`font-bold truncate ${p.active ? 'text-royal-950' : 'text-slate-400 line-through'}`}>
+                          {p.name}
+                        </span>
+                        {!p.active && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold">
+                            {t('Kimezimwa', 'Paused')}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-slate-500">
-                        {t(`Dakika ${p.durationMinutes} · Kasi ${p.speedLimitMbps} Mbps`, `${p.durationMinutes} min · Speed ${p.speedLimitMbps} Mbps`)}
+                        {t(
+                          `Dakika ${p.durationMinutes} · Kasi ${p.speedLimitMbps} Mbps · ${p.dataCapMb > 0 ? `${p.dataCapMb} MB` : 'Bila Ukomo MB'}`,
+                          `${p.durationMinutes} min · Speed ${p.speedLimitMbps} Mbps · ${p.dataCapMb > 0 ? `${p.dataCapMb} MB` : 'Unlimited MB'}`
+                        )}
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <div className="font-mono font-bold text-royal-950 tabular-nums">
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="font-mono font-bold text-royal-950 tabular-nums mr-1">
                       {formatTzs(p.priceTzs)}
                     </div>
                     <button
                       type="button"
+                      disabled={savingPlan || isOffline}
+                      onClick={() => void handleTogglePlanActive(p)}
+                      title={p.active ? t('Zima kifurushi kwa muda', 'Pause plan') : t('Washa kifurushi', 'Activate plan')}
+                      className={`h-8 px-2 rounded-lg border text-[10px] font-bold cursor-pointer ${
+                        p.active
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                          : 'border-slate-200 bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      {p.active ? t('Wazi', 'ON') : t('Zimwa', 'OFF')}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => handleStartEditPlan(p)}
                       title={t('Hariri kifurushi hiki', 'Edit this plan')}
-                      className="w-8 h-8 rounded-lg border border-slate-200 hover:bg-blue-50 hover:border-royal-300 text-slate-500 hover:text-royal-900 inline-flex items-center justify-center cursor-pointer"
+                      className="h-8 px-2.5 rounded-lg border border-royal-200 bg-blue-50/70 hover:bg-amber-100 hover:border-amber-300 text-royal-900 inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer"
                     >
-                      <Pencil className="w-3.5 h-3.5" />
+                      <Pencil className="w-3 h-3" />
+                      <span>{t('Hariri', 'Edit')}</span>
                     </button>
                     {canDelete && (
                       <button
@@ -2156,32 +2260,56 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
               ))}
             </div>
 
-            <form onSubmit={handleSavePlan} className="pt-3 border-t border-slate-100 space-y-3">
+            <form
+              onSubmit={(e) => {
+                if (editingPlanId && !planEditModalOpen) {
+                  handleCancelEditPlan();
+                }
+                void handleSavePlan(e);
+              }}
+              className="pt-3 border-t border-slate-100 space-y-3"
+            >
               <div className="flex items-center justify-between gap-2">
                 <div className="text-xs font-bold text-royal-950">
-                  {editingPlanId
-                    ? t('Hariri Kifurushi Kilichopo', 'Edit Existing Plan')
-                    : t('Ongeza Kifurushi Kipya', 'Add New Plan')}
+                  {t('Ongeza Kifurushi Kipya', 'Add New Plan')}
                 </div>
-                {editingPlanId && (
-                  <button
-                    type="button"
-                    onClick={handleCancelEditPlan}
-                    className="text-[11px] font-semibold text-slate-600 hover:text-red-700 cursor-pointer"
-                  >
-                    {t('Ghairi Kuhariri', 'Cancel Edit')}
-                  </button>
-                )}
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <input
                   type="text"
                   required
-                  value={planName}
-                  onChange={(e) => setPlanName(e.target.value)}
+                  value={planEditModalOpen ? '' : planName}
+                  onChange={(e) => {
+                    if (editingPlanId) setEditingPlanId(null);
+                    setPlanName(e.target.value);
+                  }}
                   placeholder={t('Mfano: Masaa 2 Express', 'e.g., 2 Hours Express')}
                   className="col-span-2 h-10 px-3 rounded-xl border border-slate-300 text-xs"
                 />
+                <div className="col-span-2 flex flex-wrap gap-1.5">
+                  {[
+                    { label: 'Dak 30', mins: '30' },
+                    { label: 'Saa 1', mins: '60' },
+                    { label: 'Masaa 2', mins: '120' },
+                    { label: 'Masaa 6', mins: '360' },
+                    { label: 'Siku 1', mins: '1440' },
+                    { label: 'Wiki 1', mins: '10080' },
+                    { label: 'Mwezi 1', mins: '43200' },
+                  ].map((preset) => (
+                    <button
+                      key={preset.mins}
+                      type="button"
+                      onClick={() => setPlanMinutes(preset.mins)}
+                      className={`px-2 py-1 rounded-lg border text-[10px] font-bold cursor-pointer ${
+                        planMinutes === preset.mins && !planEditModalOpen
+                          ? 'bg-royal-900 text-amber-300 border-royal-900'
+                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
                 <div>
                   <label className="block text-[11px] text-slate-600 mb-0.5">
                     {t('Muda (Dakika)', 'Duration (Minutes)')}
@@ -2190,7 +2318,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                     type="number"
                     min={5}
                     required
-                    value={planMinutes}
+                    value={planEditModalOpen ? '120' : planMinutes}
                     onChange={(e) => setPlanMinutes(e.target.value)}
                     className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
                   />
@@ -2203,7 +2331,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                     type="number"
                     min={0}
                     required
-                    value={planPrice}
+                    value={planEditModalOpen ? '500' : planPrice}
                     onChange={(e) => setPlanPrice(e.target.value)}
                     className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
                   />
@@ -2215,12 +2343,24 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                   <input
                     type="number"
                     min={1}
-                    value={planSpeedMbps}
+                    value={planEditModalOpen ? '3' : planSpeedMbps}
                     onChange={(e) => setPlanSpeedMbps(e.target.value)}
                     className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
                   />
                 </div>
-                <div className="flex items-end">
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-0.5">
+                    {t('Ukomo wa MB (0=Unlimited)', 'Data Cap MB (0=Unlim)')}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={planEditModalOpen ? '0' : planDataCapMb}
+                    onChange={(e) => setPlanDataCapMb(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
+                  />
+                </div>
+                <div className="col-span-2 flex items-end pt-1">
                   <button
                     type="submit"
                     disabled={savingPlan}
@@ -2228,9 +2368,7 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                   >
                     {savingPlan
                       ? t('Inahifadhi...', 'Saving...')
-                      : editingPlanId
-                      ? t('Sasisha Kifurushi', 'Update Plan')
-                      : t('+ Hifadhi Kifurushi', '+ Save Plan')}
+                      : t('+ Hifadhi Kifurushi Kipya', '+ Save New Plan')}
                   </button>
                 </div>
               </div>
@@ -2974,6 +3112,169 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {planEditModalOpen && editingPlanId && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={handleCancelEditPlan}
+        >
+          <form
+            onSubmit={handleSavePlan}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-3.5 bg-royal-950 text-white flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Pencil className="w-4 h-4 text-amber-400" />
+                <h3 className="font-bold text-sm">
+                  {t('Hariri Kifurushi cha Wi-Fi', 'Edit Wi-Fi Package')}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={handleCancelEditPlan}
+                className="w-8 h-8 rounded-lg hover:bg-white/10 inline-flex items-center justify-center text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-xs">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  {t('Jina la Kifurushi *', 'Package Name *')}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={planName}
+                  onChange={(e) => setPlanName(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs font-semibold text-royal-950"
+                />
+              </div>
+
+              <div>
+                <div className="text-[11px] font-bold text-slate-600 mb-1">
+                  {t('Chagua Muda Haraka:', 'Quick Duration Presets:')}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { label: 'Dak 30', mins: '30' },
+                    { label: 'Saa 1', mins: '60' },
+                    { label: 'Masaa 2', mins: '120' },
+                    { label: 'Masaa 6', mins: '360' },
+                    { label: 'Siku 1', mins: '1440' },
+                    { label: 'Wiki 1', mins: '10080' },
+                    { label: 'Mwezi 1', mins: '43200' },
+                  ].map((preset) => (
+                    <button
+                      key={preset.mins}
+                      type="button"
+                      onClick={() => setPlanMinutes(preset.mins)}
+                      className={`px-2 py-1 rounded-lg border text-[10px] font-bold cursor-pointer ${
+                        planMinutes === preset.mins
+                          ? 'bg-royal-900 text-amber-300 border-royal-900'
+                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    {t('Muda (Dakika) *', 'Duration (Minutes) *')}
+                  </label>
+                  <input
+                    type="number"
+                    min={5}
+                    required
+                    value={planMinutes}
+                    onChange={(e) => setPlanMinutes(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    {t('Bei (TZS) *', 'Price (TZS) *')}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={planPrice}
+                    onChange={(e) => setPlanPrice(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    {t('Kasi (Mbps)', 'Speed Limit (Mbps)')}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={planSpeedMbps}
+                    onChange={(e) => setPlanSpeedMbps(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    {t('Ukomo wa Data (MB)', 'Data Cap (MB, 0=Unlim)')}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={planDataCapMb}
+                    onChange={(e) => setPlanDataCapMb(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 cursor-pointer">
+                <div>
+                  <div className="font-bold text-royal-950">
+                    {t('Kifurushi Kionekane kwa Wateja', 'Package Active & Visible')}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    {t('Zima ikiwa hutaki kiuzwe kwa sasa bila kukifuta.', 'Pause temporarily without deleting.')}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={planActive}
+                  onChange={(e) => setPlanActive(e.target.checked)}
+                  className="w-4 h-4 accent-royal-900 cursor-pointer"
+                />
+              </label>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={handleCancelEditPlan}
+                className="h-9 px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                {t('Ghairi', 'Cancel')}
+              </button>
+              <button
+                type="submit"
+                disabled={savingPlan}
+                className="h-9 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-extrabold cursor-pointer disabled:opacity-60"
+              >
+                {savingPlan
+                  ? t('Inahifadhi...', 'Saving...')
+                  : t('Hifadhi Mabadiliko', 'Save Changes')}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>
