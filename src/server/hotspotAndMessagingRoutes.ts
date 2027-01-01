@@ -1237,13 +1237,6 @@ export function registerHotspotAndMessagingRoutes(
       if (now - lastSentAt < 5 * 60_000) return;
       ownerAlertCooldowns.set(dedupeKey, now);
 
-      const preferWa =
-        isWhatsAppBridgeConnected() ||
-        Boolean((process.env.AVALON_WHATSAPP_WEBHOOK_URL || '').trim()) ||
-        msgSettings.autoReceiptChannel === 'WHATSAPP' ||
-        msgSettings.autoReceiptChannel === 'BOTH';
-      const channel: MessageChannel = preferWa ? 'WHATSAPP' : 'SMS';
-
       const statusWord = params.blocked ? 'IMEZUIWA KIOTOMATIKI' : 'TAHADHARI';
       const body =
         `[AVALON WI-FI USALAMA · ${statusWord}]\n` +
@@ -1255,19 +1248,40 @@ export function registerHotspotAndMessagingRoutes(
         (params.voucherCode ? `Vocha: ${params.voucherCode}\n` : '') +
         `Fungua AVALON -> Hotspot Wi-Fi kukagua au kuondoa kizuizi.`;
 
-      const queued = enqueueOutboxMessage({
-        channel,
+      const smsQueued = enqueueOutboxMessage({
+        channel: 'SMS',
         recipient: ownerPhone,
         subject: `AVALON TAHADHARI YA UTAPELI (${params.alertType})`,
         body,
         relatedEntityType: 'HOTSPOT_SECURITY',
         relatedEntityId: params.alertType,
-        messageKind: 'REPORT',
+        messageKind: 'SECURITY_ALERT',
         branchId: params.branchId || 'ALL',
         createdByUserId: 'system-security',
         createdByName: 'AVALON Fraud Shield',
       });
-      await dispatchOutboxItem(queued);
+      await dispatchOutboxItem(smsQueued);
+
+      const hasWaChannel =
+        isWhatsAppBridgeConnected() ||
+        Boolean((process.env.AVALON_WHATSAPP_WEBHOOK_URL || '').trim()) ||
+        msgSettings.autoReceiptChannel === 'WHATSAPP' ||
+        msgSettings.autoReceiptChannel === 'BOTH';
+      if (hasWaChannel) {
+        const waQueued = enqueueOutboxMessage({
+          channel: 'WHATSAPP',
+          recipient: ownerPhone,
+          subject: `AVALON TAHADHARI YA UTAPELI (${params.alertType})`,
+          body,
+          relatedEntityType: 'HOTSPOT_SECURITY',
+          relatedEntityId: params.alertType,
+          messageKind: 'SECURITY_ALERT',
+          branchId: params.branchId || 'ALL',
+          createdByUserId: 'system-security',
+          createdByName: 'AVALON Fraud Shield',
+        });
+        await dispatchOutboxItem(waQueued);
+      }
     } catch {
       // Never crash request handling on alert dispatch error
     }
@@ -2764,7 +2778,7 @@ export function registerHotspotAndMessagingRoutes(
     const scopedMessages = isOwner
       ? allMessages
       : allMessages.filter((m) => {
-          if (m.messageKind === 'REPORT') return false;
+          if (m.messageKind === 'REPORT' || m.messageKind === 'SECURITY_ALERT') return false;
           if (user.role === 'AUDITOR') return true;
           if (isMgr) {
             return (
@@ -3305,6 +3319,7 @@ export function registerHotspotAndMessagingRoutes(
       : allMessages.filter(
           (m) =>
             m.messageKind !== 'REPORT' &&
+            m.messageKind !== 'SECURITY_ALERT' &&
             (m.createdByUserId === user.id || (user.branchId && m.branchId === user.branchId))
         );
     const counts = isOwner
@@ -3340,6 +3355,7 @@ export function registerHotspotAndMessagingRoutes(
     if (
       user.role !== 'OWNER' &&
       (existing.messageKind === 'REPORT' ||
+        existing.messageKind === 'SECURITY_ALERT' ||
         (existing.createdByUserId !== user.id &&
           (!user.branchId || existing.branchId !== user.branchId)))
     ) {
@@ -3378,6 +3394,7 @@ export function registerHotspotAndMessagingRoutes(
     if (
       user.role !== 'OWNER' &&
       (item.messageKind === 'REPORT' ||
+        item.messageKind === 'SECURITY_ALERT' ||
         (item.createdByUserId !== user.id && (!user.branchId || item.branchId !== user.branchId)))
     ) {
       res.status(403).json({ error: 'Huna ruhusa ya kutuma upya ujumbe huu.' });

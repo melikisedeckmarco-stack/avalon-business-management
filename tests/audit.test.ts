@@ -959,7 +959,7 @@ test('F. Security Hardening Regressions (Self-Privilege Lock, Gzip & Sitemap)', 
   const ownToken = own.body.token!;
   await api('/api/demo/reset', ownToken, { method: 'POST' });
 
-  // 1. Non-Owner self-update MUST ignore role/email/branch/permission escalation fields
+  // 1. Non-Owner self-update MUST explicitly block privilege escalation attempts (403 + alert) while allowing valid self phone edits
   const cashier = await login('neema.joseph@avalonmoney.co.tz', 'AVALON-CSH1');
   assert.equal(cashier.status, 200);
   const cshToken = cashier.body.token!;
@@ -978,8 +978,25 @@ test('F. Security Hardening Regressions (Self-Privilege Lock, Gzip & Sitemap)', 
       permissions: { canViewCostAndProfit: true, canManageEmployees: true },
     }),
   });
-  assert.equal(selfEsc.status, 200);
-  const updatedStaff = selfEsc.body.staff as {
+  assert.equal(selfEsc.status, 403);
+
+  const secRes = await api('/api/admin/security-incidents?limit=10', ownToken);
+  assert.equal(secRes.status, 200);
+  const secIncidents = (secRes.body.incidents as Array<{ incidentType: string; actorUserId: string }>) || [];
+  assert.ok(
+    secIncidents.some(
+      (i) => i.incidentType === 'PRIVILEGE_ESCALATION_ATTEMPT' && i.actorUserId === cshId
+    )
+  );
+
+  const selfClean = await api(`/api/admin/staff/${cshId}`, cshToken, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      phone: '+255712000999',
+    }),
+  });
+  assert.equal(selfClean.status, 200);
+  const updatedStaff = selfClean.body.staff as {
     role: string;
     email: string;
     moduleAccess?: string;

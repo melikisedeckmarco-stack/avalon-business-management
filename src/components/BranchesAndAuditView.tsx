@@ -1,6 +1,22 @@
-import React, { useState } from 'react';
-import { Building2, Edit3, Package, Plus, RotateCcw, ShieldAlert, Trash2, Users, X } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Building2,
+  CheckCircle2,
+  Edit3,
+  Lock,
+  Package,
+  Plus,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+  Smartphone,
+  Trash2,
+  Unlock,
+  Users,
+  X,
+} from 'lucide-react';
 import { DEMO_USERS } from '../data/demoData';
+import type { SecurityIncidentRecord } from '../hotspotAndMessagingTypes';
 import { useLanguage } from '../i18n';
 import type {
   AuditLogEntry,
@@ -839,6 +855,9 @@ interface AuditLogsViewProps {
   logs: AuditLogEntry[];
   demoModeAllowed?: boolean;
   onResetDemo: () => Promise<void>;
+  authFetch?: (url: string, options?: RequestInit) => Promise<Response>;
+  securityAlertVersion?: number;
+  onStaffUnlocked?: () => void;
 }
 
 export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
@@ -847,12 +866,121 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
   logs,
   demoModeAllowed = true,
   onResetDemo,
+  authFetch,
+  securityAlertVersion = 0,
+  onStaffUnlocked,
 }) => {
   const branchNameMap = Object.fromEntries(branches.map((b) => [b.id, b.name]));
   const isOwnerOrAuditor = user.role === 'OWNER' || user.role === 'AUDITOR';
   const scopedLogs = isOwnerOrAuditor
     ? logs
     : logs.filter((l) => l.branchId === user.branchId || l.branchId === 'ALL');
+
+  const [incidents, setIncidents] = useState<SecurityIncidentRecord[]>([]);
+  const [alertPhones, setAlertPhones] = useState<string[]>([]);
+  const [loadingShield, setLoadingShield] = useState(false);
+  const [sendingTestSms, setSendingTestSms] = useState(false);
+  const [shieldNotice, setShieldNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [filterMode, setFilterMode] = useState<'UNRESOLVED' | 'ALL'>('UNRESOLVED');
+
+  const loadSecurityShield = useCallback(async () => {
+    if (user.role !== 'OWNER' || !authFetch) return;
+    setLoadingShield(true);
+    try {
+      const res = await authFetch(
+        `/api/admin/security-incidents?limit=80${filterMode === 'UNRESOLVED' ? '&unresolvedOnly=true' : ''}`
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          incidents?: SecurityIncidentRecord[];
+          alertPhones?: string[];
+        };
+        setIncidents(Array.isArray(data.incidents) ? data.incidents : []);
+        setAlertPhones(Array.isArray(data.alertPhones) ? data.alertPhones : []);
+      }
+    } catch {
+      // Offline / transient
+    } finally {
+      setLoadingShield(false);
+    }
+  }, [user.role, authFetch, filterMode]);
+
+  useEffect(() => {
+    void loadSecurityShield();
+  }, [loadSecurityShield, securityAlertVersion]);
+
+  const handleTestSecuritySms = async () => {
+    if (!authFetch) return;
+    setSendingTestSms(true);
+    setShieldNotice(null);
+    try {
+      const res = await authFetch('/api/admin/security-incidents/test-sms', {
+        method: 'POST',
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        smsSent?: boolean;
+        whatsappSent?: boolean;
+        alertPhones?: string[];
+        error?: string;
+      };
+      if (!res.ok) {
+        setShieldNotice({
+          type: 'err',
+          text: data.error || 'Imeshindwa kutuma SMS ya jaribio.',
+        });
+        return;
+      }
+      setShieldNotice({
+        type: 'ok',
+        text: `Tahadhari ya jaribio imetumwa kwenda ${(data.alertPhones || []).join(', ')} (SMS ya Kawaida: ${
+          data.smsSent ? 'IMEWEKWA/IMETUMWA' : 'HAINA SIM/GATEWAY'
+        } · WhatsApp: ${data.whatsappSent ? 'IMETUMWA' : 'HAIJAUNGANISHWA'}).`,
+      });
+      void loadSecurityShield();
+    } finally {
+      setSendingTestSms(false);
+    }
+  };
+
+  const handleResolveIncident = async (id: string) => {
+    if (!authFetch) return;
+    const res = await authFetch(`/api/admin/security-incidents/${encodeURIComponent(id)}/resolve`, {
+      method: 'POST',
+    });
+    if (res.ok) {
+      void loadSecurityShield();
+    }
+  };
+
+  const handleResolveAllIncidents = async () => {
+    if (!authFetch) return;
+    const res = await authFetch('/api/admin/security-incidents/resolve-all', {
+      method: 'POST',
+    });
+    if (res.ok) {
+      void loadSecurityShield();
+    }
+  };
+
+  const handleUnlockStaff = async (userId: string) => {
+    if (!authFetch) return;
+    setShieldNotice(null);
+    const res = await authFetch(`/api/admin/staff/${encodeURIComponent(userId)}/security-unlock`, {
+      method: 'POST',
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; staff?: UserAccount };
+    if (!res.ok) {
+      setShieldNotice({ type: 'err', text: data.error || 'Imeshindwa kufungua akaunti.' });
+      return;
+    }
+    setShieldNotice({
+      type: 'ok',
+      text: `Akaunti ya ${data.staff?.name || 'mfanyakazi'} imefunguliwa upya na kufutiwa vizuizi vyote.`,
+    });
+    onStaffUnlocked?.();
+    void loadSecurityShield();
+  };
 
   return (
     <div className="space-y-6">
@@ -879,6 +1007,211 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
         )}
       </div>
 
+      {/* OWNER-ONLY ANTI-HACKING & SMS INTRUSION SHIELD PANEL */}
+      {user.role === 'OWNER' && authFetch && (
+        <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xs">
+          <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-royal-950 text-amber-400 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-bold text-royal-950">
+                  Kituo cha Ulinzi wa Mfumo &amp; Tahadhari za SMS (Anti-Hack Shield)
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Huzuia hacking (SQLi/XSS/Scanners), njama za kujipandisha cheo, na kuingia kwa kifaa kigeni — kisha hutuma SMS ya kawaida &amp; WhatsApp moja kwa moja kwa Owner.
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+                  <span className="px-2.5 py-1 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 flex items-center gap-1">
+                    <Smartphone className="w-3.5 h-3.5" />
+                    Namba za Tahadhari za Owner:{' '}
+                    {alertPhones.length > 0 ? alertPhones.join(' · ') : 'Haijawekwa (Weka kwenye Wasifu au Ujumbe)'}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-md bg-blue-50 text-royal-900 border border-blue-200">
+                    Auto-Lockout: Majaribio 2 ya kuiba cheo au 5 ya 403
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleTestSecuritySms()}
+                disabled={sendingTestSms}
+                className="min-h-[38px] px-3.5 py-2 rounded-xl bg-royal-950 hover:bg-royal-900 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <Smartphone className="w-3.5 h-3.5 text-amber-400" />
+                <span>{sendingTestSms ? 'Inatuma...' : 'Jaribu SMS ya Tahadhari'}</span>
+              </button>
+              {incidents.some((i) => !i.resolved) && (
+                <button
+                  type="button"
+                  onClick={() => void handleResolveAllIncidents()}
+                  className="min-h-[38px] px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                >
+                  Thibitisha Zote
+                </button>
+              )}
+            </div>
+          </div>
+
+          {shieldNotice && (
+            <div
+              className={`rounded-xl px-3.5 py-2.5 text-xs font-semibold border ${
+                shieldNotice.type === 'ok'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-red-50 border-red-200 text-red-900'
+              }`}
+            >
+              {shieldNotice.text}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50">
+              <button
+                type="button"
+                onClick={() => setFilterMode('UNRESOLVED')}
+                className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer ${
+                  filterMode === 'UNRESOLVED'
+                    ? 'bg-white text-royal-950 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Zinazosubiri Ukaguzi
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterMode('ALL')}
+                className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer ${
+                  filterMode === 'ALL'
+                    ? 'bg-white text-royal-950 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Historia Yote
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadSecurityShield()}
+              disabled={loadingShield}
+              className="text-xs font-semibold text-royal-800 hover:text-royal-950 cursor-pointer"
+            >
+              {loadingShield ? 'Inasafisha...' : 'Onyesha Upya'}
+            </button>
+          </div>
+
+          {incidents.length === 0 ? (
+            <div className="rounded-xl bg-emerald-50/70 border border-emerald-200/80 p-4 text-xs text-emerald-900 flex items-center gap-2.5">
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>
+                Hakuna jaribio lolote la hacking au uvunjaji wa ruhusa linalosubiri ukaguzi. Ulinzi wa mfumo upo macho 24/7.
+              </span>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+              {incidents.map((inc) => (
+                <div
+                  key={inc.id}
+                  className={`p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 ${
+                    inc.severity === 'CRITICAL' && !inc.resolved ? 'bg-red-50/50' : 'bg-white'
+                  }`}
+                >
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div
+                      className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                        inc.severity === 'CRITICAL'
+                          ? 'bg-red-100 text-red-700'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {inc.autoLocked ? <Lock className="w-4 h-4" /> : <ShieldAlert className="w-4 h-4" />}
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                        <span
+                          className={`px-2 py-0.5 rounded ${
+                            inc.severity === 'CRITICAL'
+                              ? 'bg-red-700 text-white'
+                              : 'bg-amber-200 text-amber-950'
+                          }`}
+                        >
+                          {inc.incidentType}
+                        </span>
+                        {inc.autoLocked && (
+                          <span className="px-2 py-0.5 rounded bg-royal-950 text-amber-300">
+                            AKAUNTI IMEFUNGWA KIOTOMATIKI
+                          </span>
+                        )}
+                        {inc.blocked && !inc.autoLocked && (
+                          <span className="px-2 py-0.5 rounded bg-slate-800 text-white">
+                            IMEZUIWA
+                          </span>
+                        )}
+                        {inc.smsSent && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900">
+                            SMS Imetumwa
+                          </span>
+                        )}
+                        {inc.whatsappSent && (
+                          <span className="px-2 py-0.5 rounded bg-green-100 text-green-900">
+                            WhatsApp Imetumwa
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs sm:text-sm font-semibold text-slate-900">
+                        {inc.summary}
+                      </div>
+                      <div className="text-[11px] text-slate-600 flex flex-wrap gap-x-2 gap-y-0.5">
+                        <span>
+                          Mhusika: <strong>{inc.actorName || inc.actorEmail || 'Unknown'}</strong>
+                          {inc.actorRole ? ` (${inc.actorRole})` : ''}
+                        </span>
+                        <span>· IP: <span className="font-mono">{inc.ipAddress || 'N/A'}</span></span>
+                        <span>· Kifaa: <span className="font-mono">{inc.deviceId || 'N/A'}</span></span>
+                        <span>· <span className="font-mono">{inc.method} {inc.route}</span></span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                      {formatDateTime(inc.createdAt)}
+                    </span>
+                    {inc.autoLocked && inc.actorUserId && (
+                      <button
+                        type="button"
+                        onClick={() => void handleUnlockStaff(inc.actorUserId!)}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Unlock className="w-3 h-3" />
+                        <span>Fungua Akaunti</span>
+                      </button>
+                    )}
+                    {!inc.resolved ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleResolveIncident(inc.id)}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                      >
+                        Thibitisha
+                      </button>
+                    ) : (
+                      <span className="text-[11px] font-semibold text-emerald-700">
+                        Imethibitishwa ({inc.resolvedBy || 'Owner'})
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
         {scopedLogs.length === 0 ? (
           <div className="p-6 text-center text-xs text-slate-500">
@@ -893,7 +1226,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
               <div className="flex items-start gap-3">
                 <div
                   className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
-                    entry.severity === 'WARNING'
+                    entry.severity === 'WARNING' || entry.severity === 'CRITICAL'
                       ? 'bg-amber-100 text-amber-800'
                       : 'bg-blue-50 text-royal-800'
                   }`}

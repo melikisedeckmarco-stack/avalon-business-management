@@ -1,5 +1,5 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BellRing, RefreshCw, X } from 'lucide-react';
+import { BellRing, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import { lazyWithRetry, preloadComponent } from './utils/lazyWithRetry';
 import type { User as FirebaseUser } from 'firebase/auth';
 import { AppShell } from './components/AppShell';
@@ -3277,6 +3277,9 @@ export default function App() {
               logs={serverState.auditLogs}
               demoModeAllowed={demoModeAllowed}
               onResetDemo={handleResetDemo}
+              authFetch={authFetch}
+              securityAlertVersion={devicePresence.securityAlertVersion}
+              onStaffUnlocked={() => void refreshStaffAccounts()}
             />
           )}
         </>
@@ -3764,6 +3767,39 @@ export default function App() {
             onAcknowledge={devicePresence.ackAlarm}
           />
         </Suspense>
+      )}
+      {user.role === 'OWNER' && devicePresence.latestSecurityAlert && (
+        <div className="fixed bottom-4 right-3 sm:right-6 z-50 max-w-sm bg-red-950 text-white border border-red-400/70 rounded-2xl shadow-2xl p-3.5 flex items-start gap-3 no-print">
+          <div className="w-9 h-9 rounded-xl bg-red-500 text-white flex items-center justify-center shrink-0">
+            <ShieldAlert className="w-5 h-5" />
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              navigateWithHistory({ module: 'MONEY_SERVICES', moneyRoute: 'AUDIT' });
+              devicePresence.dismissSecurityAlert();
+            }}
+            className="flex-1 text-left cursor-pointer min-w-0"
+          >
+            <div className="font-display font-bold text-xs text-amber-300">
+              TAHADHARI YA USALAMA ({devicePresence.latestSecurityAlert.incidentType})
+            </div>
+            <div className="text-[11px] text-red-100 line-clamp-2 mt-0.5">
+              {devicePresence.latestSecurityAlert.summary}
+            </div>
+            <div className="text-[10px] font-bold text-amber-200 underline mt-1">
+              Bonyeza hapa kukagua Kituo cha Ulinzi
+            </div>
+          </button>
+          <button
+            type="button"
+            aria-label="Funga tahadhari"
+            onClick={devicePresence.dismissSecurityAlert}
+            className="p-1 rounded-lg hover:bg-white/10 text-red-200 cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       )}
       {newOrderToast && safeModule !== 'CUSTOMER_ORDERS' && (
         <div className="fixed top-16 right-3 sm:right-6 z-40 max-w-xs sm:max-w-sm bg-[#071942] text-white border border-amber-400/50 rounded-2xl shadow-2xl p-3.5 flex items-start gap-3 animate-bounce no-print">

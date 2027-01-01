@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { SecurityIncidentRecord } from '../hotspotAndMessagingTypes.ts';
 import type { DeviceAlarmRecord } from '../presenceTypes.ts';
 import type { UserAccount } from '../types.ts';
 
@@ -153,6 +154,8 @@ export function useDevicePresence({
   const [lastCoords, setLastCoords] = useState<GpsCoordsSnapshot | null>(null);
   const [lastLocationError, setLastLocationError] = useState<string | null>(null);
   const [lastPresenceEventAt, setLastPresenceEventAt] = useState<number>(0);
+  const [latestSecurityAlert, setLatestSecurityAlert] = useState<SecurityIncidentRecord | null>(null);
+  const [securityAlertVersion, setSecurityAlertVersion] = useState<number>(0);
   const [pushStatus, setPushStatus] = useState<PushAlarmStatus>(() => {
     if (typeof window === 'undefined' || !('Notification' in window)) {
       return 'UNSUPPORTED';
@@ -643,6 +646,32 @@ export function useDevicePresence({
 
         if (type === 'presence:changed' || type === 'alarm:updated') {
           setLastPresenceEventAt(Date.now());
+          return;
+        }
+
+        if (type === 'security:intrusion' && msg.incident && typeof msg.incident === 'object') {
+          const incident = msg.incident as SecurityIncidentRecord;
+          setLatestSecurityAlert(incident);
+          setSecurityAlertVersion((v) => v + 1);
+          setLastPresenceEventAt(Date.now());
+          unlockSharedAudioContext();
+          const ctx = getOrCreateSharedAudioContext();
+          if (ctx) {
+            playAlarmPulse(ctx, true);
+            window.setTimeout(() => playAlarmPulse(ctx, false), 420);
+          }
+          if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && typeof document !== 'undefined' && document.hidden) {
+            try {
+              new Notification('🛡️ AVALON TAHADHARI YA HACKING', {
+                body: incident.summary,
+                icon: '/pwa-192x192.png',
+                tag: `avalon-sec-${incident.id}`,
+                requireInteraction: true,
+              });
+            } catch {
+              // Ignore
+            }
+          }
         }
       });
 
@@ -860,6 +889,10 @@ export function useDevicePresence({
     }
   }, []);
 
+  const dismissSecurityAlert = useCallback(() => {
+    setLatestSecurityAlert(null);
+  }, []);
+
   return {
     isRealtimeConnected,
     activeAlarms,
@@ -868,6 +901,9 @@ export function useDevicePresence({
     lastCoords,
     lastLocationError,
     lastPresenceEventAt,
+    latestSecurityAlert,
+    securityAlertVersion,
+    dismissSecurityAlert,
     requestLocationShare,
     enableBackgroundAlarms,
     captureHighPrecisionSample,

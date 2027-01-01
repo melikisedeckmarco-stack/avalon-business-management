@@ -26,11 +26,14 @@ import {
   getLaunchReadinessDbMetrics,
   getMessagingSettingsRow,
   getMoneyState,
+  getOwnerAlertPhones,
   getStoredUsers,
   getSyncVersions,
+  hasKnownStaffDeviceOrIp,
   isManagedCloudRunDeploy,
   isPathWithinRoot,
   listHotspotPlans,
+  listSecurityIncidents,
   listUserAuthSessions,
   listUserWebAuthnCredentials,
   pingDatabase,
@@ -38,7 +41,9 @@ import {
   isDemoWorkspacePurged,
   purgeDemoSeedData,
   resetAllDemoStates,
+  resolveAllSecurityIncidents,
   resolveDbPath,
+  resolveSecurityIncident,
   restoreCloudWorkspaceSnapshot,
   revokeAuthSessionBySid,
   runSafeDbMaintenance,
@@ -127,6 +132,11 @@ import {
   startServerSelfHealer,
   stopServerSelfHealer,
 } from './src/server/selfHealer.ts';
+import {
+  createAuthenticatedIntrusionMonitor,
+  createSecurityHardeningMiddleware,
+  triggerSecurityAlert,
+} from './src/server/securityGuard.ts';
 import type { Business, Product } from './src/businessTypes.ts';
 import type {
   AuditLogEntry,
@@ -536,6 +546,8 @@ async function startServer() {
   app.use('/api/auth/cloud-restore', express.json({ limit: '15mb' }));
   app.use(express.json({ limit: '4mb' }));
   app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+  app.use(createSecurityHardeningMiddleware());
+  app.use(createAuthenticatedIntrusionMonitor());
   app.use(
     '/product-media',
     express.static(resolveProductMediaDir(), {
@@ -1439,6 +1451,22 @@ async function startServer() {
           saveMoneyState(state);
         });
       }
+      if (failState.accountLocked || failState.failedCount >= 3) {
+        void triggerSecurityAlert({
+          incidentType: 'BRUTE_FORCE_LOCKOUT',
+          severity: failState.accountLocked ? 'CRITICAL' : 'WARNING',
+          blocked: true,
+          actor: found?.profile ?? null,
+          actorEmailFallback: email || 'unknown',
+          actorNameFallback: found?.profile.name || email || 'Mtu asiyejulikana',
+          req,
+          deviceId: devCtx.hasClientDeviceId ? devCtx.deviceId : found?.profile.deviceId,
+          ipAddress: clientIp,
+          summary: failState.accountLocked
+            ? `Akaunti (${found?.profile.name || email}) imefungwa kwa muda baada ya majaribio ${failState.failedCount} ya namba ya siri ya uongo.`
+            : `Majaribio ${failState.failedCount} mfululizo ya kuvunja namba ya siri kwenye akaunti ${found?.profile.name || email}.`,
+        });
+      }
       res.status(failState.accountLocked ? 423 : 401).json({
         error: failState.accountLocked
           ? 'Account temporarily locked due to repeated failed attempts.'
@@ -1450,7 +1478,19 @@ async function startServer() {
     const mfaStatus = getUserMfaStatus(found.profile.id);
     if (mfaStatus.mfaEnabled && !verifyUserMfaChallenge(found.profile.id, mfaCode)) {
       if (mfaCode.trim()) {
-        recordFailedLoginAttempt(email, clientIp, rateDeviceId);
+        const mfaFail = recordFailedLoginAttempt(email, clientIp, rateDeviceId);
+        if (mfaFail.accountLocked || mfaFail.failedCount >= 3) {
+          void triggerSecurityAlert({
+            incidentType: 'BRUTE_FORCE_LOCKOUT',
+            severity: 'CRITICAL',
+            blocked: true,
+            actor: found.profile,
+            req,
+            deviceId: devCtx.hasClientDeviceId ? devCtx.deviceId : found.profile.deviceId,
+            ipAddress: clientIp,
+            summary: `Majaribio ${mfaFail.failedCount} ya MFA code potofu kwa ${found.profile.name} (${found.profile.email}).`,
+          });
+        }
       }
       res.status(401).json({
         mfaRequired: true,
@@ -1465,11 +1505,27 @@ async function startServer() {
     const sessionDeviceId = devCtx.hasClientDeviceId
       ? devCtx.deviceId
       : found.profile.deviceId;
+    const knownDeviceCheck =
+      found.profile.role !== 'OWNER'
+        ? hasKnownStaffDeviceOrIp(found.profile.id, sessionDeviceId, clientIp)
+        : null;
     const { token, sid, deviceId, expiresAtMs } = signSessionToken(found.profile, {
       deviceId: sessionDeviceId,
       deviceLabel: devCtx.deviceLabel,
       ipAddress: clientIp,
     });
+    if (knownDeviceCheck && !knownDeviceCheck.isKnown && knownDeviceCheck.hasHistory) {
+      void triggerSecurityAlert({
+        incidentType: 'NEW_DEVICE_OR_IP_LOGIN',
+        severity: 'WARNING',
+        blocked: false,
+        actor: found.profile,
+        req,
+        deviceId,
+        ipAddress: clientIp,
+        summary: `Mfanyakazi ${found.profile.name} (${found.profile.role}) ameingia kutoka kifaa/IP mpya (${devCtx.deviceLabel}, IP ${clientIp}).`,
+      });
+    }
 
     const dataSourceMode = withDbTransaction(() => {
       const state = getMoneyState();
@@ -1787,6 +1843,14 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid MFA or recovery code.' });
       return;
     }
+    void triggerSecurityAlert({
+      incidentType: 'SETTINGS_TAMPER_ATTEMPT',
+      severity: 'WARNING',
+      blocked: false,
+      actor: req.authUser,
+      req,
+      summary: `${req.authUser!.name} (${req.authUser!.role}) amezima ulinzi wa MFA/TOTP kwenye akaunti yake.`,
+    });
     res.json({ ok: true });
   });
 
@@ -2156,11 +2220,27 @@ async function startServer() {
       const sessionDeviceId = devCtx.hasClientDeviceId
         ? devCtx.deviceId
         : found.profile.deviceId;
+      const knownDeviceCheck =
+        found.profile.role !== 'OWNER'
+          ? hasKnownStaffDeviceOrIp(found.profile.id, sessionDeviceId, clientIp)
+          : null;
       const { token, sid, deviceId, expiresAtMs } = signSessionToken(found.profile, {
         deviceId: sessionDeviceId,
         deviceLabel: devCtx.deviceLabel,
         ipAddress: clientIp,
       });
+      if (knownDeviceCheck && !knownDeviceCheck.isKnown && knownDeviceCheck.hasHistory) {
+        void triggerSecurityAlert({
+          incidentType: 'NEW_DEVICE_OR_IP_LOGIN',
+          severity: 'WARNING',
+          blocked: false,
+          actor: found.profile,
+          req,
+          deviceId,
+          ipAddress: clientIp,
+          summary: `Mfanyakazi ${found.profile.name} (${found.profile.role}) ameingia kwa Biometric kutoka kifaa/IP mpya (${devCtx.deviceLabel}, IP ${clientIp}).`,
+        });
+      }
 
       const dataSourceMode = withDbTransaction(() => {
         const state = getMoneyState();
@@ -2196,7 +2276,19 @@ async function startServer() {
         dataSourceMode,
       });
     } catch (err) {
-      recordFailedLoginAttempt(found.profile.email.toLowerCase(), clientIp, rateDeviceId);
+      const bioFail = recordFailedLoginAttempt(found.profile.email.toLowerCase(), clientIp, rateDeviceId);
+      if (bioFail.accountLocked || bioFail.failedCount >= 3) {
+        void triggerSecurityAlert({
+          incidentType: 'BRUTE_FORCE_LOCKOUT',
+          severity: 'CRITICAL',
+          blocked: true,
+          actor: found.profile,
+          req,
+          deviceId: devCtx.hasClientDeviceId ? devCtx.deviceId : found.profile.deviceId,
+          ipAddress: clientIp,
+          summary: `Majaribio ${bioFail.failedCount} yaliyoshindwa ya Biometric Login kwa ${found.profile.name}.`,
+        });
+      }
       res.status(401).json({
         error: err instanceof Error ? err.message : 'Biometric authentication failed.',
       });
@@ -2506,6 +2598,80 @@ async function startServer() {
 
     const canModifyAccessScope = actor.role === 'OWNER';
 
+    if (!canModifyAccessScope) {
+      const restrictedAttempts: string[] = [];
+      if (
+        body.role !== undefined &&
+        asStr(body.role).trim().toUpperCase() !== existing.profile.role
+      ) {
+        restrictedAttempts.push(`role=${asStr(body.role)}`);
+      }
+      if (
+        body.moduleAccess !== undefined &&
+        asStr(body.moduleAccess).trim().toUpperCase() !==
+          (existing.profile.moduleAccess || 'MONEY_SERVICES')
+      ) {
+        restrictedAttempts.push(`moduleAccess=${asStr(body.moduleAccess)}`);
+      }
+      if (body.permissions !== undefined) {
+        restrictedAttempts.push('permissions');
+      }
+      if (
+        body.active !== undefined &&
+        Boolean(body.active) !== (existing.profile.active !== false)
+      ) {
+        restrictedAttempts.push(`active=${String(body.active)}`);
+      }
+      if (
+        body.branchId !== undefined &&
+        asStr(body.branchId).trim() !== (existing.profile.branchId || '')
+      ) {
+        restrictedAttempts.push(`branchId=${asStr(body.branchId)}`);
+      }
+      if (
+        body.businessId !== undefined &&
+        asStr(body.businessId).trim() !== (existing.profile.businessId || '')
+      ) {
+        restrictedAttempts.push(`businessId=${asStr(body.businessId)}`);
+      }
+      if (body.assignedBranchIds !== undefined) {
+        restrictedAttempts.push('assignedBranchIds');
+      }
+      if (body.assignedTerminalIds !== undefined) {
+        restrictedAttempts.push('assignedTerminalIds');
+      }
+      if (
+        body.email !== undefined &&
+        asStr(body.email).trim().toLowerCase() !== existing.profile.email.toLowerCase()
+      ) {
+        restrictedAttempts.push(`email=${asStr(body.email)}`);
+      }
+      if (
+        body.username !== undefined &&
+        asStr(body.username).trim().toLowerCase() !== (existing.profile.username || '').toLowerCase()
+      ) {
+        restrictedAttempts.push(`username=${asStr(body.username)}`);
+      }
+
+      if (restrictedAttempts.length > 0) {
+        void triggerSecurityAlert({
+          incidentType: 'PRIVILEGE_ESCALATION_ATTEMPT',
+          severity: 'CRITICAL',
+          blocked: true,
+          actor,
+          req,
+          evaluateAutoLock: true,
+          summary: `${actor.name} (${actor.role}) alijaribu kujiongezea ruhusa/cheo/tawi (${restrictedAttempts.join(', ')}) bila idhini ya Owner.`,
+          details: { attemptedFields: restrictedAttempts },
+        });
+        res.status(403).json({
+          error:
+            'Security Shield: Jaribio la kubadili cheo, tawi, au ruhusa bila idhini ya Owner limezuiwa na taarifa imetumwa kwa Owner.',
+        });
+        return;
+      }
+    }
+
     const nextEmail =
       canModifyAccessScope && body.email !== undefined
         ? asStr(body.email).trim().toLowerCase()
@@ -2783,6 +2949,126 @@ async function startServer() {
     });
 
     res.json({ ok: true, deletedId: targetId });
+  });
+
+  // =========================================================================
+  // OWNER ANTI-HACKING & INTRUSION SHIELD MANAGEMENT ROUTES
+  // =========================================================================
+
+  app.get('/api/admin/security-incidents', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can view system security incidents.' });
+      return;
+    }
+    const unresolvedOnly = req.query.unresolvedOnly === 'true' || req.query.unresolvedOnly === '1';
+    const rawLimit = Number(req.query.limit);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 120;
+    const incidents = listSecurityIncidents({ limit, unresolvedOnly });
+    const alertPhones = getOwnerAlertPhones();
+    res.json({
+      incidents,
+      unresolvedCount: incidents.filter((i) => !i.resolved).length,
+      alertPhones,
+    });
+  });
+
+  app.post('/api/admin/security-incidents/:id/resolve', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can resolve security incidents.' });
+      return;
+    }
+    const id = asStr(req.params.id).trim();
+    const updated = resolveSecurityIncident(id, actor.name);
+    if (!updated) {
+      res.status(404).json({ error: 'Security incident not found.' });
+      return;
+    }
+    res.json({ ok: true, incident: updated });
+  });
+
+  app.post('/api/admin/security-incidents/resolve-all', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can resolve all security incidents.' });
+      return;
+    }
+    const resolvedCount = resolveAllSecurityIncidents(actor.name);
+    res.json({ ok: true, resolvedCount });
+  });
+
+  app.post('/api/admin/security-incidents/test-sms', requireAuth, async (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can test security SMS alerts.' });
+      return;
+    }
+    const alertPhones = getOwnerAlertPhones();
+    if (alertPhones.length === 0) {
+      res.status(400).json({
+        error:
+          'Hakuna namba ya simu ya Owner iliyosajiliwa. Weka namba yako kwenye Wasifu wa Owner au Kituo cha Ujumbe -> Owner Alert Phone.',
+      });
+      return;
+    }
+    const incident = await triggerSecurityAlert({
+      incidentType: 'UNAUTHORIZED_ENDPOINT_PROBE',
+      severity: 'WARNING',
+      blocked: true,
+      actor,
+      req,
+      bypassCooldown: true,
+      evaluateAutoLock: false,
+      summary: `JARIBIO LA ULINZI: Ujumbe huu unathibitisha kuwa SMS ya kawaida na WhatsApp ya tahadhari ya hacking inafika moja kwa moja kwa Owner (${alertPhones.join(', ')}).`,
+    });
+    res.json({
+      ok: true,
+      alertPhones,
+      smsSent: incident.smsSent,
+      whatsappSent: incident.whatsappSent,
+      incident,
+    });
+  });
+
+  app.post('/api/admin/staff/:id/security-unlock', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'OWNER') {
+      res.status(403).json({ error: 'Only Owner can unlock security-frozen staff accounts.' });
+      return;
+    }
+    const targetId = asStr(req.params.id).trim();
+    const existing = findStoredUserById(targetId);
+    if (!existing) {
+      res.status(404).json({ error: 'Staff account not found.' });
+      return;
+    }
+    const unlocked = upsertStoredUser(
+      { ...existing.profile, active: true },
+      undefined,
+      { isDemoAccount: existing.isDemoAccount }
+    );
+    clearAccountLockout(existing.profile.email.toLowerCase());
+    if (existing.profile.username) {
+      clearAccountLockout(existing.profile.username.toLowerCase());
+    }
+    const unresolved = listSecurityIncidents({ limit: 100, unresolvedOnly: true });
+    for (const inc of unresolved) {
+      if (inc.actorUserId === targetId) {
+        resolveSecurityIncident(inc.id, actor.name);
+      }
+    }
+    appendMoneyAuditDirect({
+      userId: actor.id,
+      userName: actor.name,
+      userRole: actor.role,
+      branchId: unlocked.branchId || 'ALL',
+      deviceId: req.authDeviceId || actor.deviceId,
+      action: 'STAFF_UPDATED',
+      summary: `Owner unlocked security-frozen staff account ${unlocked.name} (${unlocked.email})`,
+      severity: 'WARNING',
+    });
+    res.json({ ok: true, staff: unlocked });
   });
 
   app.post('/api/admin/purge-demo-data', requireAuth, (req: AuthedRequest, res) => {
@@ -3967,6 +4253,17 @@ async function startServer() {
         if (!outcome.ok) {
           res.status(outcome.status).json({ error: outcome.message });
           return;
+        }
+        if (user.role !== 'OWNER') {
+          void triggerSecurityAlert({
+            incidentType: 'SENSITIVE_DATA_TAMPER_OR_DELETE',
+            severity: 'WARNING',
+            blocked: false,
+            actor: user,
+            req,
+            branchId: outcome.rev.branchId,
+            summary: `${user.name} (${user.role}) amefanya Reversal ya muamala ${outcome.rev.reversesReference || outcome.rev.reference} (${formatTzs(outcome.rev.amountTzs)}). Sababu: ${reason}`,
+          });
         }
         res.status(201).json({ reversal: outcome.rev });
       } catch (err: unknown) {

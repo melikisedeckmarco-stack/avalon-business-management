@@ -58,6 +58,8 @@ import type {
   MessageOutboxItem,
   MessageOutboxStatus,
   MessagingSettings,
+  SecurityIncidentRecord,
+  SecurityIncidentType,
 } from '../hotspotAndMessagingTypes.ts';
 import type {
   CompliancePermitCategory,
@@ -3189,6 +3191,56 @@ function runMigrations(db: DatabaseSync): void {
       db.prepare(
         `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
       ).run('048_avalon_pay_account_kyc_photos', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const applied049 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('049_system_security_intrusion_shield');
+  if (!applied049) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS security_incidents (
+          id TEXT PRIMARY KEY,
+          incident_type TEXT NOT NULL,
+          severity TEXT NOT NULL,
+          blocked INTEGER NOT NULL DEFAULT 1,
+          auto_locked INTEGER NOT NULL DEFAULT 0,
+          actor_user_id TEXT,
+          actor_name TEXT,
+          actor_role TEXT,
+          actor_email TEXT,
+          branch_id TEXT,
+          device_id TEXT,
+          ip_address TEXT,
+          route TEXT NOT NULL,
+          method TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          details_json TEXT NOT NULL DEFAULT '{}',
+          sms_sent INTEGER NOT NULL DEFAULT 0,
+          whatsapp_sent INTEGER NOT NULL DEFAULT 0,
+          resolved INTEGER NOT NULL DEFAULT 0,
+          resolved_by TEXT,
+          resolved_at TEXT,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_sec_incidents_created
+          ON security_incidents(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_sec_incidents_resolved
+          ON security_incidents(resolved, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_sec_incidents_actor
+          ON security_incidents(actor_user_id, created_at DESC);
+      `);
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('049_system_security_intrusion_shield', nowIso);
       db.exec('COMMIT;');
     } catch (err) {
       db.exec('ROLLBACK;');
@@ -18787,6 +18839,297 @@ export function deleteCompliancePermit(id: string): boolean {
   const res = db.prepare(`DELETE FROM compliance_permits WHERE id = ?`).run(id);
   return res.changes > 0;
 }
+
+// ============================================================================
+// SYSTEM ANTI-HACKING SHIELD & SECURITY INCIDENT STORE
+// ============================================================================
+
+function mapSecurityIncidentRow(r: Record<string, unknown>): SecurityIncidentRecord {
+  return {
+    id: String(r.id),
+    incidentType: String(r.incident_type || 'UNAUTHORIZED_ENDPOINT_PROBE') as SecurityIncidentType,
+    severity: String(r.severity || 'WARNING') === 'CRITICAL' ? 'CRITICAL' : 'WARNING',
+    blocked: Boolean(r.blocked),
+    autoLocked: Boolean(r.auto_locked),
+    actorUserId: r.actor_user_id ? String(r.actor_user_id) : null,
+    actorName: r.actor_name ? String(r.actor_name) : null,
+    actorRole: r.actor_role ? String(r.actor_role) : null,
+    actorEmail: r.actor_email ? String(r.actor_email) : null,
+    branchId: r.branch_id ? String(r.branch_id) : null,
+    deviceId: r.device_id ? String(r.device_id) : null,
+    ipAddress: r.ip_address ? String(r.ip_address) : null,
+    route: String(r.route || ''),
+    method: String(r.method || 'GET'),
+    summary: String(r.summary || ''),
+    detailsJson: String(r.details_json || '{}'),
+    smsSent: Boolean(r.sms_sent),
+    whatsappSent: Boolean(r.whatsapp_sent),
+    resolved: Boolean(r.resolved),
+    resolvedBy: r.resolved_by ? String(r.resolved_by) : null,
+    resolvedAt: r.resolved_at ? String(r.resolved_at) : null,
+    createdAt: String(r.created_at || ''),
+  };
+}
+
+export function recordSecurityIncident(params: {
+  incidentType: SecurityIncidentType;
+  severity: 'WARNING' | 'CRITICAL';
+  blocked: boolean;
+  autoLocked?: boolean;
+  actorUserId?: string | null;
+  actorName?: string | null;
+  actorRole?: string | null;
+  actorEmail?: string | null;
+  branchId?: string | null;
+  deviceId?: string | null;
+  ipAddress?: string | null;
+  route: string;
+  method: string;
+  summary: string;
+  details?: Record<string, unknown>;
+  smsSent?: boolean;
+  whatsappSent?: boolean;
+}): SecurityIncidentRecord {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const id = `sec-${crypto.randomUUID().slice(0, 12)}`;
+    const nowIso = new Date().toISOString();
+    let detailsJson = '{}';
+    if (params.details) {
+      try {
+        detailsJson = JSON.stringify(params.details).slice(0, 4000);
+      } catch {
+        detailsJson = '{}';
+      }
+    }
+    db.prepare(
+      `INSERT INTO security_incidents (
+        id, incident_type, severity, blocked, auto_locked,
+        actor_user_id, actor_name, actor_role, actor_email,
+        branch_id, device_id, ip_address, route, method,
+        summary, details_json, sms_sent, whatsapp_sent,
+        resolved, resolved_by, resolved_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?)`
+    ).run(
+      id,
+      params.incidentType,
+      params.severity,
+      params.blocked ? 1 : 0,
+      params.autoLocked ? 1 : 0,
+      params.actorUserId ?? null,
+      params.actorName ?? null,
+      params.actorRole ?? null,
+      params.actorEmail ?? null,
+      params.branchId ?? null,
+      params.deviceId ?? null,
+      params.ipAddress ?? null,
+      String(params.route || '').slice(0, 240),
+      String(params.method || 'GET').slice(0, 16),
+      String(params.summary || '').slice(0, 600),
+      detailsJson,
+      params.smsSent ? 1 : 0,
+      params.whatsappSent ? 1 : 0,
+      nowIso
+    );
+    const row = db
+      .prepare(`SELECT * FROM security_incidents WHERE id = ?`)
+      .get(id) as Record<string, unknown>;
+    return mapSecurityIncidentRow(row);
+  });
+}
+
+export function updateSecurityIncidentStatus(
+  id: string,
+  patch: { smsSent?: boolean; whatsappSent?: boolean; autoLocked?: boolean; severity?: 'WARNING' | 'CRITICAL' }
+): SecurityIncidentRecord | null {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const existing = db
+      .prepare(`SELECT * FROM security_incidents WHERE id = ?`)
+      .get(id) as Record<string, unknown> | undefined;
+    if (!existing) return null;
+    db.prepare(
+      `UPDATE security_incidents
+       SET sms_sent = ?,
+           whatsapp_sent = ?,
+           auto_locked = ?,
+           severity = ?
+       WHERE id = ?`
+    ).run(
+      patch.smsSent !== undefined ? (patch.smsSent ? 1 : 0) : Number(existing.sms_sent || 0),
+      patch.whatsappSent !== undefined ? (patch.whatsappSent ? 1 : 0) : Number(existing.whatsapp_sent || 0),
+      patch.autoLocked !== undefined ? (patch.autoLocked ? 1 : 0) : Number(existing.auto_locked || 0),
+      patch.severity ?? String(existing.severity || 'WARNING'),
+      id
+    );
+    const updated = db
+      .prepare(`SELECT * FROM security_incidents WHERE id = ?`)
+      .get(id) as Record<string, unknown> | undefined;
+    return updated ? mapSecurityIncidentRow(updated) : null;
+  });
+}
+
+export function listSecurityIncidents(options?: {
+  limit?: number;
+  unresolvedOnly?: boolean;
+}): SecurityIncidentRecord[] {
+  const db = ensureDb();
+  const safeLimit = Math.min(300, Math.max(1, Math.round(options?.limit ?? 120)));
+  const sql = options?.unresolvedOnly
+    ? `SELECT * FROM security_incidents WHERE resolved = 0 ORDER BY created_at DESC LIMIT ?`
+    : `SELECT * FROM security_incidents ORDER BY created_at DESC LIMIT ?`;
+  const rows = db.prepare(sql).all(safeLimit) as Array<Record<string, unknown>>;
+  return rows.map(mapSecurityIncidentRow);
+}
+
+export function countRecentSecurityIncidentsForActor(
+  actorUserId: string,
+  withinMinutes = 10
+): number {
+  if (!actorUserId) return 0;
+  const db = ensureDb();
+  const cutoffIso = new Date(Date.now() - Math.max(1, withinMinutes) * 60_000).toISOString();
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM security_incidents
+       WHERE actor_user_id = ? AND resolved = 0 AND blocked = 1 AND created_at >= ?`
+    )
+    .get(actorUserId, cutoffIso) as { cnt?: number } | undefined;
+  return Number(row?.cnt || 0);
+}
+
+export function resolveSecurityIncident(
+  id: string,
+  resolvedBy: string
+): SecurityIncidentRecord | null {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const nowIso = new Date().toISOString();
+    const res = db
+      .prepare(
+        `UPDATE security_incidents
+         SET resolved = 1, resolved_by = ?, resolved_at = ?
+         WHERE id = ? AND resolved = 0`
+      )
+      .run(resolvedBy, nowIso, id);
+    if (!res.changes) {
+      const row = db
+        .prepare(`SELECT * FROM security_incidents WHERE id = ?`)
+        .get(id) as Record<string, unknown> | undefined;
+      return row ? mapSecurityIncidentRow(row) : null;
+    }
+    const updated = db
+      .prepare(`SELECT * FROM security_incidents WHERE id = ?`)
+      .get(id) as Record<string, unknown> | undefined;
+    return updated ? mapSecurityIncidentRow(updated) : null;
+  });
+}
+
+export function resolveAllSecurityIncidents(resolvedBy: string): number {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const nowIso = new Date().toISOString();
+    const res = db
+      .prepare(
+        `UPDATE security_incidents
+         SET resolved = 1, resolved_by = ?, resolved_at = ?
+         WHERE resolved = 0`
+      )
+      .run(resolvedBy, nowIso);
+    return Number(res.changes || 0);
+  });
+}
+
+export function hasKnownStaffDeviceOrIp(
+  userId: string,
+  deviceId: string,
+  ipAddress: string
+): {
+  hasHistory: boolean;
+  isKnown: boolean;
+  isNewDevice: boolean;
+  isNewIp: boolean;
+  priorSessionCount: number;
+} {
+  const db = ensureDb();
+  const rows = db
+    .prepare(
+      `SELECT device_id, ip_address FROM auth_sessions
+       WHERE user_id = ?
+       ORDER BY created_at DESC
+       LIMIT 60`
+    )
+    .all(userId) as Array<{ device_id: string; ip_address: string }>;
+
+  if (rows.length === 0) {
+    return {
+      hasHistory: false,
+      isKnown: true,
+      isNewDevice: false,
+      isNewIp: false,
+      priorSessionCount: 0,
+    };
+  }
+
+  const cleanDev = deviceId.trim().toUpperCase();
+  const cleanIp = ipAddress.trim().replace(/^::ffff:/i, '');
+  const matchedDevice = rows.some((r) => String(r.device_id || '').trim().toUpperCase() === cleanDev);
+  const matchedIp = rows.some(
+    (r) => String(r.ip_address || '').trim().replace(/^::ffff:/i, '') === cleanIp
+  );
+
+  return {
+    hasHistory: true,
+    isKnown: matchedDevice || matchedIp,
+    isNewDevice: !matchedDevice,
+    isNewIp: !matchedIp,
+    priorSessionCount: rows.length,
+  };
+}
+
+export function getOwnerAlertPhones(): string[] {
+  const settings = getMessagingSettingsRow();
+  const users = getStoredUsers();
+  const candidates: string[] = [];
+
+  if (settings.ownerAlertPhone && settings.ownerAlertPhone.trim()) {
+    candidates.push(settings.ownerAlertPhone.trim());
+  }
+
+  const prodOwners = users.filter(
+    (u) => u.profile.role === 'OWNER' && u.profile.active !== false && !u.isDemoAccount
+  );
+  const fallbackOwners =
+    prodOwners.length > 0
+      ? prodOwners
+      : users.filter((u) => u.profile.role === 'OWNER' && u.profile.active !== false);
+
+  for (const owner of fallbackOwners) {
+    if (owner.profile.phone && owner.profile.phone.trim()) {
+      candidates.push(owner.profile.phone.trim());
+    }
+  }
+
+  if (settings.businessWhatsapp && settings.businessWhatsapp.trim()) {
+    candidates.push(settings.businessWhatsapp.trim());
+  }
+  if (settings.businessPhone && settings.businessPhone.trim()) {
+    candidates.push(settings.businessPhone.trim());
+  }
+
+  const deduped: string[] = [];
+  const seenDigits = new Set<string>();
+  for (const raw of candidates) {
+    const digits = raw.replace(/\D+/g, '');
+    if (digits.length < 9) continue;
+    const key = digits.length >= 9 ? digits.slice(-9) : digits;
+    if (seenDigits.has(key)) continue;
+    seenDigits.add(key);
+    deduped.push(raw);
+  }
+  return deduped;
+}
+
 
 
 

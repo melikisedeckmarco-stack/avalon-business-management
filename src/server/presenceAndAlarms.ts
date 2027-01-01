@@ -225,6 +225,10 @@ function broadcastToOwners(payload: unknown): void {
   }
 }
 
+export function broadcastOwnerSecurityEvent(payload: Record<string, unknown>): void {
+  broadcastToOwners(payload);
+}
+
 function sendToUser(
   userId: string,
   payload: unknown,

@@ -136,6 +136,43 @@ export interface HotspotSecuritySettings {
   updatedAt: string;
 }
 
+export type SecurityIncidentType =
+  | 'BRUTE_FORCE_LOCKOUT'
+  | 'NEW_DEVICE_OR_IP_LOGIN'
+  | 'PRIVILEGE_ESCALATION_ATTEMPT'
+  | 'UNAUTHORIZED_ENDPOINT_PROBE'
+  | 'INJECTION_OR_SCANNER_PROBE'
+  | 'RATE_LIMIT_FLOOD'
+  | 'STAFF_ACCOUNT_AUTO_LOCKED'
+  | 'SENSITIVE_DATA_TAMPER_OR_DELETE'
+  | 'SETTINGS_TAMPER_ATTEMPT'
+  | 'UNREGISTERED_BRIDGE_ATTEMPT';
+
+export interface SecurityIncidentRecord {
+  id: string;
+  incidentType: SecurityIncidentType;
+  severity: 'WARNING' | 'CRITICAL';
+  blocked: boolean;
+  autoLocked: boolean;
+  actorUserId: string | null;
+  actorName: string | null;
+  actorRole: string | null;
+  actorEmail: string | null;
+  branchId: string | null;
+  deviceId: string | null;
+  ipAddress: string | null;
+  route: string;
+  method: string;
+  summary: string;
+  detailsJson: string;
+  smsSent: boolean;
+  whatsappSent: boolean;
+  resolved: boolean;
+  resolvedBy: string | null;
+  resolvedAt: string | null;
+  createdAt: string;
+}
+
 export type MessageChannel = 'EMAIL' | 'SMS' | 'WHATSAPP';
 
 export type MessageOutboxStatus = 'QUEUED' | 'SENT' | 'FAILED';
@@ -150,7 +187,7 @@ export interface MessageOutboxItem {
   senderEmail: string;
   relatedEntityType: string;
   relatedEntityId: string;
-  messageKind: 'RECEIPT' | 'THANK_YOU' | 'HOTSPOT_VOUCHER' | 'REPORT' | 'GENERAL';
+  messageKind: 'RECEIPT' | 'THANK_YOU' | 'HOTSPOT_VOUCHER' | 'REPORT' | 'SECURITY_ALERT' | 'GENERAL';
   status: MessageOutboxStatus;
   attempts: number;
   lastError: string | null;
