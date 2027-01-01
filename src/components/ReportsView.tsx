@@ -179,6 +179,23 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [reconBranchId, setReconBranchId] = useState<string>(
     scopedBranches[0]?.id || branches[0]?.id || ''
   );
+
+  useEffect(() => {
+    if (isOwnerOrAuditor && selectedBranchId && selectedBranchId !== 'ALL') {
+      if (branches.some((b) => b.id === selectedBranchId)) {
+        setReconBranchId(selectedBranchId);
+      }
+    }
+  }, [isOwnerOrAuditor, selectedBranchId, branches]);
+
+  useEffect(() => {
+    setReconBranchId((prev) =>
+      scopedBranches.some((b) => b.id === prev)
+        ? prev
+        : scopedBranches[0]?.id || branches[0]?.id || ''
+    );
+  }, [scopedBranches, branches]);
+
   const reconBranch =
     scopedBranches.find((b) => b.id === reconBranchId) ||
     scopedBranches[0] ||

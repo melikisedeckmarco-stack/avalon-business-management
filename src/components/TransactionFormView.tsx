@@ -72,6 +72,7 @@ interface TransactionFormViewProps {
   user: UserAccount;
   branches: Branch[];
   balancesByBranch: Record<string, BranchCalculatedBalances>;
+  selectedBranchId?: string;
   existingTransactions: Transaction[];
   initialType?: TransactionType;
   isOffline: boolean;
@@ -190,6 +191,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   user,
   branches,
   balancesByBranch,
+  selectedBranchId,
   existingTransactions,
   initialType = 'CASH_IN',
   isOffline,
@@ -202,12 +204,30 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   onDone,
 }) => {
   const { lang, t } = useLanguage();
-  const defaultBranchId = user.branchId || branches[0]?.id || 'br-kariakoo';
+  const defaultBranchId =
+    user.role === 'OWNER' && selectedBranchId && selectedBranchId !== 'ALL' && branches.some((b) => b.id === selectedBranchId)
+      ? selectedBranchId
+      : user.branchId || branches[0]?.id || '';
   const safeInitialType = RECORDABLE_TYPES.includes(initialType)
     ? initialType
     : 'CASH_IN';
 
   const [branchId, setBranchId] = useState(defaultBranchId);
+
+  useEffect(() => {
+    if (user.role === 'OWNER' && selectedBranchId && selectedBranchId !== 'ALL') {
+      if (branches.some((b) => b.id === selectedBranchId)) {
+        setBranchId(selectedBranchId);
+      }
+    }
+  }, [user.role, selectedBranchId, branches]);
+
+  useEffect(() => {
+    setBranchId((prev) => {
+      if (branches.some((b) => b.id === prev)) return prev;
+      return user.branchId || branches[0]?.id || '';
+    });
+  }, [user.branchId, branches]);
   const [txType, setTxType] = useState<TransactionType>(safeInitialType);
   const [provider, setProvider] = useState<ProviderId>(
     isBankTransactionType(safeInitialType) ? 'CRDB' : 'M_PESA'
@@ -626,6 +646,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
     () => branches.find((b) => b.id === branchId) || branches[0],
     [branches, branchId]
   );
+  const effectiveBranchId = selectedBranch?.id || '';
   const branchBal = selectedBranch ? balancesByBranch[selectedBranch.id] : undefined;
   const isFloatTransfer = txType === 'FLOAT_TRANSFER';
   const isLipaCashout = txType === 'LIPA_CASHOUT';
@@ -767,7 +788,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
 
   const duplicateDetected =
     reference.trim().length >= 3 &&
-    isDuplicateTransaction(existingTransactions, reference, provider, branchId);
+    isDuplicateTransaction(existingTransactions, reference, provider, effectiveBranchId);
 
   const handleTypeChange = (nextType: TransactionType) => {
     setTxType(nextType);
@@ -885,7 +906,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
 
     setIsSubmitting(true);
     const res = await onRecordTransaction({
-      branchId,
+      branchId: effectiveBranchId,
       type: txType,
       provider,
       destinationProvider: isFloatTransfer ? destinationProvider : undefined,
@@ -1633,7 +1654,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
             {user.role === 'OWNER' ? (
               <select
                 id="tx-branch"
-                value={branchId}
+                value={effectiveBranchId}
                 onChange={(e) => setBranchId(e.target.value)}
                 className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-royal-700"
               >

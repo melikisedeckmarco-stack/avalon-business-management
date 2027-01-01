@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpDown,
   Building2,
@@ -59,15 +59,45 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
   const canEditFloat = user.role === 'OWNER' || user.role === 'MANAGER';
   const isOwnerOrAuditor = user.role === 'OWNER' || user.role === 'AUDITOR';
 
-  const visibleBranches = isOwnerOrAuditor
-    ? selectedBranchId === 'ALL'
-      ? branches
-      : branches.filter((b) => b.id === selectedBranchId)
-    : branches.filter((b) => b.id === user.branchId);
+  const visibleBranches = useMemo(
+    () =>
+      isOwnerOrAuditor
+        ? selectedBranchId === 'ALL'
+          ? branches
+          : branches.filter((b) => b.id === selectedBranchId)
+        : branches.filter((b) => b.id === user.branchId),
+    [isOwnerOrAuditor, selectedBranchId, branches, user.branchId]
+  );
 
   const [formBranchId, setFormBranchId] = useState(
-    visibleBranches[0]?.id || branches[0]?.id || ''
+    () => visibleBranches[0]?.id || branches[0]?.id || ''
   );
+
+  useEffect(() => {
+    if (isOwnerOrAuditor && selectedBranchId && selectedBranchId !== 'ALL') {
+      if (branches.some((b) => b.id === selectedBranchId)) {
+        setFormBranchId(selectedBranchId);
+      }
+    }
+  }, [isOwnerOrAuditor, selectedBranchId, branches]);
+
+  useEffect(() => {
+    setFormBranchId((prev) =>
+      visibleBranches.some((b) => b.id === prev)
+        ? prev
+        : visibleBranches[0]?.id || ''
+    );
+  }, [visibleBranches]);
+
+  const effectiveFormBranchId = visibleBranches.some((b) => b.id === formBranchId)
+    ? formBranchId
+    : visibleBranches[0]?.id || '';
+  const effectiveFormBranch =
+    visibleBranches.find((b) => b.id === effectiveFormBranchId) || null;
+  const effectiveFormBal = effectiveFormBranchId
+    ? balancesByBranch[effectiveFormBranchId]
+    : undefined;
+
   const [target, setTarget] = useState<ProviderId | 'CASH_VAULT'>('M_PESA');
   const [direction, setDirection] = useState<'TOP_UP' | 'REDUCE'>('TOP_UP');
   const [amountInput, setAmountInput] = useState('');
@@ -81,6 +111,7 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
     msg: string;
   } | null>(null);
   const [successAdjustment, setSuccessAdjustment] = useState<{
+    branchName: string;
     target: string;
     direction: string;
     amountTzs: number;
@@ -108,7 +139,7 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
-    const branchToUse = formBranchId || visibleBranches[0]?.id || '';
+    const branchToUse = effectiveFormBranchId;
     if (!branchToUse) {
       setFeedback({ type: 'err', msg: t('Unda tawi la uwakala kwanza.', 'Create an agency branch first.') });
       return;
@@ -134,7 +165,9 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
       setSuccessAdjustment(null);
       return;
     }
+    const targetBranchName = branchNameMap[branchToUse] || branchToUse;
     setSuccessAdjustment({
+      branchName: targetBranchName,
       target: target === 'CASH_VAULT' ? t('Fedha Taslimu', 'Physical Cash') : PROVIDER_NAMES[target],
       direction: direction === 'TOP_UP' ? t('Ongeza (+)', 'Top Up (+)') : t('Punguza (-)', 'Reduce (-)'),
       amountTzs: amount,
@@ -142,21 +175,36 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
     });
     setFeedback({
       type: 'ok',
-      msg: t('Salio limesasishwa kwa mafanikio.', 'Updated balance successfully.'),
+      msg: t(
+        `Salio la ${targetBranchName} limesasishwa kwa mafanikio.`,
+        `Updated ${targetBranchName} balance successfully.`
+      ),
     });
+    setAmountInput('');
     setRefInput('');
     setNotesInput('');
   };
+
+  const currentChannelBalanceTzs = effectiveFormBal
+    ? target === 'CASH_VAULT'
+      ? effectiveFormBal.currentCashTzs
+      : effectiveFormBal.providers[target]?.currentBalanceTzs ?? 0
+    : 0;
+  const draftAmountTzs = Math.max(0, Number(amountInput) || 0);
+  const projectedChannelBalanceTzs =
+    direction === 'TOP_UP'
+      ? currentChannelBalanceTzs + draftAmountTzs
+      : currentChannelBalanceTzs - draftAmountTzs;
 
   return (
     <div className="space-y-6">
       {successAdjustment && (
         <SuccessNoticeBanner
           title={t('IMEFANIKIWA', 'SUCCESSFUL')}
-          subtitle={`${successAdjustment.target} · ${successAdjustment.direction} (${successAdjustment.reference})`}
+          subtitle={`${successAdjustment.branchName} · ${successAdjustment.target} · ${successAdjustment.direction} (${successAdjustment.reference})`}
           message={t(
-            `Marekebisho ya float yamehifadhiwa kwa ${formatTzs(successAdjustment.amountTzs)}.`,
-            `Float adjustment saved cleanly for ${formatTzs(successAdjustment.amountTzs)}.`
+            `Marekebisho ya ${formatTzs(successAdjustment.amountTzs)} yamehifadhiwa kwenye "${successAdjustment.branchName}".`,
+            `Adjustment of ${formatTzs(successAdjustment.amountTzs)} saved cleanly to "${successAdjustment.branchName}".`
           )}
           onDismiss={() => setSuccessAdjustment(null)}
         />
@@ -481,14 +529,14 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
                     {t('Tawi', 'Branch')}
                   </label>
                   <select
-                    value={formBranchId}
+                    value={effectiveFormBranchId}
                     onChange={(e) => setFormBranchId(e.target.value)}
                     disabled={user.role !== 'OWNER'}
-                    className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-royal-950"
                   >
                     {visibleBranches.map((b) => (
                       <option key={b.id} value={b.id}>
-                        {b.name}
+                        {b.name} ({b.code})
                       </option>
                     ))}
                   </select>
@@ -514,6 +562,35 @@ export const FloatManagementView: React.FC<FloatManagementViewProps> = ({
                   </select>
                 </div>
               </div>
+
+              {effectiveFormBranch && (
+                <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+                  <div className="min-w-0">
+                    <span className="text-slate-500">{t('Cash Point Lengwa:', 'Target Cash Point:')}</span>{' '}
+                    <strong className="text-royal-950">{effectiveFormBranch.name}</strong>
+                    <span className="text-slate-400"> · </span>
+                    <span className="text-slate-600">
+                      {target === 'CASH_VAULT' ? t('Fedha Taslimu', 'Physical Cash') : PROVIDER_NAMES[target]}
+                    </span>
+                  </div>
+                  <div className="font-mono font-bold text-royal-950">
+                    <span>{formatTzs(currentChannelBalanceTzs)}</span>
+                    {draftAmountTzs > 0 && (
+                      <span
+                        className={
+                          projectedChannelBalanceTzs < 0
+                            ? 'text-red-700'
+                            : direction === 'TOP_UP'
+                            ? 'text-emerald-700'
+                            : 'text-amber-700'
+                        }
+                      >
+                        {' '}→ {formatTzs(projectedChannelBalanceTzs)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-2">
                 <button

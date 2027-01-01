@@ -3203,6 +3203,7 @@ export default function App() {
               user={user}
               branches={serverState.branches}
               balancesByBranch={balancesByBranch}
+              selectedBranchId={selectedBranchId}
               existingTransactions={combinedTransactions}
               initialType={quickTxType}
               isOffline={isOffline}
