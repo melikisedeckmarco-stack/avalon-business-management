@@ -32,7 +32,7 @@ import {
 import { CashDenominationCalculator } from './CashDenominationCalculator';
 import { EveningClosingCheckBox } from './EveningClosingCheckBox';
 
-type ReportPeriod = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'ALL';
+type ReportPeriod = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY' | 'CUSTOM' | 'ALL';
 type ReportTab = 'RECONCILIATION' | 'MOVEMENTS' | 'COMMISSIONS' | 'BRANCHES';
 
 interface ReportsViewProps {
@@ -59,13 +59,41 @@ interface ReportsViewProps {
   onSendDirectMessage?: (payload: DirectMessagePayload) => Promise<DirectMessageResult>;
 }
 
-function isWithinPeriod(iso: string, period: ReportPeriod): boolean {
+function toEatDateKey(ms: number): string {
+  return new Date(ms + 3 * 3600_000).toISOString().slice(0, 10);
+}
+
+function isWithinPeriod(
+  iso: string,
+  period: ReportPeriod,
+  customFrom?: string,
+  customTo?: string
+): boolean {
   if (period === 'ALL') return true;
-  const created = new Date(iso).getTime();
-  const now = Date.now();
-  const days =
-    period === 'DAILY' ? 1 : period === 'WEEKLY' ? 7 : 30;
-  return now - created <= days * 24 * 60 * 60 * 1000;
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return false;
+  const itemEat = toEatDateKey(ts);
+  const nowMs = Date.now();
+  const todayEat = toEatDateKey(nowMs);
+  if (period === 'DAILY') {
+    return itemEat === todayEat;
+  }
+  if (period === 'WEEKLY') {
+    const startEat = toEatDateKey(nowMs - 6 * 86_400_000);
+    return itemEat >= startEat && itemEat <= todayEat;
+  }
+  if (period === 'MONTHLY') {
+    return itemEat.slice(0, 7) === todayEat.slice(0, 7);
+  }
+  if (period === 'YEARLY') {
+    return itemEat.slice(0, 4) === todayEat.slice(0, 4);
+  }
+  if (period === 'CUSTOM') {
+    if (customFrom && itemEat < customFrom) return false;
+    if (customTo && itemEat > customTo) return false;
+    return true;
+  }
+  return true;
 }
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
@@ -83,15 +111,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 }) => {
   const { lang, t } = useLanguage();
   const [period, setPeriod] = useState<ReportPeriod>('DAILY');
+  const [customFrom, setCustomFrom] = useState(() => {
+    const d = toEatDateKey(Date.now());
+    return `${d.slice(0, 7)}-01`;
+  });
+  const [customTo, setCustomTo] = useState(() => toEatDateKey(Date.now()));
 
   const getPeriodLabel = (p: ReportPeriod) => {
     switch (p) {
       case 'DAILY':
-        return t('Leo / Siku', 'Daily');
+        return t('Leo', 'Daily');
       case 'WEEKLY':
-        return t('Wiki', 'Weekly');
+        return t('Siku 7', 'Weekly');
       case 'MONTHLY':
-        return t('Mwezi', 'Monthly');
+        return t('Mwezi Huu', 'This Month');
+      case 'YEARLY':
+        return t('Mwaka Huu', 'This Year');
+      case 'CUSTOM':
+        return `${customFrom || '...'} → ${customTo || '...'}`;
       case 'ALL':
         return t('Yote', 'All');
     }
@@ -181,7 +218,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   const scopedTransactions = useMemo(() => {
     return transactions.filter((tx) => {
-      if (!isWithinPeriod(tx.createdAt, period)) return false;
+      if (!isWithinPeriod(tx.createdAt, period, customFrom, customTo)) return false;
       if (user.role === 'CASHIER') {
         return tx.branchId === user.branchId && tx.userId === user.id;
       }
@@ -190,7 +227,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       }
       return selectedBranchId === 'ALL' ? true : tx.branchId === selectedBranchId;
     });
-  }, [transactions, user, selectedBranchId, period]);
+  }, [transactions, user, selectedBranchId, period, customFrom, customTo]);
 
   const activeConfirmedTx = scopedTransactions.filter(
     (tx) => tx.status === 'CONFIRMED' && tx.type !== 'REVERSAL'
@@ -311,7 +348,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   });
 
   const scopedAdjustments = adjustments.filter((adj) => {
-    if (!isWithinPeriod(adj.createdAt, period)) return false;
+    if (!isWithinPeriod(adj.createdAt, period, customFrom, customTo)) return false;
     if (isOwnerOrAuditor) {
       return selectedBranchId === 'ALL'
         ? true
@@ -578,12 +615,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           ))}
         </div>
 
-        <div className="flex items-center gap-1.5 p-1 bg-white border border-slate-200 rounded-xl">
+        <div className="flex flex-wrap items-center gap-1.5 p-1 bg-white border border-slate-200 rounded-xl">
           {(
             [
-              { id: 'DAILY', label: t('Siku', 'Daily') },
-              { id: 'WEEKLY', label: t('Wiki', 'Weekly') },
-              { id: 'MONTHLY', label: t('Mwezi', 'Monthly') },
+              { id: 'DAILY', label: t('Leo', 'Daily') },
+              { id: 'WEEKLY', label: t('Siku 7', 'Weekly') },
+              { id: 'MONTHLY', label: t('Mwezi Huu', 'Month') },
+              { id: 'YEARLY', label: t('Mwaka Huu', 'Year') },
+              { id: 'CUSTOM', label: t('Tarehe Maalum', 'Date Range') },
               { id: 'ALL', label: t('Yote', 'All') },
             ] as Array<{ id: ReportPeriod; label: string }>
           ).map((p) => (
@@ -591,7 +630,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               key={p.id}
               type="button"
               onClick={() => setPeriod(p.id)}
-              className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+              className={`min-h-[34px] px-2.5 sm:px-3 rounded-lg text-xs font-semibold cursor-pointer ${
                 period === p.id
                   ? 'bg-amber-400 text-royal-950'
                   : 'text-slate-600 hover:text-slate-900'
@@ -602,6 +641,32 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           ))}
         </div>
       </div>
+
+      {period === 'CUSTOM' && (
+        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center gap-3 text-xs no-print">
+          <span className="font-semibold text-royal-950">
+            {t('Chagua Kipindi cha Kumbukumbu:', 'Select Date Range:')}
+          </span>
+          <label className="inline-flex items-center gap-1.5 text-slate-600">
+            <span>{t('Kutoka:', 'From:')}</span>
+            <input
+              type="date"
+              value={customFrom}
+              onChange={(e) => setCustomFrom(e.target.value)}
+              className="h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs text-slate-900"
+            />
+          </label>
+          <label className="inline-flex items-center gap-1.5 text-slate-600">
+            <span>{t('Hadi:', 'To:')}</span>
+            <input
+              type="date"
+              value={customTo}
+              onChange={(e) => setCustomTo(e.target.value)}
+              className="h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs text-slate-900"
+            />
+          </label>
+        </div>
+      )}
 
       {/* TAB 1: RECONCILIATION */}
       {activeTab === 'RECONCILIATION' && (
@@ -862,11 +927,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </h2>
             <div className="divide-y divide-slate-100">
               {reconciliations
-                .filter((r) =>
-                  isOwnerOrAuditor
+                .filter((r) => {
+                  const branchOk = isOwnerOrAuditor
                     ? selectedBranchId === 'ALL' || r.branchId === selectedBranchId
-                    : r.branchId === user.branchId
-                )
+                    : r.branchId === user.branchId;
+                  if (!branchOk) return false;
+                  return period === 'DAILY'
+                    ? true
+                    : isWithinPeriod(r.createdAt, period, customFrom, customTo);
+                })
                 .map((rec) => (
                   <div
                     key={rec.id}

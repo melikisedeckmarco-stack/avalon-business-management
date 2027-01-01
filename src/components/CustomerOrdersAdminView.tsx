@@ -25,7 +25,7 @@ import {
   Send,
 } from 'lucide-react';
 import QRCode from 'qrcode';
-import { formatTzs } from '../utils/formatters';
+import { formatDateTime, formatTzs } from '../utils/formatters';
 import { useLanguage } from '../i18n';
 import { formatPaymentAccountsForSms } from '../constants/paymentChannels';
 import {
@@ -1191,7 +1191,7 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                       {effectiveStatus}
                     </span>
                     <span className="text-xs text-slate-400">
-                      {new Date(order.createdAt).toLocaleString()}
+                      {formatDateTime(order.createdAt)}
                     </span>
                   </div>
                 </div>
@@ -1224,7 +1224,7 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                     </div>
                     {order.paidAt && (
                       <span className="text-[11px] text-emerald-700">
-                        {new Date(order.paidAt).toLocaleString()}
+                        {formatDateTime(order.paidAt)}
                       </span>
                     )}
                   </div>
@@ -1802,7 +1802,7 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
             {printOrder.posReceiptNumber && (
               <div>POS Ref: {printOrder.posReceiptNumber}</div>
             )}
-            <div>Tarehe: {new Date(printOrder.createdAt).toLocaleString()}</div>
+            <div>Tarehe: {formatDateTime(printOrder.createdAt)}</div>
             <div>Mteja: {printOrder.customerName}</div>
             <div>Simu: {printOrder.customerPhone}</div>
             <div>

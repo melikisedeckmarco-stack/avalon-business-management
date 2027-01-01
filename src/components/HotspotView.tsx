@@ -699,9 +699,14 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
       });
       return;
     }
-    const expStr = new Date(session.expiresAt).toLocaleTimeString('en-GB', {
+    const expStr = new Date(session.expiresAt).toLocaleString('en-GB', {
+      timeZone: 'Africa/Dar_es_Salaam',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
+      hour12: false,
     });
     let mediaPayload:
       | {

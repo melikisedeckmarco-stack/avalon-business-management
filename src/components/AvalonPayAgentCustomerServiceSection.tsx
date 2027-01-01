@@ -672,7 +672,15 @@ export const AvalonPayAgentCustomerServiceSection: React.FC<
                     <span className="font-mono text-[11px] text-slate-500">({tx.accountNo})</span>
                   </div>
                   <div className="text-[11px] text-slate-500">
-                    {new Date(tx.createdAt).toLocaleString('sw-TZ', { dateStyle: 'short', timeStyle: 'short' })}
+                    {new Date(tx.createdAt).toLocaleString('en-GB', {
+                      timeZone: 'Africa/Dar_es_Salaam',
+                      day: '2-digit',
+                      month: 'short',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      hour12: false,
+                    })}
                     {' · '}
                     Kamisheni: <span className="font-mono font-bold text-amber-700">+{formatTzs(tx.agentCommissionTzs)}</span>
                   </div>

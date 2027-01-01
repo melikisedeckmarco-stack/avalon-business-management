@@ -23,21 +23,30 @@ export function formatTzs(amount: number, compact = false): string {
   return `${sign}TZS ${Math.round(abs).toLocaleString('en-US')}`;
 }
 
+export const EAST_AFRICA_TZ = 'Africa/Dar_es_Salaam';
+
 export function formatTimeShort(iso: string): string {
   const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
   return date.toLocaleTimeString('en-GB', {
+    timeZone: EAST_AFRICA_TZ,
     hour: '2-digit',
     minute: '2-digit',
+    hour12: false,
   });
 }
 
 export function formatDateTime(iso: string): string {
   const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
   return date.toLocaleString('en-GB', {
+    timeZone: EAST_AFRICA_TZ,
     day: '2-digit',
     month: 'short',
+    year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+    hour12: false,
   });
 }
 

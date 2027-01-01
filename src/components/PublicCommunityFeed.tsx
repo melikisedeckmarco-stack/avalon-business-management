@@ -48,7 +48,15 @@ function formatRelativeTime(iso: string, isSw: boolean): string {
   if (diffHr < 24) return isSw ? `Saa ${diffHr}` : `${diffHr}h ago`;
   const diffDay = Math.floor(diffHr / 24);
   if (diffDay < 7) return isSw ? `Siku ${diffDay}` : `${diffDay}d ago`;
-  return new Date(ts).toLocaleDateString();
+  return new Date(ts).toLocaleString('en-GB', {
+    timeZone: 'Africa/Dar_es_Salaam',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
 }
 
 function getInitials(name: string): string {

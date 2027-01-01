@@ -1675,7 +1675,15 @@ export const PublicAvalonPayPreviewModal: React.FC<PublicAvalonPayPreviewModalPr
                                 {tx.agentBusinessName ? `Wakala: ${tx.agentBusinessName} (Till: ${tx.tillNumber})` : tx.summary}
                               </div>
                               <div className="text-[11px] text-slate-500">
-                                {new Date(tx.createdAt).toLocaleString('sw-TZ', { dateStyle: 'short', timeStyle: 'short' })}
+                                {new Date(tx.createdAt).toLocaleString('en-GB', {
+                                  timeZone: 'Africa/Dar_es_Salaam',
+                                  day: '2-digit',
+                                  month: 'short',
+                                  year: 'numeric',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                  hour12: false,
+                                })}
                                 {' · '}
                                 Salio: <span className="font-mono text-slate-700">{formatTzs(tx.balanceAfterTzs)}</span>
                               </div>

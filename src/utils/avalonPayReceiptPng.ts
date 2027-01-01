@@ -163,11 +163,17 @@ export function downloadAvalonPayReceiptPng(payload: AvalonPayReceiptPayload): v
   }
 
   rowY += 45;
-  const dateFormatted = new Date(payload.createdAt).toLocaleString('sw-TZ', {
-    dateStyle: 'medium',
-    timeStyle: 'medium',
+  const dateFormatted = new Date(payload.createdAt).toLocaleString('en-GB', {
+    timeZone: 'Africa/Dar_es_Salaam',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
   });
-  drawRow(rowY, 'Tarehe na Saa (Timestamp)', dateFormatted);
+  drawRow(rowY, 'Tarehe na Saa (EAT)', dateFormatted);
 
   // Security Note
   ctx.textAlign = 'center';
