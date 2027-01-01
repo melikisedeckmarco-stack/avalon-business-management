@@ -6,6 +6,7 @@ import {
   BookOpen,
   Boxes,
   Building2,
+  Calculator,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
@@ -95,6 +96,7 @@ interface AppShellProps {
   playbookModalOpen?: boolean;
   onOpenPlaybookModal?: () => void;
   onClosePlaybookModal?: () => void;
+  onOpenCalculator?: () => void;
   authFetch?: (url: string, options?: RequestInit) => Promise<Response>;
   children: React.ReactNode;
 }
@@ -305,6 +307,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   playbookModalOpen,
   onOpenPlaybookModal,
   onClosePlaybookModal,
+  onOpenCalculator,
   authFetch,
   children,
 }) => {
@@ -453,18 +456,21 @@ export const AppShell: React.FC<AppShellProps> = ({
     };
   }, [mobileMenuOpen]);
 
-  // Global Ctrl+K / Cmd+K shortcut to open search
+  // Global Ctrl+K / Cmd+K shortcut to open search, and Alt+C for Pro Calculator
   useEffect(() => {
-    if (!onOpenSearch) return;
+    if (!onOpenSearch && !onOpenCalculator) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if (onOpenSearch && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         onOpenSearch();
+      } else if (onOpenCalculator && e.altKey && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        onOpenCalculator();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onOpenSearch]);
+  }, [onOpenSearch, onOpenCalculator]);
 
   const isWifiOnly = user.role !== 'OWNER' && user.moduleAccess === 'HOTSPOT_WIFI';
   const hasMoneyAccess =
@@ -1366,6 +1372,18 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <span>{t('QR ya Avalon', 'Avalon QR')}</span>
               </button>
 
+              {onOpenCalculator && (
+                <button
+                  type="button"
+                  onClick={onOpenCalculator}
+                  title={t('Kikokotoo cha Kisasa (Alt+C)', 'AVALON Pro Calculator (Alt+C)')}
+                  className="h-8 px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-royal-950 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Calculator className="w-3.5 h-3.5 text-royal-900 shrink-0" />
+                  <span>{t('Kikokotoo', 'Calculator')}</span>
+                </button>
+              )}
+
               <div className="shrink-0">
                 <AvalonAnthemControl variant="header" />
               </div>
@@ -1773,6 +1791,23 @@ export const AppShell: React.FC<AppShellProps> = ({
                 </div>
 
                 <AvalonAnthemControl variant="card" />
+
+                {onOpenCalculator && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onOpenCalculator();
+                    }}
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-xs font-bold text-royal-950 flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Calculator className="w-4 h-4 text-royal-900" />
+                      <span>{t('AVALON Pro Calculator (Miamala & Vifaa)', 'AVALON Pro Calculator')}</span>
+                    </span>
+                    <span className="text-[11px] font-semibold text-amber-800">{t('Fungua', 'Open')}</span>
+                  </button>
+                )}
 
                 <button
                   type="button"

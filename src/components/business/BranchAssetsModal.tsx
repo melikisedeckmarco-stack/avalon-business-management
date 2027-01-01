@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award,
+  Calculator,
   CheckCircle2,
   Download,
   Edit3,
@@ -16,6 +17,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+import { AvalonSmartCalculatorModal } from '../AvalonSmartCalculatorModal';
 import type { UserAccount } from '../../types';
 import { formatDateTime } from '../../utils/formatters';
 import { useLanguage } from '../../i18n';
@@ -207,6 +209,7 @@ export const BranchAssetsModal: React.FC<BranchAssetsModalProps> = ({
   const [editingAsset, setEditingAsset] = useState<EditingAssetState | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [savingAction, setSavingAction] = useState(false);
+  const [showAssetCalc, setShowAssetCalc] = useState(false);
 
   // New Asset Form state
   const [branchId, setBranchId] = useState(branches[0]?.id || 'MAIN');
@@ -757,17 +760,27 @@ export const BranchAssetsModal: React.FC<BranchAssetsModalProps> = ({
             </select>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setMsg(null);
-              setShowAddForm(true);
-            }}
-            className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm rounded-xl shadow-md flex items-center gap-2 transition-all cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>{t('Kabidhi Kifaa / Mali Mpya', 'Assign New Asset')}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAssetCalc(true)}
+              className="px-3.5 py-2.5 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-royal-950 font-bold text-sm rounded-xl flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <Calculator className="w-4 h-4 text-royal-900" />
+              <span>{t('Kikokotoo cha Vifaa', 'Equipment Calculator')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMsg(null);
+                setShowAddForm(true);
+              }}
+              className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm rounded-xl shadow-md flex items-center gap-2 transition-all cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{t('Kabidhi Kifaa / Mali Mpya', 'Assign New Asset')}</span>
+            </button>
+          </div>
         </div>
 
         {/* Notification banner */}
@@ -1637,6 +1650,12 @@ export const BranchAssetsModal: React.FC<BranchAssetsModalProps> = ({
           </div>
         )}
       </div>
+
+      <AvalonSmartCalculatorModal
+        isOpen={showAssetCalc}
+        onClose={() => setShowAssetCalc(false)}
+        initialTab="ITEMS"
+      />
     </div>
   );
 };

@@ -12,7 +12,14 @@ import type {
 } from './services/cloudVault';
 import { PWAOfflineBanner } from './components/PWAControls';
 import type { SmsImageScanResponse } from './components/TransactionFormView';
+import type { SmartCalcTab } from './components/AvalonSmartCalculatorModal';
 import avalonEagleLogo from './assets/avalon-eagle.png';
+
+const AvalonSmartCalculatorModal = lazyWithRetry(() =>
+  import('./components/AvalonSmartCalculatorModal').then((m) => ({
+    default: m.AvalonSmartCalculatorModal,
+  }))
+);
 
 const AccountAndAdminModal = lazyWithRetry(() =>
   import('./components/AccountAndAdminModal').then((m) => ({ default: m.AccountAndAdminModal }))
@@ -297,6 +304,7 @@ export default function App() {
   const [searchModalOpen, setSearchModalOpen] = useState<boolean>(false);
   const [qrModalOpen, setQrModalOpen] = useState<boolean>(false);
   const [playbookModalOpen, setPlaybookModalOpen] = useState<boolean>(false);
+  const [calculatorModalOpen, setCalculatorModalOpen] = useState<boolean>(false);
   const syncVersionsRef = useRef<{ moneyVersion: number; businessVersion: number } | null>(null);
   const moneyStateReadyRef = useRef<boolean>(false);
   const bizStateReadyRef = useRef<boolean>(false);
@@ -3051,6 +3059,7 @@ export default function App() {
       playbookModalOpen={playbookModalOpen}
       onOpenPlaybookModal={() => setPlaybookModalOpen(true)}
       onClosePlaybookModal={() => setPlaybookModalOpen(false)}
+      onOpenCalculator={() => setCalculatorModalOpen(true)}
       authFetch={authFetch}
     >
       <Suspense fallback={<LazyViewFallback />}>
@@ -3890,6 +3899,31 @@ export default function App() {
           })),
         ]}
         staffList={staffAccounts}
+          />
+        </Suspense>
+      )}
+      {calculatorModalOpen && (
+        <Suspense fallback={null}>
+          <AvalonSmartCalculatorModal
+            isOpen={calculatorModalOpen}
+            onClose={() => setCalculatorModalOpen(false)}
+            initialTab={(
+              safeModule === 'BUSINESS_MANAGEMENT'
+                ? 'ITEMS'
+                : safeModule === 'MONEY_SERVICES'
+                ? 'MIAMALA'
+                : 'STANDARD'
+            ) as SmartCalcTab}
+            products={
+              activeBusiness
+                ? businessState.products.filter((p) => p.businessId === activeBusiness.id && !p.archived)
+                : businessState.products.filter((p) => !p.archived)
+            }
+            expectedCashTzs={
+              safeModule === 'MONEY_SERVICES' && selectedBranchId !== 'ALL'
+                ? balancesByBranch[selectedBranchId]?.currentCashTzs
+                : undefined
+            }
           />
         </Suspense>
       )}

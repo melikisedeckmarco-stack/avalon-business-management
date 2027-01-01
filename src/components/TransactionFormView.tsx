@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Calculator,
   Camera,
   CheckCircle2,
   ClipboardPaste,
@@ -14,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { Download, Share2 } from 'lucide-react';
+import { AvalonSmartCalculatorModal } from './AvalonSmartCalculatorModal';
 import { PROVIDERS } from '../data/demoData';
 import { getTxTypeLabel, useLanguage } from '../i18n';
 import { parseAgentSmsText } from '../utils/smsParser';
@@ -246,6 +248,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   } | null>(null);
   const [smsMissingRefHint, setSmsMissingRefHint] = useState(false);
   const [smsAiNote, setSmsAiNote] = useState<string | null>(null);
+  const [showTxCalculator, setShowTxCalculator] = useState(false);
 
   // Live Wakala SMS Bridge Inbox (all 6 channels)
   const [wakalaInbox, setWakalaInbox] = useState<WakalaSmsInboxItem[]>([]);
@@ -1911,14 +1914,24 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
 
           {/* 5. Amount */}
           <div>
-            <label
-              htmlFor="tx-amount"
-              className="block text-xs font-semibold text-slate-700 mb-1.5"
-            >
-              {isLipaCashout
-                ? t('Kiasi Alicholipa Kwenye Lipa Namba (Gross TZS)', 'Amount Paid to Lipa Namba (Gross TZS)')
-                : 'Amount (TZS)'}
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <label
+                htmlFor="tx-amount"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                {isLipaCashout
+                  ? t('Kiasi Alicholipa Kwenye Lipa Namba (Gross TZS)', 'Amount Paid to Lipa Namba (Gross TZS)')
+                  : 'Amount (TZS)'}
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowTxCalculator(true)}
+                className="min-h-[32px] px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-royal-950 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <Calculator className="w-3.5 h-3.5 text-royal-900 shrink-0" />
+                <span>{t('Kokotoa Muamala & Chenji', 'Pro Calculator')}</span>
+              </button>
+            </div>
             <input
               id="tx-amount"
               type="number"
@@ -2429,6 +2442,26 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           </div>
         </aside>
       </form>
+
+      <AvalonSmartCalculatorModal
+        isOpen={showTxCalculator}
+        onClose={() => setShowTxCalculator(false)}
+        initialTab="MIAMALA"
+        initialAmount={parsedAmount > 0 ? parsedAmount : undefined}
+        initialTxType={txType}
+        initialProvider={provider}
+        expectedCashTzs={currentCash}
+        applyButtonLabel={t('Weka Kiasi Kwenye Fomu', 'Apply to Transaction')}
+        onApplyAmount={(amt, ctx) => {
+          setAmountInput(String(amt));
+          if (isLipaCashout && ctx?.netCashTzs && ctx.netCashTzs > 0) {
+            setPayoutCashInput(String(ctx.netCashTzs));
+          }
+          if (typeof ctx?.feeTzs === 'number' && ctx.feeTzs > 0) {
+            setCommissionOverride(String(ctx.feeTzs));
+          }
+        }}
+      />
     </div>
   );
 };

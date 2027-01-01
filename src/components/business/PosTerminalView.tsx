@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { SuccessNoticeBanner } from '../SuccessNoticeBanner';
 import {
+  AvalonSmartCalculatorModal,
+  type SmartCalcTab,
+} from '../AvalonSmartCalculatorModal';
+import {
   AlertTriangle,
   Calculator,
   Camera,
@@ -444,6 +448,9 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
 
   // Mobile cart toggle
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
+
+  // Global Pro Business Calculator (Items/Equipment, VAT, Margins & Change)
+  const [proCalcTab, setProCalcTab] = useState<SmartCalcTab | null>(null);
 
   useEffect(() => {
     const anyModalOpen = Boolean(
@@ -1448,6 +1455,16 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
               ? `Shift Open${openShift.terminalName ? ` (${openShift.terminalName})` : ''} · Drawer ${formatTzs(openShift.expectedCashTzs)}`
               : 'No Shift Open (Open in Staff & Shifts)'}
           </span>
+
+          <button
+            type="button"
+            onClick={() => setProCalcTab('ITEMS')}
+            title={t('Kikokotoo cha Kisasa (Vifaa, Faida, VAT & Chenji)', 'Pro Calculator (Items, Margins & Change)')}
+            className="h-10 px-3 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-royal-950 font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+          >
+            <Calculator className="w-4 h-4 text-royal-900 shrink-0" />
+            <span>{t('Kikokotoo (Vifaa & Chenji)', 'Pro Calculator')}</span>
+          </button>
         </div>
       </div>
 
@@ -3203,19 +3220,29 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
               ))}
             </div>
 
-            <div className="flex items-center justify-between text-xs">
-              <button
-                type="button"
-                onClick={() =>
-                  setPaymentSplits((prev) => [
-                    ...prev,
-                    { method: 'MOBILE_MONEY', amountTzs: remainingDue },
-                  ])
-                }
-                className="font-semibold text-royal-800 hover:underline cursor-pointer"
-              >
-                + Add Split Payment Method
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPaymentSplits((prev) => [
+                      ...prev,
+                      { method: 'MOBILE_MONEY', amountTzs: remainingDue },
+                    ])
+                  }
+                  className="font-semibold text-royal-800 hover:underline cursor-pointer"
+                >
+                  + Add Split Payment Method
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProCalcTab('MIAMALA')}
+                  className="font-semibold text-amber-800 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Calculator className="w-3.5 h-3.5" />
+                  <span>{t('Kokotoa Chenji / Noti', 'Change / Notes Calc')}</span>
+                </button>
+              </div>
               <div className="font-mono font-bold tabular-nums">
                 {remainingDue > 0 ? (
                   <span className="text-red-600">
@@ -3837,6 +3864,37 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {proCalcTab && (
+        <AvalonSmartCalculatorModal
+          isOpen={true}
+          onClose={() => setProCalcTab(null)}
+          initialTab={proCalcTab}
+          initialAmount={cartTotals.totalTzs > 0 ? cartTotals.totalTzs : undefined}
+          products={bizProducts}
+          expectedCashTzs={openShift?.expectedCashTzs}
+          applyButtonLabel={
+            checkoutOpen
+              ? t('Weka Kwenye Malipo ya Cash', 'Apply to Cash Payment')
+              : undefined
+          }
+          onApplyAmount={
+            checkoutOpen
+              ? (amt) => {
+                  setPaymentSplits((prev) => {
+                    const cashIdx = prev.findIndex((p) => p.method === 'CASH');
+                    if (cashIdx >= 0) {
+                      return prev.map((p, i) =>
+                        i === cashIdx ? { ...p, amountTzs: amt } : p
+                      );
+                    }
+                    return [...prev, { method: 'CASH', amountTzs: amt }];
+                  });
+                }
+              : undefined
+          }
+        />
       )}
     </div>
   );
