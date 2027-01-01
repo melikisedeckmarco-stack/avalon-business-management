@@ -3247,6 +3247,62 @@ function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  const applied050 = db
+    .prepare(`SELECT 1 FROM schema_migrations WHERE version = ?`)
+    .get('050_hotspot_world_class_strengthening');
+  if (!applied050) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const nowIso = new Date().toISOString();
+      const routerCols = db
+        .prepare(`PRAGMA table_info(hotspot_routers)`)
+        .all() as Array<{ name: string }>;
+      const ensureRouterCol = (col: string, ddl: string) => {
+        if (!routerCols.some((c) => c.name === col)) {
+          db.exec(`ALTER TABLE hotspot_routers ADD COLUMN ${col} ${ddl};`);
+        }
+      };
+      ensureRouterCol('last_synced_at', 'TEXT');
+      ensureRouterCol('last_sync_ip', "TEXT NOT NULL DEFAULT ''");
+      ensureRouterCol('last_sync_source', "TEXT NOT NULL DEFAULT ''");
+      ensureRouterCol('last_active_count', 'INTEGER NOT NULL DEFAULT 0');
+      ensureRouterCol('router_uptime', "TEXT NOT NULL DEFAULT ''");
+      ensureRouterCol('router_model', "TEXT NOT NULL DEFAULT ''");
+      ensureRouterCol('sync_interval_sec', 'INTEGER NOT NULL DEFAULT 15');
+      ensureRouterCol('strict_mac_binding', 'INTEGER NOT NULL DEFAULT 1');
+
+      const sessionCols = db
+        .prepare(`PRAGMA table_info(hotspot_sessions)`)
+        .all() as Array<{ name: string }>;
+      const ensureSessionCol = (col: string, ddl: string) => {
+        if (!sessionCols.some((c) => c.name === col)) {
+          db.exec(`ALTER TABLE hotspot_sessions ADD COLUMN ${col} ${ddl};`);
+        }
+      };
+      ensureSessionCol('speed_limit_mbps', 'INTEGER NOT NULL DEFAULT 3');
+      ensureSessionCol('data_cap_mb', 'INTEGER NOT NULL DEFAULT 0');
+      ensureSessionCol('data_used_mb', 'INTEGER NOT NULL DEFAULT 0');
+      ensureSessionCol('batch_id', 'TEXT');
+      ensureSessionCol('last_heartbeat_at', 'TEXT');
+      ensureSessionCol('mac_reset_count', 'INTEGER NOT NULL DEFAULT 0');
+
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_hotspot_sessions_batch
+          ON hotspot_sessions(batch_id);
+        CREATE INDEX IF NOT EXISTS idx_hotspot_sessions_mac_status
+          ON hotspot_sessions(customer_mac, status);
+      `);
+
+      db.prepare(
+        `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`
+      ).run('050_hotspot_world_class_strengthening', nowIso);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 export function hashAccessCode(code: string): { salt: string; codeHash: string } {
@@ -6059,11 +6115,40 @@ function timingSafeHexEquals(aHex: string, bHex: string): boolean {
   return crypto.timingSafeEqual(Buffer.from(aHex, 'utf8'), Buffer.from(bHex, 'utf8'));
 }
 
+const VOUCHER_CHARSET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+function generateHighEntropyVoucherCode(db: DatabaseSync): string {
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    let part1 = '';
+    let part2 = '';
+    for (let i = 0; i < 4; i += 1) {
+      part1 += VOUCHER_CHARSET[crypto.randomInt(0, VOUCHER_CHARSET.length)];
+      part2 += VOUCHER_CHARSET[crypto.randomInt(0, VOUCHER_CHARSET.length)];
+    }
+    const candidate = `AV-${part1}-${part2}`;
+    const clash = db
+      .prepare(`SELECT 1 FROM hotspot_sessions WHERE voucher_code = ?`)
+      .get(candidate);
+    if (!clash) return candidate;
+  }
+  return `AV-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+}
+
+export function normalizeHotspotMacAddress(raw: string): string {
+  const cleaned = raw.trim().toUpperCase().replace(/[^0-9A-F]/g, '');
+  if (!cleaned) return '';
+  if (cleaned.length !== 12) return 'INVALID';
+  return cleaned.match(/.{2}/g)!.join(':');
+}
+
 export function listHotspotRouters(): HotspotRouter[] {
   const db = ensureDb();
   const rows = db
     .prepare(
-      `SELECT id, name, router_type, ssid, branch_id, ip_or_host, control_url, token_hash, active, notes, created_at, updated_at
+      `SELECT id, name, router_type, ssid, branch_id, ip_or_host, control_url, token_hash, active, notes,
+              last_synced_at, last_sync_ip, last_sync_source, last_active_count,
+              router_uptime, router_model, sync_interval_sec, strict_mac_binding,
+              created_at, updated_at
        FROM hotspot_routers ORDER BY created_at ASC`
     )
     .all() as Array<{
@@ -6077,6 +6162,14 @@ export function listHotspotRouters(): HotspotRouter[] {
     token_hash: string | null;
     active: number;
     notes: string;
+    last_synced_at: string | null;
+    last_sync_ip: string | null;
+    last_sync_source: string | null;
+    last_active_count: number | null;
+    router_uptime: string | null;
+    router_model: string | null;
+    sync_interval_sec: number | null;
+    strict_mac_binding: number | null;
     created_at: string;
     updated_at: string;
   }>;
@@ -6091,6 +6184,14 @@ export function listHotspotRouters(): HotspotRouter[] {
     hasBridgeToken: Boolean(r.token_hash),
     active: Boolean(r.active),
     notes: r.notes,
+    lastSyncedAt: r.last_synced_at || null,
+    lastSyncIp: r.last_sync_ip || null,
+    lastSyncSource: r.last_sync_source || null,
+    lastActiveCount: Number(r.last_active_count || 0),
+    routerUptime: r.router_uptime || null,
+    routerModel: r.router_model || null,
+    syncIntervalSec: Math.max(5, Math.min(300, Number(r.sync_interval_sec || 15))),
+    strictMacBinding: r.strict_mac_binding === null ? true : Boolean(r.strict_mac_binding),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   }));
@@ -6107,26 +6208,47 @@ export function upsertHotspotRouter(params: {
   active: boolean;
   notes: string;
   rotateToken?: boolean;
+  syncIntervalSec?: number;
+  strictMacBinding?: boolean;
 }): { router: HotspotRouter; plainBridgeToken?: string } {
   return withDbTransaction(() => {
     const db = ensureDb();
     const nowIso = new Date().toISOString();
     const id = params.id || `rtr-${crypto.randomUUID().slice(0, 8)}`;
     const existing = db
-      .prepare(`SELECT created_at, token_hash FROM hotspot_routers WHERE id = ?`)
-      .get(id) as { created_at?: string; token_hash?: string | null } | undefined;
+      .prepare(`SELECT created_at, token_hash, sync_interval_sec, strict_mac_binding FROM hotspot_routers WHERE id = ?`)
+      .get(id) as
+      | {
+          created_at?: string;
+          token_hash?: string | null;
+          sync_interval_sec?: number | null;
+          strict_mac_binding?: number | null;
+        }
+      | undefined;
 
     let plainBridgeToken: string | undefined;
     let nextTokenHash = existing?.token_hash || null;
     if (params.rotateToken || !existing) {
-      plainBridgeToken = `AVLR-${crypto.randomBytes(18).toString('hex')}`;
+      plainBridgeToken = `AVLR-${crypto.randomBytes(24).toString('hex')}`;
       nextTokenHash = sha256Hex(plainBridgeToken);
     }
 
+    const syncIntervalSec =
+      typeof params.syncIntervalSec === 'number' && Number.isFinite(params.syncIntervalSec)
+        ? Math.max(5, Math.min(300, Math.round(params.syncIntervalSec)))
+        : Math.max(5, Math.min(300, Number(existing?.sync_interval_sec || 15)));
+    const strictMacBinding =
+      typeof params.strictMacBinding === 'boolean'
+        ? params.strictMacBinding
+          ? 1
+          : 0
+        : existing?.strict_mac_binding ?? 1;
+
     db.prepare(`
       INSERT INTO hotspot_routers (
-        id, name, router_type, ssid, branch_id, ip_or_host, control_url, token_hash, active, notes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        id, name, router_type, ssid, branch_id, ip_or_host, control_url, token_hash, active, notes,
+        sync_interval_sec, strict_mac_binding, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         name = excluded.name,
         router_type = excluded.router_type,
@@ -6137,18 +6259,22 @@ export function upsertHotspotRouter(params: {
         token_hash = excluded.token_hash,
         active = excluded.active,
         notes = excluded.notes,
+        sync_interval_sec = excluded.sync_interval_sec,
+        strict_mac_binding = excluded.strict_mac_binding,
         updated_at = excluded.updated_at
     `).run(
       id,
       params.name,
       params.routerType,
       params.ssid,
-      params.branchId,
-      params.ipOrHost,
-      params.controlUrl,
+      params.branchId ?? null,
+      params.ipOrHost ?? '',
+      params.controlUrl ?? '',
       nextTokenHash,
-      params.active ? 1 : 0,
-      params.notes,
+      params.active === false ? 0 : 1,
+      params.notes ?? '',
+      syncIntervalSec,
+      strictMacBinding,
       existing?.created_at || nowIso,
       nowIso
     );
@@ -6156,6 +6282,44 @@ export function upsertHotspotRouter(params: {
     const router = listHotspotRouters().find((r) => r.id === id)!;
     return { router, plainBridgeToken };
   });
+}
+
+export function recordHotspotRouterHeartbeat(params: {
+  routerId: string;
+  syncIp: string;
+  syncSource: string;
+  activeCount?: number;
+  uptime?: string;
+  model?: string;
+}): void {
+  const db = ensureDb();
+  const nowIso = new Date().toISOString();
+  const activeCount =
+    typeof params.activeCount === 'number' && Number.isFinite(params.activeCount)
+      ? Math.max(0, Math.min(5000, Math.round(params.activeCount)))
+      : null;
+  db.prepare(`
+    UPDATE hotspot_routers
+    SET last_synced_at = ?,
+        last_sync_ip = CASE WHEN ? != '' THEN ? ELSE last_sync_ip END,
+        last_sync_source = CASE WHEN ? != '' THEN ? ELSE last_sync_source END,
+        last_active_count = COALESCE(?, last_active_count),
+        router_uptime = CASE WHEN ? != '' THEN ? ELSE router_uptime END,
+        router_model = CASE WHEN ? != '' THEN ? ELSE router_model END
+    WHERE id = ?
+  `).run(
+    nowIso,
+    params.syncIp,
+    params.syncIp,
+    params.syncSource,
+    params.syncSource,
+    activeCount,
+    params.uptime || '',
+    (params.uptime || '').slice(0, 64),
+    params.model || '',
+    (params.model || '').slice(0, 80),
+    params.routerId
+  );
 }
 
 export function verifyHotspotRouterToken(routerId: string, plainToken: string): HotspotRouter | null {
@@ -6250,6 +6414,12 @@ function mapHotspotSessionRow(r: {
   plan_name: string;
   duration_minutes: number;
   amount_tzs: number;
+  speed_limit_mbps?: number | null;
+  data_cap_mb?: number | null;
+  data_used_mb?: number | null;
+  batch_id?: string | null;
+  last_heartbeat_at?: string | null;
+  mac_reset_count?: number | null;
   payment_method: HotspotSession['paymentMethod'];
   status: HotspotSessionStatus;
   started_at: string;
@@ -6274,6 +6444,12 @@ function mapHotspotSessionRow(r: {
     planName: r.plan_name,
     durationMinutes: Number(r.duration_minutes),
     amountTzs: Number(r.amount_tzs),
+    speedLimitMbps: Math.max(1, Number(r.speed_limit_mbps || 3)),
+    dataCapMb: Math.max(0, Number(r.data_cap_mb || 0)),
+    dataUsedMb: Math.max(0, Number(r.data_used_mb || 0)),
+    batchId: r.batch_id || null,
+    lastHeartbeatAt: r.last_heartbeat_at || null,
+    macResetCount: Math.max(0, Number(r.mac_reset_count || 0)),
     paymentMethod: r.payment_method,
     status: r.status,
     startedAt: r.started_at,
@@ -6293,19 +6469,84 @@ export function expireDueHotspotSessions(nowIso = new Date().toISOString()): num
     .prepare(
       `UPDATE hotspot_sessions
        SET status = 'EXPIRED', expired_at = COALESCE(expired_at, ?)
-       WHERE status = 'ACTIVE' AND expires_at <= ?`
+       WHERE status = 'ACTIVE'
+         AND (expires_at <= ? OR (data_cap_mb > 0 AND data_used_mb >= data_cap_mb))`
     )
     .run(nowIso, nowIso);
   return Number(res.changes || 0);
 }
 
-export function listHotspotSessions(limit = 200): HotspotSession[] {
+export function listHotspotSessions(limit = 250): HotspotSession[] {
   expireDueHotspotSessions();
   const db = ensureDb();
   const rows = db
     .prepare(`SELECT * FROM hotspot_sessions ORDER BY started_at DESC LIMIT ?`)
     .all(Math.max(1, Math.min(500, limit))) as Parameters<typeof mapHotspotSessionRow>[0][];
   return rows.map(mapHotspotSessionRow);
+}
+
+function insertHotspotSessionRow(
+  db: DatabaseSync,
+  params: {
+    customerName: string;
+    customerPhone: string;
+    customerMac: string;
+    customerIp: string;
+    routerId: string | null;
+    routerName: string | null;
+    plan: HotspotPlan;
+    paymentMethod: HotspotSession['paymentMethod'];
+    createdByUserId: string;
+    createdByName: string;
+    branchId: string | null;
+    batchId?: string | null;
+  }
+): HotspotSession {
+  const now = new Date();
+  const startedAt = now.toISOString();
+  const expiresAt = new Date(
+    now.getTime() + params.plan.durationMinutes * 60_000
+  ).toISOString();
+  const id = `hs-${crypto.randomUUID().slice(0, 10)}`;
+  const voucherCode = generateHighEntropyVoucherCode(db);
+  const normMac = normalizeHotspotMacAddress(params.customerMac);
+  const cleanMac = normMac === 'INVALID' ? '' : normMac;
+
+  db.prepare(`
+    INSERT INTO hotspot_sessions (
+      id, voucher_code, customer_name, customer_phone, customer_mac, customer_ip,
+      router_id, router_name, plan_id, plan_name, duration_minutes, amount_tzs,
+      speed_limit_mbps, data_cap_mb, data_used_mb, batch_id, last_heartbeat_at, mac_reset_count,
+      payment_method, status, started_at, expires_at, expired_at, revoked_reason,
+      created_by_user_id, created_by_name, branch_id, router_disconnect_synced
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, 0, ?, 'ACTIVE', ?, ?, NULL, NULL, ?, ?, ?, 0)
+  `).run(
+    id,
+    voucherCode,
+    params.customerName,
+    params.customerPhone,
+    cleanMac,
+    params.customerIp,
+    params.routerId,
+    params.routerName,
+    params.plan.id,
+    params.plan.name,
+    params.plan.durationMinutes,
+    params.plan.priceTzs,
+    Math.max(1, Math.round(params.plan.speedLimitMbps || 3)),
+    Math.max(0, Math.round(params.plan.dataCapMb || 0)),
+    params.batchId || null,
+    params.paymentMethod,
+    startedAt,
+    expiresAt,
+    params.createdByUserId,
+    params.createdByName,
+    params.branchId
+  );
+  const row = db
+    .prepare(`SELECT * FROM hotspot_sessions WHERE id = ?`)
+    .get(id) as Parameters<typeof mapHotspotSessionRow>[0];
+  return mapHotspotSessionRow(row);
 }
 
 export function createHotspotSession(params: {
@@ -6320,49 +6561,50 @@ export function createHotspotSession(params: {
   createdByUserId: string;
   createdByName: string;
   branchId: string | null;
+  batchId?: string | null;
 }): HotspotSession {
   return withDbTransaction(() => {
     const db = ensureDb();
-    const now = new Date();
-    const startedAt = now.toISOString();
-    const expiresAt = new Date(
-      now.getTime() + params.plan.durationMinutes * 60_000
-    ).toISOString();
-    const id = `hs-${crypto.randomUUID().slice(0, 10)}`;
-    const codeSuffix = crypto.randomBytes(3).toString('hex').toUpperCase();
-    const voucherCode = `AVL-${codeSuffix}`;
+    return insertHotspotSessionRow(db, params);
+  });
+}
 
-    db.prepare(`
-      INSERT INTO hotspot_sessions (
-        id, voucher_code, customer_name, customer_phone, customer_mac, customer_ip,
-        router_id, router_name, plan_id, plan_name, duration_minutes, amount_tzs,
-        payment_method, status, started_at, expires_at, expired_at, revoked_reason,
-        created_by_user_id, created_by_name, branch_id, router_disconnect_synced
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, NULL, NULL, ?, ?, ?, 0)
-    `).run(
-      id,
-      voucherCode,
-      params.customerName,
-      params.customerPhone,
-      params.customerMac,
-      params.customerIp,
-      params.routerId,
-      params.routerName,
-      params.plan.id,
-      params.plan.name,
-      params.plan.durationMinutes,
-      params.plan.priceTzs,
-      params.paymentMethod,
-      startedAt,
-      expiresAt,
-      params.createdByUserId,
-      params.createdByName,
-      params.branchId
-    );
-    const row = db
-      .prepare(`SELECT * FROM hotspot_sessions WHERE id = ?`)
-      .get(id) as Parameters<typeof mapHotspotSessionRow>[0];
-    return mapHotspotSessionRow(row);
+export function createHotspotVoucherBatch(params: {
+  count: number;
+  plan: HotspotPlan;
+  routerId: string | null;
+  routerName: string | null;
+  paymentMethod: HotspotSession['paymentMethod'];
+  createdByUserId: string;
+  createdByName: string;
+  branchId: string | null;
+  labelPrefix?: string;
+}): { batchId: string; sessions: HotspotSession[] } {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const safeCount = Math.max(1, Math.min(50, Math.round(params.count)));
+    const batchId = `hbatch-${crypto.randomUUID().slice(0, 8)}`;
+    const prefix = (params.labelPrefix || 'Voucher Card').trim();
+    const sessions: HotspotSession[] = [];
+    for (let i = 1; i <= safeCount; i += 1) {
+      sessions.push(
+        insertHotspotSessionRow(db, {
+          customerName: `${prefix} #${i}`,
+          customerPhone: '',
+          customerMac: '',
+          customerIp: '',
+          routerId: params.routerId,
+          routerName: params.routerName,
+          plan: params.plan,
+          paymentMethod: params.paymentMethod,
+          createdByUserId: params.createdByUserId,
+          createdByName: params.createdByName,
+          branchId: params.branchId,
+          batchId,
+        })
+      );
+    }
+    return { batchId, sessions };
   });
 }
 
@@ -6402,6 +6644,76 @@ export function extendHotspotSession(
   });
 }
 
+export function resetHotspotSessionMac(
+  sessionId: string,
+  newMac?: string
+): { previousMac: string; session: HotspotSession } | null {
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const existing = db
+      .prepare(`SELECT * FROM hotspot_sessions WHERE id = ?`)
+      .get(sessionId) as Parameters<typeof mapHotspotSessionRow>[0] | undefined;
+    if (!existing) return null;
+
+    const normalized = newMac ? normalizeHotspotMacAddress(newMac) : '';
+    if (normalized === 'INVALID') {
+      throw new Error('Muundo wa MAC address si sahihi (mfano: AA:BB:CC:11:22:33).');
+    }
+
+    const previousMac = existing.customer_mac || '';
+    db.prepare(`
+      UPDATE hotspot_sessions
+      SET customer_mac = ?,
+          customer_ip = '',
+          mac_reset_count = COALESCE(mac_reset_count, 0) + 1,
+          router_disconnect_synced = 0
+      WHERE id = ?
+    `).run(normalized, sessionId);
+
+    const updated = db
+      .prepare(`SELECT * FROM hotspot_sessions WHERE id = ?`)
+      .get(sessionId) as Parameters<typeof mapHotspotSessionRow>[0];
+    return { previousMac, session: mapHotspotSessionRow(updated) };
+  });
+}
+
+export function recordHotspotSessionsUsage(
+  updates: Array<{ sessionId?: string; voucherCode?: string; dataUsedMb: number }>
+): number {
+  if (!Array.isArray(updates) || updates.length === 0) return 0;
+  return withDbTransaction(() => {
+    const db = ensureDb();
+    const nowIso = new Date().toISOString();
+    let changed = 0;
+    for (const item of updates.slice(0, 500)) {
+      const mb = Math.max(0, Math.round(Number(item.dataUsedMb) || 0));
+      if (item.sessionId) {
+        const res = db
+          .prepare(
+            `UPDATE hotspot_sessions
+             SET data_used_mb = MAX(COALESCE(data_used_mb, 0), ?),
+                 last_heartbeat_at = ?
+             WHERE id = ? AND status = 'ACTIVE'`
+          )
+          .run(mb, nowIso, item.sessionId);
+        changed += Number(res.changes || 0);
+      } else if (item.voucherCode) {
+        const res = db
+          .prepare(
+            `UPDATE hotspot_sessions
+             SET data_used_mb = MAX(COALESCE(data_used_mb, 0), ?),
+                 last_heartbeat_at = ?
+             WHERE voucher_code = ? AND status = 'ACTIVE'`
+          )
+          .run(mb, nowIso, item.voucherCode.trim().toUpperCase());
+        changed += Number(res.changes || 0);
+      }
+    }
+    expireDueHotspotSessions(nowIso);
+    return changed;
+  });
+}
+
 export function revokeHotspotSession(sessionId: string, reason: string): HotspotSession | null {
   return withDbTransaction(() => {
     const db = ensureDb();
@@ -6409,7 +6721,7 @@ export function revokeHotspotSession(sessionId: string, reason: string): Hotspot
     const res = db
       .prepare(
         `UPDATE hotspot_sessions
-         SET status = 'REVOKED', expired_at = COALESCE(expired_at, ?), revoked_reason = ?
+         SET status = 'REVOKED', expired_at = COALESCE(expired_at, ?), revoked_reason = ?, router_disconnect_synced = 0
          WHERE id = ?`
       )
       .run(nowIso, reason || 'Disconnected by staff', sessionId);
@@ -6588,9 +6900,11 @@ export function createHotspotVoucherApplication(params: {
     const routerName = router?.name || null;
 
     const id = `vapp-${crypto.randomUUID().slice(0, 10)}`;
-    const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+    const randomSuffix = crypto.randomInt(10000, 99999);
     const applicationCode = `AVW-${randomSuffix}`;
     const nowIso = new Date().toISOString();
+    const normMac = normalizeHotspotMacAddress(params.deviceMac || '');
+    const cleanMac = normMac === 'INVALID' ? '' : normMac;
 
     db.prepare(`
       INSERT INTO hotspot_voucher_applications (
@@ -6604,7 +6918,7 @@ export function createHotspotVoucherApplication(params: {
       params.customerName.trim(),
       params.customerPhone.trim(),
       (params.deviceType || 'Smart Device').trim(),
-      (params.deviceMac || '').trim().toUpperCase(),
+      cleanMac,
       plan.id,
       plan.name,
       plan.priceTzs,
@@ -6656,7 +6970,7 @@ export function approveHotspotVoucherApplication(params: {
     const targetRouterId = params.overrideRouterId || existing.router_id || null;
     const router = targetRouterId ? listHotspotRouters().find((r) => r.id === targetRouterId) : null;
 
-    const session = createHotspotSession({
+    const session = insertHotspotSessionRow(db, {
       customerName: existing.customer_name,
       customerPhone: existing.customer_phone,
       customerMac: existing.device_mac || '',
@@ -6664,14 +6978,14 @@ export function approveHotspotVoucherApplication(params: {
       routerId: router?.id || null,
       routerName: router?.name || existing.router_name || null,
       plan,
-      paymentMethod: existing.payment_preference === 'MOBILE_MONEY' ? 'MOBILE_MONEY' : 'CASH',
+      paymentMethod: existing.payment_preference === 'MOBILE_MONEY' ? 'MOBILE_MONEY' : existing.payment_preference === 'HALOPESA' ? 'HALOPESA' : 'CASH',
       createdByUserId: params.processedByUserId,
       createdByName: params.processedByName,
       branchId: existing.branch_id || router?.branchId || null,
     });
 
     const nowIso = new Date().toISOString();
-    db.prepare(`
+    const updateRes = db.prepare(`
       UPDATE hotspot_voucher_applications
       SET status = 'APPROVED',
           voucher_code_issued = ?,
@@ -6679,7 +6993,7 @@ export function approveHotspotVoucherApplication(params: {
           processed_by_user_id = ?,
           processed_by_name = ?,
           processed_at = ?
-      WHERE id = ?
+      WHERE id = ? AND status = 'PENDING'
     `).run(
       session.voucherCode,
       session.id,
@@ -6688,10 +7002,13 @@ export function approveHotspotVoucherApplication(params: {
       nowIso,
       params.applicationId
     );
+    if (!updateRes.changes) {
+      throw new Error('Ombi hili limekwishashughulikiwa tayari na mhudumu mwingine.');
+    }
 
     // Auto-dispatch SMS/WhatsApp message to customer if phone number provided
     if (existing.customer_phone && existing.customer_phone.length >= 9) {
-      const msgBody = `Habari ${existing.customer_name}, vocha yako ya Avalon Wi-Fi imewashwa! Vocha: ${session.voucherCode}. Kifurushi: ${plan.name}. Unganisha Wi-Fi ya '${router?.ssid || 'Avalon Wi-Fi'}' kuanza kutumia intaneti yenye kasi!`;
+      const msgBody = `Habari ${existing.customer_name}, vocha yako ya Avalon Wi-Fi imewashwa! Vocha: ${session.voucherCode}. Kifurushi: ${plan.name} (${plan.speedLimitMbps} Mbps). Unganisha Wi-Fi ya '${router?.ssid || 'Avalon Wi-Fi'}' kuanza kutumia intaneti yenye kasi!`;
       enqueueOutboxMessage({
         channel: 'SMS',
         recipient: existing.customer_phone,
@@ -6781,9 +7098,18 @@ export function findHotspotSessionByVoucher(voucherCode: string): HotspotSession
   const cleanCode = voucherCode.trim().toUpperCase();
   if (!cleanCode) return null;
   const db = ensureDb();
-  const row = db
+  let row = db
     .prepare(`SELECT * FROM hotspot_sessions WHERE voucher_code = ? LIMIT 1`)
     .get(cleanCode) as Parameters<typeof mapHotspotSessionRow>[0] | undefined;
+  if (!row) {
+    const compact = cleanCode.replace(/[^A-Z0-9]/g, '');
+    if (compact.length === 10 && compact.startsWith('AV')) {
+      const formatted = `AV-${compact.slice(2, 6)}-${compact.slice(6, 10)}`;
+      row = db
+        .prepare(`SELECT * FROM hotspot_sessions WHERE voucher_code = ? LIMIT 1`)
+        .get(formatted) as Parameters<typeof mapHotspotSessionRow>[0] | undefined;
+    }
+  }
   return row ? mapHotspotSessionRow(row) : null;
 }
 
@@ -6801,21 +7127,24 @@ export function bindHotspotSessionDevice(
       .get(sessionId) as Parameters<typeof mapHotspotSessionRow>[0] | undefined;
     if (!existing) return null;
 
-    const cleanMac = customerMac.trim().toUpperCase();
-    const cleanIp = customerIp.trim();
+    const normMac = normalizeHotspotMacAddress(customerMac);
+    const cleanMac = normMac === 'INVALID' ? '' : normMac;
+    const cleanIp = customerIp.trim().slice(0, 64);
     const nextMac = existing.customer_mac || cleanMac;
     const nextIp = cleanIp || existing.customer_ip;
     const nextRouterId = existing.router_id || routerId || null;
     const nextRouterName = existing.router_name || routerName || null;
+    const nowIso = new Date().toISOString();
 
     db.prepare(`
       UPDATE hotspot_sessions
       SET customer_mac = ?,
           customer_ip = ?,
           router_id = ?,
-          router_name = ?
+          router_name = ?,
+          last_heartbeat_at = ?
       WHERE id = ?
-    `).run(nextMac, nextIp, nextRouterId, nextRouterName, sessionId);
+    `).run(nextMac, nextIp, nextRouterId, nextRouterName, nowIso, sessionId);
 
     const updated = db
       .prepare(`SELECT * FROM hotspot_sessions WHERE id = ?`)

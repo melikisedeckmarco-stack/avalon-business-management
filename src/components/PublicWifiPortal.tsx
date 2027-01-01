@@ -103,7 +103,7 @@ export const PublicWifiPortal: React.FC<PublicWifiPortalProps> = ({ onBackHome }
   // Query parameters captured from MikroTik / OpenWrt / Huawei / ZTE / TP-Link captive portal redirects
   const captiveMeta = useMemo(() => {
     if (typeof window === 'undefined') {
-      return { routerId: '', mac: '', ip: '', ssid: '' };
+      return { routerId: '', mac: '', ip: '', ssid: '', voucher: '' };
     }
     const params = new URLSearchParams(window.location.search);
     return {
@@ -118,6 +118,7 @@ export const PublicWifiPortal: React.FC<PublicWifiPortalProps> = ({ onBackHome }
         .toUpperCase(),
       ip: (params.get('ip') || params.get('client_ip') || '').trim(),
       ssid: (params.get('ssid') || '').trim(),
+      voucher: (params.get('voucher') || params.get('code') || '').trim().toUpperCase(),
     };
   }, []);
 
@@ -147,17 +148,21 @@ export const PublicWifiPortal: React.FC<PublicWifiPortalProps> = ({ onBackHome }
   const [liveCountdownSec, setLiveCountdownSec] = useState<number>(0);
 
   // Check Voucher / Resume Application tab state
-  const [verifyInput, setVerifyInput] = useState('');
+  const [verifyInput, setVerifyInput] = useState(() => captiveMeta.voucher || '');
   const [verifying, setVerifying] = useState(false);
   const [verifyResult, setVerifyResult] = useState<{
     valid: boolean;
     voucherCode?: string;
     planName?: string;
+    speedLimitMbps?: number;
+    dataCapMb?: number;
+    dataUsedMb?: number;
     status?: string;
     expiresAt?: string;
     remainingSeconds?: number;
     routerName?: string;
     deviceBound?: boolean;
+    macLocked?: boolean;
     error?: string;
   } | null>(null);
 
@@ -310,17 +315,17 @@ export const PublicWifiPortal: React.FC<PublicWifiPortalProps> = ({ onBackHome }
     }
   };
 
-  const handleVerifyVoucher = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const verifyVoucherCode = useCallback(async (rawCode: string) => {
+    const clean = rawCode.trim().toUpperCase();
+    if (!clean) return;
     setVerifyResult(null);
-    if (!verifyInput.trim()) return;
     setVerifying(true);
     try {
       const res = await fetch('/api/public/hotspot/verify-voucher', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          voucherCode: verifyInput.trim().toUpperCase(),
+          voucherCode: clean,
           deviceMac: captiveMeta.mac || undefined,
           routerId: selectedRouterId || captiveMeta.routerId || undefined,
         }),
@@ -342,6 +347,19 @@ export const PublicWifiPortal: React.FC<PublicWifiPortalProps> = ({ onBackHome }
     } finally {
       setVerifying(false);
     }
+  }, [captiveMeta.mac, captiveMeta.routerId, selectedRouterId, t]);
+
+  useEffect(() => {
+    if (captiveMeta.voucher) {
+      setTab('CHECK');
+      setVerifyInput(captiveMeta.voucher);
+      void verifyVoucherCode(captiveMeta.voucher);
+    }
+  }, [captiveMeta.voucher, verifyVoucherCode]);
+
+  const handleVerifyVoucher = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await verifyVoucherCode(verifyInput);
   };
 
   const handleCopy = (val: string) => {
@@ -700,9 +718,10 @@ export const PublicWifiPortal: React.FC<PublicWifiPortalProps> = ({ onBackHome }
                               <div className="font-display font-extrabold text-sm text-[#071942]">
                                 {plan.name}
                               </div>
-                              <div className="text-xs text-slate-500 mt-0.5">
+                              <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
                                 {formatDurationLabel(plan.durationMinutes, lang)} ·{' '}
-                                {plan.speedLimitMbps} Mbps Unlimited
+                                {plan.speedLimitMbps} Mbps{' '}
+                                {plan.dataCapMb > 0 ? `(${plan.dataCapMb} MB)` : t('Bila Kikomo', 'Unlimited')}
                               </div>
                             </div>
                             <div className="text-right shrink-0">
@@ -889,8 +908,8 @@ export const PublicWifiPortal: React.FC<PublicWifiPortalProps> = ({ onBackHome }
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {t(
-                    'Ingiza kodi ya vocha uliyopewa (mfano: AVL-8A3F12) kuona muda uliobaki kabla router haijakata.',
-                    'Enter your voucher code (e.g. AVL-8A3F12) to view active status and remaining time.'
+                    'Ingiza kodi ya vocha uliyopewa (mfano: AV-9K4M-2P7Q) kuona muda uliobaki na kufungua mtandao.',
+                    'Enter your voucher code (e.g. AV-9K4M-2P7Q) to verify remaining time and link your device.'
                   )}
                 </p>
               </div>
@@ -900,7 +919,7 @@ export const PublicWifiPortal: React.FC<PublicWifiPortalProps> = ({ onBackHome }
                   type="text"
                   value={verifyInput}
                   onChange={(e) => setVerifyInput(e.target.value.toUpperCase())}
-                  placeholder="AVL-XXXXXX"
+                  placeholder="AV-XXXX-XXXX"
                   className="flex-1 h-12 px-4 rounded-xl border border-slate-200 font-mono text-base uppercase tracking-wider"
                 />
                 <button
@@ -910,6 +929,14 @@ export const PublicWifiPortal: React.FC<PublicWifiPortalProps> = ({ onBackHome }
                 >
                   {verifying ? t('Inakagua...', 'Checking...') : t('Angalia Vocha', 'Verify Voucher')}
                 </button>
+              </div>
+
+              <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-[11px] text-slate-600 leading-relaxed">
+                <strong>{t('Kidokezo cha Simu (iPhone / Android):', 'Phone Tip (iPhone / Android):')}</strong>{' '}
+                {t(
+                  'Ikiwa mtandao ukikata ukibadilisha Wi-Fi, zima "Private Wi-Fi Address / Randomized MAC" kwenye mipangilio ya Wi-Fi ya AVALON ili router ikukumbuke.',
+                  'If you get disconnected when rejoining, turn off "Private Wi-Fi Address / Randomized MAC" in your Wi-Fi settings for AVALON so the router recognizes your phone.'
+                )}
               </div>
 
               {verifyResult && (
@@ -927,13 +954,17 @@ export const PublicWifiPortal: React.FC<PublicWifiPortalProps> = ({ onBackHome }
                       <div className="font-extrabold text-sm">
                         {verifyResult.voucherCode} — {verifyResult.status}
                       </div>
-                      <div>
+                      <div className="tabular-nums">
                         {t('Kifurushi:', 'Plan:')} <strong>{verifyResult.planName}</strong> ·{' '}
-                        {t('Router:', 'Router:')} {verifyResult.routerName}
+                        {verifyResult.speedLimitMbps || 3} Mbps ·{' '}
+                        {verifyResult.dataCapMb && verifyResult.dataCapMb > 0
+                          ? `${verifyResult.dataUsedMb || 0}/${verifyResult.dataCapMb} MB`
+                          : t('Data Bila Kikomo', 'Unlimited Data')}{' '}
+                        · {t('Router:', 'Router:')} {verifyResult.routerName}
                       </div>
                       {verifyResult.valid && typeof verifyResult.remainingSeconds === 'number' ? (
                         <div className="space-y-1">
-                          <div className="font-mono font-bold text-sm text-emerald-700">
+                          <div className="font-mono font-bold text-sm text-emerald-700 tabular-nums">
                             {t('Muda Uliobaki:', 'Remaining:')}{' '}
                             {formatRemaining(verifyResult.remainingSeconds)}
                           </div>

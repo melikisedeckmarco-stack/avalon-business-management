@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   Check,
   Clock,
   Copy,
   FileDown,
   KeyRound,
+  Layers,
   Lock,
   Pencil,
   Plus,
@@ -13,6 +15,7 @@ import {
   Printer,
   RefreshCw,
   Router,
+  Search,
   Send,
   Settings2,
   ShieldAlert,
@@ -22,6 +25,7 @@ import {
   Ticket,
   Timer,
   Trash2,
+  Unlink,
   UserCheck,
   Wifi,
   X,
@@ -84,6 +88,7 @@ function buildMikrotikAutoSetupScript(params: {
   routerId: string;
   ssid: string;
   token: string;
+  syncIntervalSec?: number;
 }): string {
   const cleanOrigin = params.serverOrigin.trim().replace(/\/+$/, '') || 'https://YOUR-AVALON-URL';
   let serverHost = 'YOUR-AVALON-URL';
@@ -93,6 +98,7 @@ function buildMikrotikAutoSetupScript(params: {
     serverHost = cleanOrigin.replace(/^https?:\/\//i, '').split('/')[0] || 'YOUR-AVALON-URL';
   }
   const safeSsid = params.ssid.replace(/"/g, '').trim() || 'AVALON-WIFI';
+  const interval = Math.max(5, Math.min(300, params.syncIntervalSec || 15));
   const portalRedirectUrl = `${cleanOrigin}/wifi?router=${params.routerId}&mac=$(mac)&ip=$(ip)&ssid=${encodeURIComponent(safeSsid)}`;
   const syncUrl = `${cleanOrigin}/api/hotspot/mikrotik-sync?routerId=${params.routerId}`;
   const loginHtml = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=${portalRedirectUrl}"></head><body>Redirecting to Avalon Wi-Fi...</body></html>`;
@@ -101,6 +107,7 @@ function buildMikrotikAutoSetupScript(params: {
     `# ====================================================================`,
     `# AVALON WI-FI · MIKROTIK ZERO-TOUCH SETUP SCRIPT (RouterOS v6 & v7)`,
     `# Router ID: ${params.routerId} | Wi-Fi SSID: ${safeSsid}`,
+    `# Includes: Walled Garden + Captive Redirect + Speed Profiles + Auto-Cut`,
     `# ====================================================================`,
     ``,
     `# 1. Ruhusu wateja kufungua ukurasa wa Avalon (/wifi) kabla ya kulipa (Walled Garden)`,
@@ -113,16 +120,91 @@ function buildMikrotikAutoSetupScript(params: {
     `:do { /file set "hotspot/login.html" contents="${loginHtml.replace(/"/g, '\\"')}" } on-error={}`,
     `:do { /file set "flash/hotspot/login.html" contents="${loginHtml.replace(/"/g, '\\"')}" } on-error={}`,
     ``,
-    `# 3. Tengeneza Sensor ya kuwasha na kukata intaneti kila sekunde 15`,
+    `# 3. Sensor ya kasi, vocha na kukata intaneti kila sekunde ${interval}`,
     `:do { /system script remove [find name="avalon-wifi-sync"] } on-error={}`,
-    `/system script add name="avalon-wifi-sync" policy=read,write,test source=":do { /tool fetch url=\\"${syncUrl}\\" http-header-field=\\"Authorization: Bearer ${params.token}\\" dst-path=avalon-sync.rsc; /import file-name=avalon-sync.rsc } on-error={}"`,
-    `:do { /system scheduler remove [find name="avalon-wifi-sync-15s"] } on-error={}`,
-    `/system scheduler add name="avalon-wifi-sync-15s" interval=15s on-event="/system script run avalon-wifi-sync"`,
+    `/system script add name="avalon-wifi-sync" policy=read,write,test source=":local act [:len [/ip hotspot active find]]; :local up [/system resource get uptime]; :local mdl [/system resource get board-name]; :do { /tool fetch url=\\"${syncUrl}&activeCount=\$act&uptime=\$up&model=\$mdl\\" http-header-field=\\"Authorization: Bearer ${params.token}\\" dst-path=avalon-sync.rsc; /import file-name=avalon-sync.rsc } on-error={}"`,
+    `:do { /system scheduler remove [find name="avalon-wifi-sync-${interval}s"] } on-error={}`,
+    `/system scheduler add name="avalon-wifi-sync-${interval}s" interval=${interval}s on-event="/system script run avalon-wifi-sync"`,
     ``,
     `# 4. Jaribu kuwasiliana na Avalon server mara moja sasa`,
     `/system script run avalon-wifi-sync`,
     `:put "AVALON WI-FI SYNC TAYARI!"`,
   ].join('\n');
+}
+
+function buildOpenwrtAutoSetupScript(params: {
+  serverOrigin: string;
+  routerId: string;
+  token: string;
+}): string {
+  const cleanOrigin = params.serverOrigin.trim().replace(/\/+$/, '') || 'https://YOUR-AVALON-URL';
+  const syncEndpoint = `${cleanOrigin}/api/hotspot/router-sync`;
+  return [
+    `#!/bin/sh`,
+    `# ====================================================================`,
+    `# AVALON WI-FI · OPENWRT / OPENNDS / COOVACHILLI AUTO-SYNC AGENT`,
+    `# Save as /usr/bin/avalon-sync.sh && chmod +x /usr/bin/avalon-sync.sh`,
+    `# Cron: * * * * * /usr/bin/avalon-sync.sh (au every 15s loop)`,
+    `# ====================================================================`,
+    `SERVER_SYNC="${syncEndpoint}"`,
+    `ROUTER_ID="${params.routerId}"`,
+    `TOKEN="${params.token}"`,
+    ``,
+    `RESP=$(curl -sS -X POST "$SERVER_SYNC" \\`,
+    `  -H "Authorization: Bearer $TOKEN" \\`,
+    `  -H "Content-Type: application/json" \\`,
+    `  -d "{\\"routerId\\":\\"$ROUTER_ID\\",\\"uptime\\":\\"$(uptime | cut -d',' -f1)\\",\\"model\\":\\"$(cat /tmp/sysinfo/model 2>/dev/null || echo OpenWrt)\\"}")`,
+    ``,
+    `# Drop expired/revoked MACs from opennds / iptables`,
+    `echo "$RESP" | grep -oE '([0-9A-F]{2}:){5}[0-9A-F]{2}' | while read -r MAC; do`,
+    `  echo "$RESP" | grep -q "\\"disconnectList\\".*$MAC" && ndsctl deauth "$MAC" 2>/dev/null || true`,
+    `done`,
+    `echo "Synced with Avalon Wi-Fi at $(date)"`,
+  ].join('\n');
+}
+
+function formatRouterTelemetryAge(lastSyncedAt: string | null | undefined, nowMs: number, intervalSec = 15): {
+  status: 'ONLINE' | 'DELAYED' | 'OFFLINE' | 'NEVER';
+  ageSec: number | null;
+  labelSw: string;
+  labelEn: string;
+} {
+  if (!lastSyncedAt) {
+    return { status: 'NEVER', ageSec: null, labelSw: 'Haijaunganishwa bado', labelEn: 'Not synced yet' };
+  }
+  const ts = Date.parse(lastSyncedAt);
+  if (!Number.isFinite(ts)) {
+    return { status: 'NEVER', ageSec: null, labelSw: 'Haijaunganishwa bado', labelEn: 'Not synced yet' };
+  }
+  const ageSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  const ageText =
+    ageSec < 60
+      ? `${ageSec}s`
+      : ageSec < 3600
+      ? `${Math.floor(ageSec / 60)}m`
+      : `${Math.floor(ageSec / 3600)}h`;
+  if (ageSec <= Math.max(60, intervalSec * 3)) {
+    return {
+      status: 'ONLINE',
+      ageSec,
+      labelSw: `Imeunganishwa · ${ageText} zilizopita`,
+      labelEn: `Online · ${ageText} ago`,
+    };
+  }
+  if (ageSec <= 300) {
+    return {
+      status: 'DELAYED',
+      ageSec,
+      labelSw: `Imechelewa · ${ageText} zilizopita`,
+      labelEn: `Delayed · ${ageText} ago`,
+    };
+  }
+  return {
+    status: 'OFFLINE',
+    ageSec,
+    labelSw: `Haipo hewani · ${ageText} zilizopita`,
+    labelEn: `Offline · ${ageText} ago`,
+  };
 }
 
 export const HotspotView: React.FC<HotspotViewProps> = ({
@@ -200,9 +282,24 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
   const [routerType, setRouterType] = useState<HotspotRouterType>('MIKROTIK');
   const [routerSsid, setRouterSsid] = useState('');
   const [routerIp, setRouterIp] = useState('192.168.1.1');
+  const [routerControlUrl, setRouterControlUrl] = useState('');
+  const [routerSyncInterval, setRouterSyncInterval] = useState('15');
+  const [routerStrictMac, setRouterStrictMac] = useState(true);
   const [routerBranchId, setRouterBranchId] = useState(user.branchId || '');
   const [routerNotes, setRouterNotes] = useState('');
   const [savingRouter, setSavingRouter] = useState(false);
+  const [testingRouterId, setTestingRouterId] = useState<string | null>(null);
+  const [routerDiagnostics, setRouterDiagnostics] = useState<Record<string, {
+    healthStatus: string;
+    lastSyncedAt: string | null;
+    secondsSinceLastSync: number | null;
+    lastSyncIp: string | null;
+    lastSyncSource: string | null;
+    lastActiveCount: number;
+    activeSessionsCount: number;
+    pendingDisconnectsCount: number;
+    webhookCheck: { attempted: boolean; ok: boolean; detail: string };
+  }>>({});
   const [revealedRouterToken, setRevealedRouterToken] = useState<{
     routerId: string;
     routerName: string;
@@ -211,10 +308,21 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
   } | null>(null);
   const [routerPlainTokens, setRouterPlainTokens] = useState<Record<string, string>>({});
   const [scriptModalRouter, setScriptModalRouter] = useState<HotspotRouter | null>(null);
+  const [scriptTab, setScriptTab] = useState<'MIKROTIK' | 'OPENWRT' | 'OMADA_API'>('MIKROTIK');
   const [scriptServerOrigin, setScriptServerOrigin] = useState<string>(() =>
     typeof window !== 'undefined' ? window.location.origin : 'https://avalon.example.com'
   );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Batch voucher cards & session search
+  const [sessionSearch, setSessionSearch] = useState('');
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [batchCount, setBatchCount] = useState('10');
+  const [batchLabelPrefix, setBatchLabelPrefix] = useState('Avalon Card');
+  const [batchPaymentMethod, setBatchPaymentMethod] = useState<HotspotSession['paymentMethod']>('CASH');
+  const [creatingBatch, setCreatingBatch] = useState(false);
+  const [printBatchSessions, setPrintBatchSessions] = useState<HotspotSession[] | null>(null);
+  const [resettingMacId, setResettingMacId] = useState<string | null>(null);
 
   const canConfigure = user.role === 'OWNER' || user.role === 'MANAGER';
   const canTransact = user.role !== 'AUDITOR';
@@ -326,15 +434,23 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
   }, [sessions]);
 
   const visibleSessions = useMemo(() => {
+    const q = sessionSearch.trim().toLowerCase();
     return sessions.filter((s) => {
       const effectiveStatus =
         s.status === 'ACTIVE' && Date.parse(s.expiresAt) <= nowMs
           ? 'EXPIRED'
           : s.status;
-      if (statusFilter === 'ALL') return true;
-      return effectiveStatus === statusFilter;
+      if (statusFilter !== 'ALL' && effectiveStatus !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        s.voucherCode.toLowerCase().includes(q) ||
+        s.customerName.toLowerCase().includes(q) ||
+        s.customerPhone.toLowerCase().includes(q) ||
+        s.customerMac.toLowerCase().includes(q) ||
+        s.planName.toLowerCase().includes(q)
+      );
     });
-  }, [sessions, statusFilter, nowMs]);
+  }, [sessions, statusFilter, nowMs, sessionSearch]);
 
   const copyText = async (key: string, text: string) => {
     try {
@@ -454,6 +570,86 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
         `Voucher ${session.voucherCode} disconnected (${data.session.customerMac || data.session.customerName}).`
       ),
     });
+  };
+
+  const handleResetSessionMac = async (session: HotspotSession) => {
+    if (!canConfigure || isOffline) return;
+    setResettingMacId(session.id);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/hotspot/sessions/${session.id}/reset-mac`, {
+        method: 'POST',
+        body: JSON.stringify({
+          reason: t('Kifaa kimebadilishwa na msimamizi', 'Device MAC unbound by supervisor'),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        session?: HotspotSession;
+        previousMac?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.session) {
+        setFeedback({
+          type: 'err',
+          msg: data.error || t('Imeshindwa kufungua MAC ya vocha.', 'Could not reset device MAC.'),
+        });
+        return;
+      }
+      setSessions((prev) => prev.map((s) => (s.id === session.id ? data.session! : s)));
+      setFeedback({
+        type: 'ok',
+        msg: t(
+          `MAC ${data.previousMac || ''} imeondolewa kwenye vocha ${session.voucherCode}. Kifaa kipya kinaweza kuunganishwa sasa.`,
+          `MAC ${data.previousMac || ''} unbound from voucher ${session.voucherCode}. Ready for customer's new device.`
+        ),
+      });
+    } finally {
+      setResettingMacId(null);
+    }
+  };
+
+  const handleCreateVoucherBatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canTransact || isOffline || !selectedPlanId) return;
+    setCreatingBatch(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/hotspot/sessions/batch', {
+        method: 'POST',
+        body: JSON.stringify({
+          planId: selectedPlanId,
+          routerId: selectedRouterId || undefined,
+          count: Math.max(2, Math.min(50, Number(batchCount) || 10)),
+          paymentMethod: batchPaymentMethod,
+          labelPrefix: batchLabelPrefix.trim() || 'Avalon Card',
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        batchId?: string;
+        sessions?: HotspotSession[];
+        error?: string;
+      };
+      if (!res.ok || !data.sessions) {
+        setFeedback({
+          type: 'err',
+          msg: data.error || t('Imeshindwa kutengeneza batch ya vocha.', 'Could not create voucher batch.'),
+        });
+        return;
+      }
+      setSessions((prev) => [...data.sessions!, ...prev]);
+      setPrintVoucher(null);
+      setPrintBatchSessions(data.sessions);
+      setBatchModalOpen(false);
+      setFeedback({
+        type: 'ok',
+        msg: t(
+          `Vocha ${data.sessions.length} zimetengenezwa (Batch ${data.batchId}). Bonyeza Print Cards kuchapisha kadi!`,
+          `Generated ${data.sessions.length} voucher cards (Batch ${data.batchId}). Ready to print!`
+        ),
+      });
+    } finally {
+      setCreatingBatch(false);
+    }
   };
 
   const handleConfirmDelete = async () => {
@@ -676,10 +872,19 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
   };
 
   const handlePrintVoucher = (session: HotspotSession) => {
+    setPrintBatchSessions(null);
     setPrintVoucher(session);
     window.setTimeout(() => {
       window.print();
     }, 120);
+  };
+
+  const handlePrintBatchCards = (cards: HotspotSession[]) => {
+    setPrintVoucher(null);
+    setPrintBatchSessions(cards);
+    window.setTimeout(() => {
+      window.print();
+    }, 150);
   };
 
   const handleSendSessionMessage = async (
@@ -851,6 +1056,9 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
     setRouterType(r.routerType);
     setRouterSsid(r.ssid);
     setRouterIp(r.ipOrHost || '192.168.1.1');
+    setRouterControlUrl(r.controlUrl || '');
+    setRouterSyncInterval(String(r.syncIntervalSec || 15));
+    setRouterStrictMac(r.strictMacBinding !== false);
     setRouterBranchId(r.branchId || '');
     setRouterNotes(r.notes || '');
     setFeedback(null);
@@ -862,6 +1070,9 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
     setRouterType('MIKROTIK');
     setRouterSsid('');
     setRouterIp('192.168.1.1');
+    setRouterControlUrl('');
+    setRouterSyncInterval('15');
+    setRouterStrictMac(true);
     setRouterBranchId(user.branchId || '');
     setRouterNotes('');
   };
@@ -882,6 +1093,9 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
           ssid: routerSsid.trim(),
           branchId: routerBranchId || null,
           ipOrHost: routerIp.trim(),
+          controlUrl: routerControlUrl.trim(),
+          syncIntervalSec: Math.max(5, Math.min(300, Number(routerSyncInterval) || 15)),
+          strictMacBinding: routerStrictMac,
           notes: routerNotes.trim(),
           rotateToken: !isEditing,
         }),
@@ -918,6 +1132,49 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
     }
   };
 
+  const handleTestRouterSync = async (router: HotspotRouter) => {
+    if (!canConfigure || isOffline) return;
+    setTestingRouterId(router.id);
+    try {
+      const res = await authFetch(`/api/hotspot/routers/${router.id}/test-sync`, {
+        method: 'POST',
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        healthStatus?: string;
+        lastSyncedAt?: string | null;
+        secondsSinceLastSync?: number | null;
+        lastSyncIp?: string | null;
+        lastSyncSource?: string | null;
+        lastActiveCount?: number;
+        activeSessionsCount?: number;
+        pendingDisconnectsCount?: number;
+        webhookCheck?: { attempted: boolean; ok: boolean; detail: string };
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setFeedback({ type: 'err', msg: data.error || t('Imeshindwa kupima muunganiko wa router.', 'Router diagnostic failed.') });
+        return;
+      }
+      setRouterDiagnostics((prev) => ({
+        ...prev,
+        [router.id]: {
+          healthStatus: data.healthStatus || 'NEVER_SYNCED',
+          lastSyncedAt: data.lastSyncedAt || null,
+          secondsSinceLastSync: data.secondsSinceLastSync ?? null,
+          lastSyncIp: data.lastSyncIp || null,
+          lastSyncSource: data.lastSyncSource || null,
+          lastActiveCount: data.lastActiveCount || 0,
+          activeSessionsCount: data.activeSessionsCount || 0,
+          pendingDisconnectsCount: data.pendingDisconnectsCount || 0,
+          webhookCheck: data.webhookCheck || { attempted: false, ok: false, detail: '' },
+        },
+      }));
+    } finally {
+      setTestingRouterId(null);
+    }
+  };
+
   const handleRotateRouterToken = async (router: HotspotRouter) => {
     if (!canConfigure || isOffline) return;
     const res = await authFetch('/api/hotspot/routers', {
@@ -929,6 +1186,9 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
         ssid: router.ssid,
         branchId: router.branchId,
         ipOrHost: router.ipOrHost,
+        controlUrl: router.controlUrl,
+        syncIntervalSec: router.syncIntervalSec || 15,
+        strictMacBinding: router.strictMacBinding !== false,
         notes: router.notes,
         active: router.active,
         rotateToken: true,
@@ -1869,31 +2129,73 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
               canTransact ? 'lg:col-span-8' : 'lg:col-span-12'
             } bg-white border border-slate-200 rounded-2xl p-5 space-y-4`}
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
-              <h2 className="font-display text-base font-bold text-royal-950">
-                {t('Wateja wa Hotspot & Muda Uliobaki', 'Hotspot Users & Countdown Timer')}
-              </h2>
-              <div className="flex flex-wrap gap-1.5">
-                {(['ALL', 'ACTIVE', 'EXPIRED', 'REVOKED'] as const).map((st) => (
+            <div className="space-y-3 pb-3 border-b border-slate-100">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-display text-base font-bold text-royal-950">
+                  {t('Wateja wa Hotspot & Muda Uliobaki', 'Hotspot Users & Countdown Timer')}
+                </h2>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {canTransact && !isOffline && (
+                    <button
+                      type="button"
+                      onClick={() => setBatchModalOpen(true)}
+                      className="min-h-[34px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-royal-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                      <span>{t('Batch Cards (Print)', 'Batch Cards')}</span>
+                    </button>
+                  )}
+                  {printBatchSessions && printBatchSessions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handlePrintBatchCards(printBatchSessions)}
+                      className="min-h-[34px] px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-royal-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>{t(`Print Batch (${printBatchSessions.length})`, `Print Batch (${printBatchSessions.length})`)}</span>
+                    </button>
+                  )}
+                  {(['ALL', 'ACTIVE', 'EXPIRED', 'REVOKED'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setStatusFilter(st)}
+                      className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                        statusFilter === st
+                          ? 'bg-royal-900 text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      {st === 'ALL'
+                        ? t('Zote', 'All')
+                        : st === 'ACTIVE'
+                        ? t('Hai', 'Active')
+                        : st === 'EXPIRED'
+                        ? t('Zimeisha', 'Expired')
+                        : t('Zimekatwa', 'Revoked')}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={sessionSearch}
+                  onChange={(e) => setSessionSearch(e.target.value)}
+                  placeholder={t('Tafuta voucher, jina la mteja, simu, au MAC...', 'Search voucher, customer name, phone, or MAC...')}
+                  className="w-full h-9 pl-9 pr-8 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-xs text-royal-950"
+                />
+                {sessionSearch && (
                   <button
-                    key={st}
                     type="button"
-                    onClick={() => setStatusFilter(st)}
-                    className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                      statusFilter === st
-                        ? 'bg-royal-900 text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                    }`}
+                    onClick={() => setSessionSearch('')}
+                    aria-label={t('Futa utafutaji', 'Clear search')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
                   >
-                    {st === 'ALL'
-                      ? t('Zote', 'All')
-                      : st === 'ACTIVE'
-                      ? t('Hai', 'Active')
-                      : st === 'EXPIRED'
-                      ? t('Zimeisha', 'Expired')
-                      : t('Zimekatwa', 'Revoked')}
+                    <X className="w-3.5 h-3.5" />
                   </button>
-                ))}
+                )}
               </div>
             </div>
 
@@ -2020,22 +2322,24 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                               : t('INAFANYA KAZI', 'ACTIVE')}
                           </span>
                         </div>
-                        <div className="text-xs text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5">
+                        <div className="text-xs text-slate-600 flex flex-wrap gap-x-2 gap-y-0.5 tabular-nums">
                           <span>
-                            {s.planName} · <strong>{formatTzs(s.amountTzs)}</strong> ({s.paymentMethod})
+                            {s.planName} · {s.speedLimitMbps || 3} Mbps
+                            {s.dataCapMb && s.dataCapMb > 0 ? ` · ${s.dataUsedMb || 0}/${s.dataCapMb} MB` : ''} ·{' '}
+                            <strong>{formatTzs(s.amountTzs)}</strong> ({s.paymentMethod})
                           </span>
                           {s.customerPhone && (
-                            <span className="font-mono">{s.customerPhone}</span>
+                            <span className="font-mono">· {s.customerPhone}</span>
                           )}
-                          {s.customerMac && (
-                            <span className="font-mono text-slate-500">
-                              MAC: {s.customerMac}
-                            </span>
-                          )}
+                          <span className="font-mono text-slate-500">
+                            · {s.customerMac ? `MAC: ${s.customerMac}` : t('Haijafungwa kifaa · Tayari', 'Unbound · Ready')}
+                            {s.macResetCount && s.macResetCount > 0 ? ` (Reset x${s.macResetCount})` : ''}
+                          </span>
                         </div>
-                        <div className="text-[11px] text-slate-400">
+                        <div className="text-[11px] text-slate-400 tabular-nums">
                           {t('Imeanza:', 'Started:')} {formatDateTime(s.startedAt)} · {t('Inaisha:', 'Expires:')}{' '}
                           {formatDateTime(s.expiresAt)}
+                          {s.batchId ? ` · Batch: ${s.batchId}` : ''}
                         </div>
                       </div>
 
@@ -2064,6 +2368,18 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                             >
                               +2h
                             </button>
+                            {canConfigure && s.status === 'ACTIVE' && s.customerMac && (
+                              <button
+                                type="button"
+                                disabled={resettingMacId === s.id || isOffline}
+                                onClick={() => void handleResetSessionMac(s)}
+                                title={t('Fungua kifungo cha MAC ili mteja aunganishe simu mpya', 'Unbind device MAC so customer can transfer voucher to another device')}
+                                className="min-h-[38px] px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-950 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <Unlink className="w-3.5 h-3.5" />
+                                <span>{resettingMacId === s.id ? '...' : t('Reset MAC', 'Reset MAC')}</span>
+                              </button>
+                            )}
                             {s.status === 'ACTIVE' && (
                               <button
                                 type="button"
@@ -2455,73 +2771,132 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {routers.map((r) => (
-                  <div key={r.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div>
-                      <div className="font-bold text-royal-950">
-                        {r.name} · <span className="font-mono">{r.ssid}</span>
+                {routers.map((r) => {
+                  const telemetry = formatRouterTelemetryAge(r.lastSyncedAt, nowMs, r.syncIntervalSec || 15);
+                  const diag = routerDiagnostics[r.id];
+                  return (
+                    <div key={r.id} className="py-3 space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-bold text-royal-950">
+                            {r.name} · <span className="font-mono">{r.ssid}</span>
+                          </div>
+                          <div className="text-slate-500 tabular-nums">
+                            {r.routerType.replace(/_/g, ' ')} · {r.ipOrHost || '192.168.1.1'} ·{' '}
+                            {r.strictMacBinding !== false ? t('Strict MAC', 'Strict MAC') : t('Flexible MAC', 'Flexible MAC')} ·{' '}
+                            {r.syncIntervalSec || 15}s
+                          </div>
+                          <div className="text-[11px] font-medium tabular-nums mt-0.5 flex flex-wrap items-center gap-x-2">
+                            <span
+                              className={
+                                telemetry.status === 'ONLINE'
+                                  ? 'text-emerald-700 font-bold'
+                                  : telemetry.status === 'DELAYED'
+                                  ? 'text-amber-700 font-bold'
+                                  : telemetry.status === 'OFFLINE'
+                                  ? 'text-red-700 font-bold'
+                                  : 'text-slate-500'
+                              }
+                            >
+                              {lang === 'sw' ? telemetry.labelSw : telemetry.labelEn}
+                            </span>
+                            {r.lastSyncIp && <span className="font-mono text-slate-500">· IP: {r.lastSyncIp}</span>}
+                            {typeof r.lastActiveCount === 'number' && r.lastSyncedAt && (
+                              <span className="text-slate-600">· {r.lastActiveCount} {t('hai', 'active')}</span>
+                            )}
+                            {r.routerModel && <span className="text-slate-500">· {r.routerModel}</span>}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleTestRouterSync(r)}
+                            disabled={testingRouterId === r.id || isOffline}
+                            title={t('Pima muunganiko na afya ya router', 'Test router bridge & diagnostics')}
+                            className="min-h-[34px] px-2.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <Activity className="w-3.5 h-3.5" />
+                            <span>{testingRouterId === r.id ? '...' : t('Pima', 'Test')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditRouter(r)}
+                            title={t('Hariri router hii', 'Edit this router')}
+                            className="w-[34px] h-[34px] rounded-lg border border-slate-200 hover:bg-blue-50 hover:border-royal-300 text-slate-500 hover:text-royal-900 inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setScriptTab(r.routerType === 'OPENWRT' ? 'OPENWRT' : r.routerType === 'TPLINK_OMADA' || r.routerType === 'HUAWEI_CPE' || r.routerType === 'ZTE_CPE' ? 'OMADA_API' : 'MIKROTIK');
+                              setScriptModalRouter(r);
+                            }}
+                            className="min-h-[34px] px-2.5 rounded-lg bg-royal-900 hover:bg-royal-800 text-amber-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Terminal className="w-3.5 h-3.5" />
+                            <span>{t('Setup Script', 'Setup Script')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void copyText(
+                                `rlink-${r.id}`,
+                                `${typeof window !== 'undefined' ? window.location.origin : ''}/wifi?router=${r.id}&ssid=${encodeURIComponent(r.ssid)}`
+                              )
+                            }
+                            className="min-h-[34px] px-2.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-royal-950 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedKey === `rlink-${r.id}` ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5 text-amber-700" />}
+                            <span>{copiedKey === `rlink-${r.id}` ? t('Imenakiliwa', 'Copied') : t('Link ya Wi-Fi', 'Portal Link')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleRotateRouterToken(r)}
+                            className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-royal-900 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" />
+                            <span>{t('Token', 'Token')}</span>
+                          </button>
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPendingDelete({
+                                  kind: 'ROUTER',
+                                  id: r.id,
+                                  label: `${r.name} (${r.ssid})`,
+                                })
+                              }
+                              title={t('Futa router (Owner pekee)', 'Delete router (Owner only)')}
+                              className="w-[34px] h-[34px] rounded-lg border border-slate-200 hover:bg-red-50 hover:border-red-200 text-slate-400 hover:text-red-700 inline-flex items-center justify-center cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <div className="text-slate-500">
-                        {r.routerType.replace(/_/g, ' ')} · {r.ipOrHost || '192.168.1.1'}
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleStartEditRouter(r)}
-                        title={t('Hariri router hii', 'Edit this router')}
-                        className="w-[34px] h-[34px] rounded-lg border border-slate-200 hover:bg-blue-50 hover:border-royal-300 text-slate-500 hover:text-royal-900 inline-flex items-center justify-center cursor-pointer"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setScriptModalRouter(r)}
-                        className="min-h-[34px] px-2.5 rounded-lg bg-royal-900 hover:bg-royal-800 text-amber-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Terminal className="w-3.5 h-3.5" />
-                        <span>{t('MikroTik Script', 'MikroTik Script')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void copyText(
-                            `rlink-${r.id}`,
-                            `${typeof window !== 'undefined' ? window.location.origin : ''}/wifi?router=${r.id}&ssid=${encodeURIComponent(r.ssid)}`
-                          )
-                        }
-                        className="min-h-[34px] px-2.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-royal-950 inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        {copiedKey === `rlink-${r.id}` ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5 text-amber-700" />}
-                        <span>{copiedKey === `rlink-${r.id}` ? t('Imenakiliwa', 'Copied') : t('Link ya Wi-Fi', 'Portal Link')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleRotateRouterToken(r)}
-                        className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-royal-900 inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <KeyRound className="w-3.5 h-3.5" />
-                        <span>{t('Token ya Sync', 'Sync Token')}</span>
-                      </button>
-                      {canDelete && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setPendingDelete({
-                              kind: 'ROUTER',
-                              id: r.id,
-                              label: `${r.name} (${r.ssid})`,
-                            })
-                          }
-                          title={t('Futa router (Owner pekee)', 'Delete router (Owner only)')}
-                          className="w-[34px] h-[34px] rounded-lg border border-slate-200 hover:bg-red-50 hover:border-red-200 text-slate-400 hover:text-red-700 inline-flex items-center justify-center cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                      {diag && (
+                        <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-[11px] text-slate-700 flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
+                          <span>
+                            {t('Hali:', 'Status:')} <strong>{diag.healthStatus}</strong>
+                          </span>
+                          <span>
+                            · {t('Wateja Hai:', 'Active:')} <strong>{diag.activeSessionsCount}</strong>
+                          </span>
+                          <span>
+                            · {t('Wanasubiri Kukatwa:', 'Pending Cut:')} <strong>{diag.pendingDisconnectsCount}</strong>
+                          </span>
+                          {diag.webhookCheck.attempted && (
+                            <span className={diag.webhookCheck.ok ? 'text-emerald-700 font-semibold' : 'text-red-700 font-semibold'}>
+                              · Webhook: {diag.webhookCheck.detail}
+                            </span>
+                          )}
+                        </div>
                       )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 
@@ -2580,6 +2955,15 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                   placeholder="IP (mf: 192.168.1.1)"
                   className="h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
                 />
+                <input
+                  type="number"
+                  min={5}
+                  max={300}
+                  value={routerSyncInterval}
+                  onChange={(e) => setRouterSyncInterval(e.target.value)}
+                  placeholder={t('Muda wa Sync (Sekunde, mf: 15)', 'Sync Interval (sec, e.g. 15)')}
+                  className="h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
+                />
                 <select
                   value={routerBranchId}
                   onChange={(e) => setRouterBranchId(e.target.value)}
@@ -2592,6 +2976,29 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                     </option>
                     ))}
                 </select>
+                <input
+                  type="url"
+                  value={routerControlUrl}
+                  onChange={(e) => setRouterControlUrl(e.target.value)}
+                  placeholder={t('HTTPS Webhook URL ya hiari (mf: https://router-agent.example/hook)', 'Optional Public HTTPS Webhook URL')}
+                  className="sm:col-span-2 h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
+                />
+                <label className="sm:col-span-2 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 cursor-pointer text-xs">
+                  <div>
+                    <div className="font-bold text-royal-950">
+                      {t('Funga Vocha kwa Kifaa Kimoja (Strict MAC Binding)', 'Strict 1-Device MAC Binding')}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {t('Zuia mteja kugawa vocha moja kwenye simu zaidi ya moja.', 'Prevent sharing one voucher code across multiple phones.')}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={routerStrictMac}
+                    onChange={(e) => setRouterStrictMac(e.target.checked)}
+                    className="w-4 h-4 accent-royal-900 cursor-pointer shrink-0"
+                  />
+                </label>
               </div>
               <button
                 type="submit"
@@ -2944,13 +3351,45 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
             <div>Voucher: <strong>{printVoucher.voucherCode}</strong></div>
             <div>Mteja: {printVoucher.customerName}</div>
             {printVoucher.customerPhone && <div>Simu: {printVoucher.customerPhone}</div>}
-            <div>Kifurushi: {printVoucher.planName}</div>
+            <div>Kifurushi: {printVoucher.planName} ({printVoucher.speedLimitMbps || 3} Mbps)</div>
             <div>Malipo: {formatTzs(printVoucher.amountTzs)} ({printVoucher.paymentMethod})</div>
             <div>Imeanza: {formatDateTime(printVoucher.startedAt)}</div>
             <div>Inaisha: {formatDateTime(printVoucher.expiresAt)}</div>
           </div>
           <div className="text-center border-t border-dashed border-black pt-2 mt-2 text-[10px]">
             Asante kwa kutumia AVALON Wi-Fi!
+          </div>
+        </div>
+      )}
+
+      {printBatchSessions && printBatchSessions.length > 0 && (
+        <div className="hidden print:block p-4 bg-white text-black">
+          <div className="text-center border-b border-black pb-2 mb-3">
+            <div className="font-bold text-base">AVALON WI-FI · VOUCHER CARDS ({printBatchSessions.length})</div>
+            <div className="text-xs">0613 601 119 · Unganisha Wi-Fi kisha ingiza kodi yako</div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            {printBatchSessions.map((card) => (
+              <div
+                key={card.id}
+                className="border border-dashed border-black rounded-lg p-3 font-mono text-xs break-inside-avoid space-y-1"
+              >
+                <div className="flex items-center justify-between font-bold text-[11px] border-b border-slate-300 pb-1">
+                  <span>AVALON WI-FI</span>
+                  <span>{formatTzs(card.amountTzs)}</span>
+                </div>
+                <div className="text-base font-black tracking-wider py-0.5 text-center bg-slate-100 rounded">
+                  {card.voucherCode}
+                </div>
+                <div className="text-[10px] flex items-center justify-between">
+                  <span>{card.planName}</span>
+                  <span>{card.speedLimitMbps || 3} Mbps</span>
+                </div>
+                <div className="text-[9px] text-slate-600">
+                  Exp: {formatDateTime(card.expiresAt)}
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}
@@ -2972,6 +3411,123 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
         }}
       />
 
+      {batchModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setBatchModalOpen(false)}
+        >
+          <form
+            onSubmit={handleCreateVoucherBatch}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-3.5 bg-royal-950 text-white flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Layers className="w-4 h-4 text-amber-400" />
+                <h3 className="font-bold text-sm">
+                  {t('Zalisha Kadi za Vocha kwa Pamoja (Batch Cards)', 'Generate Batch Voucher Cards')}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBatchModalOpen(false)}
+                className="w-8 h-8 rounded-lg hover:bg-white/10 inline-flex items-center justify-center text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3.5 text-xs">
+              <p className="text-slate-600 leading-relaxed">
+                {t(
+                  'Tengeneza kadi 2 hadi 50 kwa mkupuo mmoja tayari kwa kuchapisha (A4 Grid) au kugawa kwa wateja wa kaunta.',
+                  'Create 2 to 50 voucher cards in one batch ready for A4 grid printing or counter distribution.'
+                )}
+              </p>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  {t('Kifurushi cha Wi-Fi *', 'Wi-Fi Package *')}
+                </label>
+                <select
+                  value={selectedPlanId}
+                  onChange={(e) => setSelectedPlanId(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold"
+                >
+                  {plans
+                    .filter((p) => p.active)
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.speedLimitMbps || 3} Mbps) — {formatTzs(p.priceTzs)}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    {t('Idadi ya Kadi (2–50)', 'Card Count (2–50)')}
+                  </label>
+                  <input
+                    type="number"
+                    min={2}
+                    max={50}
+                    required
+                    value={batchCount}
+                    onChange={(e) => setBatchCount(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    {t('Njia ya Malipo', 'Payment Method')}
+                  </label>
+                  <select
+                    value={batchPaymentMethod}
+                    onChange={(e) =>
+                      setBatchPaymentMethod(e.target.value as HotspotSession['paymentMethod'])
+                    }
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs"
+                  >
+                    <option value="CASH">Cash</option>
+                    <option value="MOBILE_MONEY">Mobile Money</option>
+                    <option value="CARD">Card / Bank</option>
+                    {user.role === 'OWNER' && <option value="FREE">Complimentary / Free</option>}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  {t('Jina la Kundi / Kadi', 'Card Label Prefix')}
+                </label>
+                <input
+                  type="text"
+                  maxLength={32}
+                  value={batchLabelPrefix}
+                  onChange={(e) => setBatchLabelPrefix(e.target.value)}
+                  placeholder="Avalon Card"
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs"
+                />
+              </div>
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setBatchModalOpen(false)}
+                className="h-9 px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                {t('Ghairi', 'Cancel')}
+              </button>
+              <button
+                type="submit"
+                disabled={creatingBatch || !selectedPlanId}
+                className="h-9 px-4 rounded-xl bg-royal-900 hover:bg-royal-800 text-amber-300 text-xs font-extrabold cursor-pointer disabled:opacity-60"
+              >
+                {creatingBatch ? t('Inazalisha...', 'Generating...') : t('Zalisha Kadi Sasa', 'Generate Cards')}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {scriptModalRouter && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
@@ -2981,13 +3537,14 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                 <div>
                   <h3 className="font-display font-bold text-sm sm:text-base">
                     {t(
-                      `MikroTik Auto-Setup Script · ${scriptModalRouter.name}`,
-                      `MikroTik Auto-Setup Script · ${scriptModalRouter.name}`
+                      `Muunganisho wa Router · ${scriptModalRouter.name}`,
+                      `Router Setup & Bridge · ${scriptModalRouter.name}`
                     )}
                   </h3>
-                  <p className="text-[11px] text-blue-200">
+                  <p className="text-[11px] text-blue-200 tabular-nums">
                     SSID: <span className="font-mono">{scriptModalRouter.ssid}</span> · ID:{' '}
-                    <span className="font-mono">{scriptModalRouter.id}</span>
+                    <span className="font-mono">{scriptModalRouter.id}</span> · Sync:{' '}
+                    {scriptModalRouter.syncIntervalSec || 15}s
                   </p>
                 </div>
               </div>
@@ -3001,37 +3558,57 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
             </div>
 
             <div className="p-5 overflow-y-auto space-y-4 text-xs">
-              <div className="rounded-xl bg-blue-50 border border-blue-200 p-3.5 text-royal-950 space-y-1.5">
-                <div className="font-bold">
-                  {t('Hatua 4 Rahisi za Kuunganisha Bila Fundi:', '4 Simple Self-Setup Steps:')}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex rounded-xl bg-slate-100 p-1 gap-1">
+                  {([
+                    { id: 'MIKROTIK', label: 'MikroTik v6/v7' },
+                    { id: 'OPENWRT', label: 'OpenWrt / CoovaChilli' },
+                    { id: 'OMADA_API', label: 'Omada / Huawei / API' },
+                  ] as const).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setScriptTab(item.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                        scriptTab === item.id
+                          ? 'bg-royal-900 text-amber-300'
+                          : 'text-slate-600 hover:text-royal-950'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
                 </div>
-                <ol className="list-decimal list-inside space-y-1 text-slate-700">
-                  <li>
-                    {t(
-                      'Chomeka kebo ya LAN kutoka kwenye router ya Halotel/Vodacom kwenda Port 1 (Internet) ya MikroTik.',
-                      'Plug a LAN cable from your Halotel/Vodacom router into Port 1 (Internet) on the MikroTik.'
-                    )}
-                  </li>
-                  <li>
-                    {t(
-                      'Unganisha kompyuta au simu na MikroTik kisha fungua Winbox au kivinjari (192.168.88.1) uwashe Hotspot kwenye Quick Set / IP -> Hotspot.',
-                      'Connect to MikroTik via Winbox or browser (192.168.88.1) and enable Hotspot Setup if not already enabled.'
-                    )}
-                  </li>
-                  <li>
-                    {t(
-                      'Hakikisha "Live Server URL" hapo chini ni anuani halisi ya mtandaoni ya Avalon (mfano https://...).',
-                      'Ensure the Live Server URL below points to your live public Avalon HTTPS URL.'
-                    )}
-                  </li>
-                  <li>
-                    {t(
-                      'Bonyeza "Nakili Script", fungua "New Terminal" ndani ya MikroTik, paste kisha bonyeza Enter.',
-                      'Click Copy Script, open "New Terminal" in MikroTik, paste, and press Enter.'
-                    )}
-                  </li>
-                </ol>
+                <button
+                  type="button"
+                  disabled={testingRouterId === scriptModalRouter.id || isOffline}
+                  onClick={() => void handleTestRouterSync(scriptModalRouter)}
+                  className="min-h-[34px] px-3 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Activity className="w-3.5 h-3.5" />
+                  <span>
+                    {testingRouterId === scriptModalRouter.id
+                      ? t('Inapima...', 'Testing...')
+                      : t('Pima Muunganiko', 'Run Live Diagnostic')}
+                  </span>
+                </button>
               </div>
+
+              {routerDiagnostics[scriptModalRouter.id] && (
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs space-y-1 tabular-nums">
+                  <div className="font-bold text-royal-950">
+                    {t('Ripoti ya Afya ya Router:', 'Router Bridge Health:')}{' '}
+                    <span className="text-emerald-700">{routerDiagnostics[scriptModalRouter.id].healthStatus}</span>
+                  </div>
+                  <div className="text-slate-600">
+                    {t('Wateja Hai:', 'Active Sessions:')} {routerDiagnostics[scriptModalRouter.id].activeSessionsCount} ·{' '}
+                    {t('Wanasubiri Kukatwa:', 'Pending Disconnects:')} {routerDiagnostics[scriptModalRouter.id].pendingDisconnectsCount}
+                    {routerDiagnostics[scriptModalRouter.id].lastSyncIp
+                      ? ` · IP: ${routerDiagnostics[scriptModalRouter.id].lastSyncIp}`
+                      : ''}
+                  </div>
+                </div>
+              )}
 
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
@@ -3047,14 +3624,44 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                 {scriptServerOrigin.includes('localhost') && (
                   <p className="text-[11px] text-amber-700 font-semibold mt-1">
                     {t(
-                      'Uko kwenye localhost: ukishapublish mfumo mtandaoni, badilisha URL hii iwe https://... ya server yako kabla ya kupaste kwenye MikroTik.',
-                      'You are viewing localhost: replace this with your live https://... domain before pasting into MikroTik.'
+                      'Uko kwenye localhost: ukishapublish mfumo mtandaoni, badilisha URL hii iwe https://... ya server yako kabla ya kupaste kwenye router.',
+                      'You are viewing localhost: replace this with your live https://... domain before pasting into the router.'
                     )}
                   </p>
                 )}
               </div>
 
-              {!routerPlainTokens[scriptModalRouter.id] ? (
+              {scriptTab === 'OMADA_API' ? (
+                <div className="space-y-3">
+                  <div className="rounded-xl bg-blue-50 border border-blue-200 p-3.5 text-royal-950 space-y-1.5 leading-relaxed">
+                    <div className="font-bold">
+                      {t('Muunganiko wa Captive Portal API (TP-Link Omada / Huawei / Starlink / Custom):', 'Captive Portal & Webhook Integration:')}
+                    </div>
+                    <p className="text-slate-700">
+                      {t(
+                        'Weka URL ya Redirect Portal kwenye controller yako, kisha tuma maombi ya uthibitisho na header ya Bearer Token hapa chini.',
+                        'Set the Captive Portal Redirect URL on your controller and call the verify/sync endpoints using the Bearer token.'
+                      )}
+                    </p>
+                  </div>
+                  <div className="bg-slate-950 text-emerald-300 rounded-xl p-3.5 font-mono text-[11px] leading-relaxed space-y-2 overflow-x-auto">
+                    <div>
+                      <span className="text-slate-400"># 1. Captive Portal Redirect URL:</span>
+                      <div>{`${scriptServerOrigin.trim().replace(/\/+$/, '')}/wifi?router=${scriptModalRouter.id}&mac=$(mac)&ip=$(ip)&ssid=${encodeURIComponent(scriptModalRouter.ssid)}`}</div>
+                    </div>
+                    <div>
+                      <span className="text-slate-400"># 2. Verify Voucher Endpoint (POST JSON):</span>
+                      <div>{`${scriptServerOrigin.trim().replace(/\/+$/, '')}/api/hotspot/router-verify-voucher`}</div>
+                      <div className="text-slate-300">{`Body: { "routerId": "${scriptModalRouter.id}", "voucherCode": "AV-XXXX-XXXX", "mac": "AA:BB:CC:11:22:33", "ip": "10.5.50.12" }`}</div>
+                    </div>
+                    <div>
+                      <span className="text-slate-400"># 3. Sync & Auto-Cut Poll (POST JSON):</span>
+                      <div>{`${scriptServerOrigin.trim().replace(/\/+$/, '')}/api/hotspot/router-sync`}</div>
+                      <div className="text-slate-300">{`Header: Authorization: Bearer ${routerPlainTokens[scriptModalRouter.id] || '<ROTATE_TOKEN_TO_VIEW>'}`}</div>
+                    </div>
+                  </div>
+                </div>
+              ) : !routerPlainTokens[scriptModalRouter.id] ? (
                 <div className="rounded-xl bg-amber-50 border border-amber-300 p-4 space-y-2.5">
                   <div className="font-bold text-amber-950">
                     {t(
@@ -3069,49 +3676,65 @@ export const HotspotView: React.FC<HotspotViewProps> = ({
                     className="min-h-[40px] px-4 rounded-xl bg-royal-900 hover:bg-royal-800 text-amber-300 text-xs font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
                   >
                     <KeyRound className="w-4 h-4" />
-                    <span>{t('Zalisha Token & Fungua MikroTik Script', 'Generate Token & Build Script')}</span>
+                    <span>{t('Zalisha Token & Fungua Script', 'Generate Token & Build Script')}</span>
                   </button>
                 </div>
               ) : (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-bold text-royal-950">
-                      {t('RouterOS Terminal Script (Copy & Paste):', 'RouterOS Terminal Script (Copy & Paste):')}
+                      {scriptTab === 'OPENWRT'
+                        ? t('OpenWrt / OpenNDS Shell Agent:', 'OpenWrt / OpenNDS Shell Agent:')
+                        : t('MikroTik Terminal Script (Speed Profiles + Auto-Cut):', 'MikroTik Terminal Script (Speed Profiles + Auto-Cut):')}
                     </span>
                     <button
                       type="button"
                       onClick={() =>
                         void copyText(
-                          `mkscript-${scriptModalRouter.id}`,
-                          buildMikrotikAutoSetupScript({
-                            serverOrigin: scriptServerOrigin,
-                            routerId: scriptModalRouter.id,
-                            ssid: scriptModalRouter.ssid,
-                            token: routerPlainTokens[scriptModalRouter.id],
-                          })
+                          `mkscript-${scriptTab}-${scriptModalRouter.id}`,
+                          scriptTab === 'OPENWRT'
+                            ? buildOpenwrtAutoSetupScript({
+                                serverOrigin: scriptServerOrigin,
+                                routerId: scriptModalRouter.id,
+                                token: routerPlainTokens[scriptModalRouter.id],
+                              })
+                            : buildMikrotikAutoSetupScript({
+                                serverOrigin: scriptServerOrigin,
+                                routerId: scriptModalRouter.id,
+                                ssid: scriptModalRouter.ssid,
+                                token: routerPlainTokens[scriptModalRouter.id],
+                                syncIntervalSec: scriptModalRouter.syncIntervalSec || 15,
+                              })
                         )
                       }
                       className="min-h-[36px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      {copiedKey === `mkscript-${scriptModalRouter.id}` ? (
+                      {copiedKey === `mkscript-${scriptTab}-${scriptModalRouter.id}` ? (
                         <Check className="w-3.5 h-3.5" />
                       ) : (
                         <Copy className="w-3.5 h-3.5" />
                       )}
                       <span>
-                        {copiedKey === `mkscript-${scriptModalRouter.id}`
+                        {copiedKey === `mkscript-${scriptTab}-${scriptModalRouter.id}`
                           ? t('Imenakiliwa!', 'Copied!')
-                          : t('Nakili MikroTik Script', 'Copy MikroTik Script')}
+                          : t('Nakili Script', 'Copy Script')}
                       </span>
                     </button>
                   </div>
                   <pre className="bg-slate-950 text-emerald-300 rounded-xl p-3.5 font-mono text-[11px] leading-relaxed overflow-x-auto whitespace-pre-wrap break-all max-h-72">
-                    {buildMikrotikAutoSetupScript({
-                      serverOrigin: scriptServerOrigin,
-                      routerId: scriptModalRouter.id,
-                      ssid: scriptModalRouter.ssid,
-                      token: routerPlainTokens[scriptModalRouter.id],
-                    })}
+                    {scriptTab === 'OPENWRT'
+                      ? buildOpenwrtAutoSetupScript({
+                          serverOrigin: scriptServerOrigin,
+                          routerId: scriptModalRouter.id,
+                          token: routerPlainTokens[scriptModalRouter.id],
+                        })
+                      : buildMikrotikAutoSetupScript({
+                          serverOrigin: scriptServerOrigin,
+                          routerId: scriptModalRouter.id,
+                          ssid: scriptModalRouter.ssid,
+                          token: routerPlainTokens[scriptModalRouter.id],
+                          syncIntervalSec: scriptModalRouter.syncIntervalSec || 15,
+                        })}
                   </pre>
                 </div>
               )}

@@ -7,6 +7,7 @@ import {
   appendMoneyAuditDirect,
   bindHotspotSessionDevice,
   createHotspotSession,
+  createHotspotVoucherBatch,
   expireDueHotspotSessions,
   extendHotspotSession,
   getOutboxCounts,
@@ -17,7 +18,11 @@ import {
   listHotspotSessionsForRouterSync,
   listOutboxMessages,
   markHotspotSessionsRouterSynced,
+  normalizeHotspotMacAddress,
   pullQueuedMessagesForDevice,
+  recordHotspotRouterHeartbeat,
+  recordHotspotSessionsUsage,
+  resetHotspotSessionMac,
   revokeHotspotSession,
   rotateDeviceBridgeToken,
   updateMessagingSettingsRow,
@@ -1506,6 +1511,41 @@ export function registerHotspotAndMessagingRoutes(
     res.status(201).json({ plan });
   });
 
+  async function notifyRouterWebhookIfConfigured(
+    routerId: string | null | undefined,
+    payload: Record<string, unknown>
+  ): Promise<void> {
+    if (!routerId) return;
+    try {
+      const router = listHotspotRouters().find((r) => r.id === routerId);
+      if (!router || !router.active || !router.controlUrl) return;
+      const safeUrl = await assertSafePublicWebhookUrl(router.controlUrl);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3000);
+      try {
+        await fetch(safeUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Avalon-Router-Id': router.id,
+            'X-Avalon-Event': String(payload.event || 'HOTSPOT_SYNC'),
+          },
+          body: JSON.stringify({
+            routerId: router.id,
+            ssid: router.ssid,
+            timestamp: new Date().toISOString(),
+            ...payload,
+          }),
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      // Non-fatal; router will also pull on scheduled 15s sync
+    }
+  }
+
   app.post('/api/hotspot/routers', requireAuth, (req: AuthedRequest, res) => {
     const user = req.authUser!;
     if (user.role !== 'OWNER' && user.role !== 'MANAGER') {
@@ -1523,6 +1563,8 @@ export function registerHotspotAndMessagingRoutes(
       active?: unknown;
       notes?: unknown;
       rotateToken?: unknown;
+      syncIntervalSec?: unknown;
+      strictMacBinding?: unknown;
     };
     const name = asStr(body.name).trim();
     const ssid = asStr(body.ssid).trim();
@@ -1549,6 +1591,14 @@ export function registerHotspotAndMessagingRoutes(
       });
       return;
     }
+    const controlUrl = asStr(body.controlUrl).trim();
+    if (controlUrl && !/^https:\/\//i.test(controlUrl)) {
+      res.status(400).json({
+        error: 'Webhook/Control URL ya router lazima ianze na https:// kwa usalama.',
+      });
+      return;
+    }
+
     const result = upsertHotspotRouter({
       id: asStr(body.id).trim() || undefined,
       name,
@@ -1556,12 +1606,112 @@ export function registerHotspotAndMessagingRoutes(
       ssid,
       branchId: asStr(body.branchId).trim() || null,
       ipOrHost: asStr(body.ipOrHost).trim(),
-      controlUrl: asStr(body.controlUrl).trim(),
+      controlUrl,
       active: typeof body.active === 'boolean' ? body.active : true,
       notes: asStr(body.notes).trim(),
       rotateToken: Boolean(body.rotateToken),
+      syncIntervalSec:
+        typeof body.syncIntervalSec === 'number' && Number.isFinite(body.syncIntervalSec)
+          ? body.syncIntervalSec
+          : undefined,
+      strictMacBinding:
+        typeof body.strictMacBinding === 'boolean' ? body.strictMacBinding : undefined,
     });
     res.status(201).json(result);
+  });
+
+  app.post('/api/hotspot/routers/:id/test-sync', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER' && user.role !== 'MANAGER') {
+      res.status(403).json({ error: 'Only Owner or Manager can run router diagnostics.' });
+      return;
+    }
+    const routerId = asStr(req.params.id).trim();
+    const router = listHotspotRouters().find((r) => r.id === routerId);
+    if (!router) {
+      res.status(404).json({ error: 'Router haikupatikana.' });
+      return;
+    }
+
+    const syncData = listHotspotSessionsForRouterSync(router.id);
+    const intervalSec = Math.max(5, router.syncIntervalSec || 15);
+    const lastSyncMs = router.lastSyncedAt ? Date.parse(router.lastSyncedAt) : NaN;
+    const ageSec = Number.isFinite(lastSyncMs) ? Math.max(0, Math.floor((Date.now() - lastSyncMs) / 1000)) : null;
+
+    const healthStatus: 'ONLINE' | 'DELAYED' | 'OFFLINE' | 'NEVER_SYNCED' =
+      ageSec === null
+        ? 'NEVER_SYNCED'
+        : ageSec <= Math.max(60, intervalSec * 3)
+          ? 'ONLINE'
+          : ageSec <= 300
+            ? 'DELAYED'
+            : 'OFFLINE';
+
+    let webhookCheck: { attempted: boolean; ok: boolean; detail: string } = {
+      attempted: false,
+      ok: false,
+      detail: 'Hakuna HTTPS webhook URL iliyowekwa (router inatumia Auto-Pull Sync).',
+    };
+
+    if (router.controlUrl) {
+      webhookCheck.attempted = true;
+      try {
+        const safeUrl = await assertSafePublicWebhookUrl(router.controlUrl);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3500);
+        try {
+          const pingRes = await fetch(safeUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Avalon-Router-Id': router.id,
+              'X-Avalon-Event': 'HEALTH_PING',
+            },
+            body: JSON.stringify({
+              event: 'HEALTH_PING',
+              routerId: router.id,
+              ssid: router.ssid,
+              timestamp: new Date().toISOString(),
+            }),
+            signal: controller.signal,
+          });
+          webhookCheck = {
+            attempted: true,
+            ok: pingRes.ok,
+            detail: pingRes.ok
+              ? `Webhook ilijibu HTTP ${pingRes.status} kikamilifu.`
+              : `Webhook ilijibu HTTP ${pingRes.status}.`,
+          };
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch (err) {
+        webhookCheck = {
+          attempted: true,
+          ok: false,
+          detail: err instanceof Error ? err.message : 'Imeshindwa kuwasiliana na webhook URL.',
+        };
+      }
+    }
+
+    res.json({
+      ok: true,
+      routerId: router.id,
+      routerName: router.name,
+      routerType: router.routerType,
+      healthStatus,
+      lastSyncedAt: router.lastSyncedAt || null,
+      secondsSinceLastSync: ageSec,
+      lastSyncIp: router.lastSyncIp || null,
+      lastSyncSource: router.lastSyncSource || null,
+      lastActiveCount: router.lastActiveCount || 0,
+      routerUptime: router.routerUptime || null,
+      routerModel: router.routerModel || null,
+      activeSessionsCount: syncData.activeSessions.length,
+      pendingDisconnectsCount: syncData.pendingDisconnects.length,
+      webhookCheck,
+      serverTimeIso: new Date().toISOString(),
+    });
   });
 
   app.post('/api/hotspot/sessions', requireAuth, async (req: AuthedRequest, res) => {
@@ -1599,10 +1749,15 @@ export function registerHotspotAndMessagingRoutes(
         ? payRaw
         : 'CASH';
 
-    const customerName = asStr(body.customerName).trim() || 'Mteja wa Wi-Fi';
-    const customerPhone = asStr(body.customerPhone).trim();
-    const customerMac = asStr(body.customerMac).trim().toUpperCase();
-    const customerIp = asStr(body.customerIp).trim();
+    const customerName = asStr(body.customerName).trim().slice(0, 80) || 'Mteja wa Wi-Fi';
+    const customerPhone = asStr(body.customerPhone).trim().slice(0, 30);
+    const rawMac = asStr(body.customerMac).trim();
+    const normalizedMac = rawMac ? normalizeHotspotMacAddress(rawMac) : '';
+    if (normalizedMac === 'INVALID') {
+      res.status(400).json({ error: 'Muundo wa MAC address si sahihi (mfano: AA:BB:CC:11:22:33).' });
+      return;
+    }
+    const customerIp = asStr(body.customerIp).trim().slice(0, 64);
     const branchId =
       user.role === 'OWNER'
         ? asStr(body.branchId).trim() || user.branchId || null
@@ -1620,7 +1775,7 @@ export function registerHotspotAndMessagingRoutes(
         actorUserId: user.id,
         actorName: user.name,
         branchId,
-        targetMac: customerMac || null,
+        targetMac: normalizedMac || null,
         targetPhone: customerPhone || null,
       });
       if (shouldBlock) {
@@ -1632,7 +1787,7 @@ export function registerHotspotAndMessagingRoutes(
     const session = createHotspotSession({
       customerName,
       customerPhone,
-      customerMac,
+      customerMac: normalizedMac,
       customerIp,
       routerId: router?.id || routerId,
       routerName: router?.name || null,
@@ -1641,6 +1796,15 @@ export function registerHotspotAndMessagingRoutes(
       createdByUserId: user.id,
       createdByName: user.name,
       branchId,
+    });
+
+    void notifyRouterWebhookIfConfigured(session.routerId, {
+      event: 'SESSION_CREATED',
+      sessionId: session.id,
+      voucherCode: session.voucherCode,
+      customerMac: session.customerMac,
+      speedLimitMbps: session.speedLimitMbps,
+      expiresAt: session.expiresAt,
     });
 
     appendMoneyAuditDirect({
@@ -1691,7 +1855,7 @@ export function registerHotspotAndMessagingRoutes(
       const msgBody =
         `AVALON WI-FI (${router?.ssid || 'AVALON-WIFI'})\n` +
         `Voucher: ${session.voucherCode}\n` +
-        `Kifurushi: ${plan.name} (TZS ${plan.priceTzs.toLocaleString('en-US')})\n` +
+        `Kifurushi: ${plan.name} · ${plan.speedLimitMbps} Mbps (TZS ${plan.priceTzs.toLocaleString('en-US')})\n` +
         `Muda unaisha saa: ${expTimeStr}` +
         promoLine +
         `\nAsante kwa kutumia mtandao wetu! Kwa msaada: ${settings.businessPhone}`;
@@ -1713,6 +1877,101 @@ export function registerHotspotAndMessagingRoutes(
     res.status(201).json({ session, voucherMessage: queuedVoucherMsg, promoSpinToken });
   });
 
+  app.post('/api/hotspot/sessions/batch', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role === 'AUDITOR') {
+      res.status(403).json({ error: 'Auditor accounts are read-only.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      planId?: unknown;
+      routerId?: unknown;
+      count?: unknown;
+      paymentMethod?: unknown;
+      labelPrefix?: unknown;
+      branchId?: unknown;
+    };
+    const planId = asStr(body.planId).trim();
+    const plan = listHotspotPlans(false).find((p) => p.id === planId && p.active);
+    if (!plan) {
+      res.status(404).json({ error: 'Hotspot package haikupatikana au haifanyi kazi.' });
+      return;
+    }
+    const rawCount = Number(body.count || 0);
+    if (!Number.isFinite(rawCount) || rawCount < 2 || rawCount > 50) {
+      res.status(400).json({ error: 'Idadi ya vocha za batch lazima iwe kati ya 2 na 50.' });
+      return;
+    }
+    const count = Math.round(rawCount);
+    const routerId = asStr(body.routerId).trim() || null;
+    const routers = listHotspotRouters();
+    const router = routerId ? routers.find((r) => r.id === routerId) : routers[0];
+    const payRaw = (asStr(body.paymentMethod).trim().toUpperCase() || 'CASH') as HotspotSession['paymentMethod'];
+    const paymentMethod: HotspotSession['paymentMethod'] =
+      payRaw === 'MOBILE_MONEY' || payRaw === 'HALOPESA' || payRaw === 'FREE' ? payRaw : 'CASH';
+    const branchId =
+      user.role === 'OWNER'
+        ? asStr(body.branchId).trim() || user.branchId || null
+        : user.branchId || null;
+
+    const guard = evaluateStaffVoucherGuard(user, { paymentMethod, branchId });
+    if (!guard.allowed) {
+      res.status(guard.status === 200 ? 403 : guard.status).json({ error: guard.error });
+      return;
+    }
+    if (user.role !== 'OWNER') {
+      const sec = getHotspotSecuritySettings();
+      if (sec.antiFraudEnabled) {
+        const recentCount = countRecentHotspotSessionsByStaff(user.id, 15);
+        if (recentCount + count > sec.maxVouchersPerStaff15Min) {
+          void triggerHotspotFraudAlert({
+            alertType: 'STAFF_BURST',
+            severity: 'CRITICAL',
+            blocked: true,
+            summary: `${user.name} alijaribu kutengeneza batch ya vocha ${count} ambazo zingezidi kikomo cha ${sec.maxVouchersPerStaff15Min} ndani ya dakika 15.`,
+            actorUserId: user.id,
+            actorName: user.name,
+            branchId,
+          });
+          res.status(429).json({
+            error: `Batch ya vocha ${count} inazidi kikomo cha usalama (${sec.maxVouchersPerStaff15Min} ndani ya dakika 15). Mwombe Owner atengeneze batch kubwa.`,
+          });
+          return;
+        }
+      }
+    }
+
+    const labelPrefix = asStr(body.labelPrefix).trim().slice(0, 40) || 'Avalon Card';
+    const result = createHotspotVoucherBatch({
+      count,
+      plan,
+      routerId: router?.id || routerId,
+      routerName: router?.name || null,
+      paymentMethod,
+      createdByUserId: user.id,
+      createdByName: user.name,
+      branchId,
+      labelPrefix,
+    });
+
+    appendMoneyAuditDirect({
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      branchId: branchId || 'ALL',
+      deviceId: req.authDeviceId || user.deviceId,
+      action: 'TRANSACTION_RECORDED',
+      summary: `Generated Wi-Fi Voucher Batch ${result.batchId} (${count}x ${plan.name} @ TZS ${plan.priceTzs})`,
+      severity: 'INFO',
+    });
+
+    res.status(201).json({
+      ok: true,
+      batchId: result.batchId,
+      sessions: result.sessions,
+    });
+  });
+
   app.post('/api/hotspot/sessions/:id/extend', requireAuth, (req: AuthedRequest, res) => {
     const user = req.authUser!;
     if (user.role === 'AUDITOR') {
@@ -1730,7 +1989,58 @@ export function registerHotspotAndMessagingRoutes(
       res.status(404).json({ error: 'Hotspot session haikupatikana.' });
       return;
     }
+    void notifyRouterWebhookIfConfigured(updated.routerId, {
+      event: 'SESSION_EXTENDED',
+      sessionId: updated.id,
+      voucherCode: updated.voucherCode,
+      customerMac: updated.customerMac,
+      expiresAt: updated.expiresAt,
+    });
     res.json({ session: updated });
+  });
+
+  app.post('/api/hotspot/sessions/:id/reset-mac', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'OWNER' && user.role !== 'MANAGER') {
+      res.status(403).json({
+        error: 'Ni Owner au Manager pekee anayeweza kubadili au kufungua MAC ya kifaa cha vocha.',
+      });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      newMac?: unknown;
+      reason?: unknown;
+    };
+    try {
+      const result = resetHotspotSessionMac(asStr(req.params.id).trim(), asStr(body.newMac).trim());
+      if (!result) {
+        res.status(404).json({ error: 'Hotspot session haikupatikana.' });
+        return;
+      }
+      const reason = asStr(body.reason).trim() || 'Customer device MAC transferred by supervisor';
+      appendMoneyAuditDirect({
+        userId: user.id,
+        userName: user.name,
+        userRole: user.role,
+        branchId: result.session.branchId || user.branchId || 'ALL',
+        deviceId: req.authDeviceId || user.deviceId,
+        action: 'SETTINGS_UPDATED',
+        summary: `Reset Hotspot MAC for voucher ${result.session.voucherCode} (Old: ${result.previousMac || 'NONE'} -> New: ${result.session.customerMac || 'NEXT_DEVICE'}) · ${reason}`,
+        severity: 'WARNING',
+      });
+      void notifyRouterWebhookIfConfigured(result.session.routerId, {
+        event: 'MAC_RESET',
+        sessionId: result.session.id,
+        voucherCode: result.session.voucherCode,
+        previousMac: result.previousMac,
+        customerMac: result.session.customerMac,
+      });
+      res.json({ ok: true, previousMac: result.previousMac, session: result.session });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Imeshindwa kufungua MAC ya kifaa.',
+      });
+    }
   });
 
   app.post('/api/hotspot/sessions/:id/revoke', requireAuth, (req: AuthedRequest, res) => {
@@ -1748,6 +2058,13 @@ export function registerHotspotAndMessagingRoutes(
       res.status(404).json({ error: 'Hotspot session haikupatikana.' });
       return;
     }
+    void notifyRouterWebhookIfConfigured(updated.routerId, {
+      event: 'SESSION_REVOKED',
+      sessionId: updated.id,
+      voucherCode: updated.voucherCode,
+      customerMac: updated.customerMac,
+      reason,
+    });
     appendMoneyAuditDirect({
       userId: user.id,
       userName: user.name,
@@ -1917,6 +2234,10 @@ export function registerHotspotAndMessagingRoutes(
 
   // Router Sync / Auto-Disconnect Agent Endpoint (authenticated via per-router Bearer token)
   // MikroTik / OpenWrt / local Halotel gateway polls this every 15-30s to cut expired MACs/vouchers.
+  const MAC_STRICT_RE = /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/;
+  const ID_STRICT_RE = /^[a-zA-Z0-9_-]{3,64}$/;
+  const VOUCHER_STRICT_RE = /^[A-Z0-9-]{4,24}$/;
+
   app.post('/api/hotspot/router-sync', (req, res) => {
     const authHeader = asStr(req.headers.authorization);
     const token = authHeader.toLowerCase().startsWith('bearer ')
@@ -1925,6 +2246,10 @@ export function registerHotspotAndMessagingRoutes(
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
       routerId?: unknown;
       ackDisconnectedIds?: unknown;
+      activeCount?: unknown;
+      uptime?: unknown;
+      model?: unknown;
+      usageUpdates?: unknown;
     };
     const routerId = asStr(body.routerId).trim() || asStr(req.query.routerId).trim();
     const verifiedRouter = verifyHotspotRouterToken(routerId, token);
@@ -1933,6 +2258,7 @@ export function registerHotspotAndMessagingRoutes(
       return;
     }
 
+    const syncIp = getPublicClientIp(req);
     if (Array.isArray(body.ackDisconnectedIds)) {
       const cleanIds = body.ackDisconnectedIds.filter(
         (x): x is string => typeof x === 'string' && x.trim().length > 0
@@ -1940,7 +2266,35 @@ export function registerHotspotAndMessagingRoutes(
       markHotspotSessionsRouterSynced(cleanIds);
     }
 
+    if (Array.isArray(body.usageUpdates)) {
+      const validUpdates = body.usageUpdates
+        .filter((u): u is Record<string, unknown> => Boolean(u && typeof u === 'object'))
+        .map((u) => ({
+          sessionId: typeof u.sessionId === 'string' ? u.sessionId.trim() : undefined,
+          voucherCode: typeof u.voucherCode === 'string' ? u.voucherCode.trim().toUpperCase() : undefined,
+          dataUsedMb: Number(u.dataUsedMb || 0),
+        }))
+        .filter((u) => (u.sessionId || u.voucherCode) && Number.isFinite(u.dataUsedMb));
+      if (validUpdates.length > 0) {
+        recordHotspotSessionsUsage(validUpdates);
+      }
+    }
+
     const syncData = listHotspotSessionsForRouterSync(verifiedRouter.id);
+    const reportedCount =
+      typeof body.activeCount === 'number' && Number.isFinite(body.activeCount)
+        ? body.activeCount
+        : syncData.activeSessions.length;
+
+    recordHotspotRouterHeartbeat({
+      routerId: verifiedRouter.id,
+      syncIp,
+      syncSource: 'ROUTER_SYNC',
+      activeCount: reportedCount,
+      uptime: asStr(body.uptime).trim(),
+      model: asStr(body.model).trim(),
+    });
+
     const nowMs = Date.now();
     res.json({
       ok: true,
@@ -1948,6 +2302,10 @@ export function registerHotspotAndMessagingRoutes(
       routerType: verifiedRouter.routerType,
       ssid: verifiedRouter.ssid,
       serverTimeIso: new Date().toISOString(),
+      routerConfig: {
+        syncIntervalSec: verifiedRouter.syncIntervalSec || 15,
+        strictMacBinding: verifiedRouter.strictMacBinding !== false,
+      },
       activeMacs: syncData.activeSessions.filter((s) => s.customerMac).map((s) => s.customerMac),
       activeVouchers: syncData.activeSessions.map((s) => {
         const expMs = Date.parse(s.expiresAt);
@@ -1957,6 +2315,9 @@ export function registerHotspotAndMessagingRoutes(
           customerMac: s.customerMac,
           customerIp: s.customerIp,
           planName: s.planName,
+          speedLimitMbps: Math.max(1, s.speedLimitMbps || 3),
+          dataCapMb: Math.max(0, s.dataCapMb || 0),
+          dataUsedMb: Math.max(0, s.dataUsedMb || 0),
           expiresAt: s.expiresAt,
           remainingSeconds: Number.isFinite(expMs) ? Math.max(0, Math.floor((expMs - nowMs) / 1000)) : 0,
         };
@@ -1974,9 +2335,6 @@ export function registerHotspotAndMessagingRoutes(
 
   // MikroTik RouterOS v6 & v7 Zero-Touch Auto-Sync Script Endpoint (Bearer Token Protected)
   // MikroTik /system scheduler fetches this every 15s and runs `/import file-name=avalon-sync.rsc`
-  const MAC_STRICT_RE = /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/;
-  const ID_STRICT_RE = /^[a-zA-Z0-9_-]{3,64}$/;
-
   app.get('/api/hotspot/mikrotik-sync', (req, res) => {
     const authHeader = asStr(req.headers.authorization);
     const token = authHeader.toLowerCase().startsWith('bearer ')
@@ -1990,32 +2348,83 @@ export function registerHotspotAndMessagingRoutes(
     }
 
     const syncData = listHotspotSessionsForRouterSync(verifiedRouter.id);
+    const rawCount = Number(req.query.activeCount);
+    recordHotspotRouterHeartbeat({
+      routerId: verifiedRouter.id,
+      syncIp: getPublicClientIp(req),
+      syncSource: 'MIKROTIK_SYNC',
+      activeCount: Number.isFinite(rawCount) ? rawCount : syncData.activeSessions.length,
+      uptime: asStr(req.query.uptime).trim(),
+      model: asStr(req.query.model).trim(),
+    });
+
     const lines: string[] = [
       `# AVALON WI-FI MIKROTIK AUTO-SYNC (${verifiedRouter.id})`,
       `# Generated: ${new Date().toISOString()}`,
     ];
 
+    // 1. Ensure speed-limit Hotspot User Profiles exist for every active speed tier
+    const speedTiers = new Set<number>();
     for (const s of syncData.activeSessions) {
-      const safeId = ID_STRICT_RE.test(s.id) ? s.id : '';
-      const mac = (s.customerMac || '').trim().toUpperCase();
-      if (!safeId || !MAC_STRICT_RE.test(mac)) continue;
-      const commentTag = `avalon:${safeId}`;
+      speedTiers.add(Math.max(1, Math.min(200, Math.round(s.speedLimitMbps || 3))));
+    }
+    for (const spd of speedTiers) {
+      const profName = `avalon-${spd}m`;
       lines.push(
-        `:if ([:len [/ip hotspot ip-binding find comment="${commentTag}"]] = 0) do={ /ip hotspot ip-binding add mac-address=${mac} type=bypassed comment="${commentTag}" }`
+        `:if ([:len [/ip hotspot user profile find name="${profName}"]] = 0) do={ /ip hotspot user profile add name="${profName}" rate-limit="${spd}M/${spd}M" shared-users=1 keepalive-timeout=2m } else={ /ip hotspot user profile set [find name="${profName}"] rate-limit="${spd}M/${spd}M" shared-users=1 }`
       );
     }
 
+    // 2. Provision active vouchers (MAC ip-binding + Simple Queue OR Hotspot User credential)
+    const nowMs = Date.now();
+    for (const s of syncData.activeSessions) {
+      const safeId = ID_STRICT_RE.test(s.id) ? s.id : '';
+      if (!safeId) continue;
+      const commentTag = `avalon:${safeId}`;
+      const spd = Math.max(1, Math.min(200, Math.round(s.speedLimitMbps || 3)));
+      const profName = `avalon-${spd}m`;
+      const remainingSec = Math.max(60, Math.floor((Date.parse(s.expiresAt) - nowMs) / 1000));
+      const mac = (s.customerMac || '').trim().toUpperCase();
+      const ip = (s.customerIp || '').trim();
+      const safeCode = VOUCHER_STRICT_RE.test(s.voucherCode) ? s.voucherCode : '';
+
+      if (MAC_STRICT_RE.test(mac)) {
+        lines.push(
+          `:if ([:len [/ip hotspot ip-binding find comment="${commentTag}"]] = 0) do={ /ip hotspot ip-binding add mac-address=${mac} type=bypassed comment="${commentTag}" }`
+        );
+        if (ip && net.isIPv4(ip)) {
+          lines.push(
+            `:if ([:len [/queue simple find name="${commentTag}"]] = 0) do={ /queue simple add name="${commentTag}" target="${ip}/32" max-limit="${spd}M/${spd}M" comment="${commentTag}" }`
+          );
+        }
+      } else if (safeCode) {
+        // Walk-in / Batch printed voucher without MAC yet: allow native Hotspot login with strict uptime & speed profile
+        const limitBytesArg =
+          s.dataCapMb && s.dataCapMb > 0 ? ` limit-bytes-total=${Math.round(s.dataCapMb) * 1048576}` : '';
+        lines.push(
+          `:if ([:len [/ip hotspot user find name="${safeCode}"]] = 0) do={ /ip hotspot user add name="${safeCode}" password="${safeCode}" limit-uptime=${remainingSec}s profile="${profName}"${limitBytesArg} comment="${commentTag}" }`
+        );
+      }
+    }
+
+    // 3. Disconnect & clean up expired/revoked vouchers immediately
     const ackIds: string[] = [];
     for (const s of syncData.pendingDisconnects) {
       const safeId = ID_STRICT_RE.test(s.id) ? s.id : '';
       const mac = (s.customerMac || '').trim().toUpperCase();
+      const safeCode = VOUCHER_STRICT_RE.test(s.voucherCode) ? s.voucherCode : '';
       if (safeId) {
         const commentTag = `avalon:${safeId}`;
         lines.push(`/ip hotspot ip-binding remove [find comment="${commentTag}"]`);
+        lines.push(`/queue simple remove [find comment="${commentTag}"]`);
+        lines.push(`/ip hotspot user remove [find comment="${commentTag}"]`);
         ackIds.push(safeId);
       }
       if (MAC_STRICT_RE.test(mac)) {
         lines.push(`/ip hotspot active remove [find mac-address="${mac}"]`);
+      }
+      if (safeCode) {
+        lines.push(`/ip hotspot active remove [find user="${safeCode}"]`);
       }
     }
 
@@ -2052,6 +2461,11 @@ export function registerHotspotAndMessagingRoutes(
     if (ids.length > 0) {
       markHotspotSessionsRouterSynced(ids);
     }
+    recordHotspotRouterHeartbeat({
+      routerId: verifiedRouter.id,
+      syncIp: getPublicClientIp(req),
+      syncSource: 'MIKROTIK_ACK',
+    });
     res.json({ ok: true, acknowledged: ids.length });
   });
 
@@ -2066,7 +2480,9 @@ export function registerHotspotAndMessagingRoutes(
       routerId?: unknown;
       voucherCode?: unknown;
       customerMac?: unknown;
+      mac?: unknown;
       customerIp?: unknown;
+      ip?: unknown;
     };
     const routerId = asStr(body.routerId).trim() || asStr(req.query.routerId).trim();
     const verifiedRouter = verifyHotspotRouterToken(routerId, token);
@@ -2075,36 +2491,30 @@ export function registerHotspotAndMessagingRoutes(
       return;
     }
 
+    recordHotspotRouterHeartbeat({
+      routerId: verifiedRouter.id,
+      syncIp: getPublicClientIp(req),
+      syncSource: 'VOUCHER_VERIFY',
+    });
+
     const voucherCode = asStr(body.voucherCode).trim().toUpperCase();
     if (!voucherCode || voucherCode.length < 4) {
       res.status(400).json({ authorized: false, error: 'Voucher code is required.' });
       return;
     }
 
-    const session = findHotspotSessionByVoucher(voucherCode);
-    if (!session) {
-      res.status(404).json({ authorized: false, error: 'Vocha haijapatikana.' });
+    const rawMac = (asStr(body.customerMac) || asStr(body.mac)).trim();
+    const suppliedMac = rawMac ? normalizeHotspotMacAddress(rawMac) : '';
+    if (suppliedMac === 'INVALID') {
+      res.status(400).json({ authorized: false, error: 'Muundo wa MAC address si sahihi.' });
       return;
     }
-    if (session.status !== 'ACTIVE') {
-      res.status(403).json({
-        authorized: false,
-        status: session.status,
-        error:
-          session.status === 'EXPIRED'
-            ? 'Muda wa vocha hii umekwisha.'
-            : `Vocha imefungwa (${session.revokedReason || session.status}).`,
-      });
-      return;
-    }
-
-    const suppliedMac = asStr(body.customerMac).trim().toUpperCase();
-    const suppliedIp = asStr(body.customerIp).trim();
+    const suppliedIp = (asStr(body.customerIp) || asStr(body.ip)).trim().slice(0, 64);
     const routerLockKey = suppliedMac
       ? `rtrmac:${suppliedMac}`
       : suppliedIp
         ? `rtrip:${suppliedIp}`
-        : '';
+        : `rtr:${verifiedRouter.id}:${getPublicClientIp(req)}`;
     const sec = getHotspotSecuritySettings();
 
     if (sec.antiFraudEnabled && routerLockKey) {
@@ -2118,11 +2528,41 @@ export function registerHotspotAndMessagingRoutes(
       }
     }
 
-    if (session.customerMac && suppliedMac && session.customerMac !== suppliedMac) {
+    const session = findHotspotSessionByVoucher(voucherCode);
+    if (!session) {
       if (sec.antiFraudEnabled) {
-        const failRes = routerLockKey
-          ? recordVoucherVerifyFailure(routerLockKey, sec.maxFailedVoucherAttempts15Min)
-          : { locked: false, count: 1, retryAfterMin: 0 };
+        const failRes = recordVoucherVerifyFailure(routerLockKey, sec.maxFailedVoucherAttempts15Min);
+        if (failRes.locked) {
+          void triggerHotspotFraudAlert({
+            alertType: 'VOUCHER_BRUTE_FORCE',
+            severity: 'CRITICAL',
+            blocked: true,
+            summary: `Router ${verifiedRouter.name} (${suppliedMac || suppliedIp || getPublicClientIp(req)}) ilipokea majaribio ${failRes.count} ya vocha feki (mwisho: ${voucherCode}) na imezuiwa dakika 15.`,
+            targetMac: suppliedMac || null,
+            clientIp: suppliedIp || getPublicClientIp(req),
+            voucherCode,
+          });
+        }
+      }
+      res.status(404).json({ authorized: false, error: 'Vocha haijapatikana.' });
+      return;
+    }
+    if (session.status !== 'ACTIVE') {
+      res.status(403).json({
+        authorized: false,
+        status: session.status,
+        error:
+          session.status === 'EXPIRED'
+            ? 'Muda au kifurushi cha vocha hii kimekwisha.'
+            : `Vocha imefungwa (${session.revokedReason || session.status}).`,
+      });
+      return;
+    }
+
+    const strictBinding = verifiedRouter.strictMacBinding !== false;
+    if (strictBinding && session.customerMac && suppliedMac && session.customerMac !== suppliedMac) {
+      if (sec.antiFraudEnabled) {
+        const failRes = recordVoucherVerifyFailure(routerLockKey, sec.maxFailedVoucherAttempts15Min);
         if (failRes.locked || failRes.count >= 2) {
           void triggerHotspotFraudAlert({
             alertType: 'MAC_SHARING_ABUSE',
@@ -2144,7 +2584,7 @@ export function registerHotspotAndMessagingRoutes(
       return;
     }
 
-    if (routerLockKey) clearVoucherVerifyFailures(routerLockKey);
+    clearVoucherVerifyFailures(routerLockKey);
 
     const updated =
       suppliedMac || suppliedIp
@@ -2168,10 +2608,12 @@ export function registerHotspotAndMessagingRoutes(
       authorized: remainingSeconds > 0,
       voucherCode: updated.voucherCode,
       planName: updated.planName,
-      speedLimitMbps: plan?.speedLimitMbps || 3,
-      dataCapMb: plan?.dataCapMb || 0,
+      speedLimitMbps: Math.max(1, updated.speedLimitMbps || plan?.speedLimitMbps || 3),
+      dataCapMb: Math.max(0, updated.dataCapMb ?? plan?.dataCapMb ?? 0),
+      dataUsedMb: Math.max(0, updated.dataUsedMb || 0),
       expiresAt: updated.expiresAt,
       remainingSeconds,
+      strictMacBinding: strictBinding,
       customerMac: updated.customerMac,
       customerIp: updated.customerIp,
     });
@@ -2439,7 +2881,8 @@ export function registerHotspotAndMessagingRoutes(
     const rawPhone = asStr(body.customerPhone).trim();
     const phoneDigits = rawPhone.replace(/\D/g, '');
     const deviceType = asStr(body.deviceType).replace(/[<>]/g, '').trim();
-    const deviceMac = asStr(body.deviceMac).trim().toUpperCase();
+    const rawDeviceMac = asStr(body.deviceMac).trim();
+    const deviceMac = rawDeviceMac ? normalizeHotspotMacAddress(rawDeviceMac) : '';
     const planId = asStr(body.planId).trim();
     const routerId = asStr(body.routerId).trim() || null;
     const prefRaw = asStr(body.paymentPreference).trim().toUpperCase();
@@ -2462,7 +2905,7 @@ export function registerHotspotAndMessagingRoutes(
       res.status(400).json({ error: 'Tafadhali taja aina ya simu au kifaa chako (mfano: Samsung A14, Tecno, iPhone).' });
       return;
     }
-    if (deviceMac && !/^([0-9A-F]{2}[:-]){5}([0-9A-F]{2})$/.test(deviceMac)) {
+    if (deviceMac === 'INVALID') {
       res.status(400).json({ error: 'Muundo wa MAC address si sahihi.' });
       return;
     }
@@ -2619,13 +3062,14 @@ export function registerHotspotAndMessagingRoutes(
       routerId?: unknown;
     };
     const voucherCode = asStr(body.voucherCode).trim().toUpperCase();
-    const deviceMac = asStr(body.deviceMac).trim().toUpperCase();
+    const rawMac = asStr(body.deviceMac).trim();
+    const deviceMac = rawMac ? normalizeHotspotMacAddress(rawMac) : '';
     const routerId = asStr(body.routerId).trim() || undefined;
     if (!voucherCode || voucherCode.length < 4 || voucherCode.length > 24) {
-      res.status(400).json({ error: 'Weka kodi sahihi ya vocha (mfano: AVL-1A2B3C).' });
+      res.status(400).json({ error: 'Weka kodi sahihi ya vocha (mfano: AV-XXXX-XXXX).' });
       return;
     }
-    if (deviceMac && !/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(deviceMac)) {
+    if (deviceMac === 'INVALID') {
       res.status(400).json({ error: 'Muundo wa MAC address si sahihi.' });
       return;
     }
@@ -2672,9 +3116,16 @@ export function registerHotspotAndMessagingRoutes(
     const remainingSeconds = Number.isFinite(expMs) ? Math.max(0, Math.floor((expMs - Date.now()) / 1000)) : 0;
     const isActive = session.status === 'ACTIVE' && remainingSeconds > 0;
 
+    const routersList = listHotspotRouters();
+    const effectiveRouterId = routerId || session.routerId;
+    const matchedRouter = effectiveRouterId
+      ? routersList.find((r) => r.id === effectiveRouterId)
+      : undefined;
+    const strictBinding = matchedRouter ? matchedRouter.strictMacBinding !== false : true;
+
     let deviceBound = false;
     if (isActive && deviceMac) {
-      if (session.customerMac && session.customerMac !== deviceMac) {
+      if (strictBinding && session.customerMac && session.customerMac !== deviceMac) {
         if (sec.antiFraudEnabled) {
           const failRes = recordVoucherVerifyFailure(failKey, sec.maxFailedVoucherAttempts15Min);
           if (failRes.locked || failRes.count >= 2) {
@@ -2698,8 +3149,6 @@ export function registerHotspotAndMessagingRoutes(
         return;
       }
       if (!session.customerMac) {
-        const routers = routerId ? listHotspotRouters() : [];
-        const matchedRouter = routerId ? routers.find((r) => r.id === routerId) : undefined;
         session =
           bindHotspotSessionDevice(
             session.id,
@@ -2718,11 +3167,15 @@ export function registerHotspotAndMessagingRoutes(
       valid: isActive,
       voucherCode: session.voucherCode,
       planName: session.planName,
+      speedLimitMbps: Math.max(1, session.speedLimitMbps || 3),
+      dataCapMb: Math.max(0, session.dataCapMb || 0),
+      dataUsedMb: Math.max(0, session.dataUsedMb || 0),
       status: session.status,
       expiresAt: session.expiresAt,
       remainingSeconds,
-      routerName: session.routerName || 'Avalon Wi-Fi',
+      routerName: session.routerName || matchedRouter?.name || 'Avalon Wi-Fi',
       deviceBound,
+      macLocked: Boolean(session.customerMac),
     });
   });
 

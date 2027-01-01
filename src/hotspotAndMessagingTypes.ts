@@ -20,6 +20,14 @@ export interface HotspotRouter {
   hasBridgeToken: boolean;
   active: boolean;
   notes: string;
+  lastSyncedAt?: string | null;
+  lastSyncIp?: string | null;
+  lastSyncSource?: string | null;
+  lastActiveCount?: number;
+  routerUptime?: string | null;
+  routerModel?: string | null;
+  syncIntervalSec?: number;
+  strictMacBinding?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -83,6 +91,12 @@ export interface HotspotSession {
   planName: string;
   durationMinutes: number;
   amountTzs: number;
+  speedLimitMbps?: number;
+  dataCapMb?: number;
+  dataUsedMb?: number;
+  batchId?: string | null;
+  lastHeartbeatAt?: string | null;
+  macResetCount?: number;
   paymentMethod: 'CASH' | 'MOBILE_MONEY' | 'HALOPESA' | 'FREE';
   status: HotspotSessionStatus;
   startedAt: string;
