@@ -918,21 +918,27 @@ export async function runEveningSilenceAlertsIfDue(options?: {
     return { dispatched: false, reason: 'ALL_CLEAR' };
   }
 
-  const ch: MessageChannel =
-    settings.autoReceiptChannel === 'SMS' ? 'SMS' : 'WHATSAPP';
-  const queued = enqueueOutboxMessage({
-    channel: ch,
-    recipient,
-    subject: `AVALON Tahadhari ya Jioni (${eat.dateStr})`,
-    body: snap.alertBody,
-    relatedEntityType: 'SYSTEM_ALERT',
-    relatedEntityId: `silence-${eat.dateStr}`,
-    messageKind: 'REPORT',
-    branchId: 'ALL',
-    createdByUserId: 'system-scheduler',
-    createdByName: 'AVALON 20:30 EAT Guard',
-  });
-  await dispatchOutboxItem(queued);
+  const alertChannels: Array<'WHATSAPP' | 'SMS'> =
+    settings.autoReceiptChannel === 'BOTH'
+      ? ['WHATSAPP', 'SMS']
+      : settings.autoReceiptChannel === 'SMS'
+      ? ['SMS']
+      : ['WHATSAPP'];
+  for (const ch of alertChannels) {
+    const queued = enqueueOutboxMessage({
+      channel: ch,
+      recipient,
+      subject: `AVALON Tahadhari ya Jioni (${eat.dateStr})`,
+      body: snap.alertBody,
+      relatedEntityType: 'SYSTEM_ALERT',
+      relatedEntityId: `silence-${eat.dateStr}`,
+      messageKind: 'REPORT',
+      branchId: 'ALL',
+      createdByUserId: 'system-scheduler',
+      createdByName: 'AVALON 20:30 EAT Guard',
+    });
+    await dispatchOutboxItem(queued);
+  }
   return { dispatched: true, reason: 'SENT' };
 }
 
@@ -1001,11 +1007,16 @@ async function runScheduledOverdueDebtReminders(dateStrEat: string): Promise<num
 
   const bizMap = new Map(biz.businesses.map((b) => [b.id, b.name]));
   const settings = getMessagingSettingsRow();
-  const preferWa =
-    isWhatsAppBridgeConnected() ||
-    Boolean((process.env.AVALON_WHATSAPP_WEBHOOK_URL || '').trim()) ||
-    settings.autoReceiptChannel === 'WHATSAPP';
-  const ch: MessageChannel = preferWa ? 'WHATSAPP' : 'SMS';
+  const reminderChannels: Array<'WHATSAPP' | 'SMS'> =
+    settings.autoReceiptChannel === 'BOTH'
+      ? ['WHATSAPP', 'SMS']
+      : settings.autoReceiptChannel === 'SMS'
+      ? ['SMS']
+      : isWhatsAppBridgeConnected() ||
+        Boolean((process.env.AVALON_WHATSAPP_WEBHOOK_URL || '').trim()) ||
+        settings.autoReceiptChannel === 'WHATSAPP'
+      ? ['WHATSAPP']
+      : ['SMS'];
 
   const remindedIds: string[] = [];
   for (const cust of dueDebtors) {
@@ -1015,19 +1026,21 @@ async function runScheduledOverdueDebtReminders(dateStrEat: string): Promise<num
     )} liliahidiwa kulipwa kufikia ${cust.creditDueDate}. Tafadhali wasiliana nasi kupitia ${
       settings.businessPhone
     } ili kulipa. Asante!`;
-    const queued = enqueueOutboxMessage({
-      channel: ch,
-      recipient: cust.phone,
-      subject: `Ukumbusho wa Deni · ${bizName}`,
-      body: text,
-      relatedEntityType: 'CUSTOMER_CREDIT',
-      relatedEntityId: cust.id,
-      messageKind: 'GENERAL',
-      branchId: 'ALL',
-      createdByUserId: 'system-scheduler',
-      createdByName: 'AVALON Debt Reminder',
-    });
-    await dispatchOutboxItem(queued);
+    for (const ch of reminderChannels) {
+      const queued = enqueueOutboxMessage({
+        channel: ch,
+        recipient: cust.phone,
+        subject: `Ukumbusho wa Deni · ${bizName}`,
+        body: text,
+        relatedEntityType: 'CUSTOMER_CREDIT',
+        relatedEntityId: cust.id,
+        messageKind: 'GENERAL',
+        branchId: 'ALL',
+        createdByUserId: 'system-scheduler',
+        createdByName: 'AVALON Debt Reminder',
+      });
+      await dispatchOutboxItem(queued);
+    }
     remindedIds.push(cust.id);
   }
 

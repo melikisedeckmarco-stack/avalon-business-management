@@ -4701,25 +4701,32 @@ Return STRICTLY valid JSON conforming to the schema.`;
 
       const settings = getMessagingSettingsRow();
       if (settings.autoSendPosReceiptEnabled && customer.phone && customer.phone.replace(/\D+/g, '').length >= 9) {
-        const ch = settings.autoReceiptChannel === 'SMS' ? 'SMS' : 'WHATSAPP';
+        const channels: Array<'WHATSAPP' | 'SMS'> =
+          settings.autoReceiptChannel === 'BOTH'
+            ? ['WHATSAPP', 'SMS']
+            : settings.autoReceiptChannel === 'SMS'
+            ? ['SMS']
+            : ['WHATSAPP'];
         const statusTail = repayment.paidInFull
           ? 'Deni lote LIMEKAMILIKA (Salio: TZS 0).'
           : `Salio lililobaki: ${formatTzs(customer.creditBalanceTzs)}.`;
         const msgText = `Asante ${customer.name}! Malipo yako ya mkopo wa ${formatTzs(repayment.amountTzs)} katika ${businessName} yamepokelewa. ${statusTail}`;
         void (async () => {
-          const queued = enqueueOutboxMessage({
-            channel: ch,
-            recipient: customer.phone,
-            subject: `Risiti ya Malipo ya Deni · ${businessName}`,
-            body: msgText,
-            relatedEntityType: 'CUSTOMER_CREDIT_REPAY',
-            relatedEntityId: customer.id,
-            messageKind: 'RECEIPT',
-            branchId: user.branchId || null,
-            createdByUserId: user.id,
-            createdByName: user.name,
-          });
-          await dispatchOutboxItem(queued);
+          for (const ch of channels) {
+            const queued = enqueueOutboxMessage({
+              channel: ch,
+              recipient: customer.phone,
+              subject: `Risiti ya Malipo ya Deni · ${businessName}`,
+              body: msgText,
+              relatedEntityType: 'CUSTOMER_CREDIT_REPAY',
+              relatedEntityId: customer.id,
+              messageKind: 'RECEIPT',
+              branchId: user.branchId || null,
+              createdByUserId: user.id,
+              createdByName: user.name,
+            });
+            await dispatchOutboxItem(queued);
+          }
         })().catch(() => {});
       }
 
