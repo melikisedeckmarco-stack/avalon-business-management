@@ -864,7 +864,7 @@ export const BranchAssetsModal: React.FC<BranchAssetsModalProps> = ({
                         VIFAA VYA STATIONERY (Printer, Laminator, Copier)
                       </option>
                       <option value="SIMU YA MIAMALA (MACRODROID SMS)">
-                        SIMU YA MIAMALA (MacroDroid SMS Forwarding Phone)
+                        SIMU YA MIAMALA (Automate SMS Forwarding Phone)
                       </option>
                       <option value="MALI YA KAMPUNI">
                         MALI YA KAMPUNI (Cash Drawer, Safe, Furniture)
@@ -959,7 +959,7 @@ export const BranchAssetsModal: React.FC<BranchAssetsModalProps> = ({
                       onChange={(e) => setNotes(e.target.value)}
                       placeholder={t(
                         'Mfano: Kifaa hiki kitatumiwa na muhudumu kwa kupokea SMS za miamala na kutuma server...',
-                        'e.g. Dedicated phone for MacroDroid SMS forwarding at this branch...'
+                        'e.g. Dedicated phone for Automate SMS forwarding at this branch...'
                       )}
                       rows={2}
                       className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-medium focus:ring-2 focus:ring-blue-600"
@@ -1502,7 +1502,7 @@ export const BranchAssetsModal: React.FC<BranchAssetsModalProps> = ({
                         VIFAA VYA STATIONERY (Printer, Laminator, Copier)
                       </option>
                       <option value="SIMU YA MIAMALA (MACRODROID SMS)">
-                        SIMU YA MIAMALA (MacroDroid SMS Forwarding Phone)
+                        SIMU YA MIAMALA (Automate SMS Forwarding Phone)
                       </option>
                       <option value="MALI YA KAMPUNI">
                         MALI YA KAMPUNI (Cash Drawer, Safe, Furniture)

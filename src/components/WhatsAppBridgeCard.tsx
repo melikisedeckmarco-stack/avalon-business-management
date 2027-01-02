@@ -144,8 +144,8 @@ export const WhatsAppBridgeCard: React.FC<WhatsAppBridgeCardProps> = ({
           <div>
             <h2 className="font-display text-base font-bold text-royal-950">
               {t(
-                'WhatsApp Direct (Scan QR Mara Moja — Bila MacroDroid)',
-                'WhatsApp Direct (One-Time QR Scan — No MacroDroid)'
+                'WhatsApp Direct (Scan QR Mara Moja — Bila Simu)',
+                'WhatsApp Direct (One-Time QR Scan — Direct Server)'
               )}
             </h2>
             <p className="text-xs text-slate-600 mt-0.5">

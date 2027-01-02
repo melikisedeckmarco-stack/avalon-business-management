@@ -716,12 +716,12 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
           text:
             res.status === 'DENIED'
               ? t(
-                  'Arifa zimezuiwa kwenye kivinjari. Fungua Site Settings → Notifications → chagua Allow, au weka MacroDroid rule.',
-                  'Notifications are blocked in browser. Open Site Settings → Notifications → Allow, or configure MacroDroid rule.'
+                  'Arifa zimezuiwa kwenye kivinjari. Fungua Site Settings → Notifications → chagua Allow, au weka Automate flow.',
+                  'Notifications are blocked in browser. Open Site Settings → Notifications → Allow, or configure an Automate flow.'
                 )
               : t(
-                  'Background Web Push inapatikana kwenye PWA iliyochapishwa (production). Tumia SMS ya dharura au MacroDroid rule kwa simu za kazi.',
-                  'Background Web Push requires the published PWA build. Urgent SMS + MacroDroid rule works right away.'
+                  'Background Web Push inapatikana kwenye PWA iliyochapishwa (production). Tumia SMS ya dharura au Automate flow kwa simu za kazi.',
+                  'Background Web Push requires the published PWA build. Urgent SMS + Automate flow works right away.'
                 ),
         });
       }
@@ -2267,16 +2267,16 @@ export const AccountAndAdminModal: React.FC<AccountAndAdminModalProps> = ({
                     className="font-bold text-royal-900 underline cursor-pointer"
                   >
                     {showMacroGuide
-                      ? t('Ficha Mwongozo wa MacroDroid', 'Hide MacroDroid Guide')
-                      : t('Sauti Kubwa Simu Imefungwa (MacroDroid 1-Min)', 'Loud Siren When Locked (MacroDroid 1-Min)')}
+                      ? t('Ficha Mwongozo wa Automate', 'Hide Automate Guide')
+                      : t('Sauti Kubwa Simu Imefungwa (Automate 1-Min)', 'Loud Siren When Locked (Automate 1-Min)')}
                   </button>
                 </div>
                 {showMacroGuide && (
                   <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-950 space-y-1.5">
                     <div className="font-bold">
                       {t(
-                        'Weka Rule Hii Moja kwenye Simu ya Muhudumu (MacroDroid) ili Alarm Ipige Bila Kufungua App:',
-                        'Add This 1 Rule on Staff Android Phone (MacroDroid) for Full Siren Even When Locked:'
+                        'Weka Flow Hii Moja kwenye Simu ya Muhudumu (Automate) ili Alarm Ipige Bila Kufungua App:',
+                        'Add This 1 Flow on Staff Android Phone (Automate) for Full Siren Even When Locked:'
                       )}
                     </div>
                     <ol className="list-decimal pl-4 space-y-1 leading-relaxed">

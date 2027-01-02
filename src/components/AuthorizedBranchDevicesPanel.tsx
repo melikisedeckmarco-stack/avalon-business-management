@@ -38,7 +38,7 @@ interface AuthorizedBranchDevicesPanelProps {
 const DEVICE_TYPE_LABELS: Record<string, { sw: string; en: string }> = {
   PC: { sw: 'Kompyuta (PC)', en: 'Desktop / PC' },
   POS: { sw: 'Mashine ya POS', en: 'POS Terminal' },
-  PHONE_MACRODROID: { sw: 'Simu ya SMS (MacroDroid)', en: 'MacroDroid SMS Phone' },
+  PHONE_MACRODROID: { sw: 'Simu ya SMS (Automate)', en: 'Automate SMS Phone' },
   PHONE_STAFF: { sw: 'Simu ya Mfanyakazi', en: 'Staff Phone' },
   PRINTER: { sw: 'Printer / Scanner', en: 'Printer / Scanner' },
   OTHER: { sw: 'Kifaa Kingine', en: 'Other Device' },
@@ -217,8 +217,8 @@ export const AuthorizedBranchDevicesPanel: React.FC<AuthorizedBranchDevicesPanel
             <ShieldCheck className="w-4 h-4 text-emerald-600" />
             <span>
               {t(
-                'Vifaa Vilivyoidhinishwa kwa Kila Duka (PC & Simu za MacroDroid)',
-                'Authorized Branch Devices (PCs & MacroDroid Phones)'
+                'Vifaa Vilivyoidhinishwa kwa Kila Duka (PC & Simu za Automate)',
+                'Authorized Branch Devices (PCs & Automate Phones)'
               )}{' '}
               ({devices.length})
             </span>
@@ -318,7 +318,7 @@ export const AuthorizedBranchDevicesPanel: React.FC<AuthorizedBranchDevicesPanel
               <option value="PC">{t('Kompyuta (PC)', 'Desktop / PC')}</option>
               <option value="POS">{t('Mashine ya POS', 'POS Terminal')}</option>
               <option value="PHONE_MACRODROID">
-                {t('Simu ya SMS (MacroDroid)', 'MacroDroid SMS Phone')}
+                {t('Simu ya SMS (Automate)', 'Automate SMS Phone')}
               </option>
               <option value="PHONE_STAFF">{t('Simu ya Mfanyakazi', 'Staff Phone')}</option>
               <option value="PRINTER">{t('Printer / Scanner', 'Printer / Scanner')}</option>
@@ -368,7 +368,7 @@ export const AuthorizedBranchDevicesPanel: React.FC<AuthorizedBranchDevicesPanel
         ) : devices.length === 0 ? (
           <div className="p-4 text-slate-500">
             {t(
-              'Bado hakuna vifaa vilivyoidhinishwa kwa tawi hili. Bofya "Idhinisha Kifaa" kusajili PC au simu ya MacroDroid.',
+              'Bado hakuna vifaa vilivyoidhinishwa kwa tawi hili. Bofya "Idhinisha Kifaa" kusajili PC au simu ya Automate.',
               'No authorized devices registered for this branch yet.'
             )}
           </div>

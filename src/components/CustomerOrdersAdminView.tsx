@@ -712,8 +712,8 @@ export const CustomerOrdersAdminView: React.FC<CustomerOrdersAdminViewProps> = (
                 </div>
                 <p className="text-[11px] text-slate-600 leading-relaxed">
                   {t(
-                    'Kwenye MacroDroid (iliyopo kwenye simu zako), weka Trigger: SMS Received (Any/NMB/CRDB/EQUITY/M-Pesa/HaloPesa), kisha Action: HTTP Request (POST):',
-                    'In MacroDroid on your phones, set Trigger: SMS Received, then Action: HTTP Request (POST):'
+                    'Kwenye Automate (iliyopo kwenye simu zako), weka Block: SMS Received -> HTTP Request (POST):',
+                    'In Automate on your phones, set SMS Received -> HTTP Request (POST):'
                   )}
                 </p>
                 <div className="bg-slate-900 text-amber-300 font-mono text-[11px] p-3 rounded-lg space-y-1.5 break-all">

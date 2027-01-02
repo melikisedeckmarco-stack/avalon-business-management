@@ -360,8 +360,8 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
       setFeedback({
         type: 'ok',
         msg: t(
-          'SIM Bridge Token mpya imetengenezwa! Ihifadhi na uiweke kwenye MacroDroid.',
-          'New SIM Bridge Token generated! Copy and update MacroDroid on your phones.'
+          'SIM Bridge Token mpya imetengenezwa! Ihifadhi na uiweke kwenye Automate.',
+          'New SIM Bridge Token generated! Copy and update Automate on your phones.'
         ),
       });
       await loadState();
@@ -1214,7 +1214,7 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
               <ol className="list-decimal list-inside space-y-1">
                 <li>
                   {t('Weka app ya ', 'Install ')}
-                  <strong>MacroDroid (Free)</strong>
+                  <strong>Automate (LlamaLab — Free)</strong>
                   {t(
                     ` kwenye simu yenye laini ya ${editPhone}.`,
                     ` on the Android phone holding SIM ${editPhone}.`
@@ -1222,14 +1222,14 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
                 </li>
                 <li>
                   {t(
-                    'Tengeneza Bridge Token hapa chini kupata viungo 4 rahisi vya maandishi (bila kuhitaji JSON Parse).',
-                    'Generate a Bridge Token below to get 4 simple plain-text links (no JSON parsing needed).'
+                    'Tengeneza au tumia Bridge Token yako hapa chini (inafanya kazi na Automate blocks 7 — bure milele).',
+                    'Generate or reuse your Bridge Token below (works with the free 7-block Automate flow).'
                   )}
                 </li>
                 <li>
                   {t(
-                    `Macro itakagua SMS kila sekunde 30, itatuma moja kwa moja kupitia ${editPhone}, na ikikosa bundle ujumbe unabaki foleni!`,
-                    `The macro checks queued SMS every 30 seconds, sends directly via ${editPhone}, and keeps messages queued if airtime is out.`
+                    `Automate itakagua SMS kila sekunde 15, itatuma moja kwa moja kupitia ${editPhone}, na ikikosa bundle ujumbe unabaki foleni!`,
+                    `Automate checks queued SMS every 15 seconds, sends directly via ${editPhone}, and keeps messages queued if airtime is out.`
                   )}
                 </li>
               </ol>
@@ -1388,8 +1388,8 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
                 </h3>
                 <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
                   {t(
-                    'Tahadhari: Kubadilisha Bridge Token kutafuta Token ya zamani na simu za MacroDroid zitaacha kuwasiliana mpaka uziwekee Token mpya. Weka PIN / msimbo wako wa Mmiliki kuendelea.',
-                    'Warning: Rotating the Bridge Token invalidates the previous token until MacroDroid phones are updated. Enter your Owner PIN / access code to continue.'
+                    'Tahadhari: Kubadilisha Bridge Token kutafuta Token ya zamani na simu za Automate zitaacha kuwasiliana mpaka uziwekee Token mpya. Weka PIN / msimbo wako wa Mmiliki kuendelea.',
+                    'Warning: Rotating the Bridge Token invalidates the previous token until Automate phones are updated. Enter your Owner PIN / access code to continue.'
                   )}
                 </p>
               </div>

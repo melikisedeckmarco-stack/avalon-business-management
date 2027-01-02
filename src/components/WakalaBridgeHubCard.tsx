@@ -679,7 +679,7 @@ export const WakalaBridgeHubCard: React.FC<WakalaBridgeHubCardProps> = ({
           )}
         </form>
 
-        {/* MacroDroid Setup & Live 6-Channel Simulator */}
+        {/* Automate Setup & Live 6-Channel Simulator */}
         <div className="lg:col-span-7 space-y-4">
           <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-4 space-y-2.5 text-xs">
             <div className="flex items-center gap-2 font-bold text-royal-950">
@@ -687,14 +687,14 @@ export const WakalaBridgeHubCard: React.FC<WakalaBridgeHubCardProps> = ({
               <span>
                 {t(
                   'Jinsi ya Kuunganisha Simu Zako za Uwakala (M-Pesa, HaloPesa, Tigo, Airtel, NMB & CRDB)',
-                  'How to Connect Your Wakala Android Phones (MacroDroid Webhook)'
+                  'How to Connect Your Wakala Android Phones (Automate Webhook)'
                 )}
               </span>
             </div>
             <p className="text-[11px] text-slate-700 leading-relaxed">
               {t(
-                'Kwenye simu yako ya uwakala (ambayo pia ina app za NMB Wakala & CRDB Wakala zinazopokea SMS Alerts), weka MacroDroid yenye Trigger: SMS Received (kutoka M-PESA, HaloPesa, Mixx/Tigo, AirtelMoney, NMB, CRDB) -> Action: HTTP Request (POST):',
-                'On your Wakala phone (which also receives NMB & CRDB Wakala SMS alerts), configure MacroDroid Trigger: SMS Received -> Action: HTTP POST:'
+                'Kwenye simu yako ya uwakala (ambayo pia ina app za NMB Wakala & CRDB Wakala zinazopokea SMS Alerts), weka Automate (LlamaLab) yenye Block: SMS Received -> HTTP Request (POST):',
+                'On your Wakala phone (which also receives NMB & CRDB Wakala SMS alerts), configure Automate (LlamaLab): SMS Received -> HTTP POST:'
               )}
             </p>
 
@@ -786,9 +786,9 @@ export const WakalaBridgeHubCard: React.FC<WakalaBridgeHubCardProps> = ({
                         '- CRDB Wakala: CRDB, CRDB WAKALA, FahariHuduma, SimBanking',
                         '',
                         'ANDROID RULES:',
-                        '1. Whitelist ONLY official Sender IDs above in MacroDroid (never All SMS).',
+                        '1. Whitelist ONLY official Sender IDs above in Automate (never All SMS).',
                         '2. Exclude OTP / PIN / Password / Secret SMS at phone level too.',
-                        '3. Disable Battery Optimization for MacroDroid (Unrestricted) + Lock in Recents.',
+                        '3. Disable Battery Optimization for Automate (Unrestricted) + Allow Background Data.',
                         '4. Start each SIM in REVIEW mode for 2-3 days; verify Deposit/Withdraw before enabling AUTO-POST.',
                       ].join('\n')
                     )
@@ -867,8 +867,8 @@ export const WakalaBridgeHubCard: React.FC<WakalaBridgeHubCardProps> = ({
                             </li>
                             <li>
                               {t(
-                                'Njia ya Ziada (Push Notification Backup): Ikiwa muamala wa app ya benki umetoa arifa ya App pekee bila SMS, weka Macro ya pili kwenye MacroDroid yenye Trigger -> Notification Received -> Select App (NMB Wakala / CRDB Wakala).',
-                                'Backup Trigger (App Push Notification): If a bank app fires a notification without SMS, add a 2nd MacroDroid rule: Trigger -> Notification Received -> App (NMB / CRDB Wakala).'
+                                'Njia ya Ziada (Push Notification Backup): Ikiwa muamala wa app ya benki umetoa arifa ya App pekee bila SMS, weka Flow ya pili kwenye Automate yenye Notification Posted -> Select App (NMB Wakala / CRDB Wakala).',
+                                'Backup Trigger (App Push Notification): If a bank app fires a notification without SMS, add a 2nd Automate flow: Notification Posted -> App (NMB / CRDB Wakala).'
                               )}
                             </li>
                             <li>
@@ -884,7 +884,7 @@ export const WakalaBridgeHubCard: React.FC<WakalaBridgeHubCardProps> = ({
                           <div className="font-bold text-royal-950">
                             {t(
                               'B. Mitandao 4 ya Simu (M-Pesa, HaloPesa, Mixx/Tigo, Airtel)',
-                              'B. 4 Mobile Networks (Dual-SIM MacroDroid Setup)'
+                              'B. 4 Mobile Networks (Dual-SIM Automate Setup)'
                             )}
                           </div>
                           <ul className="list-disc list-inside space-y-1 text-slate-700 leading-relaxed">
@@ -902,8 +902,8 @@ export const WakalaBridgeHubCard: React.FC<WakalaBridgeHubCardProps> = ({
                             </li>
                             <li>
                               {t(
-                                'Zima Battery Optimization kwa MacroDroid (Unrestricted), ilock kwenye Recent Apps, na uweke Constraint ya kuzuia SMS zenye OTP, PIN, au kifurushi.',
-                                'Set MacroDroid battery to Unrestricted, lock in Recent Apps, and add a phone-level Constraint excluding OTP, PIN, and bundle SMS.'
+                                'Zima Battery Optimization kwa Automate (Unrestricted), washa Background Data, na zuia SMS zenye OTP, PIN, au kifurushi.',
+                                'Set Automate battery to Unrestricted, allow Background Data, and exclude OTP, PIN, and bundle SMS.'
                               )}
                             </li>
                           </ul>
@@ -956,8 +956,8 @@ export const WakalaBridgeHubCard: React.FC<WakalaBridgeHubCardProps> = ({
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-bold text-royal-950">
                             {t(
-                              'Orodha ya Majina Rasmi ya Kuweka Kwenye MacroDroid (Sender Whitelist):',
-                              'Official MacroDroid Sender ID Whitelist (6 Channels):'
+                              'Orodha ya Majina Rasmi ya Kuweka Kwenye Automate (Sender Whitelist):',
+                              'Official Automate Sender ID Whitelist (6 Channels):'
                             )}
                           </span>
                           <button
@@ -1086,7 +1086,7 @@ export const WakalaBridgeHubCard: React.FC<WakalaBridgeHubCardProps> = ({
                           </div>
                           <p className="text-slate-600 leading-relaxed">
                             {t(
-                              'Kila SMS inapimwa kwa SHA-256 Hash na pia kwa (Provider + Reference) ndani ya Inbox na Ledger ya pesa — hivyo hata MacroDroid ikituma mara mbili au SMS + Push zikifika pamoja, haiwezi kuingiza muamala mara mbili.',
+                              'Kila SMS inapimwa kwa SHA-256 Hash na pia kwa (Provider + Reference) ndani ya Inbox na Ledger ya pesa — hivyo hata Automate ikituma mara mbili au SMS + Push zikifika pamoja, haiwezi kuingiza muamala mara mbili.',
                               'Checked via SHA-256 hash plus (Provider + Reference) across both Inbox and Money Ledger — retries or dual SMS+Push triggers never double-post.'
                             )}
                           </p>
