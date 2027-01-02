@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Loader2,
@@ -27,18 +27,35 @@ export const WhatsAppBridgeCard: React.FC<WhatsAppBridgeCardProps> = ({
   const [busy, setBusy] = useState<'CONNECT' | 'RESET' | 'DISCONNECT' | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const onStatusChangeRef = useRef(onStatusChange);
+  const lastConnectedRef = useRef<boolean | null>(null);
+  const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    onStatusChangeRef.current = onStatusChange;
+  }, [onStatusChange]);
+
+  const notifyStatusChange = useCallback((connected: boolean) => {
+    if (lastConnectedRef.current === connected) return;
+    lastConnectedRef.current = connected;
+    onStatusChangeRef.current?.(connected);
+  }, []);
+
   const loadStatus = useCallback(async () => {
-    if (isOffline) return;
+    if (isOffline || inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
       const res = await authFetch('/api/messages/whatsapp-bridge/status');
       if (!res.ok) return;
       const data = (await res.json()) as WhatsAppBridgeStatus;
       setStatus(data);
-      onStatusChange?.(data.state === 'CONNECTED');
+      notifyStatusChange(data.state === 'CONNECTED');
     } catch {
       // Ignore transient poll errors
+    } finally {
+      inFlightRef.current = false;
     }
-  }, [authFetch, isOffline, onStatusChange]);
+  }, [authFetch, isOffline, notifyStatusChange]);
 
   useEffect(() => {
     void loadStatus();
@@ -50,7 +67,9 @@ export const WhatsAppBridgeCard: React.FC<WhatsAppBridgeCardProps> = ({
       status?.state === 'CONNECTING' || status?.state === 'QR_READY';
     const intervalMs = activePairing ? 2500 : 15000;
     const timer = window.setInterval(() => {
-      void loadStatus();
+      if (document.visibilityState === 'visible') {
+        void loadStatus();
+      }
     }, intervalMs);
     return () => window.clearInterval(timer);
   }, [isOffline, status?.state, loadStatus]);
@@ -75,7 +94,7 @@ export const WhatsAppBridgeCard: React.FC<WhatsAppBridgeCardProps> = ({
         return;
       }
       setStatus(data);
-      onStatusChange?.(data.state === 'CONNECTED');
+      notifyStatusChange(data.state === 'CONNECTED');
     } catch {
       setErrorMsg(
         t('Hitilafu ya mtandao wakati wa kuunganisha.', 'Network error while connecting.')
@@ -103,7 +122,7 @@ export const WhatsAppBridgeCard: React.FC<WhatsAppBridgeCardProps> = ({
         return;
       }
       setStatus(data);
-      onStatusChange?.(false);
+      notifyStatusChange(false);
     } catch {
       setErrorMsg(
         t('Hitilafu ya mtandao wakati wa kutenganisha.', 'Network error while disconnecting.')

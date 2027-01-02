@@ -141,6 +141,13 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
     void loadState();
   }, [loadState]);
 
+  const handleWhatsAppStatusChange = useCallback((connected: boolean) => {
+    setSettings((prev) => {
+      if (!prev || prev.whatsappBridgeConnected === connected) return prev;
+      return { ...prev, whatsappBridgeConnected: connected };
+    });
+  }, []);
+
   const copyText = async (key: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -606,11 +613,7 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
         <WhatsAppBridgeCard
           authFetch={authFetch}
           isOffline={isOffline}
-          onStatusChange={(connected) => {
-            setSettings((prev) =>
-              prev ? { ...prev, whatsappBridgeConnected: connected } : prev
-            );
-          }}
+          onStatusChange={handleWhatsAppStatusChange}
         />
       )}
 
