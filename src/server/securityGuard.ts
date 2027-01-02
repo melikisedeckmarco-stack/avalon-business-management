@@ -496,16 +496,22 @@ export function createSecurityHardeningMiddleware(): express.RequestHandler {
     const rateRes = checkSlidingLimit(apiRateBuckets, bucketKey, maxHits, windowMs);
     if (!rateRes.allowed) {
       res.setHeader('Retry-After', String(rateRes.retryAfterSeconds));
-      void triggerSecurityAlert({
-        incidentType: 'RATE_LIMIT_FLOOD',
-        severity: 'CRITICAL',
-        blocked: true,
-        req,
-        ipAddress: ip,
-        route: cleanPath,
-        method: req.method,
-        summary: `Blocked API flood (${rateRes.count} req/min) from IP ${ip} targeting ${cleanPath}`,
-      });
+      const floodKey = `flood:${bucketKey}`;
+      const lastFloodAt = alertCooldownMap.get(floodKey) || 0;
+      const nowFlood = Date.now();
+      if (nowFlood - lastFloodAt >= ALERT_COOLDOWN_MS) {
+        alertCooldownMap.set(floodKey, nowFlood);
+        void triggerSecurityAlert({
+          incidentType: 'RATE_LIMIT_FLOOD',
+          severity: 'CRITICAL',
+          blocked: true,
+          req,
+          ipAddress: ip,
+          route: cleanPath,
+          method: req.method,
+          summary: `Blocked API flood (${rateRes.count} req/min) from IP ${ip} targeting ${cleanPath}`,
+        });
+      }
       res.status(429).json({
         error: 'Maombi mengi kupita kiasi kwa muda mfupi. Tafadhali subiri kidogo.',
         retryAfterSeconds: rateRes.retryAfterSeconds,
