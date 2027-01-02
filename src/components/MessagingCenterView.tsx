@@ -1222,14 +1222,14 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
                 </li>
                 <li>
                   {t(
-                    'Tengeneza au tumia Bridge Token yako hapa chini (inafanya kazi na Automate blocks 7 — bure milele).',
-                    'Generate or reuse your Bridge Token below (works with the free 7-block Automate flow).'
+                    'Tengeneza au tumia Bridge Token yako hapa chini (inafanya kazi na Automate blocks 8 — bure milele, na unaweza ku-export flow .flo kwa simu zingine).',
+                    'Generate or reuse your Bridge Token below (works with the free 8-block Automate flow, and you can export the .flo file to other phones).'
                   )}
                 </li>
                 <li>
                   {t(
-                    `Automate itakagua SMS kila sekunde 15, itatuma moja kwa moja kupitia ${editPhone}, na ikikosa bundle ujumbe unabaki foleni!`,
-                    `Automate checks queued SMS every 15 seconds, sends directly via ${editPhone}, and keeps messages queued if airtime is out.`
+                    `Automate inahitaji internet ndogo (< 1–3 MB/siku) kuuliza SMS kila sekunde 15, na hutumia bundle la SMS la ${editPhone} kutuma. Internet ikikata, Block 8 (Catch failure) huilinda isisimame.`,
+                    `Automate uses minimal data (< 1–3 MB/day) to check SMS every 15 seconds, and sends through ${editPhone}'s SMS bundle. Block 8 (Catch failure) keeps it running through brief network drops.`
                   )}
                 </li>
               </ol>
@@ -1271,36 +1271,20 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
                   {(
                     [
                       {
-                        key: 'idUrl',
+                        key: 'pullUrl',
                         label: t(
-                          'Link 1 (Action 1 - Pata ID -> weka kwenye msg_id):',
-                          'Link 1 (Action 1 - Fetch ID -> save to msg_id):'
+                          'Block 2 — Vuta SMS (Method: GET • fx IMEZIMWA / ina mstari • Save response: resp):',
+                          'Block 2 — Pull SMS (Method: GET • fx OFF / crossed out • Save response: resp):'
                         ),
-                        url: `${originUrl}/api/messages/device-pull?token=${revealedBridgeToken}&channel=SMS&field=id`,
-                      },
-                      {
-                        key: 'toUrl',
-                        label: t(
-                          'Link 2 (Action 3 - Pata Namba -> weka kwenye msg_to):',
-                          'Link 2 (Action 3 - Fetch Phone -> save to msg_to):'
-                        ),
-                        url: `${originUrl}/api/messages/device-pull?token=${revealedBridgeToken}&id=[lv=msg_id]&field=to`,
-                      },
-                      {
-                        key: 'bodyUrl',
-                        label: t(
-                          'Link 3 (Action 4 - Pata Ujumbe -> weka kwenye msg_body):',
-                          'Link 3 (Action 4 - Fetch Body -> save to msg_body):'
-                        ),
-                        url: `${originUrl}/api/messages/device-pull?token=${revealedBridgeToken}&id=[lv=msg_id]&field=body`,
+                        url: `${originUrl}/api/messages/device-pull?token=${revealedBridgeToken}&channel=SMS`,
                       },
                       {
                         key: 'ackUrl',
                         label: t(
-                          'Link 4 (Action 6 - Thibitisha Imetumwa):',
-                          'Link 4 (Action 6 - Confirm Sent):'
+                          'Block 6 — Thibitisha Imetumwa (Method: GET • fx IMEWASHWA / bluu):',
+                          'Block 6 — Confirm Sent (Method: GET • fx ON / blue):'
                         ),
-                        url: `${originUrl}/api/messages/device-ack?token=${revealedBridgeToken}&id=[lv=msg_id]&status=SENT`,
+                        url: `"${originUrl}/api/messages/device-ack?token=${revealedBridgeToken}&status=SENT&id=" ++ data["id"]`,
                       },
                     ] as const
                   ).map((item) => (
@@ -1323,6 +1307,12 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
                       </div>
                     </div>
                   ))}
+                  <p className="font-sans text-[11px] text-slate-600 pt-1.5 border-t border-amber-100">
+                    {t(
+                      'Copy na paste moja kwa moja — hakuna marekebisho yanayohitajika! Kwenye simu zenye line 2, iache Subscription id ya Block 5 tupu na uchague line ya SMS kuwa default kwenye Settings za simu.',
+                      'Copy and paste directly — no edits needed! On dual-SIM phones, leave Block 5 Subscription id blank and set the SMS SIM as default in phone Settings.'
+                    )}
+                  </p>
                 </div>
               </div>
             )}
