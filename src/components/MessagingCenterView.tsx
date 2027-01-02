@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -137,9 +137,49 @@ export const MessagingCenterView: React.FC<MessagingCenterViewProps> = ({
     setLocalOfflineQueue(loadLocalOfflineOutbox());
   }
 
+  const outboxPollInFlightRef = useRef(false);
+
+  const refreshOutboxOnly = useCallback(async () => {
+    if (isOffline || outboxPollInFlightRef.current) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    outboxPollInFlightRef.current = true;
+    try {
+      const res = await authFetch('/api/messages/state');
+      if (res.ok) {
+        const data = (await res.json()) as {
+          messages: MessageOutboxItem[];
+          counts: { QUEUED: number; SENT: number; FAILED: number; TOTAL: number };
+        };
+        setMessages(data.messages || []);
+        setCounts(data.counts || { QUEUED: 0, SENT: 0, FAILED: 0, TOTAL: 0 });
+      }
+    } catch {
+      // Ignore transient network errors during background refresh
+    } finally {
+      outboxPollInFlightRef.current = false;
+    }
+  }, [authFetch, isOffline]);
+
   useEffect(() => {
     void loadState();
   }, [loadState]);
+
+  useEffect(() => {
+    if (isOffline || counts.QUEUED <= 0) return;
+    const timer = window.setInterval(() => {
+      void refreshOutboxOnly();
+    }, 10_000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshOutboxOnly();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [isOffline, counts.QUEUED, refreshOutboxOnly]);
 
   const handleWhatsAppStatusChange = useCallback((connected: boolean) => {
     setSettings((prev) => {
