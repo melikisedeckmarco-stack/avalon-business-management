@@ -72,6 +72,14 @@ function checkSlidingLimit(
     for (const [k, v] of map.entries()) {
       if (v.resetAtMs <= now) map.delete(k);
     }
+    if (map.size > 8000) {
+      let toDrop = map.size - 8000;
+      for (const k of map.keys()) {
+        map.delete(k);
+        toDrop -= 1;
+        if (toDrop <= 0) break;
+      }
+    }
   }
   const existing = map.get(key);
   if (!existing || existing.resetAtMs <= now) {
@@ -338,6 +346,14 @@ export async function triggerSecurityAlert(
     if (alertCooldownMap.size > 2000) {
       for (const [k, ts] of alertCooldownMap.entries()) {
         if (nowMs - ts > ALERT_COOLDOWN_MS * 4) alertCooldownMap.delete(k);
+      }
+      if (alertCooldownMap.size > 4000) {
+        let toDrop = alertCooldownMap.size - 4000;
+        for (const k of alertCooldownMap.keys()) {
+          alertCooldownMap.delete(k);
+          toDrop -= 1;
+          if (toDrop <= 0) break;
+        }
       }
     }
 
